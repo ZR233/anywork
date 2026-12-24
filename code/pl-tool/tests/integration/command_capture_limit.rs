@@ -365,17 +365,17 @@ fn request(command: String, key: &str) -> CommandStartRequest {
 async fn invalid_input_is_rejected_with_its_typed_diagnostic() -> anyhow::Result<()> {
     for (raw, code) in [
         ("{", "exec.invalid_json"),
-        (r#"{"command":"   "}"#, "exec.empty_command"),
+        (r#"{"purpose":"验证命令捕获边界","command":"   "}"#, "exec.empty_command"),
         (
-            r#"{"command":"touch forbidden","timeoutMs":0}"#,
+            r#"{"purpose":"验证命令捕获边界","command":"touch forbidden","timeoutMs":0}"#,
             "exec.argument_out_of_range",
         ),
         (
-            r#"{"command":"echo x","working_directory":"/outside"}"#,
+            r#"{"purpose":"验证命令捕获边界","command":"echo x","working_directory":"/outside"}"#,
             "exec.invalid_arguments",
         ),
         (
-            r#"{"command":"echo x","maxOutputBytes":65537}"#,
+            r#"{"purpose":"验证命令捕获边界","command":"echo x","maxOutputBytes":65537}"#,
             "exec.argument_out_of_range",
         ),
     ] {

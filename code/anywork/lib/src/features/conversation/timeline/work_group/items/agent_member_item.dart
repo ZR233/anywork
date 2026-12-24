@@ -63,14 +63,8 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
       plainLabel = '$roleBadge · $taskHeadline';
     } else if (taskHeadline != null) {
       plainLabel = taskHeadline;
-    } else if (isFailed) {
-      plainLabel = l10n.workGroupAgentFailed(fallbackName);
-    } else if (isCancelled) {
-      plainLabel = l10n.workGroupAgentCancelled(fallbackName);
-    } else if (isRunning) {
-      plainLabel = l10n.workGroupAgentRunning(fallbackName);
     } else {
-      plainLabel = l10n.workGroupAgentCompleted(fallbackName);
+      plainLabel = fallbackName;
     }
 
     final labelStyle = buildContext.text.bodySmall?.copyWith(
@@ -192,10 +186,6 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
                 seconds,
                 kind: ActivityDurationKind.elapsed,
               );
-        final semantics = duration == null
-            ? plainLabel
-            : '$plainLabel，$duration';
-
         Widget row(BuildContext rowCtx, bool expanded) => TimelineActivityRow(
           icon: isCancelled
               ? Icons.stop_circle_outlined
@@ -206,7 +196,13 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
           label: plainLabel,
           labelWidget: labelWidget,
           meta: duration,
-          semanticsLabel: semantics,
+          essentialMeta: isFailed
+              ? l10n.toolStatusFailed
+              : isCancelled
+              ? l10n.toolStatusCancelled
+              : isRunning
+              ? l10n.timelineToolStateRunning
+              : null,
           expanded: expanded,
           expandable: expandable,
         );

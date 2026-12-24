@@ -103,6 +103,19 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
                 "--! wake_ms=-1\n--! timeout_ms=10000\n{}",
                 pl_provider_fixture::source_with_args(
                     r#"
+                    for _, input in ipairs({
+                        {command="touch rejected-purpose"},
+                        {command="touch rejected-purpose", purpose=json.null},
+                        {command="touch rejected-purpose", purpose=""},
+                        {command="touch rejected-purpose", purpose=" \t　"},
+                        {command="touch rejected-purpose", purpose="检查\n目录"},
+                        {command="touch rejected-purpose", purpose="检查\r目录"},
+                        {command="touch rejected-purpose", purpose="检查目录\n"},
+                    }) do
+                        local ok, err = pcall(tools.exec, input)
+                        assert(not ok and err.code=="invalid_argument", json.encode(err))
+                    end
+                    assert(#proc.ps()==0)
                     local pid = tools.exec(args)
                     assert(type(pid) == "string" and proc.ps({pid=pid}).pid == pid)
                     assert(proc.write(pid, 0, "input consumed\n").writtenBytes == 15)
@@ -112,7 +125,7 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
                     return {pid=pid, stdout=result.stdout, stderr=result.stderr, code=result.code}
                 "#,
                     &json!({
-                        "command": "printf 'once\\n' >> command-count; cat; printf 'diagnostic' >&2; exit 7",
+                        "purpose":"验证交互进程输出与退出", "command": "printf 'once\\n' >> command-count; cat; printf 'diagnostic' >&2; exit 7",
                         "interactive": true
                     })
                 )
@@ -143,12 +156,20 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
     let deliveries = || effects.iter().flat_map(|effect| effect.deliveries.iter());
     let mut discoveries = deliveries().filter(|delivery| delivery.tool_id == "api");
     let search = discoveries.next().unwrap();
-    assert_eq!(search.output.data().unwrap()["tools"][0]["id"], "exec");
+    assert_eq!(
+        search.output.data().unwrap()["tools"][0]["id"],
+        "exec",
+        "query 'file contents' returned: {:?}",
+        search.output.data()
+    );
     let discovery = discoveries.next().unwrap();
     let guide = &discovery.output.data().unwrap()["tools"][0];
     assert_eq!(guide["execution"], "spawned");
     assert_eq!(guide["call"], "tools[\"exec\"](args)");
-    assert_eq!(guide["input"]["schema"]["required"], json!(["command"]));
+    assert_eq!(
+        guide["input"]["schema"]["required"],
+        json!(["command", "purpose"])
+    );
     assert_eq!(guide["outputSchema"]["type"], "string");
     let context = &snapshot.context;
     let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(context)
@@ -190,4 +211,5 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
         std::fs::read_to_string(root.path().join("command-count")).unwrap(),
         "once\n"
     );
+    assert!(!root.path().join("rejected-purpose").exists());
 }

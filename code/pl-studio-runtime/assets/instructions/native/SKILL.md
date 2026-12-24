@@ -17,7 +17,7 @@ return tools.apply_patch(args.patch)
 *** End Patch
 ```
 
-短命令用 `local pid = tools.exec{command='pwd'}; return proc.wait(pid)`。仅进程 PID 交给 `proc.wait`。用等号、单引号或双引号，不用反引号、const 或 await。
+调用 `exec` 时用会话语言填写单行 `purpose`，简述要做什么、针对什么，不复述命令或预告结果。短命令用 `local pid = tools.exec{command='pwd', purpose='确认当前工作目录'}; return proc.wait(pid)`。仅进程 PID 交给 `proc.wait`。用等号、单引号或双引号，不用反引号、const 或 await。
 
 独立工具 `api` 在 Lua 外接收 JSON。用 `{}` 查看分组，`query` 检索，`ids` 批量查签名，缺约束再加 `"full":true`。跨文件导航用 `{"group":"lsp"}`，若只有 `lsp_status` 可先做其他工作。若宿主事实列出了与当前任务相关的 `mcp:<id>` 分组，用 `api` 传入 `{"group":"mcp:<id>"}` 查看并优先调用其专业工具。
 

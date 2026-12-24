@@ -435,7 +435,8 @@ void main() {
       find.byType(TimelineActivityRow),
     );
     expect(row.expandable, isFalse);
-    expect(row.meta, '思考');
+    expect(row.meta, isNull);
+    expect(row.icon, Icons.psychology_outlined);
   });
 
   for (final status in [
@@ -478,8 +479,8 @@ void main() {
       expect(find.text('audio/wav'), findsOneWidget);
       expect(find.text('官方验证参考资料'), findsOneWidget);
       expect(
-        find.text(status == AcpToolStatusKind.failed ? '编辑 · 失败' : '编辑'),
-        findsOneWidget,
+        find.text('失败'),
+        status == AcpToolStatusKind.failed ? findsOneWidget : findsNothing,
       );
 
       // 思考条默认折叠，点击后可在同一过程组内单独展开与收起
@@ -650,16 +651,16 @@ void main() {
     expect(find.text('过程 · 1 项活动'), findsOneWidget);
   });
 
-  testWidgets('失败工具保持类别图标、显示本地化失败状态且保留失败输出', (tester) async {
+  testWidgets('失败工具使用异常图标、显示本地化失败状态且保留失败输出', (tester) async {
     final tool = sampleAcpProcessRow(status: AcpToolStatusKind.failed).items
         .whereType<AcpTimelineToolCallItem>()
         .single
         .copyWith(diffs: const []);
     await tester.pumpWidget(_app(AcpToolCard(item: tool)));
     expect(find.text('验证失败：权限不足，原文件未改动。'), findsNothing);
-    expect(find.byIcon(Icons.edit_note_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.error_outline), findsNothing);
-    expect(find.text('编辑 · 失败'), findsOneWidget);
+    expect(find.byIcon(Icons.edit_note_rounded), findsNothing);
+    expect(find.byIcon(Icons.error_outline), findsOneWidget);
+    expect(find.text('失败'), findsOneWidget);
     await tester.tap(find.byType(TimelineActivityRow));
     await tester.pumpAndSettle();
     expect(find.text('验证失败：权限不足，原文件未改动。'), findsOneWidget);

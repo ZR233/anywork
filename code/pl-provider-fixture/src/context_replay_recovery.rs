@@ -83,7 +83,10 @@ pub fn replay_tool_arguments() -> String {
     } else {
         "printf 'replay-tool-marker\\n'"
     };
-    let source = crate::lua::program_source("exec", &json!({"command":command}));
+    let source = crate::lua::program_source(
+        "exec",
+        &json!({"purpose":"验证上下文恢复后的命令执行","command":command}),
+    );
     format!("{{ \"input\" : {} }}", json!(source))
 }
 

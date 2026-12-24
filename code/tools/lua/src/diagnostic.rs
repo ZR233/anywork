@@ -199,7 +199,7 @@ fn syntax_hint(code: &str, line: Option<usize>, message: &str) -> String {
         return "Pass patch text directly. Complete the Lua call before the raw block. No proc.wait or closing Lua syntax after the patch.\n--! args=raw\nreturn tools.apply_patch(args.patch)\n--! arg patch\n*** Begin Patch\n...\n*** End Patch".into();
     }
     if message.contains("near '`'") {
-        return "Lua has no backtick strings. Use return proc.wait(tools.exec{command='pwd'}) for short commands. For scripts, use --! args=raw with command=args.cmd.".into();
+        return "Lua has no backtick strings. Use return proc.wait(tools.exec{purpose='确认当前工作目录', command='pwd'}) for short commands. For scripts, use --! args=raw with command=args.cmd.".into();
     }
     if message.contains("near '#'") && at.contains("r#") {
         return format!(
@@ -217,10 +217,10 @@ fn syntax_hint(code: &str, line: Option<usize>, message: &str) -> String {
     if (message.contains("<name> expected near") && at.contains(':'))
         || message.contains("'}' expected near ':'")
     {
-        return "Lua fields use = (e.g. timeoutMs=60000). Use return proc.wait(tools.exec{command='pwd', timeoutMs=60000})".into();
+        return "Lua fields use = (e.g. timeoutMs=60000). Use return proc.wait(tools.exec{purpose='确认当前工作目录', command='pwd', timeoutMs=60000})".into();
     }
     if at.trim_start().starts_with("const ") || at.contains("await ") {
-        return "Use local instead of const and remove await. Example: local r = proc.wait(tools.exec{command='pwd'}) print(r.stdout)".into();
+        return "Use local instead of const and remove await. Example: local r = proc.wait(tools.exec{purpose='确认当前工作目录', command='pwd'}) print(r.stdout)".into();
     }
     if message.contains("']' expected near ':'") {
         return "Use string.sub(s, -500) for a Lua string suffix. For slices in shell scripts use --! args=raw with args.cmd.".into();

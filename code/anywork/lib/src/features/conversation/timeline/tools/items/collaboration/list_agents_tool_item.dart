@@ -54,7 +54,7 @@ class ListAgentsToolItem extends StructuredTimelineToolAdapter {
     };
     final count = _extractAgentCount(result);
     if (count == null) return null;
-    return '($count)';
+    return '${displayName(l10n, item)} ($count)';
   }
 
   static int? _extractAgentCount(Object? decoded) {

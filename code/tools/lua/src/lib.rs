@@ -32,8 +32,7 @@ pub const TOOL_RUN_CODE: &str = "run_code";
 pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MODEL_OUTPUT_BYTES: usize = 32 * 1024;
 const MAX_LIVE_PREVIEW_BYTES: usize = 4096;
-const COMMAND_EXAMPLE: &str =
-    r#"{"code":"return proc.wait(tools.exec(args))","args":{"command":"pwd"}}"#;
+const COMMAND_EXAMPLE: &str = r#"{"code":"return proc.wait(tools.exec(args))","args":{"command":"pwd","purpose":"确认当前工作目录"}}"#;
 const HOOK_INSTRUCTIONS: u32 = 10_000;
 const MAX_INSTRUCTION_HOOKS: usize = 10_000;
 
@@ -272,7 +271,7 @@ For source code, multiline commands and regexes, start with --! args=raw. Finish
 
 Short command (only process IDs go to proc.wait):
 ```lua
-local pid = tools.exec{{command='ls -la'}}
+local pid = tools.exec{{purpose='查看当前目录的文件', command='ls -la'}}
 return proc.wait(pid)
 ```
 External MCP: `mcp.call(name, json_text)` (omit `json_text` for `"{{}}"`) returns structured JSON text when provided, otherwise joined text blocks, or `nil` for media-only/empty results (media is retained automatically). Use `json.decode` when parsing JSON text. Pass complex, multiline, or quoted JSON via `--! args=raw` and `--! arg payload` (or `json.encode(...)`):

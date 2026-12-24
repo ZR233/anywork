@@ -249,6 +249,7 @@ final class AgentBackgroundTaskViewData {
     this.wakeIntervalMs,
     this.startedAtMs,
     this.arguments,
+    this.workingDirectory,
     this.outputPreview,
   });
 
@@ -263,6 +264,7 @@ final class AgentBackgroundTaskViewData {
   final int? wakeIntervalMs;
   final int? startedAtMs;
   final String? arguments;
+  final String? workingDirectory;
   final String? outputPreview;
 
   @override
@@ -280,6 +282,7 @@ final class AgentBackgroundTaskViewData {
           other.wakeIntervalMs == wakeIntervalMs &&
           other.startedAtMs == startedAtMs &&
           other.arguments == arguments &&
+          other.workingDirectory == workingDirectory &&
           other.outputPreview == outputPreview;
 
   @override
@@ -295,6 +298,7 @@ final class AgentBackgroundTaskViewData {
     wakeIntervalMs,
     startedAtMs,
     arguments,
+    workingDirectory,
     outputPreview,
   );
 }

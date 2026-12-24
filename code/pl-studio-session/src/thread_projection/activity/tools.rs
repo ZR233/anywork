@@ -109,7 +109,7 @@ fn foreground_calls<'a>(
 }
 
 fn tool_entry(state: &ThreadSnapshot, task: &TaskRecord) -> ThreadActivityToolEntry {
-    let (arguments, summary) = tool_arguments(state, task);
+    let (arguments, summary, purpose, requested_cwd) = tool_arguments(state, task);
     let progress = state.tool_progress.get(&task.id);
     ThreadActivityToolEntry {
         kind: task.kind,
@@ -133,6 +133,11 @@ fn tool_entry(state: &ThreadSnapshot, task: &TaskRecord) -> ThreadActivityToolEn
         task_id: Some(task.id.clone()),
         name: task.tool_id.clone(),
         summary,
+        purpose,
+        cwd: progress
+            .and_then(|progress| progress.execution())
+            .and_then(|execution| execution.resolved_cwd.clone())
+            .or(requested_cwd),
         arguments,
         state: tool_state(state, task),
         // The owner's real start order of this task, so a host can name "the most recently started
@@ -151,49 +156,52 @@ fn tool_entry(state: &ThreadSnapshot, task: &TaskRecord) -> ThreadActivityToolEn
 ///
 /// 参数来自该 Turn 已提交 attempt 的工具调用（内存事实）；只有参数完整且解析出工具约定的命令行
 /// 字段时才给出命令行摘要，其余情况一律回落工具名称，不拼不完整参数、也不填假参数。
-fn tool_arguments(state: &ThreadSnapshot, task: &TaskRecord) -> (ThreadActivityArguments, String) {
-    match task
+fn tool_arguments(
+    state: &ThreadSnapshot,
+    task: &TaskRecord,
+) -> (
+    ThreadActivityArguments,
+    String,
+    Option<String>,
+    Option<String>,
+) {
+    let call = task
         .invocation
         .as_ref()
-        .map(|call| call.arguments.content())
-        .or_else(|| call_arguments(state, &task.call_id))
-    {
-        Some(arguments) => match command_line(arguments, str::to_owned) {
-            Some(command) => (ThreadActivityArguments::CommandLine, command),
-            None => (
-                ThreadActivityArguments::Opaque,
-                tool_name_summary(&task.tool_id),
-            ),
-        },
-        None => (
+        .or_else(|| state.context.records.call(&task.call_id));
+    let Some(call) = call else {
+        return (
             ThreadActivityArguments::Unavailable,
             tool_name_summary(&task.tool_id),
+            None,
+            None,
+        );
+    };
+    let value = serde_json::from_str::<serde_json::Value>(call.arguments.content()).ok();
+    let text = |key| {
+        value
+            .as_ref()
+            .and_then(|value| value.get(key))
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+    };
+    let command = text("command");
+    let purpose = call
+        .presentation_contract
+        .as_ref()
+        .filter(|contract| contract.as_str() == "builtin.exec@3")
+        .and_then(|_| text("purpose"));
+    let cwd = text("cwd");
+    match command {
+        Some(command) => (ThreadActivityArguments::CommandLine, command, purpose, cwd),
+        None => (
+            ThreadActivityArguments::Opaque,
+            tool_name_summary(&task.tool_id),
+            purpose,
+            cwd,
         ),
     }
-}
-
-/// 某次工具调用在内存里的完整参数；调用尚未提交或已经离开内存事实时为 `None`。
-pub(in crate::thread_projection) fn call_arguments<'a>(
-    state: &'a ThreadSnapshot,
-    call_id: &str,
-) -> Option<&'a str> {
-    state
-        .context
-        .records
-        .call(call_id)
-        .map(|call| call.arguments.content())
-}
-
-/// 工具约定的命令行字段：参数是 JSON 对象且含非空字符串 `command`。
-///
-/// 这是唯一允许的命令行提取方式；解析不出就回落工具名称，绝不猜测或拼接不完整参数。
-pub(in crate::thread_projection) fn command_line<T>(
-    arguments: &str,
-    project: impl FnOnce(&str) -> T,
-) -> Option<T> {
-    let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
-    let command = value.get("command")?.as_str()?.trim();
-    (!command.is_empty()).then(|| project(command))
 }
 
 fn tool_name_summary(tool_id: &str) -> String {

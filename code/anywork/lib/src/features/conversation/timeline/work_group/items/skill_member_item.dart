@@ -27,7 +27,7 @@ class SkillMemberItem extends WorkGroupMemberAdapter {
     final member = context.member as WorkGroupSkill;
     final parsed = _parseSkillPayload(context, member);
     final name = parsed.name ?? l10n.workGroupSkillTitle;
-    final label = l10n.workGroupSkillActivated(name);
+    final label = name;
     final badge = ResourceLabel.fromSkill(parsed.source);
 
     final detailValues = <ToolDetailValue>[

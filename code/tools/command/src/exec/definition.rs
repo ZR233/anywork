@@ -47,8 +47,9 @@ fn build_definition(mut input_schema: serde_json::Value) -> pl_agent_tool::ToolD
     input_schema["properties"]["timeoutMs"]["maximum"] = json!(9_007_199_254_740_991_u64);
     input_schema["properties"]["maxOutputBytes"]["minimum"] = json!(1);
     input_schema["properties"]["maxOutputBytes"]["maximum"] = json!(65_536);
+    input_schema["properties"]["purpose"]["minLength"] = json!(1);
     pl_agent_tool::ToolDefinition::json("exec",
-        const { pl_agent_tool::checked_tool_description("Run a shell command to read file contents, search or test. Requires shell permission even for read-only commands.\n\nReturns a process handle. Use proc.wait(pid) for exit status, stdout and stderr. Use proc.ps/read/write/close/kill for process control. Set domain to an authorized Platform domain (default workspace). The pid stays bound to its original domain and connection. Omitted timeoutMs imposes no wall-clock deadline. Use a quoted heredoc (<<'EOF') in POSIX shell to preserve literal dollar signs, backticks and backslashes. Use interactive=true to open a stdin pipe for proc.write. The default starts with stdin closed. Shell pipelines determine the actual final exit code. Nonzero exits and startup failures are returned by proc.wait as process results. Check status before reading code or signal: absent optional fields in proc.wait and proc.ps are Lua nil. A proc.wait observation timeout does not stop the process. Completed effects are never replayed.") },
+        const { pl_agent_tool::checked_tool_description("Shell: read file contents, search, test.\n\nEven read-only commands need shell permission. Both command and purpose are required; purpose must be a nonblank single-line action and goal in the conversation language, not a command copy or predicted result. Returns a process handle. Use proc.wait(pid) for exit status, stdout and stderr. Use proc.ps/read/write/close/kill for process control. Set domain to an authorized Platform domain (default workspace). The pid stays bound to its original domain and connection. Omitted timeoutMs imposes no wall-clock deadline. Use a quoted heredoc (<<'EOF') in POSIX shell to preserve literal dollar signs, backticks and backslashes. Use interactive=true to open a stdin pipe for proc.write. The default starts with stdin closed. Shell pipelines determine the actual final exit code. Nonzero exits and startup failures are returned by proc.wait as process results. Check status before reading code or signal: absent optional fields in proc.wait and proc.ps are Lua nil. A proc.wait observation timeout does not stop the process. Completed effects are never replayed.") },
         input_schema)
         .expect("static tool definition")
         .with_output_schema(json!({"type":"string"}))
@@ -76,6 +77,14 @@ mod tests {
         assert!(domain.get("description").is_some());
         assert!(schema["properties"].get("timeoutSeconds").is_none());
         assert!(schema["properties"].get("background").is_none());
+        assert_eq!(schema["properties"]["purpose"]["type"], "string");
+        assert_eq!(schema["properties"]["purpose"]["minLength"], 1);
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("purpose"))
+        );
         assert!(
             !schema["required"]
                 .as_array()

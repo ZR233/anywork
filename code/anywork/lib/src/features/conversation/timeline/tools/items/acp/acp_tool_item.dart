@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../../../app/theme/studio_tokens.dart';
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/studio_chrome.dart';
+import '../../../../../../shared/typed_json.dart';
 import '../../../state/patch_presentation.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
@@ -14,6 +15,7 @@ import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../support/structured_tool_adapter.dart';
 import '../../support/terminal_detail_body.dart';
 import '../../support/tool_detail_values.dart';
+import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 import '../command/exec_tool_item.dart';
 import '../command/run_code_tool_item.dart';
@@ -124,10 +126,49 @@ class AcpToolItem extends TimelineToolItemAdapter {
   @override
   String displayName(AppLocalizations l10n, TimelineToolPresentation item) {
     final style = _hostStyle(item);
+    final input = item.payload['acpInputIsObject'] == true
+        ? decodeJsonObject(item.arguments)
+        : <String, dynamic>{};
+    final args = jsonObject(input['args']);
+    String? field(String key) =>
+        toolFirstLine(jsonStringValue(input[key])) ??
+        toolFirstLine(jsonStringValue(args[key]));
+    final kind = _resolveKind(null, item);
+    if (style is ExecToolItem || kind == 'execute') {
+      final purpose = field('purpose');
+      if (purpose != null) return purpose;
+    }
+    if (style is StructuredTimelineToolAdapter && input.isNotEmpty) {
+      final target = style.rowTarget(l10n, item);
+      if (target != null) return target;
+    }
+    final keys = switch (kind) {
+      'read' || 'edit' || 'delete' || 'move' => const ['path', 'filePath'],
+      'search' => const ['query', 'pattern', 'symbol'],
+      'fetch' => const ['url'],
+      'execute' => const ['command'],
+      _ => const <String>[],
+    };
+    for (final key in keys) {
+      final target = field(key);
+      if (target != null) {
+        return const {'read', 'edit', 'delete', 'move'}.contains(kind)
+            ? toolPathBasename(target) ?? target
+            : target;
+      }
+    }
+    if (const {'read', 'edit', 'delete', 'move'}.contains(kind)) {
+      final locations = item.payload['acpLocations'];
+      if (locations is List) {
+        final target = toolFileTargetSummary(locations.whereType<String>());
+        if (target != null) return target;
+      }
+    }
     if (style != null) return style.displayName(l10n, item);
+    final title = toolFirstLine(jsonStringValue(item.payload['acpTitle']));
+    if (title != null) return title;
     final trimmed = item.name.trim();
     if (trimmed.isNotEmpty) return trimmed;
-    final kind = _resolveKind(null, item);
     return acpToolKindLocalizedLabel(l10n, kind) ?? l10n.acpToolKindOther;
   }
 
@@ -158,21 +199,11 @@ class AcpToolItem extends TimelineToolItemAdapter {
             'running' || 'inProgress' => l10n.timelineToolStateRunning,
             'succeeded' when item.acpProgram?.ownerObservation == false =>
               l10n.promptAccepted,
-            'succeeded' => l10n.timelineToolStateCompleted,
-            'failed' => l10n.toolStatusFailed,
+            'succeeded' => null,
+            'failed' => toolRowState(l10n, item),
             _ => null,
           }
         : null;
-    final String? meta;
-    if (execution) {
-      meta = state;
-    } else if (isIssue) {
-      meta = kindLabel == null
-          ? l10n.toolStatusFailed
-          : '$kindLabel · ${l10n.toolStatusFailed}';
-    } else {
-      meta = kindLabel;
-    }
 
     var additions = 0;
     var deletions = 0;
@@ -193,9 +224,8 @@ class AcpToolItem extends TimelineToolItemAdapter {
     return TimelineToolRowSummary(
       icon: _rowIcon(context, style, kind),
       label: label,
-      meta: execution ? null : meta,
-      essentialMeta: execution ? state : null,
-      keepEssentialMetaExpanded: execution,
+      essentialMeta: execution ? state : toolRowState(l10n, item),
+      keepEssentialMetaExpanded: execution || isIssue,
       trailing: hasDiffStats
           ? TimelineDiffStatBadge(additions: additions, deletions: deletions)
           : null,
@@ -217,13 +247,12 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final shared = style is StructuredTimelineToolAdapter
         ? style.buildIcon(context)
         : null;
-    // ACP owns status semantics, including preserving the category icon on
-    // failure. Borrow only the specialized glyph, never its Native body policy.
+    // ACP owns status semantics. Borrow the category glyph, never the Native
+    // body policy; the shared row supplies a distinct failure shape.
     if (shared is TimelineToolIconWidget) return shared;
     return TimelineToolIcon.data(
       shared is TimelineToolIconData ? shared.icon : acpToolKindIcon(kind),
       activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
-      preserveWhenIssue: true,
     );
   }
 
@@ -264,10 +293,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
       _ when programSource != null && programSource.trim().isNotEmpty => [
         ToolDetailText(luaSourceLabel, programSource, code: true),
       ],
-      ExecToolItem() when hasArguments => host.commandValues(
-        l10n,
-        item.arguments,
-      ),
+      ExecToolItem()
+          when hasArguments && item.payload['acpInputIsObject'] == true =>
+        host.commandValues(l10n, item.arguments),
       _ => const <ToolDetailValue>[],
     };
     final result = item.acpResult;
@@ -339,6 +367,15 @@ class AcpToolItem extends TimelineToolItemAdapter {
             ],
             rawResult: result == null ? null : item.output,
           ),
+        for (final diff in diffs)
+          TimelinePatchDiffView(
+            document: diff,
+            softWrap: true,
+            margin: EdgeInsets.zero,
+            backgroundColor: nestedCardColor,
+            border: nestedBorder,
+          ),
+        ...contentBlocks,
         if (locations.isNotEmpty || terminals.isNotEmpty)
           Wrap(
             spacing: 6,
@@ -357,15 +394,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
                 ),
             ],
           ),
-        for (final diff in diffs)
-          TimelinePatchDiffView(
-            document: diff,
-            softWrap: true,
-            margin: EdgeInsets.zero,
-            backgroundColor: nestedCardColor,
-            border: nestedBorder,
-          ),
-        ...contentBlocks,
         if (rawPayloadBlocks.isNotEmpty && foldRawPayload)
           TimelineExpandableItem(
             disclosureKey: ValueKey('acp-tool-raw-payload:${item.id}'),

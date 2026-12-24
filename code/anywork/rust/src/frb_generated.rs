@@ -24106,6 +24106,8 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         let mut var_outputPreview = <Option<String>>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_summary = <String>::sse_decode(deserializer);
+        let mut var_purpose = <Option<String>>::sse_decode(deserializer);
+        let mut var_cwd = <Option<String>>::sse_decode(deserializer);
         let mut var_arguments =
             <crate::api::studio::types::thread_activity::BridgeThreadActivityArguments>::sse_decode(
                 deserializer,
@@ -24134,6 +24136,8 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
             output_preview: var_outputPreview,
             name: var_name,
             summary: var_summary,
+            purpose: var_purpose,
+            cwd: var_cwd,
             arguments: var_arguments,
             state: var_state,
             ordinal: var_ordinal,
@@ -50380,6 +50384,8 @@ impl flutter_rust_bridge::IntoDart
             self.output_preview.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.summary.into_into_dart().into_dart(),
+            self.purpose.into_into_dart().into_dart(),
+            self.cwd.into_into_dart().into_dart(),
             self.arguments.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
             self.ordinal.into_into_dart().into_dart(),
@@ -66821,6 +66827,8 @@ impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         <Option<String>>::sse_encode(self.output_preview, serializer);
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.summary, serializer);
+        <Option<String>>::sse_encode(self.purpose, serializer);
+        <Option<String>>::sse_encode(self.cwd, serializer);
         <crate::api::studio::types::thread_activity::BridgeThreadActivityArguments>::sse_encode(
             self.arguments,
             serializer,

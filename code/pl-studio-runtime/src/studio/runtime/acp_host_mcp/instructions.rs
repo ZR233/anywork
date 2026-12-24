@@ -132,6 +132,7 @@ pub(super) async fn workspace_instructions(
          Use your own image capabilities to inspect local images when available. \
          For an SSH workspace, a remote image path is not a local path. If transfer_file is enabled and authorized, first transfer the image to an authorized Studio host session directory, then inspect the transferred file using your own capabilities. \
          Use tools.exec and the Lua proc functions for directory listing, file reading, and search when enabled. \
+         Each tools.exec call requires a single-line purpose in the conversation language: describe the action and target, not the command or a predicted result. \
          Absent commands grant no execution capability. Accepted executions remain owned by this instance.\n",
             if binding.remote.is_some() {
                 "SSH"

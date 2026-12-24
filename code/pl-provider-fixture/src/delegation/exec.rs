@@ -48,7 +48,7 @@ pub(super) fn exec<T: DeserializeOwned>(
 }
 
 pub(super) fn read_stdout(flow: &Flow<'_>, label: &str, command: String) -> Progress<String> {
-    let arguments = json!({"command":command,"cwd":".","timeoutMs":60000,"maxOutputBytes":12000});
+    let arguments = json!({"purpose":format!("读取委派任务信息：{label}"),"command":command,"cwd":".","timeoutMs":60000,"maxOutputBytes":12000});
     let text = flow.raw(label, "exec", arguments)?;
     let result: ProcessResult =
         serde_json::from_str(&text).context("decode terminal Process result")?;

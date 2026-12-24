@@ -33,7 +33,7 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
     final parsed = _parseFileChangePayload(context, member);
     final path = parsed.path;
     final label = path != null
-        ? l10n.workGroupFileChanged(path)
+        ? toolPathBasename(path) ?? path
         : l10n.workGroupFileChangeTitle;
 
     final detailValues = <ToolDetailValue>[

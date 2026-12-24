@@ -460,7 +460,7 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
           local cmd = ({"cat; printf stdout; printf stderr >&2",
                         "cat; printf stderr >&2", "cat; printf stdout"})[(i-1)%3+1]
           if i == args.count then cmd = "cat" end
-          local pid = tools.exec({command=cmd,interactive=true})
+          local pid = tools.exec({purpose='验证命令执行与输出', command=cmd,interactive=true})
           assert(proc.close(pid, 0).closed)
           assert(proc.wait(pid).code==0)
         end
@@ -720,7 +720,7 @@ async fn accepted_pid_reads_empty_streams_while_approval_blocks_physical_start()
         }));
     let model = calls([program(
         r#"
-        local pid = tools.exec({command="touch started", cwd="."})
+        local pid = tools.exec({purpose='验证命令执行与输出', command="touch started", cwd="."})
         local starting = proc.ps({pid=pid})
         assert(starting.status=='starting' and starting.pid==pid)
         assert(starting.command=='touch started' and starting.interactive==false)
@@ -887,7 +887,7 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
     let first = program(
         "return tools.exec(args)",
         json!({
-            "command": COMMAND, "interactive":true, "cwd":"."
+            "purpose":"验证 Lua 进程控制", "command": COMMAND, "interactive":true, "cwd":"."
         }),
     );
     let model = Followup {
@@ -1013,7 +1013,7 @@ async fn program_deadline_leaves_process_alive_and_proc_kill_preserves_captured_
             "--! wake_ms=-1\n--! timeout_ms=1000\n{}",
             pl_provider_fixture::source_with_args(
                 "return proc.wait(tools.exec(args))",
-                &json!({"command":"printf 'observed diagnostic' >&2; cat", "interactive":true})
+                &json!({"purpose":"验证 Lua 进程控制","command":"printf 'observed diagnostic' >&2; cat", "interactive":true})
             )
         )),
     );
@@ -1077,10 +1077,10 @@ async fn proc_wait_keeps_a_real_signal_distinct_from_the_process_deadline() {
     let processes = Processes::local(root.path());
     let model = calls([program(
         r#"
-        local signal = proc.wait(tools.exec({command='printf signal >&2; kill -TERM $$'}))
+        local signal = proc.wait(tools.exec({purpose='验证命令执行与输出', command='printf signal >&2; kill -TERM $$'}))
         assert(signal.status=='signaled' and signal.signal==15 and signal.code==nil)
         assert(signal.stderr=='signal')
-        local deadline = proc.wait(tools.exec({command='exec sleep 600',timeoutMs=50}))
+        local deadline = proc.wait(tools.exec({purpose='验证命令执行与输出', command='exec sleep 600',timeoutMs=50}))
         assert(deadline.status=='timed_out' and deadline.error.code=='timed_out')
         assert(deadline.code==nil and deadline.timedOut==nil)
         return {signal=signal.pid,deadline=deadline.pid}
@@ -1112,7 +1112,7 @@ async fn start_long_command(
     let model = calls([program(
         "return tools.exec(args)",
         json!({
-            "command":format!(
+            "purpose":"验证 Lua 进程控制", "command":format!(
                 "printf captured; printf diagnostic >&2; echo $$ > {id}.pid; exec sleep 60"
             )
         }),
@@ -1286,7 +1286,7 @@ async fn archive_failure_keeps_the_original_pid_exit_and_stderr_without_reexecut
         assert(not ok and err.code=='not_available')
         return {pid=pid, stderr=ended.stderr}
     "#,
-        json!({"command":"printf 'once\n' >> invocation-count; printf UNSELECTED_STDOUT; cat diagnostic >&2; exit 7"}),
+        json!({"purpose":"验证 Lua 进程控制","command":"printf 'once\n' >> invocation-count; printf UNSELECTED_STDOUT; cat diagnostic >&2; exit 7"}),
     )]);
     let thread = processes.start("archive-failure", model, []).await;
     let run_result = run(&thread, "archive-failure").await;
@@ -1362,7 +1362,7 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
         let processes = Processes::local(root.path());
         let code = format!(
             r#"
-            assert(proc.wait(tools.exec({{command=[=[printf 'once\n' >> invocation-count]=]}})).code==0)
+            assert(proc.wait(tools.exec({{purpose='验证命令执行与输出', command=[=[printf 'once\n' >> invocation-count]=]}})).code==0)
             local text='BEGIN'..string.rep('中',12288)..'FINAL SUMMARY END'
             {ending}
         "#
@@ -1516,7 +1516,7 @@ async fn wait_with_revoked_domain(revoke_original: bool) -> anyhow::Result<()> {
             "wait-domain",
             calls([program(
                 r#"
-                local pid = tools.exec({command='touch ready; while [ ! -f resume ]; do sleep 0.01; done; printf secret; printf private >&2'})
+                local pid = tools.exec({purpose='验证命令执行与输出', command='touch ready; while [ ! -f resume ]; do sleep 0.01; done; printf secret; printf private >&2'})
                 error = function() end
                 local ok, err = pcall(proc.wait, pid, {domain='unknown'})
                 assert(not ok and err.code=='domain_mismatch')
@@ -1617,18 +1617,18 @@ async fn launch_failures_and_domain_rejections_have_distinct_process_identities(
         r#"
         local command = 'touch forbidden'
         for domain, expected in pairs({[' ']='invalid_argument', host='domain_unavailable', unavailable='domain_unavailable', denied='permission_denied'}) do
-            local ok, err = pcall(tools.exec, {command=command,domain=domain})
+            local ok, err = pcall(tools.exec, {purpose='验证命令执行与输出', command=command,domain=domain})
             assert(not ok and err.code==expected, domain..': '..tostring(err.code))
         end
         assert(#proc.ps()==0)
         local failed = {}
         for _, cwd in ipairs({'missing-directory', 'C:/Windows', [=[\\windows\share]=]}) do
-            local pid = tools.exec({command=command,cwd=cwd})
+            local pid = tools.exec({purpose='验证命令执行与输出', command=command,cwd=cwd})
             local failure = proc.wait(pid)
             assert(failure.pid==pid and failure.status=='failed' and failure.error.code)
             failed[#failed+1] = pid
         end
-        local disabled = tools.exec({command='sleep 600'})
+        local disabled = tools.exec({purpose='验证命令执行与输出', command='sleep 600'})
         local ok, err = pcall(proc.write, disabled, 0, 'input')
         assert(not ok and err.code=='not_available')
         proc.kill(disabled)
@@ -1712,7 +1712,7 @@ async fn concurrent_processes_route_three_domains_and_keep_capture_metadata_with
             local names = {'workspace', 'host', 'cloud-gpu'}
             local pids = {}
             for i, domain in ipairs(names) do
-                local input = {command='cat same.txt; cat >/dev/null', interactive=true}
+                local input = {purpose='读取执行域文件并观察交互输入', command='cat same.txt; cat >/dev/null', interactive=true}
                 if i~=1 then input.domain=domain end
                 pids[i] = tools.exec(input)
             end
@@ -1735,7 +1735,7 @@ async fn concurrent_processes_route_three_domains_and_keep_capture_metadata_with
                 local patch = tools.apply_patch('*** Begin Patch\n'..header..body)
                 assert(patch.execution.domain==domain and patch.updated[1]=='same.txt' and patch.cwd=='.')
             end
-            local host = proc.wait(tools.exec({domain='host', cwd='temp', command='printf 1234567890xx; printf abcdefghijkl >&2', maxOutputBytes=8}))
+            local host = proc.wait(tools.exec({purpose='验证命令执行与输出', domain='host', cwd='temp', command='printf 1234567890xx; printf abcdefghijkl >&2', maxOutputBytes=8}))
             assert(host.domain=='host' and host.stdoutTruncated and host.stderrTruncated)
             assert(proc.read(host.pid, 1).data=='1234567890xx')
             assert(proc.read(host.pid, 2).data=='abcdefghijkl')
@@ -1799,7 +1799,7 @@ async fn closing_a_running_process_wait_releases_only_its_own_registration() -> 
             sleep(1)
         end
         assert(coroutine.close(first) and coroutine.status(first) == 'dead')
-        tools.exec({command='touch closed'})
+        tools.exec({purpose='验证命令执行与输出', command='touch closed'})
         if other then
             local value
             repeat
@@ -1813,7 +1813,7 @@ async fn closing_a_running_process_wait_releases_only_its_own_registration() -> 
         local page
         repeat page = proc.read(pid, 1); if not page.eof then sleep(1) end until page.eof
         assert(page.data == 'original')
-        local gate = tools.exec({command='touch blocked; while [ ! -f release ]; do sleep 0.01; done', timeoutMs=10000})
+        local gate = tools.exec({purpose='验证命令执行与输出', command='touch blocked; while [ ! -f release ]; do sleep 0.01; done', timeoutMs=10000})
         while not proc.read(gate, 1).eof do sleep(1) end
         return 'observer ended'
     "#;
@@ -1823,7 +1823,7 @@ async fn closing_a_running_process_wait_releases_only_its_own_registration() -> 
         let creator = program(
             "return tools.exec(args)",
             json!({
-                "command":"while [ ! -f finish ]; do sleep 0.01; done; printf original", "timeoutMs":10000
+                "purpose":"验证 Lua 进程控制", "command":"while [ ! -f finish ]; do sleep 0.01; done; printf original", "timeoutMs":10000
             }),
         );
         let model = Followup {

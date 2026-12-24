@@ -332,11 +332,15 @@ List<AgentBackgroundTaskViewData> nativeAgentBackgroundTasks(
         },
         name: task.name,
         summary: task.singleLineLabel,
+        arguments: task.arguments == ThreadActivityArgumentsKind.commandLine
+            ? task.summary
+            : null,
         state: state,
         domain: task.domain ?? task.backgroundExecution?.domain,
         originProgramId: task.originProgramId,
         wakeIntervalMs: task.wakeIntervalMs,
         startedAtMs: task.startedAtMs,
+        workingDirectory: task.cwd ?? task.backgroundExecution?.cwd,
         outputPreview: task.outputPreview,
       ),
     );

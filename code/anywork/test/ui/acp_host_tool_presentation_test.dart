@@ -57,8 +57,8 @@ void main() {
     'run_code lifecycle titles are localized without ACP category metadata',
     (tester) async {
       for (final (locale, label, queued, running, succeeded, failed) in [
-        ('zh', '运行代码', '排队中', '运行中', '已完成', '失败'),
-        ('en', 'Run code', 'Queued', 'Running', 'Completed', 'Failed'),
+        ('zh', '运行代码', '排队中', '运行中', null, '失败'),
+        ('en', 'Run code', 'Queued', 'Running', null, 'Failed'),
       ]) {
         for (final (status, expected) in [
           (AcpToolCallStatusView.pending, queued),
@@ -232,7 +232,7 @@ void main() {
           .widgetList<TimelineActivityRow>(find.byType(TimelineActivityRow))
           .first;
       expect(row.label, '运行代码');
-      expect(row.meta, host ? '已完成' : '已受理');
+      expect(row.meta, host ? isNull : '已受理');
       expect(row.icon, Icons.code);
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
       final blocks = tester
@@ -317,7 +317,7 @@ void main() {
 
       for (final (id, status, value) in [
         (providerId, '已受理', '{"id":"owner-program","status":"queued"}'),
-        (ownerId, '已完成', '42'),
+        (ownerId, null, '42'),
       ]) {
         final entry = harness.owner.state.content
             .whereType<AcpConversationToolItem>()
@@ -363,7 +363,7 @@ void main() {
         find.byType(TimelineActivityRow),
       );
       expect(row.isIssue, isFalse);
-      expect(row.meta, '已完成');
+      expect(row.meta, isNull);
       expect(find.text('lua'), findsNothing);
       expect(find.text('  preview only  '), findsNothing);
       expect(find.text(card.tool.arguments), findsOneWidget);
@@ -658,8 +658,8 @@ void main() {
       );
       expect(row.label, '推进工作流');
       expect(row.isIssue, isTrue);
-      expect(row.meta, '工具 · 失败');
-      expect(find.byIcon(Icons.route_outlined), findsOneWidget);
+      expect(row.essentialMeta, '失败');
+      expect(find.byIcon(Icons.error_outline), findsOneWidget);
       expect(
         find.text('peer result, not a Native workflow envelope'),
         findsNothing,

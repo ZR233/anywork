@@ -13,7 +13,7 @@ pub async fn serve(cancel: bool) -> Result<()> {
         item_id: "harbor-write",
         call_id: "harbor-write",
         name: "run_code",
-        arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args(if cancel { "return {pid=tools.exec(args)}" } else { "local result = proc.wait(tools.exec(args)); assert(result.code == 0); return result" }, &json!({"command": if cancel {
+        arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args(if cancel { "return {pid=tools.exec(args)}" } else { "local result = proc.wait(tools.exec(args)); assert(result.code == 0); return result" }, &json!({"purpose":"验证后台进程与取消","command": if cancel {
                 "while :; do printf 'ANYWK_HARBOR_OK\\n' >> harbor-result.txt; sleep 0.05; done"
             } else {
                 "printf 'ANYWK_HARBOR_OK\\n' > harbor-result.txt"

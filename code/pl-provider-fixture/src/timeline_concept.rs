@@ -350,6 +350,7 @@ impl Control {
                     call_id: "concept-read-call",
                     name: TOOL_EXEC_NAME,
                     arguments: realtime_exec_arguments(
+                        "读取 concept-boundary.txt 的组件边界",
                         if cfg!(windows) {
                             "Get-Content concept-boundary.txt"
                         } else {
@@ -389,6 +390,7 @@ impl Control {
                             call_id: "concept-command-a",
                             name: TOOL_EXEC_NAME,
                             arguments: realtime_exec_arguments(
+                                "观察并行任务 A 的完成输出",
                                 if cfg!(windows) {
                                     "Write-Output concept-command-a-done"
                                 } else {
@@ -403,6 +405,7 @@ impl Control {
                             call_id: "concept-command-b",
                             name: TOOL_EXEC_NAME,
                             arguments: realtime_exec_arguments(
+                                "观察并行任务 B 的完成输出",
                                 if cfg!(windows) {
                                     "Write-Output concept-command-b-done"
                                 } else {
@@ -1550,9 +1553,19 @@ mod tests {
                 .map(|event| &event["item"])
                 .collect::<Vec<_>>();
             assert_eq!(calls.len(), 2);
-            for (call, tag, lines) in [
-                (&calls[0], "a", GUI_REALTIME_PARALLEL_A_OUTPUT_LINES),
-                (&calls[1], "b", GUI_REALTIME_PARALLEL_B_OUTPUT_LINES),
+            for (call, tag, lines, purpose) in [
+                (
+                    &calls[0],
+                    "a",
+                    GUI_REALTIME_PARALLEL_A_OUTPUT_LINES,
+                    "观察并行任务 A 的输出",
+                ),
+                (
+                    &calls[1],
+                    "b",
+                    GUI_REALTIME_PARALLEL_B_OUTPUT_LINES,
+                    "观察并行任务 B 的输出",
+                ),
             ] {
                 assert_eq!(call["call_id"], format!("realtime-parallel-call-{tag}"));
                 assert_eq!(call["name"], "run_code");
@@ -1560,7 +1573,7 @@ mod tests {
                     call["arguments"],
                     lua::program_input(
                         "exec",
-                        &json!({"command":realtime_parallel_command(tag, lines)})
+                        &json!({"purpose":purpose,"command":realtime_parallel_command(tag, lines)})
                     )
                     .to_string()
                 );
@@ -1653,7 +1666,7 @@ mod tests {
             calls[0]["arguments"],
             lua::program_input(
                 "exec",
-                &json!({"command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
+                &json!({"purpose":"确认宿主工作目录","command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
             )
             .to_string()
         );
