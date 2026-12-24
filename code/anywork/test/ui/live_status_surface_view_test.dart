@@ -299,7 +299,14 @@ void main() {
       );
       expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
       expect(find.text('梳理依赖', findRichText: true), findsOneWidget);
-      expect(find.text('cargo test · 正在运行'), findsOneWidget);
+      final command = tester.widget<TimelineActivityRow>(
+        find.ancestor(
+          of: find.text('cargo test'),
+          matching: find.byType(TimelineActivityRow),
+        ),
+      );
+      expect(command.active, isTrue);
+      expect(command.essentialMeta, '运行中');
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('live-work-header:thread-1')),

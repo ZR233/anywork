@@ -387,11 +387,11 @@ void main() {
     await tester.tap(liveDisclosure);
     await pumpClientUntil(
       tester,
-      () => find.text('Inspect project · Completed').evaluate().isNotEmpty,
+      () => find.text('Inspect project').evaluate().isNotEmpty,
       'projected live members',
     );
-    expect(find.text('Second operation · Completed'), findsOneWidget);
-    expect(find.text('exec · Completed'), findsNothing);
+    expect(find.text('Second operation'), findsOneWidget);
+    expect(find.text('exec'), findsNothing);
     expect(feed.memberRequests, isEmpty);
     expect(feed.detailRequests, isEmpty);
 
@@ -400,14 +400,14 @@ void main() {
     );
     await pumpClientUntil(
       tester,
-      () => find.text('Inspect project · Completed').evaluate().length == 2,
+      () => find.text('Inspect project').evaluate().length == 2,
       'projected historical members',
     );
     // Members mount at the start of the disclosure animation while still
     // clipped. Finish that animation before scrolling or hit-testing them.
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Second operation · Completed'), findsNWidgets(2));
-    expect(find.text('exec · Completed'), findsNothing);
+    expect(find.text('Second operation'), findsNWidgets(2));
+    expect(find.text('exec'), findsNothing);
     expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5, cursor: null)]);
     expect(feed.detailRequests, isEmpty);
 
@@ -417,10 +417,10 @@ void main() {
     await tester.tap(nextPage);
     await pumpClientUntil(
       tester,
-      () => find.text('Page two tool · Completed').evaluate().isNotEmpty,
+      () => find.text('Page two tool').evaluate().isNotEmpty,
       'next historical member page',
     );
-    expect(find.text('Inspect project · Completed'), findsOneWidget);
+    expect(find.text('Inspect project'), findsOneWidget);
     expect(feed.detailRequests, isEmpty);
     expect(feed.memberRequests.last, (
       afterSeq: 1,
@@ -434,10 +434,10 @@ void main() {
     await tester.tap(previousPage);
     await pumpClientUntil(
       tester,
-      () => find.text('Inspect project · Completed').evaluate().length == 2,
+      () => find.text('Inspect project').evaluate().length == 2,
       'previous historical member page',
     );
-    expect(find.text('Page two tool · Completed'), findsNothing);
+    expect(find.text('Page two tool'), findsNothing);
     expect(feed.detailRequests, isEmpty);
     expect(feed.memberRequests.last, (afterSeq: 1, beforeSeq: 5, cursor: null));
 
@@ -447,7 +447,7 @@ void main() {
     ]) {
       final target = find.descendant(
         of: scope,
-        matching: find.text('Inspect project · Completed'),
+        matching: find.text('Inspect project'),
       );
       expect(target, findsOneWidget);
       await tester.ensureVisible(target);
@@ -507,7 +507,7 @@ void main() {
       'visible forwarding parent detail requested',
     );
     expect(feed.detailRequests, [(first.id, null), (parent.id, null)]);
-    expect(find.text('exec · Completed'), findsNothing);
+    expect(find.text('exec'), findsNothing);
     expect(find.text('Original child result'), findsNWidgets(2));
     expect(lease.controller.messages, originalMessages);
     expect(members, [parent, first, second]);
