@@ -36,6 +36,8 @@ void main() {
           taskId: 'pid-1',
           name: 'exec',
           summary: 'cat',
+          purpose: '读取命令输入',
+          cwd: '/workspace',
           arguments: ThreadActivityArgumentsKind.commandLine,
           state: ThreadActivityToolState.running,
           kind: ThreadActivityTaskKind.process,
@@ -90,6 +92,9 @@ void main() {
         expect(idle.turnId, 'turn-2');
         expect(idle.activeTools.single, process);
         expect(idle.activeTools.single.originTurnId, 'turn-1');
+        expect(idle.activeTools.single.purpose, '读取命令输入');
+        expect(idle.activeTools.single.cwd, '/workspace');
+        expect(idle.activeTools.single.summary, 'cat');
       },
     );
 

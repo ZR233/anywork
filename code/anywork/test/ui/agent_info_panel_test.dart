@@ -12,6 +12,7 @@ import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_previews/src/features/agent_info/previews/agent_info_previews.dart';
@@ -55,6 +56,151 @@ const _hostState =
     '[Studio Host State]\n\n## Workflow state\n\n- Mode is `review`.';
 
 void main() {
+  test('live process projection separates purpose from original command', () {
+    const command = 'printf "订单校验\\n"\nchromium --version';
+    final tasks = nativeAgentBackgroundTasks(
+      ThreadActivityView(
+        threadId: 'thread-main',
+        turnId: null,
+        identity: 'process-projection',
+        revision: 1,
+        kind: ThreadActivityKind.idle,
+        summary: '',
+        tools: ThreadActivityTools(
+          count: 3,
+          active: const [
+            ThreadActivityToolEntry(
+              callId: 'modern-process',
+              name: 'exec',
+              kind: ThreadActivityTaskKind.process,
+              summary: command,
+              purpose: '确认订单截图环境',
+              cwd: '/work/星河工作台',
+              arguments: ThreadActivityArgumentsKind.commandLine,
+              state: ThreadActivityToolState.running,
+            ),
+            ThreadActivityToolEntry(
+              callId: 'legacy-process',
+              name: 'exec',
+              kind: ThreadActivityTaskKind.process,
+              summary: 'chromium --version',
+              arguments: ThreadActivityArgumentsKind.commandLine,
+              state: ThreadActivityToolState.running,
+              backgroundExecution: ToolExecutionMetadata(
+                domain: 'host',
+                cwd: '/host/截图环境',
+              ),
+            ),
+            ThreadActivityToolEntry(
+              callId: 'unavailable-process',
+              name: 'exec',
+              kind: ThreadActivityTaskKind.process,
+              summary: 'exec',
+              arguments: ThreadActivityArgumentsKind.unavailable,
+              state: ThreadActivityToolState.running,
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(
+      [
+        for (final task in tasks)
+          (task.summary, task.arguments, task.workingDirectory),
+      ],
+      [
+        ('确认订单截图环境', command, '/work/星河工作台'),
+        ('chromium --version', 'chromium --version', '/host/截图环境'),
+        ('exec', null, null),
+      ],
+    );
+  });
+
+  testWidgets(
+    'background exec keeps purpose and state visible; command, cwd and output expand before diagnostics',
+    (tester) async {
+      _window(tester);
+      const command =
+          'cargo flutter test --no-pub test/ui/agent_info_panel_test.dart';
+      for (final domain in ['workspace', 'host', null]) {
+        tester.view.physicalSize = Size(domain == 'host' ? 1440 : 380, 1000);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          acpTestApp(
+            Builder(
+              builder: (context) => AgentInfoPanelView(
+                data: nativeAgentInfoViewData(
+                  _native(),
+                  AppLocalizations.of(context),
+                ),
+                backgroundTasks: [
+                  AgentBackgroundTaskViewData(
+                    identity: 'purpose-process',
+                    callId: 'exec-purpose',
+                    kind: AgentBackgroundTaskKind.process,
+                    name: 'exec',
+                    summary: '验证智能体右栏展开后能查看完整命令',
+                    state: AgentBackgroundTaskState.running,
+                    domain: domain,
+                    arguments: command,
+                    workingDirectory: '/workspace/星河工作台',
+                    outputPreview: '正在执行 8 个界面用例',
+                    originProgramId: 'program-purpose',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final row = find.byKey(
+          const ValueKey('agent-info-background-task:purpose-process'),
+        );
+        expect(find.text('验证智能体右栏展开后能查看完整命令'), findsOneWidget);
+        expect(find.text('workspace'), findsNothing);
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.textContaining(_l10n(tester).resourceHost),
+          ),
+          domain == 'host' ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.textContaining(
+              _l10n(tester).timelineToolStateRunning,
+            ),
+          ),
+          findsOneWidget,
+        );
+        final code = find.byWidgetPredicate(
+          (widget) => widget is StudioCodeBlock && widget.text == command,
+        );
+        expect(code, findsNothing);
+        await tester.tap(row);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(code, findsOneWidget);
+        final cwd = _selectable('${_l10n(tester).mcpCwd} · /workspace/星河工作台');
+        expect(cwd, findsOneWidget);
+        final output = find.byWidgetPredicate(
+          (widget) =>
+              widget is StudioCodeBlock && widget.text == '正在执行 8 个界面用例',
+        );
+        final diagnostic = _selectable(
+          '${_l10n(tester).conversationTaskProcess} · purpose-process',
+        );
+        expect(tester.getTopLeft(code).dy, lessThan(tester.getTopLeft(cwd).dy));
+        expect(
+          tester.getTopLeft(output).dy,
+          lessThan(tester.getTopLeft(diagnostic).dy),
+        );
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
   test(
     'ACP Agent Info Stop requires the parked snapshot and exact run identity',
     () async {
@@ -1071,6 +1217,8 @@ void main() {
                     taskId: 'pid-bg',
                     name: 'exec',
                     summary: 'chromium --version',
+                    purpose: '确认截图浏览器版本',
+                    cwd: '/work/截图环境',
                     arguments: ThreadActivityArgumentsKind.commandLine,
                     state: ThreadActivityToolState.running,
                     kind: ThreadActivityTaskKind.process,
@@ -1097,10 +1245,21 @@ void main() {
         const ValueKey('agent-info-background-task:pid-bg'),
       );
       expect(taskRow, findsOneWidget);
+      expect(find.text('确认截图浏览器版本'), findsOneWidget);
+      final command = find.byWidgetPredicate(
+        (widget) =>
+            widget is StudioCodeBlock && widget.text == 'chromium --version',
+      );
+      expect(command, findsNothing);
       await tester.tap(taskRow);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('Chromium 135.0'), findsOneWidget);
+      expect(command, findsOneWidget);
+      expect(
+        _selectable('${_l10n(tester).mcpCwd} · /work/截图环境'),
+        findsOneWidget,
+      );
 
       final childThreads = nativeAgentRunningChildThreads(
         threadId: 'thread-main',

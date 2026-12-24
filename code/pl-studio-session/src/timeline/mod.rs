@@ -11,6 +11,8 @@ mod session_detail;
 pub mod timeline_layer;
 
 #[cfg(test)]
+mod exec_history_tests;
+#[cfg(test)]
 #[path = "../../tests/support/history_events.rs"]
 mod test_events;
 #[cfg(test)]

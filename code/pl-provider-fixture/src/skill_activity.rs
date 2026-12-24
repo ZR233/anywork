@@ -495,7 +495,11 @@ impl Call {
     }
 
     fn exec(slug: &str, command: &str) -> Self {
-        Self::new(slug, "exec", json!({ "command": command }))
+        Self::new(
+            slug,
+            "exec",
+            json!({ "purpose":"收集技能任务所需信息","command": command }),
+        )
     }
 
     fn list(slug: &str) -> Self {

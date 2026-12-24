@@ -19,7 +19,7 @@ enum TimelineActivityIndicatorStyle {
 /// 文案起点分别对齐，展开后也不出现卡片、多行参数摘要或额外标题缩进
 /// （design/19 §19.9）。活动组成员在折叠态只渲染这一行；紧随成员的正文读取入口
 /// （每个被截断字段一行）与原文不可得说明同样使用这一行，不再另起说明句或按钮组。
-/// 类目语义由调用方给出的图标表达；失败只用图标的错误状态与状态文案
+/// 类目语义由调用方给出的图标表达；失败使用异常图形与状态文案
 /// 表达，不把整行染成错误色。文案保持为普通 [Text]：摘要会持续追加，不能每次
 /// 变化都触发以文本为 key 的进出场动画。
 class TimelineActivityRow extends StatelessWidget {
@@ -238,6 +238,7 @@ class TimelineActivityRow extends StatelessWidget {
           } else {
             showMeta = false;
           }
+          final visibleMeta = showMeta ? meta : essentialMeta;
           final content = Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -245,28 +246,32 @@ class TimelineActivityRow extends StatelessWidget {
               if (symbol != null) ...[symbol, SizedBox(width: rowGap)],
               Flexible(child: labelView),
               if (showTrailing) ...[const SizedBox(width: 8), trailing!],
-              if (!header && expandable) ...[const SizedBox(width: 4), mark],
             ],
           );
-          final title = showMeta || (header && expandable)
+          final title = visibleMeta != null || expandable
               ? Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(child: content),
-                    if (showMeta) ...[
+                    if (visibleMeta != null) ...[
                       const SizedBox(width: 8),
-                      Text(
-                        meta!,
-                        key: metaKey,
-                        maxLines: 1,
-                        softWrap: false,
-                        style: metaStyle,
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth.isFinite
+                              ? constraints.maxWidth * .45
+                              : double.infinity,
+                        ),
+                        child: Text(
+                          visibleMeta,
+                          key: metaKey,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: metaStyle,
+                        ),
                       ),
                     ],
-                    if (header && expandable) ...[
-                      const SizedBox(width: 4),
-                      mark,
-                    ],
+                    if (expandable) ...[const SizedBox(width: 4), mark],
                   ],
                 )
               : content;
@@ -279,20 +284,7 @@ class TimelineActivityRow extends StatelessWidget {
               child: Align(
                 alignment: AlignmentDirectional.centerStart,
                 heightFactor: 1,
-                child: !showMeta && essentialMeta != null
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          title,
-                          Padding(
-                            padding: EdgeInsetsDirectional.only(
-                              start: showLeading ? leadingWidth + rowGap : 0,
-                            ),
-                            child: Text(essentialMeta!, style: metaStyle),
-                          ),
-                        ],
-                      )
-                    : title,
+                child: title,
               ),
             ),
           );
@@ -300,7 +292,9 @@ class TimelineActivityRow extends StatelessWidget {
       ),
     );
     row = Semantics(
-      label: semanticsLabel ?? {label, ?meta, ?trailingSemantics}.join('\n'),
+      label:
+          semanticsLabel ??
+          {label, ?meta, ?essentialMeta, ?trailingSemantics}.join('\n'),
       excludeSemantics: true,
       child: row,
     );

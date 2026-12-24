@@ -117,7 +117,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('fixture · Command failed'));
+      expect(find.text('fixture'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline), findsOneWidget);
+      await tester.tap(find.text('fixture'));
       await tester.pumpAndSettle();
       for (final label in ['Standard output', 'Standard error']) {
         final row = find.text(label);
@@ -364,18 +366,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
-    expect(find.text('Inspect project · Completed'), findsOneWidget);
-    expect(find.text('Second operation · Completed'), findsOneWidget);
-    expect(find.text('exec · Completed'), findsNothing);
+    expect(find.text('Inspect project'), findsOneWidget);
+    expect(find.text('Second operation'), findsOneWidget);
+    expect(find.text('exec'), findsNothing);
     expect(reads, isEmpty);
 
-    await tester.tap(find.text('Second operation · Completed'));
+    await tester.tap(find.text('Second operation'));
     await tester.pumpAndSettle();
-    expect(find.text('exec · Completed'), findsNothing);
-    await tester.tap(find.text('Inspect project · Completed'));
+    expect(find.text('exec'), findsNothing);
+    await tester.tap(find.text('Inspect project'));
     await tester.pumpAndSettle();
     expect(find.text('Original child result'), findsNWidgets(2));
-    expect(find.text('exec · Completed'), findsNothing);
+    expect(find.text('exec'), findsNothing);
     expect(find.text('return inspect_project()'), findsOneWidget);
     expect(reads, isEmpty);
     final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
@@ -419,11 +421,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Original media attachment'), findsOneWidget);
-      expect(find.text('exec · Completed'), findsNothing);
-      await tester.tap(find.text('Show files · Completed'));
+      expect(find.text('exec'), findsNothing);
+      await tester.tap(find.text('Show files'));
       await tester.pumpAndSettle();
       expect(find.text('Original media attachment'), findsOneWidget);
-      expect(find.text('exec · Completed'), findsNothing);
+      expect(find.text('exec'), findsNothing);
       expect(find.text('return inspect_project()'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -443,7 +445,7 @@ void main() {
     );
     await tester.pumpWidget(display('running'));
     await tester.pump();
-    expect(find.text('exec · Completed'), findsOneWidget);
+    expect(find.text('exec'), findsOneWidget);
     final target = find.byWidgetPredicate(
       (widget) =>
           widget is WorkGroupMemberView &&
@@ -469,21 +471,18 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Inspect project · Completed'), findsOneWidget);
+    expect(find.text('Inspect project'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  for (final (language, completed, failed) in [
-    ('zh', '已完成', '运行失败'),
-    ('en', 'Completed', 'Command failed'),
-  ]) {
+  for (final language in ['zh', 'en']) {
     testWidgets(
       'shell summary keeps target, elapsed and nonzero failure ($language)',
       (tester) async {
-        for (final (status, exitCode, expected) in [
-          ('succeeded', 0, completed),
-          ('succeeded', 7, failed),
-          ('failed', 7, failed),
+        for (final (status, exitCode) in [
+          ('succeeded', 0),
+          ('succeeded', 7),
+          ('failed', 7),
         ]) {
           final shell = forwardingTool(
             callId: 'shell',
@@ -501,18 +500,18 @@ void main() {
           final row = tester.widget<TimelineActivityRow>(
             find.byType(TimelineActivityRow),
           );
-          expect(row.label, 'cargo test · $expected');
+          expect(row.label, 'cargo test');
+          if (exitCode != 0) expect(row.essentialMeta, contains('7'));
           expect(row.meta, contains(language == 'zh' ? '用时 2 秒' : 'Took 2s'));
           expect(row.isIssue, exitCode != 0);
           expect(row.icon, Icons.terminal);
-          expect(find.byIcon(Icons.terminal), findsOneWidget);
+          final glyph = exitCode == 0 ? Icons.terminal : Icons.error_outline;
+          expect(find.byIcon(glyph), findsOneWidget);
           if (exitCode != 0) {
-            final icon = tester.widget<Icon>(find.byIcon(Icons.terminal));
+            final icon = tester.widget<Icon>(find.byIcon(glyph));
             expect(
               icon.color,
-              Theme.of(tester.element(find.byIcon(Icons.terminal)))
-                  .colorScheme
-                  .error,
+              Theme.of(tester.element(find.byIcon(glyph))).colorScheme.error,
             );
           }
           if (exitCode != 0) expect(row.meta, contains('7'));

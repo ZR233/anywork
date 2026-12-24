@@ -456,7 +456,7 @@ def scenario_program_park(host, directory, state, check_stale_id):
     if (discovery.get('result') or {}).get('isError'):
         raise AssertionError('fixture workspace executor discovery failed')
     source = """--! wake_ms=-1
-local pid = tools.exec({command="printf 'start\\\\n' >> program-executions; while [ ! -f release-program ]; do sleep 0.02; done"})
+local pid = tools.exec({purpose='验证命令执行与输出', command="printf 'start\\\\n' >> program-executions; while [ ! -f release-program ]; do sleep 0.02; done"})
 local execution = proc.wait(pid)
 assert(execution.code == 0)
 sleep(%d)

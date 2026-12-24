@@ -20,6 +20,88 @@ use super::models::{
 use super::presentation_source::ThreadPresentationSource;
 use super::test_events::{make_text_event, make_tool_event, prepare_event};
 
+#[test]
+fn exec_purpose_survives_live_and_history_projection_without_replacing_command() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(directory.path().join("resources"));
+    let command = "  printf '%s\\n' '真实命令'  ";
+    for purpose in [Some("检查命令输出"), None] {
+        let arguments = match purpose {
+            Some(purpose) => json!({"command": command, "purpose": purpose, "cwd": "sub"}),
+            None => json!({"command": command, "cwd": "sub"}),
+        };
+        let mut event = make_tool_event(
+            "exec-start",
+            "exec-call",
+            "exec",
+            HistoryEventKind::ToolCalled,
+            &arguments.to_string(),
+            None,
+            "turn-1",
+            &resources,
+        )?;
+        let mut payload: Value = serde_json::from_str(&event.payload_json)?;
+        payload["meta"]["presentationContract"] = json!("builtin.exec@3");
+        let mut envelope: EventPayloadEnvelope = serde_json::from_value(payload.clone())?;
+        envelope.head = None;
+        crate::chat_item::prepare_product_history(&mut event, envelope)?;
+        payload = serde_json::from_str(&event.payload_json)?;
+        assert_eq!(payload["head"]["preview"]["purpose"].as_str(), purpose);
+        let unprojected = super::decode_work_group_member(&event.to_record())
+            .context("exec member with original arguments")?;
+        assert!(matches!(
+            &unprojected,
+            WorkGroupMember::ToolCall { summary, arguments: Some(raw), .. }
+                if summary == purpose.unwrap_or("exec") && raw == &arguments.to_string()
+        ));
+        // The writer must retain the purpose before replacing raw arguments with command.
+        pl_studio_storage::history::publish_event_resources(
+            &resources,
+            "exec",
+            &mut payload,
+            None,
+        )?;
+        assert_eq!(payload["command"], command);
+        assert_eq!(payload["cwd"], "sub");
+        assert_eq!(payload.get("purpose").and_then(Value::as_str), purpose);
+        assert!(payload.get("arguments").is_none());
+        event.payload_json = serde_json::to_string(&payload)?;
+        let historical = super::decode_work_group_member(&event.to_record())
+            .context("historical exec member")?;
+        let WorkGroupMember::ToolCall {
+            summary,
+            payload_json,
+            ..
+        } = &historical
+        else {
+            anyhow::bail!("expected exec tool");
+        };
+        assert_eq!(summary, purpose.unwrap_or("exec"));
+        assert_eq!(
+            serde_json::from_str::<Value>(payload_json)?["command"],
+            command
+        );
+
+        let layer = LiveStatusDataLayer::new();
+        layer.update_from_snapshot(&any_agent::thread::ThreadSnapshot {
+            execution: Some(any_agent::thread::ActiveExecution {
+                id: "execution".into(),
+                phase: any_agent::thread::ExecutionPhase::Running,
+                turn_id: Some("turn-1".into()),
+            }),
+            ..Default::default()
+        });
+        let live = layer
+            .on_history_record(&event.to_record())
+            .context("live exec")?;
+        let LiveStatusPhase::Working { items, .. } = live.phase else {
+            anyhow::bail!("expected live working phase");
+        };
+        assert_eq!(items.front(), Some(&historical));
+    }
+    Ok(())
+}
+
 async fn admit_test_history(
     source: &ThreadPresentationSource,
     events: Vec<HistoryEvent>,

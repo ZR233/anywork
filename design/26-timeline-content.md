@@ -101,9 +101,11 @@ stateDiagram-v2
     Stopping --> Idle : RunActivity(None) / TurnEnded / RunEnded / TurnReceiptRecorded
 ```
 
-Flutter 侧只依据上述快照配合权威待决交互与存储状态投影为 **7 态扁平互斥展示态**（`Hidden`、`Working`、`Streaming`、`Compacting`、`Reconnecting`、`Stopping`、`StorageBlocked`）：任何存在待决交互的会话（根线程由交互 Dock 承载、子线程由底部只读面板 `AgentReadOnlyDockView` 承载详情）均收敛为 `Hidden`；其次为 `Stopping`；当权威存储状态显示 `execution == paused` 且存在存储硬故障或待恢复闩时，`StorageBlocked` 优先于 `Working`/`Streaming`/`Compacting`/`Reconnecting` 呈现，防止暂停态下残留运行计时；`LiveStatusSurfaceView` 直接呈现实时成员。主时间线 `CompletionRunConnector` 先呈现历史成员摘要，展开详情后与实时工作组共用 `WorkGroupMemberView`、成员注册表和专用适配器，实时工作组采用 `AnimatedList` + 按条目 `ValueNotifier<WorkGroupMemberPresentation>` 与槽位子树缓存（`cachedChild`），新条目插入或单条输出更新时保持外层折叠外壳 `TimelineWorkGroupShell` 实例、展开状态与已展开条目详情不被整体重刷，兄弟节点零重建；工作组折叠内容直接呈现在实时容器导轨内（单行紧凑条目，无二级描述，无冗余 `思考 · ` 前缀，完成态保留类别图标、失败仅图标变红而不覆写命令、子智能体与协作工具不裸露 `thread-...`，并支持实时组内按需展开查看详情），`StreamingText` 按 `itemId` 复用同一个有界响应窗口随增量刷新，停止、重连与存储阻塞各由独立单态承接而不堆叠多行；持续存在的后台任务（`Program` / `Process`）与当前智能体运行中子线程列表统一展示于智能体详情右侧栏 `AgentInfoPanelView`。
+Flutter 侧只依据上述快照配合权威待决交互与存储状态投影为 **7 态扁平互斥展示态**（`Hidden`、`Working`、`Streaming`、`Compacting`、`Reconnecting`、`Stopping`、`StorageBlocked`）：任何存在待决交互的会话（根线程由交互 Dock 承载、子线程由底部只读面板 `AgentReadOnlyDockView` 承载详情）均收敛为 `Hidden`；其次为 `Stopping`；当权威存储状态显示 `execution == paused` 且存在存储硬故障或待恢复闩时，`StorageBlocked` 优先于 `Working`/`Streaming`/`Compacting`/`Reconnecting` 呈现，防止暂停态下残留运行计时；`LiveStatusSurfaceView` 直接呈现实时成员。主时间线 `CompletionRunConnector` 先呈现历史成员摘要，展开详情后与实时工作组共用 `WorkGroupMemberView`、成员注册表和专用适配器，实时工作组采用 `AnimatedList` + 按条目 `ValueNotifier<WorkGroupMemberPresentation>` 与槽位子树缓存（`cachedChild`），新条目插入或单条输出更新时保持外层折叠外壳 `TimelineWorkGroupShell` 实例、展开状态与已展开条目详情不被整体重刷，兄弟节点零重建；工作组折叠内容直接呈现在实时容器导轨内（单行紧凑条目，无二级描述，无冗余 `思考 · ` 前缀，完成态保留类别图标、失败使用可辨识的异常图标而不覆写目标、子智能体与协作工具不裸露 `thread-...`，并支持实时组内按需展开查看详情），`StreamingText` 按 `itemId` 复用同一个有界响应窗口随增量刷新，停止、重连与存储阻塞各由独立单态承接而不堆叠多行；持续存在的后台任务（`Program` / `Process`）与当前智能体运行中子线程列表统一展示于智能体详情右侧栏 `AgentInfoPanelView`。
 
-通用工具和终端命令的真实成功终态统一为「已完成」；执行已受理不代表已完成。执行项在同一标题行呈现操作对象与状态，失败时优先呈现可用失败原因和退出码。
+普通会话与 ACP 的工作项收起时按「动作图标、主要目标、必要状态、展开入口」排列。文件突出文件名，重名时用上级目录区分，多文件可附剩余数量；搜索与导航突出查询或符号，协作突出成员与任务，其他已知项突出实际对象，未知项保留可辨识名称。窄屏优先保留目标和状态。运行中有动态标记；受理不代表完成，真实成功不重复标注「已完成」，失败保留已有短原因或退出码，不仅靠颜色区分。详情先呈现有效内容，再提供诊断信息。
+
+内置 `exec` 的实时项、历史项和右栏运行进程以同一 `purpose` 为标题，默认工作区不显示位置前缀，仅明确在主机执行时标记主机。展开后才展示完整命令、可用工作目录和输出。无目的的历史记录保留命令摘要，不改写历史。ACP 仅使用实际交付的目的、标题或操作对象，不推测意图。审批直接展示真实命令，不以目的替代。
 
 普通会话与 ACP 的代码执行工作项共用 Flutter 执行项布局；两条入口只映射各自已交付的字段，不共享或补造分组、状态、耗时、退出码等业务事实。工作项展开后正文直接显示已有 Lua 源码、命令与有效结果，按内容出现且不重复，不为缺少的字段留空区。源码与命令复用 Markdown 组件的代码块并直接传入原文，不将其重新解析成 Markdown。截断的源码预览不提供复制，查看完整已交付内容时可复制原文。权限请求、终端、文件与差异等原有操作能力保持可达，协议和资源的所有权不变。
 

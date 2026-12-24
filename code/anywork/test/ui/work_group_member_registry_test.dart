@@ -76,7 +76,7 @@ void main() {
       );
       expect(find.text('项目'), findsOneWidget);
       expect(find.textContaining('.agents/skills/review'), findsNothing);
-      await tester.tap(find.text('激活技能 · review'));
+      await tester.tap(find.text('review'));
       await tester.pumpAndSettle();
       expect(find.text('项目'), findsOneWidget);
       expect(find.textContaining('.agents/skills/review'), findsWidgets);
@@ -111,7 +111,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('激活技能 · review'), findsNWidgets(4));
+    expect(find.text('review'), findsNWidgets(4));
     for (final label in ['内置', '外部', '用户']) {
       expect(find.text(label), findsOneWidget);
     }
@@ -172,7 +172,7 @@ void main() {
         ),
       );
       expect(reads, 0);
-      expect(find.textContaining('/host/probe'), findsOneWidget);
+      expect(find.textContaining('/host/probe'), findsNothing);
       final summary = find.ancestor(
         of: find.textContaining('host · '),
         matching: find.byType(TimelineActivityRow),
@@ -242,9 +242,30 @@ void main() {
       expect(find.textContaining('workspace'), findsNothing);
       for (final state in ['running', 'backgroundStarted']) {
         await show(state, execution: actual);
-        expect(find.textContaining('workspace · '), findsOneWidget);
-        expect(find.textContaining('/repo/sub'), findsOneWidget);
+        expect(
+          tester
+              .widget<TimelineToolItemView>(find.byType(TimelineToolItemView))
+              .item
+              .execution,
+          actual,
+        );
+        expect(find.textContaining('workspace'), findsNothing);
+        expect(find.textContaining('/repo/sub'), findsNothing);
         expect(find.textContaining('host'), findsNothing);
+        expect(
+          tester
+              .widget<TimelineActivityRow>(
+                find.byType(TimelineActivityRow).first,
+              )
+              .label,
+          'pwd',
+        );
+        await tester.tap(find.byType(TimelineActivityRow).first);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('/repo/sub'), findsOneWidget);
+        await tester.tap(find.byType(TimelineActivityRow).first);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.textContaining('/repo/sub'), findsNothing);
       }
       await show(
         'succeeded',
@@ -254,9 +275,16 @@ void main() {
           'cwd': '/repo/sub',
         },
       );
-      expect(find.textContaining('workspace · '), findsOneWidget);
-      expect(find.textContaining('/repo/sub'), findsOneWidget);
-      await tester.tap(find.textContaining('workspace · '));
+      expect(
+        tester
+            .widget<TimelineToolItemView>(find.byType(TimelineToolItemView))
+            .item
+            .execution,
+        actual,
+      );
+      expect(find.textContaining('workspace'), findsNothing);
+      expect(find.textContaining('/repo/sub'), findsNothing);
+      await tester.tap(find.text('pwd'));
       await tester.pumpAndSettle();
       expect(find.text('/repo/sub'), findsOneWidget);
     },
@@ -338,8 +366,10 @@ void main() {
       final row = tester.widget<TimelineActivityRow>(
         find.byType(TimelineActivityRow).first,
       );
-      expect(row.label, contains('取消'));
+      expect(row.label, 'Inspect files');
+      expect(row.essentialMeta, contains('取消'));
       expect(row.label, isNot(contains('未接纳')));
+      expect(row.essentialMeta, isNot(contains('未接纳')));
       expect(reads, hasLength(1));
       expect(reads.single, artifactRef.resourceId);
       expect(
@@ -616,8 +646,8 @@ void main() {
         );
 
         expect(find.byType(TimelineToolItemView), findsOneWidget);
-        expect(find.text('cargo test · 正在运行'), findsOneWidget);
-        expect(find.text('用时 2 秒'), findsOneWidget);
+        expect(find.text('cargo test'), findsOneWidget);
+        expect(find.text('运行中 · 用时 2 秒'), findsOneWidget);
         expect(find.textContaining('[stderr]'), findsNothing);
 
         await tester.tap(find.byType(TimelineActivityRow));
@@ -721,7 +751,12 @@ void main() {
       expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
       expect(find.byIcon(Icons.check_circle_outline), findsNothing);
 
-      expect(find.text('子智能体失败 · 子智能体'), findsOneWidget);
+      expect(find.text('子智能体'), findsOneWidget);
+      final failedAgent = tester
+          .widgetList<TimelineActivityRow>(find.byType(TimelineActivityRow))
+          .singleWhere((row) => row.label == '子智能体');
+      expect(failedAgent.essentialMeta, '失败');
+      expect(failedAgent.isIssue, isTrue);
       expect(find.textContaining('thread-999999999999-1'), findsNothing);
       expect(find.byIcon(Icons.error_outline), findsOneWidget);
     },
@@ -866,7 +901,7 @@ void main() {
       ),
     );
     expect(reads, isEmpty);
-    await tester.tap(find.text('修改文件 · src/main.rs'));
+    await tester.tap(find.text('main.rs'));
     await tester.pumpAndSettle();
     expect(reads, [reference.resourceId]);
     expect(find.text('modified'), findsOneWidget);
@@ -911,10 +946,10 @@ void main() {
       ),
     );
 
-    expect(find.text('修改文件 · lib/foo.dart'), findsOneWidget);
+    expect(find.text('foo.dart'), findsOneWidget);
     expect(find.byIcon(Icons.description_outlined), findsOneWidget);
 
-    expect(find.text('激活技能 · add-tool'), findsOneWidget);
+    expect(find.text('add-tool'), findsOneWidget);
     expect(find.byIcon(Icons.auto_awesome_outlined), findsOneWidget);
 
     expect(find.text('unknownEvent · unrecognized payload'), findsOneWidget);

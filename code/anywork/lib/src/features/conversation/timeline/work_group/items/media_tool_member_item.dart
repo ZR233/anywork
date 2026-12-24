@@ -1,7 +1,8 @@
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../tools/tool_item_view.dart';
+import '../../tools/tool_item_registry.dart';
+import '../../tools/support/tool_status_labels.dart';
 import '../../widgets/timeline_activity_row.dart';
 import '../work_group_member_adapter.dart';
 import 'tool_member_item.dart';
@@ -37,7 +38,11 @@ class MediaToolMemberItem extends WorkGroupMemberAdapter {
             child: TimelineActivityDisclosure(
               titleBuilder: (buildContext, expanded) => TimelineActivityRow(
                 icon: Icons.image_outlined,
-                label: timelineToolTitle(buildContext, tool),
+                label: timelineToolItemRegistry
+                    .resolveForPresentation(tool)
+                    .displayName(context.l10n, tool),
+                isIssue: isTimelineToolIssue(tool.statusString),
+                essentialMeta: toolRowState(context.l10n, tool),
                 expanded: expanded,
               ),
               children: [Builder(builder: additional)],

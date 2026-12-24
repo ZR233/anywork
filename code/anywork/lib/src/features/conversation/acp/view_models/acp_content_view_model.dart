@@ -283,6 +283,26 @@ TimelineToolPresentation mapAcpToolPresentation(
     },
     arguments: formatAcpJsonText(fields.rawInput),
     output: formatAcpJsonText(fields.rawOutput),
+    payload: {
+      'acpInputIsObject': fields.rawInput is AcpJsonObject,
+      'acpLocations': [
+        for (final location
+            in fields.locations ?? const <AcpToolCallLocationView>[])
+          location.path,
+      ],
+      if (fields.title case final title?
+          when title.trim().isNotEmpty &&
+              title != fields.name &&
+              title != hostName &&
+              title != 'Run $hostName' &&
+              acpToolDisplayIdentity(
+                    name: null,
+                    title: title,
+                    meta: null,
+                  ).literalTitle ==
+                  null)
+        'acpTitle': title,
+    },
     acpResult:
         fields.kind == AcpToolKindView.execute || hostName == 'anywork_run_code'
         ? _projectAcpExecutionResult(

@@ -11,7 +11,7 @@ use crate::{DEFAULT_MODEL_OUTPUT_BYTES, ExecError, MAX_CAPTURE_BYTES};
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const ARG_PREFIX: &str = "--! arg ";
 pub(crate) const RAW_ARGUMENT_EXAMPLE: &str = r#"--! args=raw
-return proc.wait(tools.exec{command=args.cmd})
+return proc.wait(tools.exec{purpose='检查嵌套数据的末项', command=args.cmd})
 --! arg cmd
 python3 - <<'PY' || exit $?
 rows = [[1, 2]]

@@ -81,6 +81,8 @@ ThreadActivityToolEntry _activityToolFromFrb(
     outputPreview: value.outputPreview,
     name: value.name,
     summary: value.summary,
+    purpose: value.purpose,
+    cwd: value.cwd,
     arguments: switch (value.arguments) {
       frb_activity.BridgeThreadActivityArguments.commandLine =>
         ThreadActivityArgumentsKind.commandLine,

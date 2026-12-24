@@ -48,7 +48,6 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
   TimelineToolIcon buildIcon(TimelineToolItemContext context) =>
       const TimelineToolIcon.data(
         Icons.terminal,
-        preserveWhenIssue: true,
         activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
       );
 
@@ -76,12 +75,17 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
 
   @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
+    final arguments = decodeJsonObject(item.arguments);
+    final nested = jsonObject(arguments['args']);
+    final purpose =
+        toolFirstLine(jsonStringValue(item.payload['purpose'])) ??
+        toolFirstLine(jsonStringValue(arguments['purpose'])) ??
+        toolFirstLine(jsonStringValue(nested['purpose']));
+    if (purpose != null) return purpose;
     final direct =
         toolFirstLine(jsonStringValue(item.payload['command'])) ??
         super.rowTarget(l10n, item);
     if (direct != null) return direct;
-    final arguments = decodeJsonObject(item.arguments);
-    final nested = jsonObject(arguments['args']);
     return toolFirstLine(jsonStringValue(nested['command'])) ??
         toolFirstLine(jsonStringValue(arguments['code']));
   }
@@ -91,22 +95,13 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     final base = super.buildRowSummary(context);
     final item = context.item;
     final exitCode = item.exitCode;
-    if (exitCode == null) return base;
+    if (exitCode == null || exitCode == 0) return base;
     final exitLabel = context.l10n.timelineToolExitCode(exitCode);
-    final target = rowTarget(context.l10n, item);
-    final label =
-        exitCode != 0 &&
-            const {'succeeded', 'completed'}.contains(item.statusString)
-        ? [
-            if (target != null && target.isNotEmpty) target,
-            context.l10n.timelineToolCommandFailed,
-          ].join(' · ')
-        : base.label;
     return TimelineToolRowSummary(
       icon: base.icon,
-      label: label,
+      label: base.label,
       meta: base.meta,
-      essentialMeta: exitLabel,
+      essentialMeta: [exitLabel, ?base.essentialMeta].join(' · '),
       keepEssentialMetaExpanded: true,
       active: base.active,
       isIssue: base.isIssue || exitCode != 0,
@@ -118,22 +113,31 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
   }
 
   @override
-  List<ToolDetailValue> input(AppLocalizations l10n, String text) => toolField(
-    l10n,
-    toolArguments(l10n, text),
-    'command',
-    l10n.timelineToolDetailProgram,
-    code: true,
-    required: true,
-  );
+  List<ToolDetailValue> input(AppLocalizations l10n, String text) {
+    final arguments = toolArguments(l10n, text);
+    return toolField(
+      l10n,
+      arguments.containsKey('command')
+          ? arguments
+          : jsonObject(arguments['args']),
+      'command',
+      l10n.timelineToolDetailProgram,
+      code: true,
+      required: true,
+    );
+  }
 
   List<ToolDetailValue> commandValues(AppLocalizations l10n, String text) {
     final arguments = decodeJsonObject(text);
     final command =
         arguments['command'] ?? jsonObject(arguments['args'])['command'];
-    return command is! String || command.trim().isEmpty
-        ? const []
-        : [ToolDetailText(l10n.timelineToolDetailProgram, command, code: true)];
+    final cwd = arguments['cwd'] ?? jsonObject(arguments['args'])['cwd'];
+    return [
+      if (command is String && command.trim().isNotEmpty)
+        ToolDetailText(l10n.timelineToolDetailProgram, command, code: true),
+      if (cwd is String && cwd.trim().isNotEmpty)
+        ToolDetailText(l10n.mcpCwd, cwd),
+    ];
   }
 
   @override

@@ -97,6 +97,8 @@ fn activity_tool(
         output_preview: value.output_preview,
         name: value.name,
         summary: value.summary,
+        purpose: value.purpose,
+        cwd: value.cwd,
         arguments: activity_arguments(value.arguments),
         state: tool_state(value.state),
         ordinal: value.ordinal,

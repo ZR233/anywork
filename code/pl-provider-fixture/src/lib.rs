@@ -401,7 +401,7 @@ pub fn gui_execution_domains_script() -> Vec<Step> {
         (
             "domains-workspace-probe",
             TOOL_EXEC_NAME,
-            json!({"command":"pwd -P && test ! -e issue-228-workspace.txt && cat -- domain-probe.txt"}),
+            json!({"purpose":"检查工作区路径与文件隔离","command":"pwd -P && test ! -e issue-228-workspace.txt && cat -- domain-probe.txt"}),
             "workspace-only",
         ),
         (
@@ -409,7 +409,7 @@ pub fn gui_execution_domains_script() -> Vec<Step> {
             TOOL_EXEC_NAME,
             json!({
                 "domain":"host",
-                "command":"pwd -P && test ! -e domain-probe.txt && test ! -e temp/issue-228-host.txt && printf '%s\\n' host-root-isolated"
+                "purpose":"检查执行域路径与文件隔离", "command":"pwd -P && test ! -e domain-probe.txt && test ! -e temp/issue-228-host.txt && printf '%s\\n' host-root-isolated"
             }),
             "host-root-isolated",
         ),
@@ -434,7 +434,7 @@ pub fn gui_execution_domains_script() -> Vec<Step> {
             TOOL_EXEC_NAME,
             json!({
                 "domain":"workspace",
-                "command":"pwd -P && test ! -e temp/issue-228-host.txt && cat -- issue-228-workspace.txt"
+                "purpose":"检查执行域路径与文件隔离", "command":"pwd -P && test ! -e temp/issue-228-host.txt && cat -- issue-228-workspace.txt"
             }),
             "issue-228-workspace-patch",
         ),
@@ -444,7 +444,7 @@ pub fn gui_execution_domains_script() -> Vec<Step> {
             json!({
                 "domain":"host",
                 "cwd":"temp",
-                "command":"pwd -P && test ! -e ../issue-228-workspace.txt && cat -- issue-228-host.txt"
+                "purpose":"检查执行域路径与文件隔离", "command":"pwd -P && test ! -e ../issue-228-workspace.txt && cat -- issue-228-host.txt"
             }),
             "issue-228-host-patch",
         ),
@@ -503,7 +503,7 @@ pub fn gui_tool_scroll_expected_arguments(
     };
     std::collections::BTreeMap::from([(
         "scroll-call-arguments",
-        json!({"command":command}).to_string(),
+        json!({"purpose":"观察长参数命令的输出","command":command}).to_string(),
     )])
 }
 
@@ -570,7 +570,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         item_id,
                         call_id,
                         name: TOOL_EXEC_NAME,
-                        arguments: realtime_exec_arguments(&command, None),
+                        arguments: realtime_exec_arguments(&format!("读取 {path}"), &command, None),
                     }.program("exec");
                 }
                 if item_id == "scroll-item-medium" {
@@ -578,7 +578,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         item_id,
                         call_id,
                         name: TOOL_EXEC_NAME,
-                        arguments: realtime_exec_arguments(if powershell {
+                        arguments: realtime_exec_arguments("读取 long-read.txt 开头内容", if powershell {
                                 "[Console]::Out.Write(((Get-Content -LiteralPath 'scroll-fixture/long-read.txt' -TotalCount 12) -join \"`n\") + \"`n\")"
                         } else {
                             "head -n 12 -- 'scroll-fixture/long-read.txt'"
@@ -590,7 +590,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         item_id,
                         call_id,
                         name: TOOL_EXEC_NAME,
-                        arguments: json!({"command": if powershell {
+                        arguments: json!({"purpose":"读取 long-read.txt 完整内容","command": if powershell {
                             "[Console]::Out.Write([IO.File]::ReadAllText('scroll-fixture/long-read.txt'))"
                         } else {
                             "cat -- 'scroll-fixture/long-read.txt'"
@@ -602,7 +602,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         item_id,
                         call_id,
                         name: TOOL_EXEC_NAME,
-                        arguments: realtime_exec_arguments(if powershell {
+                        arguments: realtime_exec_arguments("读取 missing.txt", if powershell {
                             "Get-Content -LiteralPath 'scroll-fixture/missing.txt' -ErrorAction Stop"
                         } else {
                             "cat -- 'scroll-fixture/missing.txt'"
@@ -3176,7 +3176,11 @@ pub fn gui_realtime_script(
                         item_id: "realtime-long-item",
                         call_id: "realtime-long-call",
                         name: TOOL_EXEC_NAME,
-                        arguments: realtime_exec_arguments(&realtime_long_command(), None),
+                        arguments: realtime_exec_arguments(
+                            "观察持续输出的后台命令",
+                            &realtime_long_command(),
+                            None,
+                        ),
                     }
                     .program("exec")],
                 )),
@@ -3203,6 +3207,7 @@ pub fn gui_realtime_script(
                 call_id: "realtime-parallel-call-a",
                 name: TOOL_EXEC_NAME,
                 arguments: realtime_exec_arguments(
+                    "观察并行任务 A 的输出",
                     &realtime_parallel_command("a", GUI_REALTIME_PARALLEL_A_OUTPUT_LINES),
                     None,
                 ),
@@ -3213,6 +3218,7 @@ pub fn gui_realtime_script(
                 call_id: "realtime-parallel-call-b",
                 name: TOOL_EXEC_NAME,
                 arguments: realtime_exec_arguments(
+                    "观察并行任务 B 的输出",
                     &realtime_parallel_command("b", GUI_REALTIME_PARALLEL_B_OUTPUT_LINES),
                     None,
                 ),
@@ -3310,7 +3316,7 @@ pub fn gui_realtime_script(
                 call_id: "realtime-host-cwd-call",
                 name: TOOL_EXEC_NAME,
                 arguments:
-                    json!({"command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
+                    json!({"purpose":"确认宿主工作目录","command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
                         .to_string(),
             }
             .program("exec")];
@@ -3491,7 +3497,11 @@ pub fn gui_history_fault_script() -> Vec<Step> {
                         // project workspace, so it needs no host-workspace
                         // approval and never competes with the storage fault gate
                         // (the fault must hold it back, not an approval prompt).
-                        arguments: realtime_exec_arguments(&history_fault_command(), None),
+                        arguments: realtime_exec_arguments(
+                            "观察存储故障恢复后的输出",
+                            &history_fault_command(),
+                            None,
+                        ),
                     }
                     .program("exec")],
                 ),
@@ -3784,7 +3794,7 @@ pub fn gui_shutdown_script() -> Vec<Step> {
                     item_id: "shutdown-tool-item",
                     call_id: "shutdown-tool-call",
                     name: "run_code",
-                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("return {pid=tools.exec(args)}", &json!({"command": shutdown_tool_command(), "timeoutMs": 600000})))}).to_string(),
+                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("return {pid=tools.exec(args)}", &json!({"purpose":"观察关闭时的进程回收","command": shutdown_tool_command(), "timeoutMs": 600000})))}).to_string(),
                 }],
             )),
         )
@@ -3907,10 +3917,10 @@ pub fn optional_title_step(step: usize, first_prompt: &str) -> Step {
     realtime_title_step(step, &session_title_prompt(first_prompt))
 }
 
-fn realtime_exec_arguments(command: &str, cwd: Option<&str>) -> String {
+fn realtime_exec_arguments(purpose: &str, command: &str, cwd: Option<&str>) -> String {
     match cwd {
-        Some(cwd) => json!({"command": command, "cwd": cwd}).to_string(),
-        None => json!({"command": command}).to_string(),
+        Some(cwd) => json!({"purpose":purpose,"command": command, "cwd": cwd}).to_string(),
+        None => json!({"purpose":purpose,"command": command}).to_string(),
     }
 }
 
