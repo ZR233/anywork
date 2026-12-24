@@ -1012,7 +1012,27 @@ void main() {
       expect(find.text('121'), findsOneWidget);
       expect(find.text('已核实的内部调用'), findsOneWidget);
       expect(find.text('20'), findsOneWidget);
-      expect(find.text('1/2 · 未报告'), findsNWidgets(3));
+      expect(find.text('1/2 · 未报告'), findsNothing);
+      await mouse.moveTo(tester.getCenter(find.text('24.5k')));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('1/2 · 未报告'), findsNothing);
+      expect(detailFinder, findsOneWidget);
+      for (final value in ['183.4k', '121', '20']) {
+        await mouse.moveTo(tester.getCenter(find.text(value)));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.text('1/2 · 未报告'), findsOneWidget);
+        final bubble = find.byKey(const ValueKey('context_coverage_tooltip'));
+        final bubbleRect = tester.getRect(bubble);
+        final viewport =
+            tester.view.physicalSize / tester.view.devicePixelRatio;
+        expect(bubbleRect.width, lessThan(viewport.width / 2));
+        expect(bubbleRect.left, greaterThanOrEqualTo(0));
+        expect(bubbleRect.right, lessThanOrEqualTo(viewport.width));
+      }
+      await mouse.moveTo(tester.getCenter(find.text(r'$0.00')));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('1/2 · 未报告'), findsNothing);
+      expect(detailFinder, findsOneWidget);
       expect(find.text(r'$0.00'), findsOneWidget);
       expect(find.text('缓存命中率'), findsNothing);
       feed.emitSnapshot(
