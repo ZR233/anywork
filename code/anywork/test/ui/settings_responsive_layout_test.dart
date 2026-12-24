@@ -783,6 +783,12 @@ void main() {
         );
         await tester.pumpAndSettle();
         final back = find.byKey(StudioDriverKeys.settingsBack);
+        final scope = find.byKey(const ValueKey('settings-scope'));
+        expect(
+          tester.getBottomLeft(back).dy,
+          lessThanOrEqualTo(tester.getTopLeft(scope).dy),
+        );
+        expect(tester.getSize(back).shortestSide, greaterThanOrEqualTo(48));
         tester.view.physicalSize = const Size(900, 560);
         await tester.pumpAndSettle();
         expect(

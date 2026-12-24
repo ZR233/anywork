@@ -721,7 +721,7 @@ class _SettingsNavState extends State<_SettingsNav> {
       children: [
         Row(
           children: [
-            const _SettingsBackTile(compact: true),
+            const _SettingsBackButton(),
             const SizedBox(width: 8),
             Expanded(child: _buildScopeSegments()),
           ],
@@ -875,7 +875,7 @@ class _SettingsNavState extends State<_SettingsNav> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
-                      const _SettingsBackTile(compact: true),
+                      const _SettingsBackButton(),
                       const SizedBox(width: 4),
                       Expanded(child: _buildScopeSegments()),
                     ],
@@ -884,16 +884,28 @@ class _SettingsNavState extends State<_SettingsNav> {
               )
             else
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    Row(
+                      children: [
+                        const _SettingsBackButton(),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            context.l10n.sidebarSettings,
+                            style: context.text.titleLarge,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
                     _buildScopeSegments(),
                     if (widget.projectScope) ...[
                       const SizedBox(height: 8),
                       _buildProjectSelector(),
                     ],
-                    const _SettingsBackTile(compact: false),
                   ],
                 ),
               ),
@@ -959,55 +971,21 @@ class _SettingsNavState extends State<_SettingsNav> {
   );
 }
 
-class _SettingsBackTile extends ConsumerWidget {
-  const _SettingsBackTile({required this.compact});
-
-  final bool compact;
+class _SettingsBackButton extends StatelessWidget {
+  const _SettingsBackButton();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final content = Row(
-      mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
-      children: [
-        Icon(
-          Icons.arrow_back,
-          size: 16,
-          color: context.colors.onSurfaceVariant,
-        ),
-        if (!compact) ...[
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              context.l10n.settingsBackToChat,
-              style: context.text.labelMedium?.copyWith(
-                color: context.colors.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-    return Tooltip(
-      message: context.l10n.settingsBackToChat,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(StudioRadii.sm),
-        child: InkWell(
-          key: StudioDriverKeys.settingsBack,
-          borderRadius: BorderRadius.circular(StudioRadii.sm),
-          onTap: () => const StudioRoute().go(context),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 10,
-              vertical: compact ? 9 : 8,
-            ),
-            child: content,
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => IconButton(
+    key: StudioDriverKeys.settingsBack,
+    tooltip: context.l10n.settingsBackToChat,
+    onPressed: () => const StudioRoute().go(context),
+    visualDensity: VisualDensity.standard,
+    style: IconButton.styleFrom(
+      minimumSize: const Size.square(kMinInteractiveDimension),
+    ),
+    iconSize: 24,
+    icon: const BackButtonIcon(),
+  );
 }
 
 class _SettingsNavGroupLabel extends StatelessWidget {
