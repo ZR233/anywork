@@ -2178,6 +2178,8 @@
   "timelineWaitStatusFailed": "已失败",
   "timelineWaitStatusCancelled": "已取消",
   "timelineWaitStatusInterrupted": "已停止",
+  "conversationActivityWaitingApi": "等待响应",
+  "conversationActivitySteering": "正在接续",
   "conversationActivityWaitingTools": "等待工具完成",
   "conversationActivityWaitingMessages": "等待子智能体或新消息",
   "conversationActivityWaitingTimer": "计时器",
@@ -4316,5 +4318,8 @@
   "remoteCompactionAuto": "自动（默认）",
   "remoteCompactionEnabled": "启用",
   "remoteCompactionDisabled": "禁用",
-  "remoteCompactionResponsesOnly": "仅影响 Responses 模型。"
+  "remoteCompactionResponsesOnly": "仅影响 Responses 模型。",
+  "accountResponseIdleTimeout": "响应空闲超时（秒）",
+  "accountResponseIdleTimeoutUnit": "秒",
+  "accountResponseIdleTimeoutRange": "请输入 15–3600 秒之间的整数。"
 }

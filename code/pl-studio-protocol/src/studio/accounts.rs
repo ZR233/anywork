@@ -273,6 +273,24 @@ pub enum AccountModelsPatch {
     Restore,
 }
 
+/// Missing keeps the current override; restore clears it to use the shared default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ResponseIdleTimeoutPatch {
+    #[default]
+    Keep,
+    Set {
+        value: u64,
+    },
+    Restore,
+}
+
+impl ResponseIdleTimeoutPatch {
+    fn is_keep(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PatchAccountRequest {
@@ -286,6 +304,8 @@ pub struct PatchAccountRequest {
     pub authentication: super::AccountAuthenticationIntent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_compaction_policy: Option<super::RemoteCompactionPolicy>,
+    #[serde(default, skip_serializing_if = "ResponseIdleTimeoutPatch::is_keep")]
+    pub response_idle_timeout_secs: ResponseIdleTimeoutPatch,
     #[serde(default)]
     pub name: AccountTextPatch,
     #[serde(default)]
@@ -366,4 +386,37 @@ pub struct SyncAccountModelsReply {
     pub account_id: String,
     pub query_generation: u64,
     pub joined_existing: bool,
+}
+
+#[cfg(test)]
+mod response_idle_timeout_patch_tests {
+    use super::{PatchAccountRequest, ResponseIdleTimeoutPatch};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn account_patch_wire_distinguishes_omission_set_and_restore() {
+        for (wire, expected) in [
+            (None, ResponseIdleTimeoutPatch::Keep),
+            (
+                Some(json!({"kind": "set", "value": 45})),
+                ResponseIdleTimeoutPatch::Set { value: 45 },
+            ),
+            (
+                Some(json!({"kind": "restore"})),
+                ResponseIdleTimeoutPatch::Restore,
+            ),
+        ] {
+            let mut body = json!({
+                "operationId": "patch-idle", "expectedRevision": 1, "accountId": "fixture",
+                "secret": {"action": "preserve"},
+            });
+            if let Some(wire) = &wire {
+                body["responseIdleTimeoutSecs"] = wire.clone();
+            }
+            let patch: PatchAccountRequest = serde_json::from_value(body).unwrap();
+            assert_eq!(patch.response_idle_timeout_secs, expected);
+            let encoded: Value = serde_json::to_value(patch).unwrap();
+            assert_eq!(encoded.get("responseIdleTimeoutSecs"), wire.as_ref());
+        }
+    }
 }

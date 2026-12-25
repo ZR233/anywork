@@ -1,7 +1,7 @@
 //! Owner acceptance, model-request admission and final output commit are distinct boundaries.
 //! Acceptance does not imply model delivery or persistence. Ordinary messages can rebuild one
-//! unexecuted candidate or cooperatively cancel sampling before observed content; once output is
-//! observed they wait for the next step. A provider that ignores cancellation must finish first.
+//! unexecuted candidate and cooperatively cancel an ordinary request, including its replacement.
+//! The next step waits for settlement even if the provider ignores cancellation.
 //! The shared unbounded command FIFO preserves host/runtime enqueue order, not acceptance or
 //! completion. Hosts bound producer concurrency before spawning; ordered input is sent serially
 //! per thread. Endless producers wait for consumption/completion before replenishing accepted

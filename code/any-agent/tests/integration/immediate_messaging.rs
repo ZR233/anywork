@@ -200,7 +200,7 @@ async fn stale_targeted_interrupt_does_not_pause_the_input_driver() {
 }
 
 #[tokio::test]
-async fn input_during_streaming_waits_for_the_committed_step() {
+async fn successful_stream_settles_even_if_the_model_ignores_cancellation() {
     struct StreamingPreemptModel {
         requests: Arc<Mutex<Vec<ContextSnapshot>>>,
         streaming_started: Arc<Notify>,
@@ -265,6 +265,10 @@ async fn input_during_streaming_waits_for_the_committed_step() {
         .await
         .unwrap();
 
+    wait_for(&thread, |snapshot| {
+        snapshot.model_execution == Some(any_agent::thread::ModelExecutionPhase::Steering)
+    })
+    .await;
     assert_eq!(requests.lock().unwrap().len(), 1);
     assert!(
         thread
@@ -285,6 +289,13 @@ async fn input_during_streaming_waits_for_the_committed_step() {
                 .all(|record| record.id != "input:m2")
         );
         let second = &observed[1].records;
+        assert_eq!(
+            second
+                .iter()
+                .filter(|record| record.source == ContextSource::Assistant)
+                .count(),
+            1
+        );
         assert!(second.iter().any(|record| record.id == "input:m2"));
         assert!(
             second
@@ -754,7 +765,10 @@ impl ModelSession for FirstPacketModel {
                 cancellation_seen.notify_one();
             }
             gates[index].notified().await;
-            if index == 0 {
+            if index == 0
+                || (matches!(ending, FirstPacketEnding::Cancelled)
+                    && request.cancellation.is_cancelled())
+            {
                 let kind = match ending {
                     FirstPacketEnding::Cancelled => Some(ModelFailureKind::Cancelled),
                     FirstPacketEnding::Failure => Some(ModelFailureKind::Unavailable),
@@ -1181,7 +1195,7 @@ async fn an_insert_withdrawn_before_preemption_does_not_cancel_the_original_requ
 }
 
 #[tokio::test(start_paused = true)]
-async fn repeated_inserts_and_withdrawal_do_not_cancel_the_protected_replacement() {
+async fn later_inserts_interrupt_the_replacement_and_coalesce_while_it_settles() {
     let mut fixture = FirstPacketFixture::start(FirstPacketEnding::Cancelled, 8).await;
     fixture.insert("withdrawn").await;
     fixture.cancelled().await;
@@ -1201,7 +1215,7 @@ async fn repeated_inserts_and_withdrawal_do_not_cancel_the_protected_replacement
         .capture_current(Default::default())
         .await
         .unwrap();
-    assert!(!fixture.tokens.lock().unwrap()[1].is_cancelled());
+    assert!(fixture.tokens.lock().unwrap()[1].is_cancelled());
     assert_eq!(fixture.executed.lock().unwrap().len(), 2);
     fixture.gates[1].notify_one();
     fixture.next(2).await;
@@ -1263,7 +1277,7 @@ async fn accepted_user_input_wins_over_return_control_now_without_a_second_turn(
         .capture_current(Default::default())
         .await
         .unwrap();
-    assert!(!fixture.tokens.lock().unwrap()[0].is_cancelled());
+    assert!(fixture.tokens.lock().unwrap()[0].is_cancelled());
     fixture.gates[0].notify_one();
     fixture.next(1).await;
     fixture.gates[1].notify_one();

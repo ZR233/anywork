@@ -161,7 +161,8 @@ void main() {
       final row = tester.widget<TimelineActivityRow>(
         find.byType(TimelineActivityRow),
       );
-      expect(row.label, contains(l10n.timelineToolStateCancelled));
+      expect(row.label, 'agent-preview');
+      expect(row.essentialMeta, l10n.toolStatusCancelled);
       expect(row.label, isNot(contains(l10n.timelineToolWaitAgentSucceeded)));
       expect(find.text('子代理已完成报告。'), findsNothing);
     },

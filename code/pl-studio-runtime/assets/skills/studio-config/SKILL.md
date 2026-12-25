@@ -35,6 +35,9 @@ in the app-maintained `[ui].chat_gpt_plan_acknowledged_users` list; do not edit 
 list by hand. Responses accounts, including ChatGPT subscriptions, use the
 account-level `remote_compaction_policy`. See
 [Remote compaction policy](references/main-config.md#remote-compaction-policy).
+Any Native account can also override its LLM response idle timeout with
+`response_idle_timeout_secs` (`15..=3600`, default `300`). See
+[Response idle timeout](references/main-config.md#response-idle-timeout).
 
 An account model needs only `base.slug`. Set `base.supports_parallel_tool_calls`
 to override the catalog declaration for parallel tool calls.
@@ -81,7 +84,7 @@ configuration are different locations:
 
 | Configure | Current file/location | Read next |
 | --- | --- | --- |
-| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 38 | [Main configuration](references/main-config.md) |
+| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 39 | [Main configuration](references/main-config.md) |
 | Desktop diagnostic logging | Studio host process startup environment; no TOML key | [Diagnostic logging](references/main-config.md#desktop-diagnostic-logging) |
 | Noninteractive `anywk exec` | Default Studio home and saved accounts, optional `--no-user-config` direct provider parameters, runtime-only skill options and optional version-4 run export | [CLI execution](references/main-config.md#noninteractive-cli-execution) |
 | ACP definitions | `<studio-home>/acp/<id>.toml`, TOML schema 1 | [Main configuration](references/main-config.md#acp-accounts) |

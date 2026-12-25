@@ -124,7 +124,7 @@ async fn native_author_consumes_original_capacity_and_target_while_acp_shares_it
     let args = OpaquePayload::new(
         "application/json",
         1,
-        serde_json::json!({"command":"printf ok"}).to_string(),
+        serde_json::json!({"purpose":"验证命令准入边界","command":"printf ok"}).to_string(),
     )?;
     let rejected = acp
         .execute(
@@ -199,7 +199,7 @@ async fn native_author_rejects_missing_bootstrap_and_cancellation_releases_consu
     let args = OpaquePayload::new(
         "application/json",
         1,
-        serde_json::json!({"command":"touch forbidden"}).to_string(),
+        serde_json::json!({"purpose":"验证命令准入边界","command":"touch forbidden"}).to_string(),
     )?;
     let missing = author
         .execute(

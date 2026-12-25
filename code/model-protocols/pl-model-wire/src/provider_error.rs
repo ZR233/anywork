@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::protocol::{ProtocolEndpoint, WireApi};
 
 pub use retry::{ErrorObservedAt, ObservedRetry, RetryHint};
-pub use transport::{is_http_request_timeout, reqwest_body_error_to_pure, reqwest_error_to_pure};
+pub use transport::{is_timeout_failure, reqwest_body_error_to_pure, reqwest_error_to_pure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderErrorEntry {
@@ -122,7 +122,7 @@ impl ClassifiedProviderError {
             Some(403) => (Kind::Authorization, false),
             Some(400 | 404 | 405 | 413 | 415 | 422) => (Kind::InvalidRequest, false),
             Some(429) => (Kind::Unknown, true),
-            Some(500 | 503) => (Kind::ServiceBusy, true),
+            Some(500 | 503 | 504) => (Kind::ServiceBusy, true),
             // No generic retry promise for 408, 409, 425 or other server/proxy errors.
             _ => (Kind::Unknown, false),
         };

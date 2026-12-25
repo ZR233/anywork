@@ -64,10 +64,7 @@ impl any_agent::model::ModelSession for InputBatchModel {
             let (release, wait) = tokio::sync::oneshot::channel();
             executes.send((request.context.clone(), release)).unwrap();
             wait.await.unwrap();
-            assert!(
-                !request.cancellation.is_cancelled(),
-                "a refreshed candidate must execute without a second insertion cancellation"
-            );
+            // Deliberately finish successfully even if a later input cancelled this request.
             Ok(support::response(&request, Vec::new()))
         }))
     }
@@ -1201,6 +1198,10 @@ async fn a_rebuilt_batch_is_immutable_and_commits_only_its_own_watermark() {
         let (executed, release) = receive_frozen(&mut fixture.executes).await;
         assert_eq!(user_ids(&executed), ["input:initial", "input:second"]);
         assert_eq!(fixture.thread.snapshot().consumed_messages, waking);
+        assert_eq!(
+            fixture.thread.snapshot().model_execution,
+            Some(any_agent::thread::ModelExecutionPhase::Steering)
+        );
         assert!(
             fixture
                 .thread

@@ -414,7 +414,7 @@ impl ConfigRuntime {
         )?;
         let mut config = effective_runtime_config(&desired, &observations, None)?;
         config.validate_declarations(|| store.agents().child_ids())?;
-        // The startup overlays came from durable snapshots; no routes have been handed out.
+        // All startup overlays have been validated before any routes are handed out.
         commit_staged_catalogs(&mut config)?;
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
         let acp = super::AcpDefinitionsResource::new(
@@ -1156,9 +1156,15 @@ fn effective_runtime_config(
     before: Option<&ConfigBeforeCommit>,
 ) -> Result<StudioConfig> {
     let mut config = crate::model_catalog::stage_effective(desired, observations, |id| {
-        let before = before?;
-        let previous = before.observations.get(id)?;
         let next = observations.get(id)?;
+        let Some(before) = before else {
+            // A transient host has no discovery cache. Only retain a supplied
+            // subscription inventory validated against the current registration.
+            let account = desired.models.accounts.get(id)?;
+            return (!next.status.supported && account.has_model_catalog_overlay())
+                .then_some(account);
+        };
+        let previous = before.observations.get(id)?;
         if previous.generation != next.generation
             || previous.identity != next.identity
             || before.desired.models.accounts.get(id) != desired.models.accounts.get(id)

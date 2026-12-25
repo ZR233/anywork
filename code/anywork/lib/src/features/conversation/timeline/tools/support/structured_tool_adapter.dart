@@ -149,14 +149,25 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
     final target = rowTarget(l10n, item);
     final elapsed = showsElapsedDuration ? toolElapsed(item) : null;
     final active = isTimelineToolActive(item.statusString);
-    final label = item.frozenObservation
+    final state = item.frozenObservation
         ? l10n.timelineToolArchivedUnfinished
         : !item.executionPresent && active
         ? l10n.timelineToolNotResumed
-        : rowLabel(l10n, item, target, acceptance: acceptance);
+        : acceptanceLabel(l10n, item, acceptance) ??
+              (bodyPolicy.requiresAcceptance &&
+                      acceptance?.state == ToolAcceptance.accepted
+                  ? l10n.promptAccepted
+                  : toolRowState(l10n, item));
     return TimelineToolRowSummary(
       icon: buildIcon(context),
-      label: label,
+      label: target ?? displayName(l10n, item),
+      essentialMeta: state,
+      // The expanded body already owns the full diagnostic or its structured
+      // equivalent. Keep non-diagnostic states (e.g. cancellation) in the row.
+      keepEssentialMetaExpanded:
+          state != null &&
+          !(isTimelineToolIssue(item.statusString) &&
+              item.error?.trim().isNotEmpty == true),
       meta: elapsed == null
           ? null
           : activityDurationLabel(context.buildContext, elapsed.inSeconds),

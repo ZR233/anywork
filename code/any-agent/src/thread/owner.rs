@@ -22,7 +22,7 @@ impl Owner {
             self.settle_ready_primary();
             self.accept_command_batch(&mut io).await;
             self.reconcile_ready_events(&mut io);
-            self.maybe_preempt_sampling();
+            self.reconcile_control();
             match self.schedule_work(&io) {
                 AdvanceOutcome::Continue => continue,
                 AdvanceOutcome::Yield => tokio::task::yield_now().await,

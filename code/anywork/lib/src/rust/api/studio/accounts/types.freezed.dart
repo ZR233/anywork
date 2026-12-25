@@ -3821,4 +3821,302 @@ String toString() {
 
 
 
+/// @nodoc
+mixin _$BridgeResponseIdleTimeoutPatch {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeResponseIdleTimeoutPatch);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeResponseIdleTimeoutPatch()';
+}
+
+
+}
+
+/// @nodoc
+class $BridgeResponseIdleTimeoutPatchCopyWith<$Res>  {
+$BridgeResponseIdleTimeoutPatchCopyWith(BridgeResponseIdleTimeoutPatch _, $Res Function(BridgeResponseIdleTimeoutPatch) __);
+}
+
+
+/// Adds pattern-matching-related methods to [BridgeResponseIdleTimeoutPatch].
+extension BridgeResponseIdleTimeoutPatchPatterns on BridgeResponseIdleTimeoutPatch {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeResponseIdleTimeoutPatch_Keep value)?  keep,TResult Function( BridgeResponseIdleTimeoutPatch_Set value)?  set_,TResult Function( BridgeResponseIdleTimeoutPatch_Restore value)?  restore,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case BridgeResponseIdleTimeoutPatch_Keep() when keep != null:
+return keep(_that);case BridgeResponseIdleTimeoutPatch_Set() when set_ != null:
+return set_(_that);case BridgeResponseIdleTimeoutPatch_Restore() when restore != null:
+return restore(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeResponseIdleTimeoutPatch_Keep value)  keep,required TResult Function( BridgeResponseIdleTimeoutPatch_Set value)  set_,required TResult Function( BridgeResponseIdleTimeoutPatch_Restore value)  restore,}){
+final _that = this;
+switch (_that) {
+case BridgeResponseIdleTimeoutPatch_Keep():
+return keep(_that);case BridgeResponseIdleTimeoutPatch_Set():
+return set_(_that);case BridgeResponseIdleTimeoutPatch_Restore():
+return restore(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeResponseIdleTimeoutPatch_Keep value)?  keep,TResult? Function( BridgeResponseIdleTimeoutPatch_Set value)?  set_,TResult? Function( BridgeResponseIdleTimeoutPatch_Restore value)?  restore,}){
+final _that = this;
+switch (_that) {
+case BridgeResponseIdleTimeoutPatch_Keep() when keep != null:
+return keep(_that);case BridgeResponseIdleTimeoutPatch_Set() when set_ != null:
+return set_(_that);case BridgeResponseIdleTimeoutPatch_Restore() when restore != null:
+return restore(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  keep,TResult Function( BigInt value)?  set_,TResult Function()?  restore,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case BridgeResponseIdleTimeoutPatch_Keep() when keep != null:
+return keep();case BridgeResponseIdleTimeoutPatch_Set() when set_ != null:
+return set_(_that.value);case BridgeResponseIdleTimeoutPatch_Restore() when restore != null:
+return restore();case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  keep,required TResult Function( BigInt value)  set_,required TResult Function()  restore,}) {final _that = this;
+switch (_that) {
+case BridgeResponseIdleTimeoutPatch_Keep():
+return keep();case BridgeResponseIdleTimeoutPatch_Set():
+return set_(_that.value);case BridgeResponseIdleTimeoutPatch_Restore():
+return restore();}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  keep,TResult? Function( BigInt value)?  set_,TResult? Function()?  restore,}) {final _that = this;
+switch (_that) {
+case BridgeResponseIdleTimeoutPatch_Keep() when keep != null:
+return keep();case BridgeResponseIdleTimeoutPatch_Set() when set_ != null:
+return set_(_that.value);case BridgeResponseIdleTimeoutPatch_Restore() when restore != null:
+return restore();case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class BridgeResponseIdleTimeoutPatch_Keep extends BridgeResponseIdleTimeoutPatch {
+  const BridgeResponseIdleTimeoutPatch_Keep(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeResponseIdleTimeoutPatch_Keep);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeResponseIdleTimeoutPatch.keep()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeResponseIdleTimeoutPatch_Set extends BridgeResponseIdleTimeoutPatch {
+  const BridgeResponseIdleTimeoutPatch_Set({required this.value}): super._();
+
+
+ final  BigInt value;
+
+/// Create a copy of BridgeResponseIdleTimeoutPatch
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeResponseIdleTimeoutPatch_SetCopyWith<BridgeResponseIdleTimeoutPatch_Set> get copyWith => _$BridgeResponseIdleTimeoutPatch_SetCopyWithImpl<BridgeResponseIdleTimeoutPatch_Set>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeResponseIdleTimeoutPatch_Set&&(identical(other.value, value) || other.value == value));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,value);
+}
+
+@override
+String toString() {
+    return 'BridgeResponseIdleTimeoutPatch.set_(value: $value)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeResponseIdleTimeoutPatch_SetCopyWith<$Res> implements $BridgeResponseIdleTimeoutPatchCopyWith<$Res> {
+  factory $BridgeResponseIdleTimeoutPatch_SetCopyWith(BridgeResponseIdleTimeoutPatch_Set value, $Res Function(BridgeResponseIdleTimeoutPatch_Set) _then) = _$BridgeResponseIdleTimeoutPatch_SetCopyWithImpl;
+@useResult
+$Res call({
+ BigInt value
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeResponseIdleTimeoutPatch_SetCopyWithImpl<$Res>
+    implements $BridgeResponseIdleTimeoutPatch_SetCopyWith<$Res> {
+  _$BridgeResponseIdleTimeoutPatch_SetCopyWithImpl(this._self, this._then);
+
+  final BridgeResponseIdleTimeoutPatch_Set _self;
+  final $Res Function(BridgeResponseIdleTimeoutPatch_Set) _then;
+
+/// Create a copy of BridgeResponseIdleTimeoutPatch
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? value = null,}) {
+  return _then(BridgeResponseIdleTimeoutPatch_Set(
+value: null == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
+as BigInt,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeResponseIdleTimeoutPatch_Restore extends BridgeResponseIdleTimeoutPatch {
+  const BridgeResponseIdleTimeoutPatch_Restore(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeResponseIdleTimeoutPatch_Restore);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeResponseIdleTimeoutPatch.restore()';
+}
+
+
+}
+
+
+
+
 // dart format on

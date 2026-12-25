@@ -549,7 +549,8 @@ fn commit(
                     verify_profile_main_guard(paths, main_guard.as_deref())?;
                 }
                 if entry.document == DocumentFamily::Main
-                    && entry.target_version == STUDIO_CONFIG_SCHEMA_VERSION
+                    && entry.target_version >= 38
+                    && entry.source_version.is_some_and(|source| source < 38)
                 {
                     let registrations = chatgpt::registrations(text(
                         &path,

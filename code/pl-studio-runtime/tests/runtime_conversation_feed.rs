@@ -76,7 +76,27 @@ async fn closing_a_thread_waiting_for_input_drains_history_and_saves_current() -
 #[tokio::test]
 async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_history_order()
 -> Result<()> {
-    use pl_studio_runtime::{StudioPromptInput, SubmitPromptRequest, history::HistoryEventKind};
+    check_submit_during_request(false).await
+}
+
+#[tokio::test]
+async fn submit_during_output_keeps_only_one_cancelled_prefix_and_one_final_delivery() -> Result<()>
+{
+    check_submit_during_request(true).await
+}
+
+async fn check_submit_during_request(with_prefix: bool) -> Result<()> {
+    use pl_studio_runtime::{
+        ChatTerminalOutcome, StudioPromptInput, SubmitPromptRequest,
+        history::{HistoryEntityState, HistoryEventKind},
+    };
+
+    let mut prefix = pl_provider_fixture::responses_text(
+        "obsolete studio answer",
+        "obsolete-studio",
+        support::MODEL,
+    );
+    let suffix = prefix.split_off(if with_prefix { 3 } else { 0 });
 
     let old_response = ReplyStage::new();
     let replacement_response = ReplyStage::new();
@@ -90,14 +110,7 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
             prompt_step(
                 "original studio request",
                 1,
-                old_response.gated(
-                    vec![],
-                    pl_provider_fixture::responses_text(
-                        "obsolete studio answer",
-                        "obsolete-studio",
-                        support::MODEL,
-                    ),
-                ),
+                old_response.gated(prefix, suffix),
             ),
             prompt_step(
                 "replacement studio request",
@@ -150,6 +163,8 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
         old_response.wait_reached().await;
         let turn_id = loop {
             if let Some(turn) = feed.session_meta_snapshot().active_turn
+                && (!with_prefix || matches!(feed.live_status_snapshot().phase,
+                    LiveStatusPhase::StreamingText { text, .. } if text == "obsolete studio answer"))
                 && turn.input_id.as_deref() == Some(first.input_id.as_str())
                 && matches!(turn.state, TurnState::Running(_))
             {
@@ -284,7 +299,11 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
                     && envelope.item_type == "text"
                     && envelope.data["channel"] == "final"
                 {
-                    Some("answer includes the replacement")
+                    if matches!(envelope.meta.state, HistoryEntityState::KnownTerminal { outcome: ChatTerminalOutcome::Cancelled }) {
+                        Some("obsolete studio answer")
+                    } else {
+                        Some("answer includes the replacement")
+                    }
                 } else {
                     None
                 };
@@ -304,25 +323,31 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
             }
         }
         originals.sort_by_key(|event| event.0);
+        // History orders durable facts. Input acceptance precedes cancellation, while
+        // the model context orders the interrupted prefix before the new user input.
+        let mut expected = vec!["original studio request", "replacement studio request"];
+        if with_prefix {
+            expected.push("obsolete studio answer");
+        }
+        expected.push("answer includes the replacement");
+        ensure!(originals.iter().map(|event| event.1).eq(expected),
+            "unexpected history order or duplicate text: {originals:?}");
         ensure!(
-            originals.iter().map(|event| event.1).collect::<Vec<_>>()
-                == [
-                    "original studio request",
-                    "replacement studio request",
-                    "answer includes the replacement",
-                ],
-            "History must contain the ordered inputs and one real final answer, no cancelled answer: {originals:?}"
-        );
-        ensure!(
-            turn_text_channels.len() == 1
-                && turn_text_channels[0].1 == "final"
-                && !turn_text_channels[0].2,
-            "preempted Turn must emit only the replacement final text and no cancelled recovery row: {turn_text_channels:?}"
+            turn_text_channels.len() == 1 + usize::from(with_prefix)
+                && turn_text_channels.iter().all(|(_, channel, recovery)| channel == "final" && !recovery),
+            "unexpected response or recovery notice: {turn_text_channels:?}"
         );
         history.close().await;
         feed.close().await;
         let requests = env.root_provider.recorded();
         ensure!(requests.len() == 3 && requests.iter().all(|request| request.accepted));
+        let input = requests[2].body["input"].to_string();
+        ensure!(input.matches("obsolete studio answer").count() == usize::from(with_prefix));
+        ensure!(input.contains("未完成回复") == with_prefix);
+        if with_prefix {
+            ensure!(input.find("obsolete studio answer").context("missing partial reply")?
+                < input.find("replacement studio request").context("missing replacement input")?);
+        }
         Ok(())
     })
     .await
@@ -588,6 +613,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
                 account_id: "root-fixture".into(),
                 authentication: pl_studio_runtime::AccountAuthenticationIntent::ApiKey,
                 remote_compaction_policy: None,
+                response_idle_timeout_secs: Default::default(),
                 name: Default::default(),
                 base_url: Default::default(),
                 template_id: Default::default(),

@@ -191,6 +191,8 @@ class AccountRawTextField extends StatefulWidget {
     this.obscure = false,
     this.maxLines = 1,
     this.keyboardType,
+    this.hint,
+    this.suffix,
     this.prefixIcon,
     this.focusNode,
     super.key,
@@ -202,6 +204,8 @@ class AccountRawTextField extends StatefulWidget {
   final bool obscure;
   final int maxLines;
   final TextInputType? keyboardType;
+  final String? hint;
+  final String? suffix;
   final Widget? prefixIcon;
   final FocusNode? focusNode;
 
@@ -264,6 +268,8 @@ class _AccountRawTextFieldState extends State<AccountRawTextField> {
         labelStyle: Theme.of(context).textTheme.bodyLarge,
         prefixIcon: widget.prefixIcon,
         labelText: widget.label,
+        hintText: widget.hint,
+        suffixText: widget.suffix,
         errorText: widget.value.error,
         helperText: widget.value.helper,
         errorMaxLines: 4,

@@ -306,7 +306,7 @@ async fn ordinary_lua_does_not_reserve_argument_markers() {
 #[test]
 fn leading_arg_marker_without_raw_mode_is_rejected_by_directive_parser() {
     let err = ValidatedRunCodeInput::parse_source(
-        "--! arg ignored\n--! timeout_ms=0\nreturn proc.wait(tools.exec{command='echo hi'})",
+        "--! arg ignored\n--! timeout_ms=0\nreturn proc.wait(tools.exec{purpose='验证命令执行与输出', command='echo hi'})",
     )
     .expect_err("leading --! arg without --! args=raw must fail directive admission")
     .to_string();
@@ -319,17 +319,17 @@ fn leading_arg_marker_without_raw_mode_is_rejected_by_directive_parser() {
 async fn malformed_literal_compiles_before_any_dispatch_and_raw_retry_is_explicit() {
     for (legacy, command, guidance) in [
         (
-            "local r = proc.wait(tools.exec{command='echo x'}); print(r.stdout[-500:])",
+            "local r = proc.wait(tools.exec{purpose='验证命令执行与输出', command='echo x'}); print(r.stdout[-500:])",
             "echo x",
             "string.sub",
         ),
         (
-            r#"tools.exec{command="side effect"}; return tools.exec{command="grep update\("}"#,
+            r#"tools.exec{purpose='验证命令执行与输出', command="side effect"}; return tools.exec{purpose='验证命令执行与输出', command="grep update\("}"#,
             r"grep update\(",
             "args.cmd",
         ),
         (
-            "tools.exec{command='side effect'}; return tools.exec({command=[[python3 - <<'PY'\nprint([x[0]])\nPY\n]]})",
+            "tools.exec{purpose='验证命令执行与输出', command='side effect'}; return tools.exec({purpose='验证命令执行与输出', command=[[python3 - <<'PY'\nprint([x[0]])\nPY\n]]})",
             "python3 - <<'PY'\nprint([x[0]])\nPY",
             "check [[...]] / [=[...]=] delimiters",
         ),
@@ -346,7 +346,7 @@ async fn malformed_literal_compiles_before_any_dispatch_and_raw_retry_is_explici
         assert!(host.0.lock().expect("recorded commands").is_empty());
 
         let corrected = format!(
-            "--! args=raw\nreturn proc.wait(tools.exec{{command=args.cmd}})\n--! arg cmd\n{command}"
+            "--! args=raw\nreturn proc.wait(tools.exec{{purpose='验证命令执行与输出', command=args.cmd}})\n--! arg cmd\n{command}"
         );
         assert_eq!(run_raw(&corrected, host.clone()).await.error, None);
         assert_eq!(*host.0.lock().expect("recorded commands"), [command]);
@@ -362,11 +362,17 @@ async fn syntax_recovery_distinguishes_discovery_fields_and_shell_text() {
             "const r = await tools.exec({command:'pwd'})",
             "local instead of const",
         ),
-        ("return tools.exec{command=`pwd`}", "command='pwd'"),
-        ("local text = r#\"first\nsecond\"#", "--! arg cmd"),
-        ("return tools.exec{command='pwd\nls'}", "args.cmd"),
         (
-            "--! args=raw\nreturn tools.exec{command=args.cmd, timeoutMs:120000}\n--! arg cmd\nPRIVATE_COMMAND",
+            "return tools.exec{purpose='验证命令执行与输出', command=`pwd`}",
+            "command='pwd'",
+        ),
+        ("local text = r#\"first\nsecond\"#", "--! arg cmd"),
+        (
+            "return tools.exec{purpose='验证命令执行与输出', command='pwd\nls'}",
+            "args.cmd",
+        ),
+        (
+            "--! args=raw\nreturn tools.exec{purpose='验证命令执行与输出', command=args.cmd, timeoutMs:120000}\n--! arg cmd\nPRIVATE_COMMAND",
             "timeoutMs=60000",
         ),
     ] {
@@ -439,7 +445,7 @@ async fn diagnostics_keep_raw_arguments_out_and_distinguish_execution_phases() {
     assert!(host.0.lock().expect("recorded commands").is_empty());
 
     let runtime = format!(
-        "--! args=raw\nlocal r = proc.wait(tools.exec{{command=args.cmd}})\nreturn 'SIGNAL=' .. r.signal\n--! arg cmd\n{payload}"
+        "--! args=raw\nlocal r = proc.wait(tools.exec{{purpose='验证命令执行与输出', command=args.cmd}})\nreturn 'SIGNAL=' .. r.signal\n--! arg cmd\n{payload}"
     );
     let error = run_raw(&runtime, host.clone())
         .await

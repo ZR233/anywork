@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:anywork_client/models.dart' show ConversationActivityKind;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
@@ -68,6 +70,7 @@ class LiveStatusSurfaceView extends StatelessWidget {
             key: ValueKey(('live-streaming', streaming.itemId)),
             fit: FlexFit.loose,
             child: ConversationResponseView(
+              steering: streaming.steering,
               startedAt: streaming.startedAtMs == null
                   ? null
                   : streaming.startedAtMs! ~/ 1000,
@@ -199,13 +202,23 @@ class _WorkingCard extends StatelessWidget {
                 seconds,
                 kind: ActivityDurationKind.executing,
               );
-        final preview = working.waitingForEvent
-            ? null
-            : working.reasoningPreview?.trim();
-        final hasSummary = preview != null && preview.isNotEmpty;
-        final fallbackTitle = working.waitingForEvent
+        final phaseTitle = working.waitingForEvent
             ? context.l10n.timelineToolStateWaiting
-            : context.l10n.timelineReasoningActive;
+            : switch (working.activityKind) {
+                ConversationActivityKind.waitingApi =>
+                  context.l10n.conversationActivityWaitingApi,
+                ConversationActivityKind.steering =>
+                  context.l10n.conversationActivitySteering,
+                ConversationActivityKind.preparing =>
+                  context.l10n.conversationActivityPreparing,
+                _ => null,
+              };
+        final preview = phaseTitle == null
+            ? working.reasoningPreview?.trim()
+            : null;
+        final hasSummary = preview != null && preview.isNotEmpty;
+        final fallbackTitle =
+            phaseTitle ?? context.l10n.timelineReasoningActive;
         final titleStyle = context.text.bodySmall!.copyWith(
           color: context.colors.onSurface,
           fontSize: TimelineActivityRow.headerFontSize,

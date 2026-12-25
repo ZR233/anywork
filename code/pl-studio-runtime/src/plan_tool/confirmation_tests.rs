@@ -353,6 +353,7 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
         model: model_info,
         effort: None,
         service_tier: None,
+        response_idle_timeout: pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT,
         remote_compaction_policy: pl_model::config::RemoteCompactionPolicy::Auto,
         compaction_mode: pl_model::config::ResolvedCompactionMode::TextSummary,
     };

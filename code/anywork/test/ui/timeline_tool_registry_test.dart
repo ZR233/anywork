@@ -359,7 +359,9 @@ void main() {
           }, reads: reads),
         ),
       );
-      expect(find.text('退出码 7'), findsOneWidget);
+      expect(_row(tester).essentialMeta, '退出码 7 · 失败');
+      expect(find.text('退出码 7 · 失败'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline), findsOneWidget);
       await tester.tap(find.byType(TimelineActivityRow).first);
       await tester.pumpAndSettle();
       expect(reads, isEmpty);
@@ -866,7 +868,7 @@ void main() {
       expect(
         tester
             .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
-            .label,
+            .essentialMeta,
         contains('未接纳'),
       );
       expect(_visible(tester), contains('Inspect canonical state and retry'));
@@ -1279,9 +1281,10 @@ return [=[雪\n"quoted"]=]''';
       } else {
         final reason = find.text(failure);
         expect(reason, findsOneWidget);
+        // Effective authored content precedes diagnostic information.
         expect(
           tester.getTopLeft(reason).dy,
-          lessThan(tester.getTopLeft(result).dy),
+          greaterThan(tester.getTopLeft(result).dy),
         );
         expect(find.textContaining('last line'), findsNothing);
         expect(showMore, findsOneWidget);
@@ -1820,7 +1823,7 @@ return [=[雪\n"quoted"]=]''';
       );
       await tester.pumpWidget(_host(TimelineToolItemView(item: spawned)));
       expect(
-        _row(tester).label,
+        _row(tester).essentialMeta,
         contains(_zh.timelineToolStateBackgroundStarted),
       );
       expect(_visible(tester), isNot(contains('退出码')));
@@ -1938,8 +1941,8 @@ return [=[雪\n"quoted"]=]''';
         expect(visible, contains('Observed terminal text body'));
         expect(visible, contains('The operator stopped execution'));
         expect(
-          _row(tester).label,
-          contains(status == 'cancelled' ? '已取消' : '已停止'),
+          _row(tester).essentialMeta,
+          contains(status == 'cancelled' ? '已取消' : '已中断'),
         );
         expect(
           item.outcome,
@@ -2360,14 +2363,17 @@ return [=[雪\n"quoted"]=]''';
           ),
         ),
       );
-      expect(find.byIcon(spec.icon), findsOneWidget, reason: spec.kind);
-      expect(find.byIcon(Icons.error_outline), findsNothing);
+      expect(
+        find.byIcon(spec.kind == 'edit' ? Icons.error_outline : spec.icon),
+        findsOneWidget,
+        reason: spec.kind,
+      );
       final row = _row(tester);
       if (spec.kind == 'edit') {
-        expect(row.meta, '${spec.zh} · 失败');
+        expect(row.essentialMeta, '失败');
         expect(row.isIssue, isTrue);
       } else {
-        expect(row.meta, spec.kind == 'execute' ? '已完成' : spec.zh);
+        expect(row.meta, isNull);
       }
 
       await tester.pumpWidget(
@@ -2387,13 +2393,13 @@ return [=[雪\n"quoted"]=]''';
           ),
         ),
       );
-      expect(_row(tester).meta, spec.kind == 'execute' ? 'Completed' : spec.en);
+      expect(_row(tester).meta, isNull);
       if (spec.kind == 'execute') {
         await tester.tap(find.byType(TimelineActivityRow));
         await tester.pumpAndSettle();
         expect(find.text('plain peer input'), findsOneWidget);
         expect(find.text('plain peer output'), findsOneWidget);
-        expect(_row(tester).meta, 'Completed');
+        expect(_row(tester).meta, isNull);
       }
     }
 
@@ -2500,7 +2506,7 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pumpAndSettle();
-      expect(_row(tester).label, '已读取会话 调研员');
+      expect(_row(tester).label, '调研员');
       final expandedRead = _visible(tester);
       expect(expandedRead, contains('thread-66137cebcce11-a'));
       expect(expandedRead, contains('cur-2'));
@@ -2530,7 +2536,7 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pump();
-      expect(_row(tester).label, '已列出子智能体 (2)');
+      expect(_row(tester).label, '列出子智能体 (2)');
 
       // evaluate_agent displays readable target + comment excerpt on primary row
       await tester.pumpWidget(
@@ -2563,7 +2569,7 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pumpAndSettle();
-      expect(_row(tester).label, '已评估子智能体 rust-worker · 全部契约与单测通过');
+      expect(_row(tester).label, 'rust-worker · 全部契约与单测通过');
       expect(_visible(tester), contains(_zh.modelDetailQuality));
       expect(_visible(tester), contains(_zh.modelDetailInstructionFollowing));
       expect(_visible(tester), contains('5/5'));
@@ -2601,7 +2607,8 @@ return [=[雪\n"quoted"]=]''';
         expect(row.icon, Icons.terminal);
         expect(row.active, isFalse);
         expect(row.isIssue, isFalse);
-        expect(row.label, 'cargo watch · $expectedVerb');
+        expect(row.label, 'cargo watch');
+        expect(row.essentialMeta, expectedVerb);
         expect(row.label, isNot(contains('已运行')));
         expect(row.label, isNot(contains('已完成')));
       }
@@ -2630,10 +2637,11 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pumpAndSettle();
-      expect(_row(tester).label, 'cargo test -p pl-core · 运行失败');
+      expect(_row(tester).label, 'cargo test -p pl-core');
       expect(_row(tester).label, isNot(contains('boom')));
       expect(_row(tester).isIssue, isTrue);
-      expect(_row(tester).meta, '退出码 2 · 用时 1 秒');
+      expect(_row(tester).essentialMeta, '退出码 2 · 失败');
+      expect(_row(tester).meta, '退出码 2 · 失败 · 用时 1 秒');
 
       // send_message shows recipient + message excerpt without raw thread hash
       await tester.pumpWidget(
@@ -2649,7 +2657,7 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pump();
-      expect(_row(tester).label, '已发送消息 reviewer · 请复核第 3 阶段变更');
+      expect(_row(tester).label, 'reviewer · 请复核第 3 阶段变更');
       expect(_row(tester).label, isNot(contains('thread-66137d7bee82c-14')));
 
       // spawn_agent running or completed without inline result does not stick on pending confirmation
@@ -2667,7 +2675,7 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pump();
-      expect(_row(tester).label, '已启动子智能体 directory-executor');
+      expect(_row(tester).label, 'directory-executor');
       expect(_row(tester).label, isNot(contains('结果待确认')));
 
       // spawn_agent with explicit rejection still shows rejection label
@@ -2688,7 +2696,8 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pump();
-      expect(_row(tester).label, '初始任务输入未接纳 修复工具显示');
+      expect(_row(tester).label, '修复工具显示');
+      expect(_row(tester).essentialMeta, '初始任务输入未接纳');
       expect(_row(tester).isIssue, isTrue);
 
       // TimelineToolItemView with injected now shows live elapsed meta on active workgroup item
@@ -2711,8 +2720,8 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pump();
-      expect(_row(tester).label, '正在等待子智能体 worker-1');
-      expect(_row(tester).meta, '用时 9 秒');
+      expect(_row(tester).label, 'worker-1');
+      expect(_row(tester).meta, '运行中 · 用时 9 秒');
     },
   );
 }

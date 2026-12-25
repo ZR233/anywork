@@ -212,10 +212,18 @@ pub enum BridgeAccountModelsPatch {
     Restore,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum BridgeResponseIdleTimeoutPatch {
+    Keep,
+    Set { value: u64 },
+    Restore,
+}
+
 #[derive(Debug, Clone)]
 pub struct BridgePatchAccountInput {
     pub enabled: Option<bool>,
     pub authentication: BridgeAccountAuthenticationIntent,
+    pub response_idle_timeout_secs: BridgeResponseIdleTimeoutPatch,
     pub name: BridgeAccountTextPatch,
     pub base_url: BridgeAccountTextPatch,
     pub template_id: BridgeAccountTextPatch,

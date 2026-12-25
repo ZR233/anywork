@@ -5347,6 +5347,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineWaitStatusInterrupted => '已停止';
 
   @override
+  String get conversationActivityWaitingApi => '等待响应';
+
+  @override
+  String get conversationActivitySteering => '正在接续';
+
+  @override
   String get conversationActivityWaitingTools => '等待工具完成';
 
   @override
@@ -9830,4 +9836,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remoteCompactionResponsesOnly => '仅影响 Responses 模型。';
+
+  @override
+  String get accountResponseIdleTimeout => '响应空闲超时（秒）';
+
+  @override
+  String get accountResponseIdleTimeoutUnit => '秒';
+
+  @override
+  String get accountResponseIdleTimeoutRange => '请输入 15–3600 秒之间的整数。';
 }

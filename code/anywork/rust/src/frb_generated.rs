@@ -9685,6 +9685,7 @@ impl SseDecode for crate::api::studio::types::settings::AccountInput {
         let mut var_remoteCompactionPolicy = <Option<
             crate::api::studio::types::settings::BridgeRemoteCompactionPolicy,
         >>::sse_decode(deserializer);
+        let mut var_responseIdleTimeoutSecs = <Option<u64>>::sse_decode(deserializer);
         let mut var_templateId = <Option<String>>::sse_decode(deserializer);
         let mut var_protocol = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
@@ -9706,6 +9707,7 @@ impl SseDecode for crate::api::studio::types::settings::AccountInput {
             account_id: var_accountId,
             authentication: var_authentication,
             remote_compaction_policy: var_remoteCompactionPolicy,
+            response_idle_timeout_secs: var_responseIdleTimeoutSecs,
             template_id: var_templateId,
             protocol: var_protocol,
             name: var_name,
@@ -10503,6 +10505,7 @@ impl SseDecode for crate::api::studio::types::settings::BridgeAccountSettingsDto
             <crate::api::studio::types::settings::BridgeRemoteCompactionPolicy>::sse_decode(
                 deserializer,
             );
+        let mut var_responseIdleTimeoutSecs = <Option<u64>>::sse_decode(deserializer);
         let mut var_hasResponsesModels = <bool>::sse_decode(deserializer);
         let mut var_chatgptAccount = <Option<
             crate::api::studio::types::chatgpt_auth::BridgeChatGptAccountInfo,
@@ -10550,6 +10553,7 @@ impl SseDecode for crate::api::studio::types::settings::BridgeAccountSettingsDto
             enabled: var_enabled,
             authentication: var_authentication,
             remote_compaction_policy: var_remoteCompactionPolicy,
+            response_idle_timeout_secs: var_responseIdleTimeoutSecs,
             has_responses_models: var_hasResponsesModels,
             chatgpt_account: var_chatgptAccount,
             chatgpt_connection: var_chatgptConnection,
@@ -20938,6 +20942,10 @@ impl SseDecode for crate::api::studio::accounts::types::BridgePatchAccountInput 
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_enabled = <Option<bool>>::sse_decode(deserializer);
         let mut var_authentication = <crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationIntent>::sse_decode(deserializer);
+        let mut var_responseIdleTimeoutSecs =
+            <crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch>::sse_decode(
+                deserializer,
+            );
         let mut var_name =
             <crate::api::studio::accounts::types::BridgeAccountTextPatch>::sse_decode(deserializer);
         let mut var_baseUrl =
@@ -20958,6 +20966,7 @@ impl SseDecode for crate::api::studio::accounts::types::BridgePatchAccountInput 
         return crate::api::studio::accounts::types::BridgePatchAccountInput {
             enabled: var_enabled,
             authentication: var_authentication,
+            response_idle_timeout_secs: var_responseIdleTimeoutSecs,
             name: var_name,
             base_url: var_baseUrl,
             template_id: var_templateId,
@@ -21761,6 +21770,30 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeResourceWindow
             total_bytes: var_totalBytes,
             eof: var_eof,
         };
+    }
+}
+
+impl SseDecode for crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Keep;
+            }
+            1 => {
+                let mut var_value = <u64>::sse_decode(deserializer);
+                return crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Set {
+                    value: var_value,
+                };
+            }
+            2 => {
+                return crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Restore;
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 
@@ -24059,15 +24092,16 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
             0 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Preparing,
 1 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Compacting,
 2 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::WaitingApi,
-3 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking,
-4 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding,
-5 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning,
-6 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool,
-7 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting,
-8 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle,
-9 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval,
-10 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput,
-11 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping,
+3 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Steering,
+4 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking,
+5 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding,
+6 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning,
+7 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool,
+8 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting,
+9 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle,
+10 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval,
+11 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput,
+12 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping,
             _ => unreachable!("Invalid variant for BridgeThreadActivityKind: {}", inner),
         };
     }
@@ -24106,6 +24140,8 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         let mut var_outputPreview = <Option<String>>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_summary = <String>::sse_decode(deserializer);
+        let mut var_purpose = <Option<String>>::sse_decode(deserializer);
+        let mut var_cwd = <Option<String>>::sse_decode(deserializer);
         let mut var_arguments =
             <crate::api::studio::types::thread_activity::BridgeThreadActivityArguments>::sse_decode(
                 deserializer,
@@ -24134,6 +24170,8 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
             output_preview: var_outputPreview,
             name: var_name,
             summary: var_summary,
+            purpose: var_purpose,
+            cwd: var_cwd,
             arguments: var_arguments,
             state: var_state,
             ordinal: var_ordinal,
@@ -33307,6 +33345,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::settings::Acco
             self.account_id.into_into_dart().into_dart(),
             self.authentication.into_into_dart().into_dart(),
             self.remote_compaction_policy.into_into_dart().into_dart(),
+            self.response_idle_timeout_secs.into_into_dart().into_dart(),
             self.template_id.into_into_dart().into_dart(),
             self.protocol.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
@@ -33980,6 +34019,7 @@ impl flutter_rust_bridge::IntoDart
             self.enabled.into_into_dart().into_dart(),
             self.authentication.into_into_dart().into_dart(),
             self.remote_compaction_policy.into_into_dart().into_dart(),
+            self.response_idle_timeout_secs.into_into_dart().into_dart(),
             self.has_responses_models.into_into_dart().into_dart(),
             self.chatgpt_account.into_into_dart().into_dart(),
             self.chatgpt_connection.into_into_dart().into_dart(),
@@ -46634,6 +46674,7 @@ impl flutter_rust_bridge::IntoDart
         [
             self.enabled.into_into_dart().into_dart(),
             self.authentication.into_into_dart().into_dart(),
+            self.response_idle_timeout_secs.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.base_url.into_into_dart().into_dart(),
             self.template_id.into_into_dart().into_dart(),
@@ -47690,6 +47731,40 @@ impl
     for crate::api::studio::types::presentation::BridgeResourceWindow
 {
     fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeResourceWindow {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Keep => {
+                [0.into_dart()].into_dart()
+            }
+            crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Set { value } => {
+                [1.into_dart(), value.into_into_dart().into_dart()].into_dart()
+            }
+            crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Restore => {
+                [2.into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch,
+    > for crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch
+{
+    fn into_into_dart(self) -> crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch {
         self
     }
 }
@@ -50307,15 +50382,16 @@ impl flutter_rust_bridge::IntoDart
             Self::Preparing => 0.into_dart(),
             Self::Compacting => 1.into_dart(),
             Self::WaitingApi => 2.into_dart(),
-            Self::Thinking => 3.into_dart(),
-            Self::Responding => 4.into_dart(),
-            Self::Planning => 5.into_dart(),
-            Self::RunningTool => 6.into_dart(),
-            Self::Waiting => 7.into_dart(),
-            Self::Idle => 8.into_dart(),
-            Self::AwaitingApproval => 9.into_dart(),
-            Self::AwaitingInput => 10.into_dart(),
-            Self::Stopping => 11.into_dart(),
+            Self::Steering => 3.into_dart(),
+            Self::Thinking => 4.into_dart(),
+            Self::Responding => 5.into_dart(),
+            Self::Planning => 6.into_dart(),
+            Self::RunningTool => 7.into_dart(),
+            Self::Waiting => 8.into_dart(),
+            Self::Idle => 9.into_dart(),
+            Self::AwaitingApproval => 10.into_dart(),
+            Self::AwaitingInput => 11.into_dart(),
+            Self::Stopping => 12.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -50380,6 +50456,8 @@ impl flutter_rust_bridge::IntoDart
             self.output_preview.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.summary.into_into_dart().into_dart(),
+            self.purpose.into_into_dart().into_dart(),
+            self.cwd.into_into_dart().into_dart(),
             self.arguments.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
             self.ordinal.into_into_dart().into_dart(),
@@ -55664,6 +55742,7 @@ impl SseEncode for crate::api::studio::types::settings::AccountInput {
             self.remote_compaction_policy,
             serializer,
         );
+        <Option<u64>>::sse_encode(self.response_idle_timeout_secs, serializer);
         <Option<String>>::sse_encode(self.template_id, serializer);
         <String>::sse_encode(self.protocol, serializer);
         <String>::sse_encode(self.name, serializer);
@@ -56309,6 +56388,7 @@ impl SseEncode for crate::api::studio::types::settings::BridgeAccountSettingsDto
             self.remote_compaction_policy,
             serializer,
         );
+        <Option<u64>>::sse_encode(self.response_idle_timeout_secs, serializer);
         <bool>::sse_encode(self.has_responses_models, serializer);
         <Option<crate::api::studio::types::chatgpt_auth::BridgeChatGptAccountInfo>>::sse_encode(
             self.chatgpt_account,
@@ -64429,6 +64509,10 @@ impl SseEncode for crate::api::studio::accounts::types::BridgePatchAccountInput 
             self.authentication,
             serializer,
         );
+        <crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch>::sse_encode(
+            self.response_idle_timeout_secs,
+            serializer,
+        );
         <crate::api::studio::accounts::types::BridgeAccountTextPatch>::sse_encode(
             self.name, serializer,
         );
@@ -65138,6 +65222,27 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeResourceWindow
         <Option<String>>::sse_encode(self.bytes_base64, serializer);
         <u64>::sse_encode(self.total_bytes, serializer);
         <bool>::sse_encode(self.eof, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Keep => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Set { value } => {
+                <i32>::sse_encode(1, serializer);
+                <u64>::sse_encode(value, serializer);
+            }
+            crate::api::studio::accounts::types::BridgeResponseIdleTimeoutPatch::Restore => {
+                <i32>::sse_encode(2, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 
@@ -66782,15 +66887,16 @@ impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         <i32>::sse_encode(match self {crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Preparing => { 0 }
 crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Compacting => { 1 }
 crate::api::studio::types::thread_activity::BridgeThreadActivityKind::WaitingApi => { 2 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking => { 3 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding => { 4 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning => { 5 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool => { 6 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting => { 7 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle => { 8 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval => { 9 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput => { 10 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping => { 11 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Steering => { 3 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking => { 4 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding => { 5 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning => { 6 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool => { 7 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting => { 8 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle => { 9 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval => { 10 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput => { 11 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping => { 12 }
  _ => { unimplemented!(""); }}, serializer);
     }
 }
@@ -66821,6 +66927,8 @@ impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         <Option<String>>::sse_encode(self.output_preview, serializer);
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.summary, serializer);
+        <Option<String>>::sse_encode(self.purpose, serializer);
+        <Option<String>>::sse_encode(self.cwd, serializer);
         <crate::api::studio::types::thread_activity::BridgeThreadActivityArguments>::sse_encode(
             self.arguments,
             serializer,

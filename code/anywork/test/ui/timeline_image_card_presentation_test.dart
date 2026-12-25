@@ -268,7 +268,8 @@ void main() {
           ),
         ),
       );
-      expect(find.textContaining('读取图片失败 chart.png'), findsOneWidget);
+      expect(find.text('chart.png'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline), findsOneWidget);
       expect(find.text('Source file could not be opened'), findsOneWidget);
       expect(find.text('已超时'), findsOneWidget);
       expect(find.text('这张图片无法显示'), findsNothing);

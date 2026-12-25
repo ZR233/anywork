@@ -44,6 +44,7 @@ pub(crate) fn activity_kind(value: ThreadActivityKind) -> BridgeThreadActivityKi
     match value {
         ThreadActivityKind::Preparing => BridgeThreadActivityKind::Preparing,
         ThreadActivityKind::Compacting => BridgeThreadActivityKind::Compacting,
+        ThreadActivityKind::Steering => BridgeThreadActivityKind::Steering,
         ThreadActivityKind::WaitingApi => BridgeThreadActivityKind::WaitingApi,
         ThreadActivityKind::Thinking => BridgeThreadActivityKind::Thinking,
         ThreadActivityKind::Responding => BridgeThreadActivityKind::Responding,
@@ -96,6 +97,8 @@ fn activity_tool(
         output_preview: value.output_preview,
         name: value.name,
         summary: value.summary,
+        purpose: value.purpose,
+        cwd: value.cwd,
         arguments: activity_arguments(value.arguments),
         state: tool_state(value.state),
         ordinal: value.ordinal,

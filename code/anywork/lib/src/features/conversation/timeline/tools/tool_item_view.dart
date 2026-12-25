@@ -306,7 +306,6 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             _ => null,
           };
           final panelChildren = <Widget>[
-            if (_adapter.prioritizesError) ?failure,
             if (artifactValues.isNotEmpty)
               TimelineToolSemanticBody(values: artifactValues),
             ?inlineBody,
@@ -319,7 +318,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
                   color: context.colors.onSurfaceVariant,
                 ),
               ),
-            if (!_adapter.prioritizesError) ?failure,
+            ?failure,
             if (widget.additionalContentBuilder != null)
               Builder(builder: widget.additionalContentBuilder!),
           ];
@@ -399,13 +398,9 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
   }) {
     final active = summary.active && !_isStaticObservation;
     final execution = widget.item.execution;
-    final label = execution == null
-        ? summary.label
-        : [
-            execution.domain,
-            summary.label,
-            if (!expanded && execution.cwd != null) execution.cwd!,
-          ].join(' · ');
+    final label = execution?.domain == 'host'
+        ? 'host · ${summary.label}'
+        : summary.label;
     Widget buildActivityRow(String? meta) {
       final essentialMeta = !expanded || summary.keepEssentialMetaExpanded
           ? summary.essentialMeta
@@ -425,7 +420,9 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           );
           return TimelineActivityRow(
             icon: fallbackIcon,
-            leading: Builder(builder: (ctx) => builder(ctx, iconState)),
+            leading: summary.isIssue
+                ? null
+                : Builder(builder: (ctx) => builder(ctx, iconState)),
             label: label,
             active: active,
             isIssue: summary.isIssue,

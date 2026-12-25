@@ -129,8 +129,8 @@ fn process_reply(body: &Value) -> Result<(Vec<Value>, &'static str)> {
         Some(MARK_PROCESS_START) if call_tool_name(body, START_CALL).is_none() => Ok((
             call(
                 START_CALL,
-                "return {pid=tools.exec({command=args.command, interactive=true})}",
-                json!({"command":start_command()}),
+                "return {pid=tools.exec({purpose=args.purpose, command=args.command, interactive=true})}",
+                json!({"purpose":"启动事件等待观察进程","command":start_command()}),
             ),
             "process_across_turns_start_dispatched",
         )),

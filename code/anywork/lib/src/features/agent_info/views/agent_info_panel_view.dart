@@ -33,6 +33,7 @@ class AgentInfoPanelView extends StatefulWidget {
     this.onOpenLink,
     this.imageBuilder,
     this.backgroundTasks = const [],
+    this.initiallyExpandBackgroundTasks = false,
     this.runningChildThreads = const [],
     this.onSelectChildThread,
     this.now,
@@ -52,6 +53,7 @@ class AgentInfoPanelView extends StatefulWidget {
   final ValueChanged<String>? onOpenLink;
   final Widget Function(BuildContext context, String url)? imageBuilder;
   final List<AgentBackgroundTaskViewData> backgroundTasks;
+  final bool initiallyExpandBackgroundTasks;
   final List<AgentRunningChildThreadViewData> runningChildThreads;
   final ValueChanged<String>? onSelectChildThread;
   final DateTime Function()? now;
@@ -953,8 +955,7 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
       AgentBackgroundTaskState.cancelling => l10n.timelineToolStateCancelling,
     };
     final summary = task.summary.trim();
-    final label =
-        '${summary.isEmpty || summary == task.name ? type : summary} · $status';
+    final label = summary.isEmpty || summary == task.name ? type : summary;
     final arguments = task.arguments ?? '';
     final output = task.outputPreview ?? '';
     final interval = task.wakeIntervalMs;
@@ -965,36 +966,31 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
       now: widget.now,
       builder: (context, seconds) => TimelineActivityDisclosure(
         key: ValueKey('agent-info-background-task:${task.identity}'),
+        initiallyExpanded: widget.initiallyExpandBackgroundTasks,
         titleBuilder: (context, expanded) => TimelineActivityRow(
           label: label,
           icon: icon,
           active: task.state == AgentBackgroundTaskState.running,
           indicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
           expanded: expanded,
-          essentialMeta: task.domain,
-          meta: seconds == null
-              ? null
-              : activityDurationLabel(context, seconds),
-          semanticsLabel: [label, ?task.domain, task.identity].join(' · '),
+          essentialMeta: status,
+          meta: [
+            status,
+            if (task.domain == 'host') l10n.resourceHost,
+            if (seconds != null) activityDurationLabel(context, seconds),
+          ].join(' · '),
+          semanticsLabel: [
+            label,
+            status,
+            if (task.domain == 'host') l10n.resourceHost,
+            task.identity,
+          ].join(' · '),
         ),
         childrenPadding: const EdgeInsetsDirectional.only(
           start: TimelineActivityRow.contentIndent,
           bottom: 8,
         ),
         children: [
-          SelectableText('$type · ${task.identity}'),
-          if (task.originProgramId case final origin?)
-            SelectableText('${l10n.timelineToolDetailProgram} · $origin'),
-          if (task.kind == AgentBackgroundTaskKind.program && interval != null)
-            Text(
-              interval == -1
-                  ? l10n.conversationTaskWakeDisabled
-                  : l10n.conversationTaskWakeInterval(
-                      interval < 1000
-                          ? l10n.timelineToolSeconds(interval / 1000)
-                          : activityDurationLabel(context, interval ~/ 1000),
-                    ),
-            ),
           if (task.kind == AgentBackgroundTaskKind.program)
             RunCodeDetailBody(
               arguments: arguments,
@@ -1008,9 +1004,24 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
                 language: l10n.timelineToolArguments,
                 showHorizontalScrollbar: true,
               ),
+            if (task.workingDirectory case final cwd? when cwd.isNotEmpty)
+              SelectableText('${l10n.mcpCwd} · $cwd'),
             if (output.isNotEmpty)
               StudioCodeBlock(text: output, showHorizontalScrollbar: true),
           ],
+          SelectableText('$type · ${task.identity}'),
+          if (task.originProgramId case final origin?)
+            SelectableText('${l10n.timelineToolDetailProgram} · $origin'),
+          if (task.kind == AgentBackgroundTaskKind.program && interval != null)
+            Text(
+              interval == -1
+                  ? l10n.conversationTaskWakeDisabled
+                  : l10n.conversationTaskWakeInterval(
+                      interval < 1000
+                          ? l10n.timelineToolSeconds(interval / 1000)
+                          : activityDurationLabel(context, interval ~/ 1000),
+                    ),
+            ),
         ],
       ),
     );

@@ -131,6 +131,8 @@ class LspQueryToolItem extends StructuredTimelineToolAdapter {
   @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
     final args = decodeJsonObject(item.arguments);
+    final query = toolFirstLine(jsonStringValue(args['query']));
+    if (query != null) return query;
     final filePath = toolFirstLine(jsonStringValue(args['filePath']));
     final line = switch (args['line']) {
       final int n => n,
@@ -142,10 +144,6 @@ class LspQueryToolItem extends StructuredTimelineToolAdapter {
       final shortName = toolPathBasename(filePath) ?? filePath;
       final lineSuffix = (line != null && line > 0) ? ':$line' : '';
       return '$shortName$lineSuffix';
-    }
-    final query = toolFirstLine(jsonStringValue(args['query']));
-    if (query != null) {
-      return query;
     }
     final languageId = toolFirstLine(jsonStringValue(args['languageId']));
     if (languageId != null) {

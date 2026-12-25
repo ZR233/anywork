@@ -21,7 +21,7 @@ pub(crate) struct RemoteConnection {
     sender: h2::client::SendRequest<Bytes>,
     pub tasks: TaskTracker,
     pub closing: CancellationToken,
-    reason: Arc<Mutex<Option<String>>>,
+    failure: Arc<Mutex<Option<ExecutionError>>>,
     ordinary: Arc<Semaphore>,
     control: Arc<Semaphore>,
     transfer: Arc<Semaphore>,
@@ -264,19 +264,28 @@ impl RemoteConnection {
             .map_err(disconnected)?;
         let closing = CancellationToken::new();
         let tasks = TaskTracker::new();
-        let reason = Arc::new(Mutex::new(None));
+        let failure = Arc::new(Mutex::new(None));
         let stop = closing.clone();
-        let failure = reason.clone();
+        let retained_failure = failure.clone();
         tasks.spawn(async move {
-            let result = tokio::select! { result = driver => result.map_err(|error| error.to_string()), _ = stop.cancelled() => Ok(()) };
-            *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.err().unwrap_or_else(|| "SSH/h2 connection ended".into()));
+            let result = tokio::select! {
+                biased;
+                result = driver => result.map_err(connection_error),
+                _ = stop.cancelled() => Ok(()),
+            };
+            *retained_failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(result.err().unwrap_or_else(|| {
+                    ExecutionError::Disconnected("SSH/h2 connection ended".into())
+                }));
             stop.cancel();
         });
         let connection = Self {
             sender,
             tasks,
             closing,
-            reason,
+            failure,
             ordinary: Arc::new(Semaphore::new(stream::ORDINARY)),
             control: Arc::new(Semaphore::new(stream::CONTROL)),
             transfer: Arc::new(Semaphore::new(4)),
@@ -319,13 +328,11 @@ impl RemoteConnection {
     }
 
     pub(crate) fn failure(&self) -> ExecutionError {
-        ExecutionError::Disconnected(
-            self.reason
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-                .unwrap_or_else(|| "connection closed".into()),
-        )
+        self.failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| ExecutionError::Disconnected("connection closed".into()))
     }
 
     pub(crate) async fn transfer_quota(
@@ -357,14 +364,14 @@ impl RemoteConnection {
     ) -> Result<(h2::client::ResponseFuture, h2::SendStream<Bytes>), ExecutionError> {
         let mut sender = tokio::select! {
             _ = self.closing.cancelled() => return Err(self.failure()),
-            sender = self.sender.clone().ready() => sender.map_err(disconnected)?,
+            sender = self.sender.clone().ready() => sender.map_err(connection_error)?,
         };
         let request = http::Request::builder()
             .method(method)
             .uri(format!("http://helper{path}"))
             .body(())
             .map_err(protocol)?;
-        sender.send_request(request, end).map_err(disconnected)
+        sender.send_request(request, end).map_err(connection_error)
     }
 
     pub async fn spawn(&self, command: &Command) -> Result<Child, SpawnError> {
@@ -567,7 +574,7 @@ impl RemoteConnection {
             let _permit = main_permit;
             let result = async {
                 let exit = async {
-                    let bytes = stream::collect(response.into_body(), wire::RESULT_LIMIT).await.map_err(disconnected)?;
+                    let bytes = stream::collect(response.into_body(), wire::RESULT_LIMIT).await.map_err(process_response_error)?;
                     serde_json::from_slice::<wire::ExitOutcome>(&bytes).map_err(protocol)?.map_err(ExecutionError::from)
                 };
                 tokio::pin!(exit);
@@ -605,14 +612,36 @@ impl RemoteConnection {
         let (response, _) = self
             .open("POST", &format!("/process/{key}/kill"), true)
             .await?;
-        let response = response.await.map_err(disconnected)?;
+        let response = response.await.map_err(connection_error)?;
         if response.status() != http::StatusCode::NO_CONTENT {
             return Err(ExecutionError::Protocol("kill rejected".into()));
         }
         stream::collect(response.into_body(), wire::RESULT_LIMIT)
             .await
-            .map_err(disconnected)?;
+            .map_err(process_response_error)?;
         Ok(())
+    }
+}
+
+fn connection_error(error: h2::Error) -> ExecutionError {
+    if transport_lost(&error) {
+        disconnected(error)
+    } else {
+        protocol(error)
+    }
+}
+
+fn transport_lost(error: &h2::Error) -> bool {
+    error.is_io() || (error.is_go_away() && error.reason() == Some(h2::Reason::NO_ERROR))
+}
+
+fn process_response_error(error: std::io::Error) -> ExecutionError {
+    match error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<h2::Error>())
+    {
+        Some(error) if transport_lost(error) => disconnected(error),
+        _ => protocol(error),
     }
 }
 

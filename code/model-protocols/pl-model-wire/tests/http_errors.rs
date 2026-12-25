@@ -6,11 +6,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
-    use pl_model_wire::provider_error::is_http_request_timeout;
-    use pl_model_wire::transport::{HTTP_REQUEST_TIMEOUT, sse_frames};
+    use pl_model_wire::provider_error::is_timeout_failure;
+    use pl_model_wire::transport::sse_frames;
     use pl_protocol::ProviderFailureStage;
 
-    for reqwest_deadline in [Some(Duration::from_secs(15)), None] {
+    for reqwest_deadline in [Some(Duration::from_millis(250)), None] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/responses", listener.local_addr().unwrap());
         let mut builder = reqwest::Client::builder();
@@ -18,7 +18,8 @@ async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
             builder = builder.read_timeout(deadline);
         }
         let client = builder.build().unwrap();
-        let opening = sse_frames(client.get(url), None);
+        let request_timeout = Duration::from_secs(1);
+        let opening = sse_frames(client.get(url), request_timeout, None);
         tokio::pin!(opening);
         let _socket = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
@@ -30,7 +31,7 @@ async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
         .unwrap();
         tokio::time::pause();
         tokio::time::advance(
-            reqwest_deadline.unwrap_or(HTTP_REQUEST_TIMEOUT) + Duration::from_secs(1),
+            reqwest_deadline.unwrap_or(request_timeout) + Duration::from_millis(1),
         )
         .await;
         let result = tokio::time::timeout(Duration::from_secs(1), opening)
@@ -42,7 +43,7 @@ async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
         };
         assert_eq!(failure.kind, ProviderFailureKind::Transport);
         assert_eq!(failure.context.stage, ProviderFailureStage::Request);
-        assert!(is_http_request_timeout(&failure));
+        assert!(is_timeout_failure(&failure));
         assert!(!failure.message.contains("connect=true"));
         assert_eq!(
             failure
@@ -60,9 +61,9 @@ async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
 }
 
 #[tokio::test]
-async fn sse_body_idle_timeout_is_not_a_pre_header_timeout() {
+async fn sse_body_idle_timeout_is_classified_as_stream_timeout() {
     use futures::StreamExt;
-    use pl_model_wire::provider_error::is_http_request_timeout;
+    use pl_model_wire::provider_error::is_timeout_failure;
     use pl_model_wire::transport::sse_frames;
     use pl_protocol::ProviderFailureStage;
 
@@ -83,7 +84,10 @@ async fn sse_body_idle_timeout_is_not_a_pre_header_timeout() {
         socket
     };
     let (mut stream, _socket) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(sse_frames(client.get(url), None), send_headers)
+        tokio::join!(
+            sse_frames(client.get(url), Duration::from_secs(15), None),
+            send_headers
+        )
     })
     .await
     .map(|(stream, socket)| (stream.unwrap(), socket))
@@ -102,7 +106,7 @@ async fn sse_body_idle_timeout_is_not_a_pre_header_timeout() {
     };
     assert_eq!(failure.kind, ProviderFailureKind::Transport);
     assert_eq!(failure.context.stage, ProviderFailureStage::Stream);
-    assert!(!is_http_request_timeout(&failure));
+    assert!(is_timeout_failure(&failure));
 }
 
 #[tokio::test]
@@ -183,6 +187,7 @@ async fn stream_requires_event_stream_content_type() {
         (200, "Content-Type: application/json\r\n", false),
         (200, "", false),
         (401, "", false),
+        (504, "", false),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/responses", listener.local_addr().unwrap());
@@ -200,7 +205,12 @@ async fn stream_requires_event_stream_content_type() {
             );
             socket.write_all(response.as_bytes()).await.unwrap();
         });
-        let result = sse_frames(reqwest::Client::new().get(url), None).await;
+        let result = sse_frames(
+            reqwest::Client::new().get(url),
+            Duration::from_secs(1),
+            None,
+        )
+        .await;
         match result {
             Ok(mut stream) => {
                 assert!(
@@ -218,6 +228,10 @@ async fn stream_requires_event_stream_content_type() {
                     }
                     (401, PureError::Provider(failure)) => {
                         assert_eq!(failure.kind, ProviderFailureKind::Authentication);
+                    }
+                    (504, PureError::Provider(failure)) => {
+                        assert_eq!(failure.kind, ProviderFailureKind::ServiceBusy);
+                        assert!(failure.retry.is_retryable());
                     }
                     (status, error) => panic!("unexpected HTTP {status} failure: {error}"),
                 }
@@ -321,4 +335,73 @@ fn http_retry_headers_keep_the_largest_constraint_at_the_original_observation() 
         failure.retry_deadline(),
         Some(received.monotonic + Duration::from_secs(47))
     );
+}
+
+#[tokio::test]
+async fn unlabelled_responses_first_chunk_uses_the_supplied_deadline() {
+    use pl_model_wire::protocol::chatgpt::{ChatGptAvailability, ChatGptSubscription};
+    use pl_model_wire::protocol::{ProtocolEndpoint, ProtocolId, WireApi};
+    use pl_model_wire::provider_error::{
+        ClassifiedProviderError, ErrorDecodeError, ErrorPolicyBinding, ProviderErrorInput,
+        ProviderErrorPolicy, is_timeout_failure,
+    };
+    use pl_model_wire::transport::sse_frames;
+    use pl_protocol::ProviderFailureStage;
+
+    #[derive(Debug)]
+    struct NoEnvelope;
+    impl ProviderErrorPolicy for NoEnvelope {
+        fn decode_error(
+            &self,
+            _: ProviderErrorInput<'_>,
+        ) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
+            Ok(None)
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/responses", listener.local_addr().unwrap());
+    let mut endpoint = ProtocolEndpoint::new(ProtocolId::from_static("fixture"), "fixture", &url);
+    endpoint.service_capabilities.chatgpt_subscription = Some(ChatGptSubscription::new(
+        "registration".into(),
+        "generation".into(),
+        ChatGptAvailability::default(),
+        false,
+    ));
+    let deadline = Duration::from_millis(250);
+    let opening = sse_frames(
+        reqwest::Client::new().get(url.as_str()),
+        deadline,
+        Some(ErrorPolicyBinding {
+            wire_api: WireApi::Responses,
+            endpoint: Some(&endpoint),
+            policy: &NoEnvelope,
+        }),
+    );
+    tokio::pin!(opening);
+    let _socket = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            socket = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(socket.read_u8().await.unwrap());
+                    assert!(headers.len() <= 4096);
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n").await.unwrap();
+                socket
+            } => socket,
+            _ = &mut opening => panic!("completed before headers were sent"),
+        }
+    })
+    .await
+    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), opening)
+        .await
+        .expect("the configured first-chunk timeout should finish this request");
+    let Err(PureError::Provider(failure)) = result else {
+        panic!("expected a provider failure while probing the response body");
+    };
+    assert_eq!(failure.context.stage, ProviderFailureStage::Stream);
+    assert!(failure.message.contains("first chunk deadline"));
+    assert!(is_timeout_failure(&failure));
 }

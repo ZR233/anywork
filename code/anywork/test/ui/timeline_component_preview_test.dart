@@ -776,20 +776,27 @@ void main() {
     await tester.pump();
     expect(find.byType(WorkGroupMemberView), findsNWidgets(12));
     expect(find.textContaining('思考 ·'), findsNothing);
+    final commands = {
+      for (final row in tester.widgetList<TimelineActivityRow>(
+        find.byType(TimelineActivityRow),
+      ))
+        row.label: row,
+    };
     expect(
-      find.text('cargo flutter test --no-pub test/ui · 正在运行'),
-      findsOneWidget,
+      commands['cargo flutter test --no-pub test/ui']!.essentialMeta,
+      '运行中',
     );
     expect(
-      find.text('cargo test -p pl-studio-runtime timeline:: · 已完成'),
-      findsOneWidget,
+      commands['cargo test -p pl-studio-runtime timeline::']!.essentialMeta,
+      isNull,
     );
-    expect(find.text('cargo flutter analyze · 运行失败'), findsOneWidget);
-    expect(find.byIcon(Icons.terminal), findsNWidgets(3));
+    expect(commands['cargo flutter analyze']!.isIssue, isTrue);
+    expect(find.byIcon(Icons.terminal), findsNWidgets(2));
+    expect(find.byIcon(Icons.error_outline), findsOneWidget);
     expect(find.textContaining('退出码 101'), findsOneWidget);
     expect(
-      find.text('cargo xtask preview-gui --headless · 后台运行'),
-      findsOneWidget,
+      commands['cargo xtask preview-gui --headless']!.essentialMeta,
+      '后台运行',
     );
     expect(find.byType(StudioCompactChip), findsOneWidget);
     expect(find.text('reviewer'), findsOneWidget);

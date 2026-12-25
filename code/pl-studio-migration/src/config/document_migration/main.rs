@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
-use super::account::{Account, Account36, Account37};
+use super::account::{Account, Account36, Account37, Account38};
 use super::billing;
 use super::chatgpt;
 use super::wire::ModelDeclaration34;
@@ -36,27 +36,34 @@ version!(MainV36, "36.0.0", MainWire<Account36>);
 
 version!(MainV37, "37.0.0", CurrentMainWire<Account37>);
 
-// `MigratesTo` is infallible; carry the checked result out of the versioned step
-// rather than dropping invalid identity evidence or panicking inside it.
-struct MainV38(Result<MainDocument>);
+version!(MainV38, "38.0.0", CurrentMainWire<Account38>);
 
-impl Versioned for MainV38 {
-    const VERSION: &'static str = MainDocument::VERSION;
+// The subscription upgrade is fallible: refuse invalid identity evidence.
+impl MainV37 {
+    fn migrate_subscriptions(self) -> Result<MainV38> {
+        let mut document = serde_json::to_value(self.0)?;
+        for account in document["models"]["accounts"]
+            .as_object_mut()
+            .context("invalid legacy account collection")?
+            .values_mut()
+        {
+            chatgpt::migrate_account(account)?;
+        }
+        Ok(MainV38(serde_json::from_value(document)?))
+    }
 }
 
-impl MigratesTo<MainV38> for MainV37 {
-    fn migrate(self) -> MainV38 {
-        MainV38((|| {
-            let mut document = serde_json::to_value(self.0)?;
-            for account in document["models"]["accounts"]
-                .as_object_mut()
-                .context("invalid legacy account collection")?
-                .values_mut()
-            {
-                chatgpt::migrate_account(account)?;
-            }
-            Ok(serde_json::from_value(document)?)
-        })())
+impl MainV38 {
+    fn migrate_response_idle_timeout(self) -> Result<MainDocument> {
+        let mut document = serde_json::to_value(self.0)?;
+        for account in document["models"]["accounts"]
+            .as_object_mut()
+            .context("invalid legacy account collection")?
+            .values_mut()
+        {
+            account["response_idle_timeout_secs"] = serde_json::Value::Null;
+        }
+        Ok(serde_json::from_value(document)?)
     }
 }
 
@@ -171,21 +178,35 @@ pub fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainDocume
             anyhow::anyhow!("unsupported document schema"),
         ));
     }
-    if source == Some(37) {
-        let frozen: MainV37 = toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
-        let document = frozen.migrate().0.map_err(|error| {
+    if let Some(source_version @ (37 | 38)) = source {
+        let frozen: MainV38 = if source_version == 37 {
+            let old: MainV37 = toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
+            old.migrate_subscriptions().map_err(|error| {
+                toml_schema::migration_error(
+                    path,
+                    ENTITY,
+                    source,
+                    target,
+                    "migrate subscription bindings",
+                    error,
+                )
+            })?
+        } else {
+            toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?
+        };
+        let document = frozen.migrate_response_idle_timeout().map_err(|error| {
             toml_schema::migration_error(
                 path,
                 ENTITY,
                 source,
                 target,
-                "migrate subscription bindings",
+                "migrate account response idle timeout",
                 error,
             )
         })?;
         return Ok(LoadedDocument {
             document,
-            source_version: 37,
+            source_version,
             migrated: true,
         });
     }
@@ -326,6 +347,61 @@ mod tests {
              catalog = \"zhipu\"\n\
              {runtime}"
         )
+    }
+
+    #[test]
+    fn schema_38_preserves_account_fields_and_schema_39_round_trips_timeout() -> Result<()> {
+        let path = Path::new("main.toml");
+        let original = schema_36_document("")
+            .replace("schema_version = 36", "schema_version = 38")
+            .replace(
+                "enabled = false",
+                "enabled = false\nremote_compaction_policy = \"disabled\"",
+            );
+        let loaded = load_main(path, &original)?;
+        assert_eq!(loaded.source_version, 38);
+        assert!(loaded.migrated);
+        let accounts = &loaded.document.0.models.accounts;
+        assert_eq!(accounts[RESPONSES_ACCOUNT].name, "OpenAI");
+        assert!(!accounts[CHAT_ACCOUNT].enabled);
+        assert_eq!(
+            accounts[CHAT_ACCOUNT].remote_compaction_policy,
+            RemoteCompactionPolicy::Disabled
+        );
+        assert!(
+            accounts
+                .values()
+                .all(|account| account.response_idle_timeout_secs.is_none())
+        );
+        let encoded = loaded.document.encode()?;
+        assert!(encoded.contains("schema_version = 39"));
+        assert!(!encoded.contains("response_idle_timeout_secs"));
+        assert_eq!(load_main(path, &encoded)?.document, loaded.document);
+
+        let configured = original.replace(
+            "enabled = false",
+            "enabled = false\nresponse_idle_timeout_secs = 45",
+        );
+        assert!(
+            load_main(path, &configured).is_err(),
+            "schema 38 must reject future fields"
+        );
+        let current = load_main(
+            path,
+            &configured.replace("schema_version = 38", "schema_version = 39"),
+        )?;
+        assert!(!current.migrated);
+        assert_eq!(
+            current.document.0.models.accounts[CHAT_ACCOUNT].response_idle_timeout_secs,
+            Some(45)
+        );
+        assert!(
+            current
+                .document
+                .encode()?
+                .contains("response_idle_timeout_secs = 45")
+        );
+        Ok(())
     }
 
     /// A schema 34 or 35 document: the frozen account wire of the first maintained schemas.
@@ -736,7 +812,7 @@ extra.binding.request.headers.X-Account-Id = "old-workspace"
         assert!(encoded.contains("official-old-slug"));
         assert!(!encoded.contains("app_EMoamEEZ73f0CkXaXp7hrann"));
         let again = load_main(path, &encoded)?;
-        assert_eq!(again.source_version, 38);
+        assert_eq!(again.source_version, 39);
         assert!(!again.migrated);
         assert_eq!(again.document, loaded.document);
         Ok(())
@@ -858,7 +934,7 @@ extra.binding.request.headers.X-Account-Id = "old-workspace"
         resume_for_startup(&paths, &credentials, &EmptyAgents)?;
         let candidate = fs::read_to_string(paths.config_file())?;
         let current = load_main(paths.config_file(), &candidate)?;
-        assert_eq!(current.source_version, 38);
+        assert_eq!(current.source_version, 39);
         assert_retired_alias_preserved(&current.document.0.models.accounts["old"])?;
         let route = &current.document.0.mode_model_routes["mode.auto"];
         assert_eq!(route.account_id, "old");

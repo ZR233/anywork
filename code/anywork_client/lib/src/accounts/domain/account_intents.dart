@@ -47,6 +47,27 @@ final class AccountModelsRestore extends AccountModelsPatch {
   const AccountModelsRestore();
 }
 
+sealed class ResponseIdleTimeoutPatch {
+  const ResponseIdleTimeoutPatch();
+  const factory ResponseIdleTimeoutPatch.keep() = ResponseIdleTimeoutKeep;
+  const factory ResponseIdleTimeoutPatch.set(int value) =
+      ResponseIdleTimeoutSet;
+  const factory ResponseIdleTimeoutPatch.restore() = ResponseIdleTimeoutRestore;
+}
+
+final class ResponseIdleTimeoutKeep extends ResponseIdleTimeoutPatch {
+  const ResponseIdleTimeoutKeep();
+}
+
+final class ResponseIdleTimeoutSet extends ResponseIdleTimeoutPatch {
+  const ResponseIdleTimeoutSet(this.value);
+  final int value;
+}
+
+final class ResponseIdleTimeoutRestore extends ResponseIdleTimeoutPatch {
+  const ResponseIdleTimeoutRestore();
+}
+
 final class CreateAccountCommand {
   CreateAccountCommand({
     required this.identity,
@@ -57,6 +78,7 @@ final class CreateAccountCommand {
     required this.baseUrl,
     required this.secret,
     this.initialBillingPolicy,
+    this.responseIdleTimeoutSecs,
     this.remoteCompactionPolicy = RemoteCompactionPolicy.auto,
     Iterable<AccountModelCommand> customModels = const [],
     Iterable<AccountModelConnectionCommand> modelConnectionModes = const [],
@@ -72,6 +94,7 @@ final class CreateAccountCommand {
   final String baseUrl;
   final AccountSecretCommand secret;
   final BillingPolicy? initialBillingPolicy;
+  final int? responseIdleTimeoutSecs;
   final RemoteCompactionPolicy remoteCompactionPolicy;
   final List<AccountModelCommand> customModels;
   final List<AccountModelConnectionCommand> modelConnectionModes;
@@ -90,6 +113,7 @@ final class PatchAccountCommand {
     this.secret = const AccountSecretCommand.preserve(),
     this.customModels = const AccountModelsPatch.keep(),
     this.remoteCompactionPolicy,
+    this.responseIdleTimeoutSecs = const ResponseIdleTimeoutPatch.keep(),
   });
   final NativeAccountIdentity identity;
 
@@ -105,6 +129,7 @@ final class PatchAccountCommand {
 
   /// Null keeps the backend's canonical value; explicit Auto clears override.
   final RemoteCompactionPolicy? remoteCompactionPolicy;
+  final ResponseIdleTimeoutPatch responseIdleTimeoutSecs;
 }
 
 sealed class AutoCompactIntent {

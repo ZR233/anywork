@@ -32,6 +32,13 @@ pub async fn patch_account(
                 enabled: input.enabled,
                 authentication: input.authentication.into(),
                 remote_compaction_policy: input.remote_compaction_policy.map(Into::into),
+                response_idle_timeout_secs: match input.response_idle_timeout_secs {
+                    BridgeResponseIdleTimeoutPatch::Keep => p::ResponseIdleTimeoutPatch::Keep,
+                    BridgeResponseIdleTimeoutPatch::Set { value } => {
+                        p::ResponseIdleTimeoutPatch::Set { value }
+                    }
+                    BridgeResponseIdleTimeoutPatch::Restore => p::ResponseIdleTimeoutPatch::Restore,
+                },
                 name: text(input.name),
                 base_url: text(input.base_url),
                 template_id: text(input.template_id),

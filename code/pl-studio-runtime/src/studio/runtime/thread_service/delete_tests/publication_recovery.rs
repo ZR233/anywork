@@ -269,6 +269,14 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             format!("{error:#}").contains("failed-only deletion MCP watcher failed"),
             "{error:#}"
         );
+        let public = error
+            .downcast_ref::<crate::StudioError>()
+            .context("safe delete diagnostic")?;
+        assert_eq!(
+            public.details.as_ref().unwrap()["deletionReason"],
+            "mcp_release_unconfirmed"
+        );
+        assert!(!public.message.contains("MCP watcher failed"));
         assert_eq!(
             runtime
                 .store

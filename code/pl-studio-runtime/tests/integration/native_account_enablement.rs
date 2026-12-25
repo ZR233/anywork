@@ -22,6 +22,7 @@ fn patch(account: &str, enabled: bool, revision: u64) -> PatchAccountRequest {
         enabled: Some(enabled),
         authentication: Default::default(),
         remote_compaction_policy: None,
+        response_idle_timeout_secs: Default::default(),
         name: Default::default(),
         base_url: Default::default(),
         template_id: Default::default(),
@@ -379,6 +380,67 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
             support::tool_output(&env.root_provider, CALL)?
                 .contains("Native model account is disabled")
         );
+        Ok(())
+    }
+    .await;
+    env.finish(result).await
+}
+
+#[tokio::test]
+async fn account_idle_timeout_patch_keeps_sets_and_restores_the_override() -> Result<()> {
+    use pl_studio_runtime::{AccountTextPatch, ResponseIdleTimeoutPatch};
+
+    let env = Environment::new(vec![], vec![]).await?;
+    let result = async {
+        let read = || -> Result<(u64, Option<u64>)> {
+            let snapshot = env.runtime.settings().read()?.config;
+            let account = snapshot
+                .settings
+                .accounts
+                .iter()
+                .find(|account| account.account_id == ROOT)
+                .context("fixture account")?;
+            Ok((snapshot.revision, account.response_idle_timeout_secs))
+        };
+        let request = |revision, id: &str, intent| PatchAccountRequest {
+            expected_revision: revision,
+            operation_id: id.into(),
+            enabled: None,
+            response_idle_timeout_secs: intent,
+            ..patch(ROOT, true, revision)
+        };
+        let (mut revision, initial) = read()?;
+        assert_eq!(initial, None);
+        for (id, intent, expected) in [
+            (
+                "set-idle",
+                ResponseIdleTimeoutPatch::Set { value: 45 },
+                Some(45),
+            ),
+            ("rename", ResponseIdleTimeoutPatch::Keep, Some(45)),
+            ("clear-idle", ResponseIdleTimeoutPatch::Restore, None),
+        ] {
+            let mut patch = request(revision, id, intent);
+            if id == "rename" {
+                patch.name = AccountTextPatch::Set {
+                    value: "Renamed fixture".into(),
+                };
+            }
+            env.runtime.accounts().patch(patch).await?;
+            let (next_revision, value) = read()?;
+            revision = next_revision;
+            assert_eq!(value, expected, "{id}");
+        }
+        for value in [0, 14, 3601] {
+            let invalid = request(
+                revision,
+                &format!("invalid-idle-{value}"),
+                ResponseIdleTimeoutPatch::Set { value },
+            );
+            let error = env.runtime.accounts().patch(invalid).await.unwrap_err();
+            assert!(format!("{error:#}").contains("response_idle_timeout_secs"));
+            assert_eq!(read()?, (revision, None), "invalid value must not be saved");
+        }
         Ok(())
     }
     .await;

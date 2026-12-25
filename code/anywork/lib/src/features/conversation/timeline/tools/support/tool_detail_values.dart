@@ -220,6 +220,25 @@ String? toolPathBasename(String? value) {
   return segment.isEmpty ? value : segment;
 }
 
+/// The first file is the target, not the directory. Only add directory
+/// components when another delivered path has the same filename.
+String? toolFileTargetSummary(Iterable<String> paths) {
+  final files = paths.where((path) => path.trim().isNotEmpty).toSet().toList();
+  if (files.isEmpty) return null;
+  final parts = [
+    for (final file in files) file.replaceAll(r'\', '/').split('/'),
+  ];
+  var depth = 1;
+  String suffix(List<String> path) =>
+      path.skip(path.length > depth ? path.length - depth : 0).join('/');
+  while (depth < parts.first.length &&
+      parts.skip(1).any((path) => suffix(path) == suffix(parts.first))) {
+    depth++;
+  }
+  final label = suffix(parts.first);
+  return files.length == 1 ? label : '$label · +${files.length - 1}';
+}
+
 String timelineFormatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';

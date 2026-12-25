@@ -141,6 +141,16 @@ mixin _FrbAccountsTransport {
                   models: models.map(_manualModelInput).toList(),
                 ),
             },
+            responseIdleTimeoutSecs: switch (command.responseIdleTimeoutSecs) {
+              ResponseIdleTimeoutKeep() =>
+                const frb_accounts.BridgeResponseIdleTimeoutPatch.keep(),
+              ResponseIdleTimeoutRestore() =>
+                const frb_accounts.BridgeResponseIdleTimeoutPatch.restore(),
+              ResponseIdleTimeoutSet(:final value) =>
+                frb_accounts.BridgeResponseIdleTimeoutPatch.set_(
+                  value: BigInt.from(value),
+                ),
+            },
             remoteCompactionPolicy: command.remoteCompactionPolicy == null
                 ? null
                 : _remoteCompactionPolicyToFrb(command.remoteCompactionPolicy!),

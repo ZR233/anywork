@@ -103,6 +103,7 @@ enum BridgeThreadActivityKind {
   preparing,
   compacting,
   waitingApi,
+  steering,
   thinking,
   responding,
   planning,
@@ -128,6 +129,8 @@ class BridgeThreadActivityToolEntry {
   final String? outputPreview;
   final String name;
   final String summary;
+  final String? purpose;
+  final String? cwd;
   final BridgeThreadActivityArguments arguments;
   final BridgeThreadActivityToolState state;
   final BigInt? ordinal;
@@ -147,6 +150,8 @@ class BridgeThreadActivityToolEntry {
     this.outputPreview,
     required this.name,
     required this.summary,
+    this.purpose,
+    this.cwd,
     required this.arguments,
     required this.state,
     this.ordinal,
@@ -168,6 +173,8 @@ class BridgeThreadActivityToolEntry {
       outputPreview.hashCode ^
       name.hashCode ^
       summary.hashCode ^
+      purpose.hashCode ^
+      cwd.hashCode ^
       arguments.hashCode ^
       state.hashCode ^
       ordinal.hashCode ^
@@ -191,6 +198,8 @@ class BridgeThreadActivityToolEntry {
           outputPreview == other.outputPreview &&
           name == other.name &&
           summary == other.summary &&
+          purpose == other.purpose &&
+          cwd == other.cwd &&
           arguments == other.arguments &&
           state == other.state &&
           ordinal == other.ordinal &&

@@ -3,33 +3,30 @@ import 'package:test/test.dart';
 
 void main() {
   group('projectConversationActivity', () {
-    test(
-      'maps waitingApi to thinking and normalizes summary to single line',
-      () {
-        const activity = ThreadActivityView(
-          threadId: 'thread-1',
-          identity: 'act-1',
-          revision: 2,
-          turnId: 'turn-1',
-          executionId: 'exec-1',
-          kind: ThreadActivityKind.waitingApi,
-          summary: '  first line \n  second   line  ',
-          thinkingSummary: 'Inspecting state',
-          thinkingSeconds: 12,
-          tools: ThreadActivityTools.empty,
-        );
+    test('preserves waitingApi and normalizes summary to single line', () {
+      const activity = ThreadActivityView(
+        threadId: 'thread-1',
+        identity: 'act-1',
+        revision: 2,
+        turnId: 'turn-1',
+        executionId: 'exec-1',
+        kind: ThreadActivityKind.waitingApi,
+        summary: '  first line \n  second   line  ',
+        thinkingSummary: 'Inspecting state',
+        thinkingSeconds: 12,
+        tools: ThreadActivityTools.empty,
+      );
 
-        final projected = projectConversationActivity(activity: activity);
+      final projected = projectConversationActivity(activity: activity);
 
-        expect(projected, isNotNull);
-        expect(projected!.kind, ConversationActivityKind.thinking);
-        expect(projected.summary, 'first line second line');
-        expect(projected.thinkingSummary, 'Inspecting state');
-        expect(projected.thinkingSeconds, 12);
-        expect(projected.turnId, 'turn-1');
-        expect(projected.executionId, 'exec-1');
-      },
-    );
+      expect(projected, isNotNull);
+      expect(projected!.kind, ConversationActivityKind.waitingApi);
+      expect(projected.summary, 'first line second line');
+      expect(projected.thinkingSummary, 'Inspecting state');
+      expect(projected.thinkingSeconds, 12);
+      expect(projected.turnId, 'turn-1');
+      expect(projected.executionId, 'exec-1');
+    });
 
     test(
       'projects Waiting then Idle while preserving an independent process',
@@ -39,6 +36,8 @@ void main() {
           taskId: 'pid-1',
           name: 'exec',
           summary: 'cat',
+          purpose: '读取命令输入',
+          cwd: '/workspace',
           arguments: ThreadActivityArgumentsKind.commandLine,
           state: ThreadActivityToolState.running,
           kind: ThreadActivityTaskKind.process,
@@ -93,6 +92,9 @@ void main() {
         expect(idle.turnId, 'turn-2');
         expect(idle.activeTools.single, process);
         expect(idle.activeTools.single.originTurnId, 'turn-1');
+        expect(idle.activeTools.single.purpose, '读取命令输入');
+        expect(idle.activeTools.single.cwd, '/workspace');
+        expect(idle.activeTools.single.summary, 'cat');
       },
     );
 

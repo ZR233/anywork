@@ -121,7 +121,12 @@ impl LspRuntimeRegistry {
             if let Some(partition) = partition
                 && let Err(error) = partition.shutdown_partition(true).await
             {
-                tracing::warn!(%id, %error, "LSP execution partition reclamation failed");
+                let (reason, issue_count) = match error {
+                    LspRuntimeError::ReleasedWithIssues { issues } => ("released_with_issues", issues.len()),
+                    LspRuntimeError::ReleaseUnconfirmed { issues, .. } => ("release_unconfirmed", issues.len()),
+                    _ => ("unexpected_shutdown_failure", 1),
+                };
+                tracing::warn!(executor_id = %id, reason, issue_count, "LSP execution partition reclamation");
             }
         });
         Ok(partition)
@@ -131,6 +136,20 @@ impl LspRuntimeRegistry {
         self.execution
             .as_ref()
             .is_some_and(|(_, signal)| signal.is_cancelled())
+    }
+
+    pub(super) fn owns_disconnected_partition(&self, id: ExecutorId) -> bool {
+        self.execution
+            .as_ref()
+            .is_some_and(|(original, closing)| *original == id && closing.is_cancelled())
+            && self.scopes.upgrade().is_some_and(|owner| {
+                let scopes = owner.lock().expect("LSP execution scopes are not poisoned");
+                !scopes.stop.is_cancelled()
+                    && scopes
+                        .partitions
+                        .get(&id)
+                        .is_some_and(|partition| Arc::ptr_eq(&partition.state, &self.state))
+            })
     }
 
     pub(super) fn partition_views(&self) -> Vec<Self> {

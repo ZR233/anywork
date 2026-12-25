@@ -119,7 +119,7 @@ async fn exec_and_stdin_use_one_actual_pipe_and_preserve_domain_output() {
     let exec_owner = owner.clone();
     let mut running = tokio::spawn(async move {
         exec.execute(
-            r#"{"command":"cat; printf err >&2","domain":"cloud-gpu","interactive":true,"timeoutMs":17000,"maxOutputBytes":50000}"#
+            r#"{"purpose":"验证下游进程执行","command":"cat; printf err >&2","domain":"cloud-gpu","interactive":true,"timeoutMs":17000,"maxOutputBytes":50000}"#
                 .into(),
             ExecContext {
                 process: exec_owner,
@@ -182,9 +182,16 @@ async fn invalid_exec_never_admits_a_process() {
     let owner = PipeOwner::default();
     let tool = ExecTool::<PipeOwner>::new(exec_definition());
     for raw in [
-        r#"{"command":"cat","timeoutMs":0}"#,
-        r#"{"command":"cat","maxOutputBytes":0}"#,
-        r#"{"command":"  "}"#,
+        r#"{"command":"cat"}"#,
+        r#"{"command":"cat","purpose":null}"#,
+        r#"{"command":"cat","purpose":""}"#,
+        r#"{"command":"cat","purpose":" \t　"}"#,
+        r#"{"command":"cat","purpose":"检查\n输入"}"#,
+        r#"{"command":"cat","purpose":"检查\r输入"}"#,
+        r#"{"command":"cat","purpose":"检查\u2028输入"}"#,
+        r#"{"purpose":"验证下游进程执行","command":"cat","timeoutMs":0}"#,
+        r#"{"purpose":"验证下游进程执行","command":"cat","maxOutputBytes":0}"#,
+        r#"{"purpose":"验证下游进程执行","command":"  "}"#,
     ] {
         let error = tool
             .execute(

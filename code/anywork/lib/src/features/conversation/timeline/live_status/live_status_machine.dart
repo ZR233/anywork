@@ -107,6 +107,7 @@ abstract final class LiveStatusMachine {
           attemptId: attemptId,
           itemId: itemId,
           text: text,
+          steering: activity?.kind == feed.ConversationActivityKind.steering,
           startedAtMs: startedAtMs,
         );
       case feed.LiveStatusWorking(
@@ -121,6 +122,7 @@ abstract final class LiveStatusMachine {
             items,
             activity?.activeTools ?? const <feed.ThreadActivityToolEntry>[],
           ),
+          activityKind: activity?.kind,
           waitingForEvent: waitingForEvent,
           reasoningPreview: reasoningPreview,
           startedAtMs: startedAtMs,

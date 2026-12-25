@@ -155,6 +155,7 @@ pub(super) fn account_edit(
         bearer_token,
         initial_billing_policy: input.initial_billing_policy.clone(),
         remote_compaction_policy: input.remote_compaction_policy.unwrap_or(current_policy),
+        response_idle_timeout_secs: input.response_idle_timeout_secs,
         custom_models: input
             .custom_models
             .into_iter()

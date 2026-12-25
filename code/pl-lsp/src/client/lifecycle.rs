@@ -368,15 +368,24 @@ impl LspClient {
             self.record_last_error(issue.to_string()).await;
         }
         if let Err(error) = reclaim {
+            let disconnected_process_executor = if shutdown.transport_unconfirmed {
+                None
+            } else {
+                error.disconnected_executor()
+            };
             let mut issues = shutdown.issues.clone();
             issues.push(Arc::new(LspRuntimeError::shutdown_step(
                 "LSP client did not confirm process-tree reclamation",
                 error,
             )));
-            Err(LspRuntimeError::ReleaseUnconfirmed { issues })
+            Err(LspRuntimeError::ReleaseUnconfirmed {
+                issues,
+                disconnected_process_executor,
+            })
         } else if shutdown.transport_unconfirmed {
             Err(LspRuntimeError::ReleaseUnconfirmed {
                 issues: shutdown.issues.clone(),
+                disconnected_process_executor: None,
             })
         } else {
             shutdown.released_result()

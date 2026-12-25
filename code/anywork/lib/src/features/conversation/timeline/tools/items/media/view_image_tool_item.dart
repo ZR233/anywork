@@ -74,7 +74,7 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
   @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) =>
       switch (item.statusString) {
-        'succeeded' || 'completed' => null,
+        'succeeded' || 'completed' => statusTitle(l10n, item),
         _ => super.rowTarget(l10n, item),
       };
 

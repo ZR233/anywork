@@ -35,6 +35,8 @@ pub enum ThreadActivityKind {
     /// provider 调用已经真正开始执行，但还没有任何已观测的流式事实：attempt 运行中，或 core 报告
     /// provider 调用已经在执行（`Running`）。
     WaitingApi,
+    /// 已请求中断当前采样，等待同一轮次携带追加消息接续。
+    Steering,
     /// attempt 运行中且只观测到 reasoning。
     Thinking,
     /// attempt 运行中且已观测到输出正文，或最新 attempt 已提交且无 tool call。
@@ -61,6 +63,7 @@ impl ThreadActivityKind {
         match self {
             Self::Preparing => "preparing",
             Self::Compacting => "compacting",
+            Self::Steering => "steering",
             Self::WaitingApi => "waitingApi",
             Self::Thinking => "thinking",
             Self::Responding => "responding",
@@ -135,6 +138,12 @@ pub struct ThreadActivityToolEntry {
     pub name: String,
     /// 命令行摘要，或工具名称；取决于 [`Self::arguments`]。
     pub summary: String,
+    /// 内置 exec 的展示目的；不替代 summary 中的完整命令。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// 已解析的实际目录优先，其次为调用方明确交付的目录；未知时不补造。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub arguments: ThreadActivityArguments,
     /// 该调用当前的执行状态；活跃条目只会是 `running` / `awaitingApproval` / `cancelling`。
     pub state: ThreadActivityToolState,

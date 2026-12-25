@@ -11083,27 +11083,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AccountInput dco_decode_account_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return AccountInput(
       accountId: dco_decode_String(arr[0]),
       authentication: dco_decode_bridge_account_authentication_intent(arr[1]),
       remoteCompactionPolicy:
           dco_decode_opt_box_autoadd_bridge_remote_compaction_policy(arr[2]),
-      templateId: dco_decode_opt_String(arr[3]),
-      protocol: dco_decode_String(arr[4]),
-      name: dco_decode_String(arr[5]),
-      baseUrl: dco_decode_String(arr[6]),
-      secret: dco_decode_account_secret_input(arr[7]),
+      responseIdleTimeoutSecs: dco_decode_opt_box_autoadd_u_64(arr[3]),
+      templateId: dco_decode_opt_String(arr[4]),
+      protocol: dco_decode_String(arr[5]),
+      name: dco_decode_String(arr[6]),
+      baseUrl: dco_decode_String(arr[7]),
+      secret: dco_decode_account_secret_input(arr[8]),
       initialBillingPolicy: dco_decode_opt_box_autoadd_bridge_billing_policy(
-        arr[8],
+        arr[9],
       ),
-      customModels: dco_decode_list_account_model_input(arr[9]),
+      customModels: dco_decode_list_account_model_input(arr[10]),
       modelConnectionModes: dco_decode_list_account_model_connection_input(
-        arr[10],
+        arr[11],
       ),
       modelAutoCompactLimits: dco_decode_list_account_model_auto_compact_input(
-        arr[11],
+        arr[12],
       ),
     );
   }
@@ -13995,48 +13996,49 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeAccountSettingsDto dco_decode_bridge_account_settings_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 30)
-      throw Exception('unexpected arr length: expect 30 but see ${arr.length}');
+    if (arr.length != 31)
+      throw Exception('unexpected arr length: expect 31 but see ${arr.length}');
     return BridgeAccountSettingsDto(
       enabled: dco_decode_bool(arr[0]),
       authentication: dco_decode_bridge_account_authentication_method(arr[1]),
       remoteCompactionPolicy: dco_decode_bridge_remote_compaction_policy(
         arr[2],
       ),
-      hasResponsesModels: dco_decode_bool(arr[3]),
+      responseIdleTimeoutSecs: dco_decode_opt_box_autoadd_u_64(arr[3]),
+      hasResponsesModels: dco_decode_bool(arr[4]),
       chatgptAccount: dco_decode_opt_box_autoadd_bridge_chat_gpt_account_info(
-        arr[4],
+        arr[5],
       ),
       chatgptConnection:
-          dco_decode_opt_box_autoadd_bridge_chat_gpt_connection_state(arr[5]),
-      billingKind: dco_decode_bridge_billing_kind(arr[6]),
-      billingPolicy: dco_decode_bridge_billing_policy(arr[7]),
-      inferredBillingPolicy: dco_decode_bridge_billing_policy(arr[8]),
+          dco_decode_opt_box_autoadd_bridge_chat_gpt_connection_state(arr[6]),
+      billingKind: dco_decode_bridge_billing_kind(arr[7]),
+      billingPolicy: dco_decode_bridge_billing_policy(arr[8]),
+      inferredBillingPolicy: dco_decode_bridge_billing_policy(arr[9]),
       billingPolicyOverride: dco_decode_opt_box_autoadd_bridge_billing_policy(
-        arr[9],
+        arr[10],
       ),
-      modelEnabledOverrides: dco_decode_Map_String_bool_None(arr[10]),
-      accountId: dco_decode_String(arr[11]),
-      templateId: dco_decode_opt_String(arr[12]),
-      protocol: dco_decode_String(arr[13]),
-      name: dco_decode_String(arr[14]),
-      baseUrl: dco_decode_String(arr[15]),
-      hasBearerToken: dco_decode_bool(arr[16]),
-      usageQueryRevision: dco_decode_u_64(arr[17]),
-      credentialRequired: dco_decode_bool(arr[18]),
-      capabilitySource: dco_decode_String(arr[19]),
-      hostedWebSearch: dco_decode_bool(arr[20]),
-      hostedWebSearchDialect: dco_decode_String(arr[21]),
-      standaloneWebSearch: dco_decode_opt_String(arr[22]),
-      promptCacheDialect: dco_decode_String(arr[23]),
-      responsesProgrammaticToolCalling: dco_decode_bool(arr[24]),
-      defaultModelId: dco_decode_String(arr[25]),
-      customModels: dco_decode_list_bridge_custom_model_settings_dto(arr[26]),
+      modelEnabledOverrides: dco_decode_Map_String_bool_None(arr[11]),
+      accountId: dco_decode_String(arr[12]),
+      templateId: dco_decode_opt_String(arr[13]),
+      protocol: dco_decode_String(arr[14]),
+      name: dco_decode_String(arr[15]),
+      baseUrl: dco_decode_String(arr[16]),
+      hasBearerToken: dco_decode_bool(arr[17]),
+      usageQueryRevision: dco_decode_u_64(arr[18]),
+      credentialRequired: dco_decode_bool(arr[19]),
+      capabilitySource: dco_decode_String(arr[20]),
+      hostedWebSearch: dco_decode_bool(arr[21]),
+      hostedWebSearchDialect: dco_decode_String(arr[22]),
+      standaloneWebSearch: dco_decode_opt_String(arr[23]),
+      promptCacheDialect: dco_decode_String(arr[24]),
+      responsesProgrammaticToolCalling: dco_decode_bool(arr[25]),
+      defaultModelId: dco_decode_String(arr[26]),
+      customModels: dco_decode_list_bridge_custom_model_settings_dto(arr[27]),
       modelConnectionModes:
-          dco_decode_list_bridge_model_connection_settings_dto(arr[27]),
+          dco_decode_list_bridge_model_connection_settings_dto(arr[28]),
       modelAutoCompactLimits:
-          dco_decode_list_bridge_model_auto_compact_settings_dto(arr[28]),
-      catalogId: dco_decode_opt_String(arr[29]),
+          dco_decode_list_bridge_model_auto_compact_settings_dto(arr[29]),
+      catalogId: dco_decode_opt_String(arr[30]),
     );
   }
 
@@ -20972,19 +20974,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgePatchAccountInput dco_decode_bridge_patch_account_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return BridgePatchAccountInput(
       enabled: dco_decode_opt_box_autoadd_bool(arr[0]),
       authentication: dco_decode_bridge_account_authentication_intent(arr[1]),
-      name: dco_decode_bridge_account_text_patch(arr[2]),
-      baseUrl: dco_decode_bridge_account_text_patch(arr[3]),
-      templateId: dco_decode_bridge_account_text_patch(arr[4]),
-      protocol: dco_decode_bridge_account_text_patch(arr[5]),
-      secret: dco_decode_account_secret_input(arr[6]),
-      customModels: dco_decode_bridge_account_models_patch(arr[7]),
+      responseIdleTimeoutSecs: dco_decode_bridge_response_idle_timeout_patch(
+        arr[2],
+      ),
+      name: dco_decode_bridge_account_text_patch(arr[3]),
+      baseUrl: dco_decode_bridge_account_text_patch(arr[4]),
+      templateId: dco_decode_bridge_account_text_patch(arr[5]),
+      protocol: dco_decode_bridge_account_text_patch(arr[6]),
+      secret: dco_decode_account_secret_input(arr[7]),
+      customModels: dco_decode_bridge_account_models_patch(arr[8]),
       remoteCompactionPolicy:
-          dco_decode_opt_box_autoadd_bridge_remote_compaction_policy(arr[8]),
+          dco_decode_opt_box_autoadd_bridge_remote_compaction_policy(arr[9]),
     );
   }
 
@@ -21515,6 +21520,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalBytes: dco_decode_u_64(arr[3]),
       eof: dco_decode_bool(arr[4]),
     );
+  }
+
+  @protected
+  BridgeResponseIdleTimeoutPatch dco_decode_bridge_response_idle_timeout_patch(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    switch (raw[0]) {
+      case 0:
+        return BridgeResponseIdleTimeoutPatch_Keep();
+      case 1:
+        return BridgeResponseIdleTimeoutPatch_Set(
+          value: dco_decode_u_64(raw[1]),
+        );
+      case 2:
+        return BridgeResponseIdleTimeoutPatch_Restore();
+      default:
+        throw Exception("unreachable");
+    }
   }
 
   @protected
@@ -23000,8 +23024,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 19)
+      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
     return BridgeThreadActivityToolEntry(
       callId: dco_decode_String(arr[0]),
       taskId: dco_decode_opt_String(arr[1]),
@@ -23014,13 +23038,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       outputPreview: dco_decode_opt_String(arr[8]),
       name: dco_decode_String(arr[9]),
       summary: dco_decode_String(arr[10]),
-      arguments: dco_decode_bridge_thread_activity_arguments(arr[11]),
-      state: dco_decode_bridge_thread_activity_tool_state(arr[12]),
-      ordinal: dco_decode_opt_box_autoadd_u_64(arr[13]),
-      startedAt: dco_decode_opt_box_autoadd_i_64(arr[14]),
-      wait: dco_decode_opt_box_autoadd_bridge_thread_wait_presentation(arr[15]),
+      purpose: dco_decode_opt_String(arr[11]),
+      cwd: dco_decode_opt_String(arr[12]),
+      arguments: dco_decode_bridge_thread_activity_arguments(arr[13]),
+      state: dco_decode_bridge_thread_activity_tool_state(arr[14]),
+      ordinal: dco_decode_opt_box_autoadd_u_64(arr[15]),
+      startedAt: dco_decode_opt_box_autoadd_i_64(arr[16]),
+      wait: dco_decode_opt_box_autoadd_bridge_thread_wait_presentation(arr[17]),
       backgroundExecution:
-          dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(arr[16]),
+          dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(arr[18]),
     );
   }
 
@@ -29274,6 +29300,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_decode_opt_box_autoadd_bridge_remote_compaction_policy(
           deserializer,
         );
+    var var_responseIdleTimeoutSecs = sse_decode_opt_box_autoadd_u_64(
+      deserializer,
+    );
     var var_templateId = sse_decode_opt_String(deserializer);
     var var_protocol = sse_decode_String(deserializer);
     var var_name = sse_decode_String(deserializer);
@@ -29290,6 +29319,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       accountId: var_accountId,
       authentication: var_authentication,
       remoteCompactionPolicy: var_remoteCompactionPolicy,
+      responseIdleTimeoutSecs: var_responseIdleTimeoutSecs,
       templateId: var_templateId,
       protocol: var_protocol,
       name: var_name,
@@ -32648,6 +32678,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_remoteCompactionPolicy = sse_decode_bridge_remote_compaction_policy(
       deserializer,
     );
+    var var_responseIdleTimeoutSecs = sse_decode_opt_box_autoadd_u_64(
+      deserializer,
+    );
     var var_hasResponsesModels = sse_decode_bool(deserializer);
     var var_chatgptAccount =
         sse_decode_opt_box_autoadd_bridge_chat_gpt_account_info(deserializer);
@@ -32692,6 +32725,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       enabled: var_enabled,
       authentication: var_authentication,
       remoteCompactionPolicy: var_remoteCompactionPolicy,
+      responseIdleTimeoutSecs: var_responseIdleTimeoutSecs,
       hasResponsesModels: var_hasResponsesModels,
       chatgptAccount: var_chatgptAccount,
       chatgptConnection: var_chatgptConnection,
@@ -41634,6 +41668,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_authentication = sse_decode_bridge_account_authentication_intent(
       deserializer,
     );
+    var var_responseIdleTimeoutSecs =
+        sse_decode_bridge_response_idle_timeout_patch(deserializer);
     var var_name = sse_decode_bridge_account_text_patch(deserializer);
     var var_baseUrl = sse_decode_bridge_account_text_patch(deserializer);
     var var_templateId = sse_decode_bridge_account_text_patch(deserializer);
@@ -41647,6 +41683,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return BridgePatchAccountInput(
       enabled: var_enabled,
       authentication: var_authentication,
+      responseIdleTimeoutSecs: var_responseIdleTimeoutSecs,
       name: var_name,
       baseUrl: var_baseUrl,
       templateId: var_templateId,
@@ -42329,6 +42366,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalBytes: var_totalBytes,
       eof: var_eof,
     );
+  }
+
+  @protected
+  BridgeResponseIdleTimeoutPatch sse_decode_bridge_response_idle_timeout_patch(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        return BridgeResponseIdleTimeoutPatch_Keep();
+      case 1:
+        var var_value = sse_decode_u_64(deserializer);
+        return BridgeResponseIdleTimeoutPatch_Set(value: var_value);
+      case 2:
+        return BridgeResponseIdleTimeoutPatch_Restore();
+      default:
+        throw UnimplementedError('');
+    }
   }
 
   @protected
@@ -44332,6 +44389,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_outputPreview = sse_decode_opt_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_summary = sse_decode_String(deserializer);
+    var var_purpose = sse_decode_opt_String(deserializer);
+    var var_cwd = sse_decode_opt_String(deserializer);
     var var_arguments = sse_decode_bridge_thread_activity_arguments(
       deserializer,
     );
@@ -44355,6 +44414,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       outputPreview: var_outputPreview,
       name: var_name,
       summary: var_summary,
+      purpose: var_purpose,
+      cwd: var_cwd,
       arguments: var_arguments,
       state: var_state,
       ordinal: var_ordinal,
@@ -53114,6 +53175,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.remoteCompactionPolicy,
       serializer,
     );
+    sse_encode_opt_box_autoadd_u_64(self.responseIdleTimeoutSecs, serializer);
     sse_encode_opt_String(self.templateId, serializer);
     sse_encode_String(self.protocol, serializer);
     sse_encode_String(self.name, serializer);
@@ -56597,6 +56659,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.remoteCompactionPolicy,
       serializer,
     );
+    sse_encode_opt_box_autoadd_u_64(self.responseIdleTimeoutSecs, serializer);
     sse_encode_bool(self.hasResponsesModels, serializer);
     sse_encode_opt_box_autoadd_bridge_chat_gpt_account_info(
       self.chatgptAccount,
@@ -63669,6 +63732,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.authentication,
       serializer,
     );
+    sse_encode_bridge_response_idle_timeout_patch(
+      self.responseIdleTimeoutSecs,
+      serializer,
+    );
     sse_encode_bridge_account_text_patch(self.name, serializer);
     sse_encode_bridge_account_text_patch(self.baseUrl, serializer);
     sse_encode_bridge_account_text_patch(self.templateId, serializer);
@@ -64192,6 +64259,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.bytesBase64, serializer);
     sse_encode_u_64(self.totalBytes, serializer);
     sse_encode_bool(self.eof, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_response_idle_timeout_patch(
+    BridgeResponseIdleTimeoutPatch self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    switch (self) {
+      case BridgeResponseIdleTimeoutPatch_Keep():
+        sse_encode_i_32(0, serializer);
+      case BridgeResponseIdleTimeoutPatch_Set(value: final value):
+        sse_encode_i_32(1, serializer);
+        sse_encode_u_64(value, serializer);
+      case BridgeResponseIdleTimeoutPatch_Restore():
+        sse_encode_i_32(2, serializer);
+    }
   }
 
   @protected
@@ -65636,6 +65720,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.outputPreview, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.summary, serializer);
+    sse_encode_opt_String(self.purpose, serializer);
+    sse_encode_opt_String(self.cwd, serializer);
     sse_encode_bridge_thread_activity_arguments(self.arguments, serializer);
     sse_encode_bridge_thread_activity_tool_state(self.state, serializer);
     sse_encode_opt_box_autoadd_u_64(self.ordinal, serializer);

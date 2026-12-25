@@ -238,10 +238,36 @@ fn silent_detached_process_keeps_its_domain_after_foreground_ends() {
     let task = state.tasks.get_mut("background").unwrap();
     task.turn_id = "turn".into();
     task.cancel_requested = false;
+    let command = format!("  printf '%s\\n' '{}'  ", "完整输出".repeat(100));
+    task.invocation = Some(any_agent::model::ModelToolCall {
+        call_id: task.call_id.clone(),
+        tool_id: task.tool_id.clone(),
+        arguments: any_agent::context::OpaquePayload::new(
+            "application/json",
+            1,
+            serde_json::json!({
+                "command": command,
+                "purpose": "检查远程执行输出",
+                "cwd": "probe"
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        presentation_contract: Some(any_agent::model::ToolPresentationContract::new(
+            "builtin.exec@3",
+        )),
+        rejection: None,
+    });
     let scheduled = project_activity("thread", &state, None).unwrap();
     assert_eq!(scheduled.tools.active[0].domain.as_deref(), Some("host"));
     assert_eq!(scheduled.tools.active[0].started_at_ms, Some(1_234));
     assert!(scheduled.tools.active[0].background_execution.is_none());
+    assert_eq!(scheduled.tools.active[0].summary, command);
+    assert_eq!(
+        scheduled.tools.active[0].purpose.as_deref(),
+        Some("检查远程执行输出")
+    );
+    assert_eq!(scheduled.tools.active[0].cwd.as_deref(), Some("probe"));
 
     let target = crate::ToolExecutionMetadata {
         requested_domain: Some("host".into()),
@@ -266,6 +292,10 @@ fn silent_detached_process_keeps_its_domain_after_foreground_ends() {
         Some(&target)
     );
     assert!(streaming.revision > scheduled.revision);
+    assert_eq!(
+        streaming.tools.active[0].cwd.as_deref(),
+        Some("/host/probe")
+    );
 
     state.execution = None;
     state.turns = Arc::from([]);
@@ -274,10 +304,26 @@ fn silent_detached_process_keeps_its_domain_after_foreground_ends() {
     let background = project_activity("thread", &state, Some(&streaming)).unwrap();
     assert_eq!(background.kind, ThreadActivityKind::Idle);
     assert_eq!(background.tools.active[0].kind, TaskKind::Process);
+    assert_eq!(background.tools.active[0].summary, command);
+    assert_eq!(
+        background.tools.active[0].purpose.as_deref(),
+        Some("检查远程执行输出")
+    );
     assert_eq!(
         background.tools.active[0].background_execution.as_ref(),
         Some(&target)
     );
+    state
+        .tasks
+        .get_mut("background")
+        .unwrap()
+        .invocation
+        .as_mut()
+        .unwrap()
+        .presentation_contract = None;
+    let legacy = project_activity("thread", &state, Some(&background)).unwrap();
+    assert_eq!(legacy.tools.active[0].purpose, None);
+    assert_eq!(legacy.tools.active[0].summary, command);
     state.tasks.get_mut("background").unwrap().status = TaskStatus::Succeeded;
     assert!(project_activity("thread", &state, Some(&background)).is_none());
 }

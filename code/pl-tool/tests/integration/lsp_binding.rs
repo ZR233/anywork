@@ -569,31 +569,22 @@ async fn empty_binding_is_idempotent() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let registry = LspRuntimeRegistry::new();
     let host = local_host(root.path())?;
-    let mut updates = registry.subscribe();
     let lease = registry
         .acquire_workspace(root.path(), Some(host.clone()), None)
         .await?;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if registry
-                .snapshots_for_workspace(root.path())
-                .await
-                .is_empty()
-            {
-                break;
-            }
-            updates.recv().await?;
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
     lease.wait_initialized().await?;
-    while updates.try_recv().is_ok() {}
+    // Lease membership itself publishes an update. An unannounced invalid
+    // definition makes a redundant scan observable without spawning a process.
+    let directory = root.path().join(".anywork/lsp");
+    tokio::fs::create_dir_all(&directory).await?;
+    let sentinel = directory.join("unannounced.toml");
+    tokio::fs::write(&sentinel, "not valid TOML").await?;
     let mut additional_users = Vec::new();
     for _ in 0..5 {
         let user = registry
             .acquire_workspace(root.path(), Some(host.clone()), None)
             .await?;
+        user.wait_initialized().await?;
         additional_users.push(user);
         anyhow::ensure!(
             registry
@@ -602,10 +593,20 @@ async fn empty_binding_is_idempotent() -> anyhow::Result<()> {
                 .is_empty()
         );
     }
+    lease
+        .refresh_configuration(Some(host.clone()), None)
+        .await?;
+    lease.wait_initialized().await?;
     anyhow::ensure!(
-        updates.try_recv().is_err(),
-        "identical empty binding must not publish Loading again"
+        registry
+            .snapshots_for_workspace(root.path())
+            .await
+            .iter()
+            .any(|server| server.id == "unannounced"
+                && server.phase == pl_lsp::runtime::LspLifecyclePhase::Failed),
+        "explicit refresh must detect the new definition"
     );
+    tokio::fs::remove_file(sentinel).await?;
     lease
         .refresh_configuration(Some(host.clone()), None)
         .await?;
@@ -747,12 +748,17 @@ async fn local_host_identity_tracks_executor_and_does_not_restart_shared_process
             root.path().to_str().unwrap(),
         )?);
         anyhow::ensure!(next.identity() == identity);
-        let mut updates = registry.subscribe();
-        let _second_user = registry
+        let second_user = registry
             .acquire_workspace(root.path(), Some(next), None)
             .await?;
+        second_user.wait_initialized().await?;
+        let messages = log_messages(&root.path().join("lease.jsonl")).await?;
         anyhow::ensure!(
-            updates.try_recv().is_err(),
+            messages
+                .iter()
+                .filter(|message| message["method"] == "fixture/start")
+                .count()
+                == 1,
             "same execution binding must not restart LSP"
         );
         let result = registry

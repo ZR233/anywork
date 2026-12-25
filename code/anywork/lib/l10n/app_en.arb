@@ -2707,6 +2707,8 @@
   "timelineWaitStatusFailed": "Failed",
   "timelineWaitStatusCancelled": "Cancelled",
   "timelineWaitStatusInterrupted": "Stopped",
+  "conversationActivityWaitingApi": "Waiting for response",
+  "conversationActivitySteering": "Resuming with new input",
   "conversationActivityWaitingTools": "Waiting for tools",
   "conversationActivityWaitingMessages": "Waiting for a subagent or new message",
   "conversationActivityWaitingTimer": "Timer",
@@ -5137,5 +5139,8 @@
   "remoteCompactionAuto": "Automatic (default)",
   "remoteCompactionEnabled": "Enabled",
   "remoteCompactionDisabled": "Disabled",
-  "remoteCompactionResponsesOnly": "Applies only to Responses models."
+  "remoteCompactionResponsesOnly": "Applies only to Responses models.",
+  "accountResponseIdleTimeout": "Response idle timeout (seconds)",
+  "accountResponseIdleTimeoutUnit": "s",
+  "accountResponseIdleTimeoutRange": "Enter a whole number from 15 to 3600 seconds."
 }

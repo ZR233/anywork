@@ -566,7 +566,7 @@ impl SessionRuntime {
             // review obligations stay owned for retry, independent of tool release.
             self.0.finish_execution_statistics(id).await;
             if let Err(tool_error) = self
-                .close_retired_native_tools(id, &resources, report)
+                .close_retired_native_tools(id, &resources, purpose, report)
                 .await
             {
                 report.errors.push(tool_error);
@@ -594,7 +594,9 @@ impl SessionRuntime {
                 {
                     self.0.finish_execution_statistics(id).await;
                     if let Err(tool_error) = self
-                        .close_retired_native_tools(id, &resources, report)
+                        // Terminal review delivery did not join; do not separate
+                        // an unconfirmed original process on this error path.
+                        .close_retired_native_tools(id, &resources, ClosePurpose::Preserve, report)
                         .await
                     {
                         report.errors.push(tool_error);

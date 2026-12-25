@@ -20,6 +20,9 @@ enum ThreadActivityKind {
   /// 已提交模型请求但尚无任何流式事实（等待 API）。
   waitingApi,
 
+  /// 已发出中断请求，正在接续本轮消息。
+  steering,
+
   /// 已开始产出 reasoning。
   thinking,
 
@@ -87,7 +90,7 @@ final class ToolExecutionMetadata {
       Object.hash(domain, requestedDomain, targetLabel, transport, cwd);
 }
 
-/// 活动里的活跃工具条目；`summary` 是命令行摘要或工具名称。
+/// 活动里的活跃工具条目；`summary` 保留命令或工具名称，目的不替换原始命令。
 final class ThreadActivityToolEntry {
   const ThreadActivityToolEntry({
     required this.callId,
@@ -95,6 +98,8 @@ final class ThreadActivityToolEntry {
     required this.summary,
     required this.arguments,
     required this.state,
+    this.purpose,
+    this.cwd,
     this.taskId,
     this.ordinal,
     this.startedAt,
@@ -114,6 +119,8 @@ final class ThreadActivityToolEntry {
   final String name;
   final String summary;
   final ThreadActivityArgumentsKind arguments;
+  final String? purpose;
+  final String? cwd;
   final ThreadActivityToolState state;
   final int? ordinal;
   final int? startedAt;
@@ -131,8 +138,10 @@ final class ThreadActivityToolEntry {
   final int? startedAtMs;
   final String? outputPreview;
 
-  /// 单行工具预览：命令行摘要优先，缺完整参数时为工具名称。
+  /// 单行工具预览：交付的目的优先，无目的的历史记录保留命令摘要。
   String get singleLineLabel {
+    final purpose = this.purpose?.trim();
+    if (purpose != null && purpose.isNotEmpty) return purpose;
     final trimmed = summary.trim();
     return trimmed.isEmpty ? name : trimmed;
   }
@@ -145,6 +154,8 @@ final class ThreadActivityToolEntry {
             taskId == other.taskId &&
             name == other.name &&
             summary == other.summary &&
+            purpose == other.purpose &&
+            cwd == other.cwd &&
             arguments == other.arguments &&
             state == other.state &&
             ordinal == other.ordinal &&
@@ -166,6 +177,8 @@ final class ThreadActivityToolEntry {
     taskId,
     name,
     summary,
+    purpose,
+    cwd,
     arguments,
     state,
     ordinal,

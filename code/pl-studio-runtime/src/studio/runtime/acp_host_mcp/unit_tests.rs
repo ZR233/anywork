@@ -1040,6 +1040,72 @@ return tools.transfer_file({
 }
 
 #[tokio::test]
+async fn host_mcp_rejects_invalid_exec_purpose_before_process_admission() -> Result<()> {
+    with_ssh_workspace(|workspace| {
+        Box::pin(async move {
+            let mut peer = workspace.start_default().await?;
+            let discovery = peer
+                .tool(
+                    "anywork_api",
+                    json!({"full":true,"ids":["exec"],"toolSummary":"Inspect command input requirements"}),
+                )
+                .await?;
+            assert!(
+                discovery["tools"][0]["input"]["schema"]["required"]
+                    .as_array()
+                    .context("exec required input fields")?
+                    .contains(&json!("purpose"))
+            );
+            let owner = workspace
+                .services
+                .last()
+                .context("Host MCP service")?
+                .0
+                .program_owner()
+                .context("Program owner")?
+                .clone();
+            let source = r#"
+                for _, input in ipairs({
+                    {command="touch rejected-purpose"},
+                    {command="touch rejected-purpose", purpose=json.null},
+                    {command="touch rejected-purpose", purpose=""},
+                    {command="touch rejected-purpose", purpose=" \t　"},
+                    {command="touch rejected-purpose", purpose="检查\n目录"},
+                    {command="touch rejected-purpose", purpose="检查\r目录"},
+                    {command="touch rejected-purpose", purpose="检查目录\n"},
+                }) do
+                    local ok, err = pcall(tools.exec, input)
+                    assert(not ok and err.code=="invalid_argument", json.encode(err))
+                end
+                assert(#proc.ps()==0)
+                assert(#tools.list_commands({activeOnly=false}).commands==0)
+                return "invalid purposes rejected before admission"
+            "#;
+            let receipt = peer
+                .tool("anywork_run_code", json!({"input":source, "mode":"detach"}))
+                .await?;
+            let result = owner
+                .wait_task(
+                    receipt["id"].as_str().context("Program receipt id")?,
+                    CancellationToken::new(),
+                )
+                .await?;
+            assert!(
+                matches!(result.outcome, any_agent::thread::ToolOutcome::Succeeded),
+                "{result:?}"
+            );
+            assert_eq!(
+                result.output.data().context("Program output")?["output"],
+                "invalid purposes rejected before admission"
+            );
+            assert!(!workspace.root.join("rejected-purpose").exists());
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tokio::test]
 async fn recovered_wait_and_submission_use_the_original_workspace_program() -> Result<()> {
     with_ssh_workspace(|workspace| {
             Box::pin(async move {
@@ -1080,7 +1146,7 @@ async fn recovered_wait_and_submission_use_the_original_workspace_program() -> R
                 assert_eq!(discovery["tools"][0]["call"], r#"tools["exec"](args)"#);
 
                 let source = r#"--! wake_ms=-1
-local pid = tools.exec({command="printf marker >> marker.txt; while [ ! -f release.txt ]; do sleep 0.02; done; printf output"})
+local pid = tools.exec({purpose='验证命令执行与输出', command="printf marker >> marker.txt; while [ ! -f release.txt ]; do sleep 0.02; done; printf output"})
 return proc.wait(pid)"#;
                 let args = json!({"input":source, "clientRequestId":"once", "mode":"detach"});
                 peer.discard_tool_response("anywork_run_code", args.clone())
@@ -1180,7 +1246,7 @@ async fn dropping_an_auto_http_request_preserves_the_accepted_program() -> Resul
                 let mut reconnect = peer.clone();
                 reconnect.initialize().await?;
                 let args = json!({"clientRequestId":"disconnect-once","input": r#"
-local pid = tools.exec({command="printf once >> disconnect.txt; while [ ! -f finish.txt ]; do sleep 0.02; done; printf result"})
+local pid = tools.exec({purpose='验证命令执行与输出', command="printf once >> disconnect.txt; while [ ! -f finish.txt ]; do sleep 0.02; done; printf result"})
 return proc.wait(pid)"#});
                 let input = args.clone();
                 let abandoned = tokio::spawn(async move {
@@ -1237,8 +1303,8 @@ async fn acp_queries_commands_across_programs_and_reaps_on_member_close() -> Res
                 assert_eq!(discovered["tools"][0]["id"], "list_commands");
 
                 let source = pl_provider_fixture::source_with_args(r#"
-                    local interactive = tools.exec({command=args.interactive, cwd='.', interactive=true})
-                    local background = tools.exec({command=args.background})
+                    local interactive = tools.exec({purpose='验证命令执行与输出', command=args.interactive, cwd='.', interactive=true})
+                    local background = tools.exec({purpose='验证命令执行与输出', command=args.background})
                     return {interactive=interactive, background=background}
                 "#, &json!({"interactive": INTERACTIVE, "background": BACKGROUND}));
                 let created = peer.tool("anywork_run_code", json!({"input":source})).await?;
@@ -1259,10 +1325,28 @@ async fn acp_queries_commands_across_programs_and_reaps_on_member_close() -> Res
                             && task.origin_program_id.as_deref() == Some(origin)
                     })
                     .context("independently owned Process task")?
-                    .id
                     .clone();
+                let invocation = detached_task.invocation.as_ref().context("exec invocation")?;
+                assert_eq!(
+                    invocation.presentation_contract.as_ref().map(|contract| contract.as_str()),
+                    Some("builtin.exec@3")
+                );
+                let input: Value = serde_json::from_str(invocation.arguments.content())?;
+                assert_eq!(input["purpose"], "验证命令执行与输出");
+                assert!(
+                    input["command"] == INTERACTIVE || input["command"] == BACKGROUND,
+                    "Host MCP must retain the actual command alongside its purpose"
+                );
+                let activity = pl_studio_session::thread_projection::project_activity(
+                    "host-process", &owner.snapshot(), None,
+                ).context("Host MCP process activity")?;
+                let active = activity.tools.active.iter()
+                    .find(|task| task.task_id.as_deref() == Some(detached_task.id.as_str()))
+                    .context("Host MCP Process activity entry")?;
+                assert_eq!(active.purpose.as_deref(), Some("验证命令执行与输出"));
+                assert_eq!(Some(active.summary.as_str()), input["command"].as_str());
                 let pending = peer.tool("anywork_wait", json!({
-                    "taskIds": [detached_task], "cursor": created["cursor"], "timeoutMs": 100
+                    "taskIds": [detached_task.id], "cursor": created["cursor"], "timeoutMs": 100
                 })).await?;
                 assert_eq!(pending["reason"], "observationDeadline");
                 assert_eq!(pending["events"], json!([]));
@@ -1450,7 +1534,7 @@ async fn ipc_disconnect_ends_wait_and_reconnect_reads_original_program() -> Resu
                 workspace.services.push((service, tools));
                 let peer = IpcClient::connect(endpoint.clone(), capability.clone()).await?;
                 let source = r#"--! wake_ms=-1
-local pid = tools.exec({command="printf ipc >> ipc-marker.txt; while [ ! -f ipc-release.txt ]; do sleep 0.02; done; printf original"})
+local pid = tools.exec({purpose='验证命令执行与输出', command="printf ipc >> ipc-marker.txt; while [ ! -f ipc-release.txt ]; do sleep 0.02; done; printf original"})
 return proc.wait(pid)"#;
                 let receipt = tool(&peer, "anywork_run_code", json!({
                     "input":source, "clientRequestId":"ipc-thread-once", "mode":"detach",

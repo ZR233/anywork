@@ -94,7 +94,7 @@ extension StudioLocalizationsX on BuildContext {
   /// 固定活动条的准确阶段标签。
   ///
   /// 与 Timeline 的推理/工具组标签彼此独立：那里描述“历史上发生过什么”，这里只描述
-  /// “此刻在做什么”。等待 API 与已开始 reasoning 都显示“思考中”；保存被明确阻塞时
+  /// “此刻在做什么”。等待响应、接续与实际推理分别显示；保存被明确阻塞时
   /// 显示准确原因，而不是回落到“思考中”。存储状态按 typed `canResume` 区分“已恢复
   /// 待继续”“等待保存恢复”与“具体故障”，绝不解析错误文本来判定。
   String conversationActivityLabel(ConversationActivityView view) {
@@ -103,6 +103,9 @@ extension StudioLocalizationsX on BuildContext {
       ConversationActivityKind.preparing => l10n.conversationActivityPreparing,
       ConversationActivityKind.compacting =>
         l10n.conversationActivityCompacting,
+      ConversationActivityKind.waitingApi =>
+        l10n.conversationActivityWaitingApi,
+      ConversationActivityKind.steering => l10n.conversationActivitySteering,
       ConversationActivityKind.thinking => l10n.timelineReasoningActive,
       ConversationActivityKind.responding =>
         l10n.conversationActivityResponding,
@@ -417,6 +420,8 @@ extension ConversationActivityKindX on ConversationActivityKind {
   IconData get icon => switch (this) {
     ConversationActivityKind.preparing => Icons.menu_book_outlined,
     ConversationActivityKind.compacting => Icons.compress_outlined,
+    ConversationActivityKind.waitingApi => Icons.hourglass_empty,
+    ConversationActivityKind.steering => Icons.sync,
     ConversationActivityKind.thinking => Icons.psychology_alt_outlined,
     ConversationActivityKind.responding => Icons.edit_note_outlined,
     ConversationActivityKind.planning => Icons.route_outlined,

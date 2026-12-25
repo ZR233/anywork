@@ -31,12 +31,10 @@ impl SessionRuntime {
         if let Some(services) = services {
             services
                 .factory
-                .close_scope_tools(id, &scope)
-                .await
-                .map_err(|source| ThreadAssemblyError::Resource {
-                    operation: "close preparation binding and MCP",
-                    source: source.into_boxed_dyn_error(),
-                })?;
+                // Private preparation cleanup does not qualify for shared
+                // process separation, even when deletion owns the preparation.
+                .close_scope_tools(id, &scope, ClosePurpose::Preserve)
+                .await?;
         }
         if scope.has_obligations() {
             return Err(ThreadAssemblyError::Unpublished(id.into()));
@@ -62,26 +60,35 @@ impl SessionRuntime {
         &self,
         id: &str,
         resources: &Arc<crate::session::NativeResources>,
+        purpose: ClosePurpose,
         report: &mut MemberCloseReport,
     ) -> Result<(), ThreadAssemblyError> {
-        // This is the existing registered LSP user, not an inference from the
-        // aggregate MCP/LSP result. The LSP registry keeps any final host cleanup.
-        let lease = resources.binding().and_then(|binding| binding.lsp_lease);
-        let services = self.0.state().host.agent_services.clone();
+        let had_lsp = resources
+            .binding()
+            .is_some_and(|binding| binding.lsp_lease.is_some());
+        let (services, purpose) = {
+            let state = self.0.state();
+            let purpose = if state.session.is_unpublished_child(id) {
+                ClosePurpose::Preserve
+            } else {
+                purpose
+            };
+            (state.host.agent_services.clone(), purpose)
+        };
         let result = if let Some(services) = services {
             services
                 .factory
-                .close_scope_tools(id, resources)
+                .close_scope_tools(id, resources, purpose)
                 .await
-                .map_err(|source| ThreadAssemblyError::Resource {
-                    operation: "close Native tool binding and MCP",
-                    source: source.into_boxed_dyn_error(),
-                })
         } else {
             Ok(())
         };
+        // is_closed() is a denial of new lease operations, not a release
+        // receipt. An unconfirmed close must never publish a false success.
         if !resources.candidates.has_obligations()
-            && lease.as_ref().is_none_or(|lease| lease.is_closed())
+            && (!had_lsp
+                || resources.binding().is_none()
+                || matches!(&result, Err(ThreadAssemblyError::McpRelease { .. })))
         {
             report.consumers.lsp = ReleaseState::Released;
         }
@@ -146,12 +153,12 @@ impl SessionRuntime {
             // captures for a History retry, but do not pin unrelated LSP/MCP users.
             let ((delivery_stopped, storage), tools) = tokio::join!(
                 drain,
-                self.close_retired_native_tools(id, resources, report),
+                self.close_retired_native_tools(id, resources, purpose, report),
             );
             (delivery_stopped, storage, tools)
         } else {
             // A Delete owner first retires the binding and only then deletes observations.
-            self.close_retired_native_tools(id, resources, report)
+            self.close_retired_native_tools(id, resources, purpose, report)
                 .await?;
             let (delivery_stopped, storage) = drain.await;
             (delivery_stopped, storage, Ok(()))

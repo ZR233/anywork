@@ -52,6 +52,7 @@ pub(super) fn summary(
         | ThreadActivityKind::Planning
         | ThreadActivityKind::Waiting
         | ThreadActivityKind::Idle
+        | ThreadActivityKind::Steering
         | ThreadActivityKind::WaitingApi
         | ThreadActivityKind::AwaitingInput => String::new(),
     };

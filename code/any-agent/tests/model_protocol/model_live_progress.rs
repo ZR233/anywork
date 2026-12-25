@@ -1679,3 +1679,181 @@ async fn opaque_reasoning_does_not_crowd_out_the_answer() {
         ["answer"]
     );
 }
+
+#[tokio::test]
+async fn steer_during_responses_stream_preserves_only_public_text_without_waiting_for_eof() {
+    check_stream_followup(StreamFollowup::Steer).await;
+}
+
+#[tokio::test]
+async fn stop_and_continue_sends_explicit_intent_after_the_interrupted_reply() {
+    check_stream_followup(StreamFollowup::Resume).await;
+}
+
+#[tokio::test]
+async fn new_message_after_stop_has_no_implicit_continue() {
+    check_stream_followup(StreamFollowup::NewMessage).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamFollowup {
+    Steer,
+    Resume,
+    NewMessage,
+}
+
+async fn check_stream_followup(action: StreamFollowup) {
+    use any_agent::thread::{
+        ResumeRequest,
+        input::{InputDriverOptions, InputPurpose, ThreadInput},
+    };
+    const RESUME: &str =
+        "The user has chosen to continue. Please resume the previous task from where it left off.";
+    let prompt = if action == StreamFollowup::Resume {
+        RESUME
+    } else {
+        "expand it"
+    };
+    let held = ReplyStage::new();
+    let next = ReplyStage::new();
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(Protocol::ResponsesHttp, "initial question", 0, held.gated(vec![
+            json!({"type":"response.created","response":{"id":"old","model":"live-fixture"}}),
+            json!({"type":"response.output_item.added","output_index":0,
+                "item":{"id":"reasoning","type":"reasoning","summary":[]}}),
+            json!({"type":"response.reasoning_text.delta","item_id":"reasoning","content_index":0,"delta":"private-thought"}),
+            json!({"type":"response.output_item.added","output_index":1,
+                "item":{"id":"tool-item","call_id":"call_0","type":"function_call","name":"read_file","arguments":""}}),
+            json!({"type":"response.function_call_arguments.delta","item_id":"tool-item","call_id":"call_0","delta":"{\"path\":\"private-arg"}),
+            json!({"type":"response.output_text.delta","item_id":"answer","content_index":0,"delta":"visible-prefix"}),
+        ], vec![])),
+        Step::prompt(Protocol::ResponsesHttp, prompt, 1, next.gated(vec![],
+            pl_provider_fixture::responses_text("expanded", "replacement", "live-fixture"))),
+    ]).await.unwrap();
+    let runtime = pl_model::runtime::new_with_account_id(
+        "fixture",
+        pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
+        model("live-fixture", ModelTransportProfile::responses_http()),
+    )
+    .unwrap();
+    let session = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None))
+        .open_session()
+        .await
+        .unwrap();
+    let thread = crate::support::start("insert-in-stream".into(), session)
+        .await
+        .unwrap();
+    let run = {
+        let thread = thread.clone();
+        let mut turn = user_turn("initial question");
+        turn.max_model_steps = ModelStepLimit::Limited(3.try_into().unwrap());
+        tokio::spawn(async move { thread.run_turn(turn).await })
+    };
+    let mut updates = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !thread.snapshot().model_progress.as_ref().is_some_and(|p| {
+            p.progress
+                .parts()
+                .iter()
+                .any(|part| part.text() == "visible-prefix")
+        }) {
+            updates.next().await.expect("running response");
+        }
+    })
+    .await
+    .expect("the owner must already have observed the body");
+    let driver = InputDriverOptions {
+        max_model_steps: ModelStepLimit::Unlimited,
+    };
+    if action != StreamFollowup::Steer {
+        let execution = thread.snapshot().execution.unwrap().id;
+        assert!(thread.interrupt_execution(execution).await.unwrap());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while thread.snapshot().execution.is_some() {
+                updates.next().await.expect("settling stop");
+            }
+        })
+        .await
+        .expect("stop must settle without EOF");
+    }
+    if action == StreamFollowup::Resume {
+        thread
+            .resume_execution(
+                ResumeRequest {
+                    operation_id: "resume".into(),
+                    expected_continuation_token: thread.snapshot().continuation.unwrap().id,
+                    request_digest: None,
+                },
+                driver,
+            )
+            .await
+            .unwrap();
+    } else {
+        thread
+            .submit_input(
+                ThreadInput {
+                    id: "second".into(),
+                    purpose: InputPurpose::Message,
+                    payload: any_agent::context::OpaquePayload::text("expand it"),
+                    context: vec![crate::support::text("expand it")],
+                },
+                (action == StreamFollowup::NewMessage).then_some(driver),
+            )
+            .await
+            .unwrap();
+    }
+    let replacement = tokio::time::timeout(Duration::from_secs(3), next.wait_reached()).await;
+    assert!(!held.is_released());
+    held.release();
+    next.release();
+    replacement.expect("replacement must reach HTTP before the original stream is released");
+    let done = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap();
+    if action == StreamFollowup::Steer {
+        assert_eq!(done.unwrap().model_steps, 2);
+    } else {
+        assert!(matches!(done, Err(any_agent::ThreadError::Cancelled)));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while thread.snapshot().execution.is_some() {
+                updates.next().await.expect("resumed response");
+            }
+        })
+        .await
+        .expect("second turn settled");
+    }
+    thread.close().await.unwrap();
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let input = requests[1].body["input"].to_string();
+    assert_eq!(input.matches("visible-prefix").count(), 1, "{input}");
+    assert!(
+        requests[1].body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["role"] == "assistant" && item.to_string().contains("visible-prefix")),
+        "{input}"
+    );
+    assert!(
+        input.contains("未完成回复")
+            && !input.contains("private-thought")
+            && !input.contains("private-arg")
+            && !input.contains("call_0"),
+        "{input}"
+    );
+    assert!(input.find("visible-prefix").unwrap() < input.find(prompt).unwrap());
+    assert_eq!(
+        input.matches(RESUME).count(),
+        usize::from(action == StreamFollowup::Resume)
+    );
+    if action != StreamFollowup::Steer {
+        assert!(
+            input
+                .find("The user stopped the previous execution.")
+                .unwrap()
+                < input.find(prompt).unwrap()
+        );
+    }
+}

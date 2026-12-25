@@ -87,6 +87,10 @@ while True:
             index_until_hover = False
         result = {"contents": {"kind": "plaintext", "value": os.environ.get("LSP_FIXTURE_HOVER", "fixture hover")}}
     elif method == "shutdown":
+        if os.environ.get("LSP_FIXTURE_REJECT_SHUTDOWN") == "1":
+            send({"jsonrpc": "2.0", "id": message["id"],
+                  "error": {"code": -32603, "message": "fixture shutdown warning"}})
+            continue
         if os.environ.get("LSP_FIXTURE_LATE_DIAGNOSTIC"):
             publish_diagnostic(os.environ["LSP_FIXTURE_LATE_DIAGNOSTIC"])
         result = None

@@ -12,6 +12,7 @@ import '../state/timeline_feed_projection.dart';
 import '../state/timeline_resource_handoff.dart';
 import '../tools/items/media/view_image_tool_item.dart';
 import '../tools/tool_item_view.dart';
+import '../tools/support/tool_detail_values.dart';
 import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_resource_range_view.dart';
@@ -416,8 +417,13 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
             :final toolName,
             :final status,
             :final presentationContract,
+            :final preview,
           ) &&
           final ToolMemberHead tool:
+        final facts = preview is Map
+            ? Map<String, Object?>.from(preview)
+            : <String, Object?>{};
+        final arguments = facts['arguments'];
         return TimelineToolItemView(
           item: TimelineToolPresentation(
             id: head.id,
@@ -425,8 +431,15 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
             name: toolName,
             presentationContract: presentationContract ?? '',
             statusString: normalizeWorkGroupToolStatus(status),
-            arguments: '',
+            arguments: arguments is String
+                ? arguments
+                : jsonEncode(arguments is Map ? arguments : facts),
             output: '',
+            payload: facts,
+            error: facts['error'] is String ? facts['error'] as String : null,
+            execution: facts['domain'] == 'host'
+                ? const ToolExecutionMetadata(domain: 'host')
+                : null,
             createdAt: _time(head.startedAtMs),
             completedAt: _time(head.finishedAtMs),
             exitCode: historicalToolExitCode(tool),
@@ -454,20 +467,31 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
       case AgentMemberHead(:final name, :final status, :final preview):
         return _row(
           Icons.smart_toy_outlined,
-          preview.isEmpty ? name : preview,
+          preview.isEmpty
+              ? (name.startsWith('thread-') ? l10n.liveWorkKindAgent : name)
+              : preview,
           body,
           issue: status == 'failed' || status == 'denied',
+          state: switch (status) {
+            'failed' => l10n.toolStatusFailed,
+            'denied' => l10n.toolStatusDenied,
+            'cancelled' => l10n.toolStatusCancelled,
+            'interrupted' => l10n.timelineToolStateInterrupted,
+            _ => null,
+          },
         );
       case FileChangeMemberHead(:final preview):
         return _row(
           Icons.description_outlined,
-          preview == 'File change' ? l10n.workGroupFileChangeTitle : preview,
+          preview == 'File change'
+              ? l10n.workGroupFileChangeTitle
+              : toolPathBasename(preview) ?? preview,
           body,
         );
       case SkillMemberHead(:final name, :final source):
         return _row(
           Icons.auto_awesome_outlined,
-          l10n.workGroupSkillActivated(name),
+          name,
           body,
           badge: ResourceLabel.fromSkill(source),
         );
@@ -487,12 +511,14 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
     String label,
     Widget body, {
     bool issue = false,
+    String? state,
     ResourceLabel? badge,
   }) => TimelineExpandableItem(
     titleBuilder: (_, expanded) => TimelineActivityRow(
       icon: icon,
       label: label,
       isIssue: issue,
+      essentialMeta: state,
       trailing: badge?.badge(context),
       trailingMinWidth: 148,
       trailingSemantics: badge?.text(context),

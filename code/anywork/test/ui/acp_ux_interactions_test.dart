@@ -146,7 +146,7 @@ void main() {
     expect(find.byType(TimelineDiffStatBadge), findsNWidgets(3));
     expect(find.text('+2'), findsNWidgets(3));
     expect(find.text('-1'), findsNWidgets(3));
-    expect(find.text('编辑'), findsOneWidget);
+    expect(find.text('修改 sample.dart'), findsOneWidget);
 
     await tester.tap(find.byTooltip('复制路径').first);
     await tester.pump();

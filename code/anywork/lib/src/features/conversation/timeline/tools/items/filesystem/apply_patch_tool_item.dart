@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/typed_json.dart';
 import '../../../state/tool_presentation.dart';
+import '../../../state/patch_presentation.dart';
 import '../../../state/chat_payload_reading.dart';
 import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../support/structured_tool_adapter.dart';
@@ -37,6 +38,26 @@ class ApplyPatchToolItem extends StructuredTimelineToolAdapter {
   @override
   TimelineToolIcon buildIcon(TimelineToolItemContext context) =>
       const TimelineToolIcon.data(Icons.edit_outlined);
+
+  @override
+  String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
+    final files = item.payload['files'];
+    if (files is List) {
+      final target = toolFileTargetSummary([
+        for (final file in files)
+          if (file is Map && file['path'] is String) file['path'] as String,
+      ]);
+      if (target != null) return target;
+    }
+    final source = switch (decodeJsonObject(item.arguments)['input']) {
+      final String value => value,
+      _ => item.arguments,
+    };
+    final document = parseTimelinePatch(source);
+    return document == null
+        ? null
+        : toolFileTargetSummary(document.files.map((file) => file.path));
+  }
 
   @override
   String? verb(AppLocalizations l10n, TimelineToolPresentation item) =>

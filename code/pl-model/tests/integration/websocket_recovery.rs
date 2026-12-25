@@ -430,6 +430,128 @@ async fn http_request_timeouts_wait_on_the_shared_budget_and_cancel_during_backo
     }
 }
 
+#[tokio::test]
+async fn route_timeout_controls_http_and_websocket_stream_idle_and_retry_delay() {
+    use pl_model::config::{
+        AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::time::{advance, pause, resume, timeout};
+
+    for (websocket, disconnect) in [(false, false), (true, false), (false, true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = pl_model::protocol::providers::openai::endpoint(Some(format!(
+            "http://{}/v1",
+            listener.local_addr().unwrap(),
+        )));
+        let mut model = ModelDefinition::compatible("recovery-model");
+        model.extra.binding.set_transport(if websocket {
+            ModelTransportProfile::responses_websocket()
+        } else {
+            ModelTransportProfile::responses_http()
+        });
+        let account_id = AccountId::new("fixture").unwrap();
+        let mut account = AccountConfig::from_explicit_models(endpoint, vec![model]);
+        account.response_idle_timeout_secs = Some(15);
+        let config = AgentModelConfig {
+            accounts: [(account_id.clone(), account)].into(),
+            ..Default::default()
+        };
+        let mut route = config
+            .resolve_route(
+                AgentRoleId::new("main").unwrap(),
+                &ModelRouteConfig {
+                    account_id,
+                    model_id: "recovery-model".into(),
+                    effort: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(route.response_idle_timeout, Duration::from_secs(15));
+        // Only the frozen test route uses a sub-second value, outside the persisted range.
+        route.response_idle_timeout = Duration::from_millis(200);
+        let runtime = pl_model::runtime::from_route(&route).unwrap();
+        let session = ModelSession::default();
+        let cancellation = CancellationToken::new();
+        let received = Arc::new(AtomicBool::new(false));
+        let created =
+            json!({"type":"response.created","response":{"id":"fixture","model":"recovery-model"}});
+        let client = runtime.complete(
+            request("response idle"),
+            ModelInvocationContext::new(session.clone())
+                .with_cancellation(Some(cancellation.clone()))
+                .with_stream_observer({
+                    let received = Arc::clone(&received);
+                    move |_, _| received.store(true, Ordering::Relaxed)
+                }),
+        );
+        tokio::pin!(client);
+        let (mut http, _ws) = timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                socket = async {
+                    if websocket {
+                        let mut socket = accept_websocket(&listener).await;
+                        websocket_request(&mut socket).await;
+                        websocket_events(&mut socket, [created.clone()]).await;
+                        (None, Some(socket))
+                    } else {
+                        let (mut socket, _) = read_request(&listener).await;
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 200\r\n\r\ndata: {created}\n\n");
+                        socket.write_all(reply.as_bytes()).await.unwrap();
+                        (Some(socket), None)
+                    }
+                } => socket,
+                outcome = &mut client => panic!("stream never opened: {outcome:?}"),
+            }
+        }).await.unwrap();
+        // Begin the timeout observation only after the client has processed a real event.
+        timeout(
+            Duration::from_secs(1),
+            futures::future::poll_fn(|cx| {
+                use std::future::Future;
+                use std::task::Poll;
+                assert!(client.as_mut().poll(cx).is_pending());
+                if received.load(Ordering::Relaxed) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        if disconnect {
+            http.as_mut().unwrap().shutdown().await.unwrap();
+            assert!(
+                timeout(Duration::from_millis(100), &mut client)
+                    .await
+                    .is_err()
+            );
+        } else {
+            pause();
+            advance(Duration::from_millis(250)).await;
+            assert!(futures::poll!(&mut client).is_pending());
+            resume();
+        }
+        cancellation.cancel();
+        let failure = client.await.unwrap_err();
+        assert!(failure.is_cancelled());
+        let progress = failure.partial_progress.expect("first attempt recovery");
+        let attempt = &progress.observation().failed[0];
+        let decision =
+            pl_model::runtime::model_recovery_decision(attempt.recovery.as_ref().unwrap()).unwrap();
+        let detail = decision.provider_failure.as_ref().unwrap();
+        assert_eq!(detail.context.stage, ProviderFailureStage::Stream);
+        let expected = if disconnect { 180..=220 } else { 4500..=5500 };
+        assert!(
+            expected.contains(&decision.effective_wait_millis),
+            "{decision:?}"
+        );
+        session.close().await.unwrap();
+    }
+}
+
 fn temporary_error() -> serde_json::Value {
     json!({"type":"error","error":{"code":"server_error","message":"temporary failure","retry_after_ms":1}})
 }

@@ -132,7 +132,7 @@ impl SessionRuntime {
         if config.is_installed(&snapshot)
             && !services
                 .factory
-                .remote_instructions_changed(id, &config.config.instructions)
+                .remote_bundle_refresh_needed(id, &config.config.instructions)
                 .await?
         {
             return Ok(config.route);
@@ -154,7 +154,7 @@ impl SessionRuntime {
         id: &str,
         thread: &AgentHost,
         services: &StudioSessionOwner,
-        check_documents: bool,
+        check_remote_bundle: bool,
     ) -> Result<pl_model::config::ResolvedModelRoute> {
         let scope = self.native_resources(thread)?;
         let (gate, cancellation) = services.factory.tool_operation(id)?;
@@ -174,12 +174,12 @@ impl SessionRuntime {
         )?;
         let route = config.route.clone();
         let model_already_ready = config.is_installed(&snapshot);
-        let instructions_changed = check_documents
+        let remote_refresh_needed = check_remote_bundle
             && services
                 .factory
-                .remote_instructions_changed(id, &config.config.instructions)
+                .remote_bundle_refresh_needed(id, &config.config.instructions)
                 .await?;
-        if model_already_ready && !instructions_changed {
+        if model_already_ready && !remote_refresh_needed {
             return Ok(route);
         }
         let desired = config.desired().into();
@@ -204,8 +204,8 @@ impl SessionRuntime {
             .stage_runtime_bundle(thread.clone(), candidate)
             .await?;
         drop(installation);
-        if instructions_changed && model_already_ready && snapshot.model_execution.is_none() {
-            // A changed project document belongs to the same package as the resumed model input.
+        if remote_refresh_needed && model_already_ready && snapshot.model_execution.is_none() {
+            // A new executor or project document belongs to the package for resumed input.
             // If Core is busy, its safe install boundary also protects any old running tool.
             receipt.installed().await?;
         } else {

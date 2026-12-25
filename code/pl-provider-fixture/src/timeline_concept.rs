@@ -208,11 +208,7 @@ impl Control {
 
     /// Holds the two real model responses of the `message-submission` story.
     ///
-    /// The first stage gates after visible content started, so the original
-    /// story covers "content observed ⇒ the running sampling is not preempted".
-    /// The second stage gates after `response.created` only, so the second
-    /// story covers "no visible content yet ⇒ the replacement request preempts
-    /// the running sampling inside the same Turn".
+    /// Both requests must be interruptible, with or without a public prefix.
     pub fn message_submission() -> Self {
         Self {
             names: vec![
@@ -229,13 +225,8 @@ impl Control {
         let mut script = RealtimeScript::new();
         script.optional_title(&session_title_prompt(first));
         script.add(|index| {
-            let events = responses_text("第一轮处理完成。", "submission-first", "fixture-model");
-            // `events[..3]` is `response.created`, `response.output_item.added` and a
-            // non-empty `response.output_text.delta`. Holding the rest (`item.done`
-            // and `completed`) after that point keeps the request in flight while
-            // visible content already started, which is the protected case: the
-            // second input must continue the Turn on the next Step instead of
-            // preempting this sampling.
+            let events = responses_text("我先说明第一点，", "submission-first", "fixture-model");
+            // Hold the stream after the first public delta, before item completion.
             Step::prompt(
                 Protocol::ResponsesHttp,
                 first,
@@ -350,6 +341,7 @@ impl Control {
                     call_id: "concept-read-call",
                     name: TOOL_EXEC_NAME,
                     arguments: realtime_exec_arguments(
+                        "读取 concept-boundary.txt 的组件边界",
                         if cfg!(windows) {
                             "Get-Content concept-boundary.txt"
                         } else {
@@ -389,6 +381,7 @@ impl Control {
                             call_id: "concept-command-a",
                             name: TOOL_EXEC_NAME,
                             arguments: realtime_exec_arguments(
+                                "观察并行任务 A 的完成输出",
                                 if cfg!(windows) {
                                     "Write-Output concept-command-a-done"
                                 } else {
@@ -403,6 +396,7 @@ impl Control {
                             call_id: "concept-command-b",
                             name: TOOL_EXEC_NAME,
                             arguments: realtime_exec_arguments(
+                                "观察并行任务 B 的完成输出",
                                 if cfg!(windows) {
                                     "Write-Output concept-command-b-done"
                                 } else {
@@ -1550,9 +1544,19 @@ mod tests {
                 .map(|event| &event["item"])
                 .collect::<Vec<_>>();
             assert_eq!(calls.len(), 2);
-            for (call, tag, lines) in [
-                (&calls[0], "a", GUI_REALTIME_PARALLEL_A_OUTPUT_LINES),
-                (&calls[1], "b", GUI_REALTIME_PARALLEL_B_OUTPUT_LINES),
+            for (call, tag, lines, purpose) in [
+                (
+                    &calls[0],
+                    "a",
+                    GUI_REALTIME_PARALLEL_A_OUTPUT_LINES,
+                    "观察并行任务 A 的输出",
+                ),
+                (
+                    &calls[1],
+                    "b",
+                    GUI_REALTIME_PARALLEL_B_OUTPUT_LINES,
+                    "观察并行任务 B 的输出",
+                ),
             ] {
                 assert_eq!(call["call_id"], format!("realtime-parallel-call-{tag}"));
                 assert_eq!(call["name"], "run_code");
@@ -1560,7 +1564,7 @@ mod tests {
                     call["arguments"],
                     lua::program_input(
                         "exec",
-                        &json!({"command":realtime_parallel_command(tag, lines)})
+                        &json!({"purpose":purpose,"command":realtime_parallel_command(tag, lines)})
                     )
                     .to_string()
                 );
@@ -1653,7 +1657,7 @@ mod tests {
             calls[0]["arguments"],
             lua::program_input(
                 "exec",
-                &json!({"command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
+                &json!({"purpose":"确认宿主工作目录","command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
             )
             .to_string()
         );
