@@ -120,8 +120,8 @@ impl StudioStore {
             crate::AttachmentDomain::Workspace => {
                 let destination = self.composer_destination(thread_id)?;
                 !destination.remote
-                    && dunce::simplified(&authority.path)
-                        .starts_with(dunce::simplified(&destination.execution_root))
+                    && authority::strip_host_prefix(&authority.path, &destination.execution_root)
+                        .is_some()
             }
         };
         let local_path = if is_local && authority.validate_source().await.is_ok() {
