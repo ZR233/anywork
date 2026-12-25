@@ -96,6 +96,50 @@ Widget composerCreationExceptionPreview() => _composerPreviewHost(
 
 enum _ExceptionScenario { normal, model, recovery, longDiagnostic }
 
+/// Focus the input, type `$office-`, then use arrows / Tab / Enter or click.
+/// The Chinese context remains editable; no backend or directory scan is used.
+@Preview(
+  name: 'Composer / 中文上下文 · 技能补全',
+  group: 'Composer',
+  size: Size(760, 680),
+)
+Widget composerSkillCompletionPreview() => _composerPreviewHost(
+  SizedBox(
+    height: 620,
+    child: Align(
+      alignment: Alignment.bottomCenter,
+      child: _PreviewInput(
+        key: const ValueKey('native-skills'),
+        initialText: '请结合本项目的资料，使用 \$office-',
+        skills: [
+          for (final entry in const {
+            'office': '处理办公文档与资料',
+            'office-docx': '编写与整理中文文档',
+            'office-pptx': '制作结构清晰的演示文稿',
+            'office-xlsx': '整理表格并分析业务数据',
+            'office-pdf': '阅读并提取 PDF 文档内容',
+            'office-chart': '将业务数据整理为图表',
+            'office-review': '检查文档内容与格式',
+            'office-slides': '规划汇报内容与页面结构',
+          }.entries)
+            SkillSummaryView(
+              name: entry.key,
+              description: entry.value,
+              source: 'project',
+              providerId: 'preview',
+              modelInvocable: true,
+              userInvocable: true,
+              resourceBase: const SkillResourceBaseView(
+                SkillResourceBaseKind.opaque,
+                'preview',
+              ),
+            ),
+        ],
+      ),
+    ),
+  ),
+);
+
 @Preview(name: 'Composer / 本地引用与剪贴板图片', group: 'Composer', size: Size(760, 420))
 @Preview(name: 'Composer / 附件窄窗', group: 'Composer', size: Size(360, 480))
 Widget composerAttachmentsPreview() => _composerPreviewHost(
@@ -274,6 +318,7 @@ class _PreviewInput extends StatefulWidget {
     this.execution,
     this.attachments = const [],
     this.scenario = _ExceptionScenario.normal,
+    this.skills = const [],
   });
   final bool showSubmission;
   // Preview-only distinction; production owns creation layout and controls.
@@ -283,6 +328,7 @@ class _PreviewInput extends StatefulWidget {
   final AgentExecutionView? execution;
   final List<AttachmentRef> attachments;
   final _ExceptionScenario scenario;
+  final List<SkillSummaryView> skills;
   @override
   State<_PreviewInput> createState() => _PreviewInputState();
 }
@@ -378,6 +424,8 @@ class _PreviewInputState extends State<_PreviewInput>
           onLink: (_) {},
         ),
       PromptComposerView(
+        skillCompletionScope: widget.skills.isEmpty ? null : 'preview',
+        skills: widget.skills,
         targetKey: widget.key!,
         creationCard: widget.newConversation,
         environmentBar: widget.showEnvironment

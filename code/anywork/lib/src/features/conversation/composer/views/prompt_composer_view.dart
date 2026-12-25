@@ -1,3 +1,6 @@
+import '../../../../shared/skill_completion.dart';
+
+import 'package:anywork_client/models.dart' show SkillSummaryView;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/models/composer_primary_action.dart';
@@ -22,6 +25,9 @@ class PromptComposerView extends StatelessWidget {
     this.onPasteFailure,
     this.creationCard = false,
     this.compact = false,
+    this.skills = const [],
+    this.skillCatalogBuilder,
+    this.skillCompletionScope,
     super.key,
   });
 
@@ -34,6 +40,9 @@ class PromptComposerView extends StatelessWidget {
   final ValueChanged<Object>? onPasteFailure;
   final bool creationCard;
   final bool compact;
+  final List<SkillSummaryView> skills;
+  final SkillCatalogBuilder? skillCatalogBuilder;
+  final Object? skillCompletionScope;
 
   ComposerPrimaryAction get _action => state.action;
   void _submit() {
@@ -47,6 +56,9 @@ class PromptComposerView extends StatelessWidget {
     final attachmentEnabled = state.enabled;
     final editor = ConversationComposer(
       identity: targetKey,
+      skillCompletionScope: skillCompletionScope,
+      skills: skills,
+      skillCatalogBuilder: skillCatalogBuilder,
       text: state.text,
       inputKey: StudioDriverKeys.composerInput,
       enabled: state.enabled,

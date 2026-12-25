@@ -1,3 +1,5 @@
+import '../../../../shared/skill_completion.dart';
+
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -35,6 +37,9 @@ class ComposerContentView extends StatefulWidget {
     this.compact = false,
     this.liveStorage,
     this.onAddProject,
+    this.skills = const [],
+    this.skillCatalogBuilder,
+    this.skillCompletionScope,
     super.key,
   });
 
@@ -44,6 +49,9 @@ class ComposerContentView extends StatefulWidget {
   final bool compact;
   final ThreadStorageStateView? liveStorage;
   final VoidCallback? onAddProject;
+  final List<SkillSummaryView> skills;
+  final SkillCatalogBuilder? skillCatalogBuilder;
+  final Object? skillCompletionScope;
 
   @override
   State<ComposerContentView> createState() => _ComposerContentViewState();
@@ -106,6 +114,9 @@ class _ComposerContentViewState extends State<ComposerContentView>
     );
 
     Widget input({Widget? environmentBar}) => PromptComposerView(
+      skills: widget.skills,
+      skillCatalogBuilder: widget.skillCatalogBuilder,
+      skillCompletionScope: widget.skillCompletionScope,
       key: ValueKey(widget.target),
       state: state.input,
       actions: actions,

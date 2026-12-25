@@ -13,6 +13,7 @@ import 'composer_action_button.dart';
 import 'composer_input_frame.dart';
 import 'composer_notice.dart';
 import 'studio_driver_keys.dart';
+import 'skill_completion.dart';
 
 /// The shared drop surface awaits the handler before releasing borrowed files.
 typedef ComposerDropHandler = Future<void> Function(
@@ -63,10 +64,18 @@ class ConversationComposer extends StatelessWidget {
     this.onDropFiles,
     this.onPaste,
     this.onKeyEvent,
+    this.skillCompletionScope,
+    this.skills = const [],
+    this.skillCatalogBuilder,
     super.key,
   });
 
   final Object identity;
+
+  /// Null for ACP. A changed workspace retires only completion, not the draft.
+  final Object? skillCompletionScope;
+  final List<SkillSummaryView> skills;
+  final SkillCatalogBuilder? skillCatalogBuilder;
   final String text;
   final Key inputKey;
   final ValueChanged<String> onTextChanged;
@@ -267,7 +276,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
   @override
   Widget build(BuildContext context) {
     final action = _composer.primaryAction;
-    Widget editor = MultilineEnterShortcuts(
+    Widget buildEditor() => MultilineEnterShortcuts(
       controller: _controller,
       child: TextField(
         key: _composer.inputKey,
@@ -291,6 +300,16 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
           disabledBorder: InputBorder.none,
         ),
       ),
+    );
+    Widget editor = SkillCompletion(
+      scope: _composer.skillCompletionScope,
+      controller: _controller,
+      focusNode: _focusNode,
+      skills: _composer.skills,
+      enabled: _composer.enabled,
+      onChanged: _composer.onTextChanged,
+      catalogBuilder: _composer.skillCatalogBuilder,
+      child: buildEditor(),
     );
     if (_composer.onPaste case final onPaste?) {
       editor = Actions(
