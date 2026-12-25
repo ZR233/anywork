@@ -335,6 +335,7 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
 SessionMetaSnapshot sessionMetaFixture(
   SessionMetaSnapshot base, {
   ThreadWorkspace? workspace,
+  ThreadModelRouteView? modelRoute,
   ThreadStatusView? status,
   int? revision,
   List<String>? pendingInputIds,
@@ -428,7 +429,9 @@ SessionMetaSnapshot sessionMetaFixture(
     activity: workspace == null ? base.activity : workspace.activity,
     usage: base.usage,
     contextMetrics: usage,
-    modelRoute: workspace == null ? base.modelRoute : workspace.modelRoute,
+    modelRoute:
+        modelRoute ??
+        (workspace == null ? base.modelRoute : workspace.modelRoute),
     runtime: nextRuntime,
     storageState: workspace == null ? base.storageState : workspace.storage,
     interactions: pending,

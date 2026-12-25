@@ -3461,11 +3461,17 @@ abstract class AppLocalizations {
   /// **'Main agent model'**
   String get statusPlannerModel;
 
-  /// No description provided for @composerChangeModel.
+  /// No description provided for @composerRefreshEditor.
   ///
   /// In en, this message translates to:
-  /// **'Change model'**
-  String get composerChangeModel;
+  /// **'Refresh editor'**
+  String get composerRefreshEditor;
+
+  /// No description provided for @composerRecoverWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Check workspace again'**
+  String get composerRecoverWorkspace;
 
   /// No description provided for @statusModelRouteUnavailable.
   ///

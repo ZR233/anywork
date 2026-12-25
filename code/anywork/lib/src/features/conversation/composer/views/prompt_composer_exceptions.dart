@@ -1,5 +1,4 @@
 import 'package:anywork_client/studio_client.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/models/composer_primary_action.dart';
@@ -17,7 +16,6 @@ final class PromptComposerDiagnostics {
     this.modelBlocker,
     this.recoveryIssue,
     this.modelDetail,
-    this.modelControl,
     this.onRetryRecovery,
     this.onRecoverEditor,
     this.operationFailure,
@@ -31,16 +29,14 @@ final class PromptComposerDiagnostics {
   final ComposerModelBlocker? modelBlocker;
   final StudioRecoveryIssue? recoveryIssue;
   final String? modelDetail;
-  final Widget? modelControl;
-  final VoidCallback? onRetryRecovery;
+  final ValueChanged<StudioRecoveryIssue>? onRetryRecovery;
   final VoidCallback? onRecoverEditor;
   final StudioFailure? operationFailure;
   final Object? actionFailure;
   final Object? preparationActionFailure;
   final List<Object> presentedFailures;
 
-  ({List<ComposerException> items, Widget? primaryControl, bool modelIsFirst})
-  describe(
+  List<ComposerException> describe(
     BuildContext context,
     ComposerInputState state, {
     bool includeDraftDiagnostics = true,
@@ -59,8 +55,19 @@ final class PromptComposerDiagnostics {
       return true;
     }
 
-    void addRecovery(StudioRecoveryIssue issue, Key key) {
-      if (!claimRecovery(issue)) return;
+    final blocker = state.blocker;
+    final recovery = blocker is ComposerRecoveryBlocker
+        ? blocker.issue
+        : recoveryIssue;
+
+    void addRecovery(
+      StudioRecoveryIssue issue,
+      Key key, {
+      bool active = false,
+    }) {
+      // An older failed item can contain the same issue. It cannot stand in
+      // for a current send blocker (or for the current workspace action).
+      if (!claimRecovery(issue) && !active) return;
       items.add(
         ComposerException(
           summary: switch (issue.impact) {
@@ -74,12 +81,14 @@ final class PromptComposerDiagnostics {
             RecoveryIssueImpact.advisory => issue.detail,
           },
           detail: context.recoveryIssueLabel(issue),
-          primary: issue.canRetry && onRetryRecovery != null
-              ? ComposerExceptionAction(
-                  l10n.runtimeFatalRetry,
-                  onRetryRecovery!,
-                )
-              : null,
+          actions: [
+            if (onRetryRecovery case final retry? when issue.canRetry && active)
+              ComposerExceptionAction(
+                l10n.composerRecoverWorkspace,
+                () => retry(issue),
+                id: ComposerFailureBlocker(null, recoveryIssue: issue),
+              ),
+          ],
           summaryKey: key,
         ),
       );
@@ -132,7 +141,6 @@ final class PromptComposerDiagnostics {
     // Canonical blockers lead. A visible storage row owns that same storage
     // fact, but not a separate model or Recovery blocker.
     const blockerKey = StudioDriverKeys.composerBlocker;
-    final blocker = state.blocker;
     if (blocker is ComposerStorageBlocker && !storagePresented) {
       items.add(
         ComposerException(
@@ -142,25 +150,22 @@ final class PromptComposerDiagnostics {
         ),
       );
     }
-    final recovery = blocker is ComposerRecoveryBlocker
-        ? blocker.issue
-        : recoveryIssue;
     if (recovery != null) {
       addRecovery(
         recovery,
         items.isEmpty
             ? blockerKey
             : const ValueKey('composer-recovery-blocker'),
+        active: true,
       );
     }
     final model = blocker is ComposerModelBlocker ? blocker : modelBlocker;
-    final modelIsFirst = model != null && items.isEmpty;
     if (model != null) {
       items.add(
         ComposerException(
           summary: context.composerBlockerLabel(model),
           detail: modelDetail ?? l10n.statusModelRouteUnavailableFallback,
-          summaryKey: modelIsFirst ? blockerKey : null,
+          summaryKey: items.isEmpty ? blockerKey : null,
         ),
       );
     }
@@ -169,7 +174,13 @@ final class PromptComposerDiagnostics {
       items.add(
         ComposerException(
           summary: l10n.statusSelectorsNotReady,
-          primary: ComposerExceptionAction(l10n.runtimeFatalRetry, recover),
+          actions: [
+            ComposerExceptionAction(
+              l10n.composerRefreshEditor,
+              recover,
+              id: #refreshEditor,
+            ),
+          ],
         ),
       );
     }
@@ -220,11 +231,7 @@ final class PromptComposerDiagnostics {
         );
       }
     }
-    return (
-      items: items,
-      primaryControl: modelIsFirst ? modelControl : null,
-      modelIsFirst: modelIsFirst,
-    );
+    return items;
   }
 }
 
@@ -232,14 +239,8 @@ StudioRecoveryIssue? _issue(Object error) =>
     recoveryIssueFromFailure(error is StudioFailure ? error : null);
 
 bool _sameIssue(StudioRecoveryIssue a, StudioRecoveryIssue b) =>
-    a.id == b.id &&
-    a.scope == b.scope &&
-    a.category == b.category &&
-    a.impact == b.impact &&
-    a.workspaceId == b.workspaceId &&
-    a.threadId == b.threadId &&
-    a.detail == b.detail &&
-    listEquals(a.availableActions, b.availableActions);
+    ComposerFailureBlocker(null, recoveryIssue: a) ==
+    ComposerFailureBlocker(null, recoveryIssue: b);
 
 /// Compare typed facts, not translated or truncated display strings.
 bool sameComposerFailure(Object a, Object b) {

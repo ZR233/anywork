@@ -4,7 +4,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/composer_action_button.dart';
 import '../../../../shared/conversation_composer.dart';
 import '../../../../shared/composer_exceptions.dart';
-import '../../composer/views/start_page_composer_view.dart';
+import '../../../../shared/start_page_composer_view.dart';
 import '../state/acp_view_state.dart';
 
 /// Binds ACP draft eligibility and diagnostics to the shared conversation editor.
@@ -85,64 +85,85 @@ class AcpStartComposerView extends StatelessWidget {
     final cancel = onCancelFirstInput;
     final abandon = onAbandonFirstInput;
     final recovery = [
-      if (recover != null)
-        ComposerExceptionAction(l10n.sessionDraftRecover, recover),
-      if (abandon != null)
-        ComposerExceptionAction(l10n.sessionDraftAbandon, abandon),
-      if (cancel != null)
-        ComposerExceptionAction(l10n.composerCancelPreparation, cancel),
+      if (state.retryInputId case final id?) ...[
+        if (recover != null)
+          ComposerExceptionAction(
+            l10n.sessionDraftRecover,
+            recover,
+            id: (#recoverFirstInput, id),
+          ),
+        if (abandon != null)
+          ComposerExceptionAction(
+            l10n.sessionDraftAbandon,
+            abandon,
+            id: (#abandonFirstInput, id),
+          ),
+      ],
     ];
     final exceptions = [
       if (state.authenticationRequired)
         ComposerException(
           summary: l10n.acpAuthRequiredTitle,
           detail: failure,
-          primary: signIn == null
-              ? null
-              : ComposerExceptionAction(l10n.acpAuthLogin, signIn),
-          secondary: recovery,
+          actions: recovery,
         )
       else if (state.configurationStale)
         ComposerException(
           summary: l10n.acpInitialConfigurationStale,
           detail: failure,
-          primary: retry == null
-              ? null
-              : ComposerExceptionAction(l10n.acpHistoryRefresh, retry),
-          secondary: recovery,
+          actions: recovery,
         )
-      else if (failure != null || recover != null)
+      else if (failure != null || recovery.isNotEmpty)
         ComposerException(
           summary: failure ?? l10n.preparationUnknownTitle,
           detail: failure,
-          primary: recover != null
-              ? ComposerExceptionAction(l10n.sessionDraftRecover, recover)
-              : retry != null
-              ? ComposerExceptionAction(l10n.composerRetrySubmission, retry)
-              : null,
-          secondary: [
-            if (abandon != null)
-              ComposerExceptionAction(l10n.sessionDraftAbandon, abandon),
-            if (cancel != null)
-              ComposerExceptionAction(l10n.composerCancelPreparation, cancel),
+          actions: [
+            ...recovery,
+            if (retry != null && recover == null)
+              ComposerExceptionAction(
+                l10n.acpHistoryRefresh,
+                retry,
+                id: (
+                  #refreshPreparation,
+                  state.workspaceId,
+                  state.accountId,
+                  failure,
+                ),
+              ),
           ],
-        )
-      else if (cancel != null)
-        ComposerException(
-          summary: l10n.acpStartCreatingAction,
-          primary: ComposerExceptionAction(
-            l10n.composerCancelPreparation,
-            cancel,
-          ),
         ),
     ];
+    // ACP login and initial configuration repair belong to the service
+    // workflow, not to the diagnostic or the next draft's submit action.
+    final preparationActions = [
+      if (state.authenticationRequired && signIn != null)
+        TextButton(onPressed: signIn, child: Text(l10n.acpAuthLogin))
+      else if (state.configurationStale && retry != null)
+        TextButton(onPressed: retry, child: Text(l10n.acpHistoryRefresh)),
+      if (cancel != null)
+        TextButton(
+          onPressed: cancel,
+          child: Text(l10n.composerCancelPreparation),
+        ),
+    ];
+    final controls = preparationActions.isEmpty
+        ? null
+        : Wrap(spacing: 8, children: preparationActions);
     if (environmentBar case final environment?) {
       return StartPageComposerView(
         environmentBar: environment,
         composer: editor,
+        preparationControls: controls,
         exceptions: exceptions,
       );
     }
-    return ComposerInputSection(composer: editor, exceptions: exceptions);
+    return ComposerInputSection(
+      exceptions: exceptions,
+      composer: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [controls ?? const SizedBox.shrink(), editor],
+      ),
+    );
   }
 }

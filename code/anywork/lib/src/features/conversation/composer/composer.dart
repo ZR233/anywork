@@ -122,17 +122,19 @@ class ComposerSubmissionControls extends ConsumerWidget {
         failure != null &&
         sameComposerFailure(preparation, failure);
     return ComposerSubmissionStatus(
+      key: ValueKey((target, submission.inputId)),
       phase: submission.phase,
+      actionTarget: submission,
       error: alreadyDescribed ? null : failure,
       operationFailure: state?.submissionFailures[submission.inputId],
       reasonPresented: alreadyDescribed,
-      pending: pending,
       onRetry: pending
           ? null
-          : () => actions.retrySubmission(submission.inputId),
-      onRemove: pending
-          ? null
-          : () => actions.removeSubmission(submission.inputId),
+          : () => actions.retrySubmission(
+              submission.inputId,
+              expected: submission,
+            ),
+      onRemove: pending ? null : () => actions.removeSubmission(submission),
     );
   }
 }

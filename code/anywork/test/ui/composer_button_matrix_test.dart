@@ -11,6 +11,8 @@ import 'package:anywork/src/features/conversation/interactions/connectors/plan_c
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/composer_input_frame.dart';
+import 'package:anywork/src/shared/composer_configuration_bar.dart';
+import 'package:anywork/src/shared/model_route_selector.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_state.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_surface_view.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_view_model.dart';
@@ -37,11 +39,39 @@ final _continuation = ContinuationView(
 final class _ScriptedTransport extends RecordingDemoTransport {
   ThreadStatusView? directoryStatus;
   PendingInteraction? restoredPlan;
+  bool initialRouteUnavailable = false;
+  int? _blockedRouteRevision;
+  int recoveryChecks = 0;
+
+  @override
+  Future<void> retryRecovery() {
+    recoveryChecks++;
+    return super.retryRecovery();
+  }
 
   @override
   SessionMetaSnapshot testMapSessionMeta(SessionMetaSnapshot snapshot) {
     final plan = restoredPlan;
-    if (plan == null) return snapshot;
+    if (plan == null) {
+      final route = snapshot.modelRoute;
+      if (initialRouteUnavailable && route != null) {
+        _blockedRouteRevision ??= route.revision;
+        if (route.revision == _blockedRouteRevision) {
+          return sessionMetaFixture(
+            snapshot,
+            modelRoute: ThreadModelRouteView(
+              accountId: route.accountId,
+              modelId: route.modelId,
+              effort: route.effort,
+              revision: route.revision,
+              available: false,
+              unavailableReason: 'Initial route unavailable',
+            ),
+          );
+        }
+      }
+      return snapshot;
+    }
     return sessionMetaFixture(
       snapshot,
       status: ThreadStatusView.closed,
@@ -70,7 +100,35 @@ final class _ScriptedTransport extends RecordingDemoTransport {
   Object? continueError;
   int submitCalls = 0;
   Completer<void>? submitGate;
+  Object? submitError;
+  Completer<void>? routeGate;
+  int routeCommands = 0;
+
+  @override
+  Future<ThreadModelRouteCommandReply> setThreadModelRoute({
+    required OperationId operationId,
+    required String threadId,
+    required int expectedModelRouteRevision,
+    required String accountId,
+    required String modelId,
+    String? effort,
+    String? serviceTier,
+  }) async {
+    routeCommands++;
+    if (routeGate case final gate?) await gate.future;
+    return super.setThreadModelRoute(
+      operationId: operationId,
+      threadId: threadId,
+      expectedModelRouteRevision: expectedModelRouteRevision,
+      accountId: accountId,
+      modelId: modelId,
+      effort: effort,
+      serviceTier: serviceTier,
+    );
+  }
+
   final submittedInputs = <StudioPromptInput>[];
+  final submittedRouteRevisions = <int>[];
   final cancelledOperationIds = <String>[];
 
   @override
@@ -90,6 +148,8 @@ final class _ScriptedTransport extends RecordingDemoTransport {
   }) async {
     submitCalls++;
     submittedInputs.add(input);
+    submittedRouteRevisions.add(expectedModelRouteRevision);
+    if (submitError case final error?) throw error;
     final gate = submitGate;
     if (gate != null) {
       await gate.future;
@@ -237,10 +297,12 @@ Future<_Composer> _composer(
   WidgetTester tester, {
   ThreadStatusView? directoryStatus,
   PendingInteraction? restoredPlan,
+  bool initialRouteUnavailable = false,
 }) async {
   final transport = _ScriptedTransport()
     ..directoryStatus = directoryStatus
-    ..restoredPlan = restoredPlan;
+    ..restoredPlan = restoredPlan
+    ..initialRouteUnavailable = initialRouteUnavailable;
   final graph = testAppGraph(
     transport: transport,
     clientId: 'composer-matrix',
@@ -311,6 +373,7 @@ Future<void> _pumpSized(
   required double width,
   required double height,
   LiveStatusState? live,
+  ComposerSubmission? failedSubmission,
   double textScale = 1,
 }) async {
   await tester.pumpWidget(
@@ -339,14 +402,20 @@ Future<void> _pumpSized(
           body: SizedBox(
             width: width,
             height: height,
-            child: live == null
+            child: live == null && failedSubmission == null
                 ? Composer(target: ComposerTarget.thread(threadId: threadId))
                 : Column(
                     children: [
-                      Flexible(child: LiveStatusSurfaceView(state: live)),
+                      if (live != null)
+                        Flexible(child: LiveStatusSurfaceView(state: live)),
+                      if (failedSubmission != null)
+                        ComposerSubmissionControls(
+                          target: ComposerTarget.thread(threadId: threadId),
+                          submission: failedSubmission,
+                        ),
                       Composer(
                         target: ComposerTarget.thread(threadId: threadId),
-                        hasLiveStatusBar: true,
+                        hasLiveStatusBar: live != null,
                       ),
                     ],
                   ),
@@ -372,8 +441,20 @@ Future<void> _openDetails(WidgetTester tester) async {
 }
 
 Future<void> _closeDetails(WidgetTester tester) async {
-  await tester.tap(find.widgetWithText(TextButton, 'Close'));
+  final dialog = find.byType(AlertDialog);
+  final route = ModalRoute.of(tester.element(dialog))!;
+  final close = find.descendant(
+    of: dialog,
+    matching: find.widgetWithText(TextButton, 'Close'),
+  );
+  await tester.ensureVisible(close);
+  expect(close.hitTestable(), findsOneWidget);
+  var overlayRemoved = false;
+  unawaited(route.completed.then<void>((_) => overlayRemoved = true));
+  await tester.tap(close);
   await tester.pumpAndSettle();
+  expect(overlayRemoved, isTrue, reason: '等待详情路由及其遮罩离场');
+  expect(dialog, findsNothing);
 }
 
 /// 关闭顺序与生产一致：先卸载 Widget，再收束 Client 的观察与定时器。
@@ -724,6 +805,190 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(composer.transport.submitCalls, 1, reason: '组词确认后 Enter 仍与主按钮一致');
+    await _close(tester, composer);
+  });
+
+  testWidgets('从详情明确重试旧提交，只发送冻结内容且不改当前草稿', (tester) async {
+    final composer = await _composer(tester);
+    final owner = composer.graph.client.drafts.composer(_threadId);
+    composer.transport.submitError = const StudioFailure(
+      code: StudioFailureCode.invalidArgument,
+      message: 'Rejected first attempt',
+      retryable: true,
+      correlationId: 'frozen-input-rejected',
+    );
+    await _pump(tester, composer);
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    await tester.enterText(input, 'frozen payload');
+    await tester.pump();
+    await tester.tap(find.byKey(StudioDriverKeys.composerSubmit));
+    await pumpClientUntil(
+      tester,
+      () =>
+          owner.submissions.value.singleOrNull?.phase ==
+          ComposerSubmissionPhase.failed,
+      'first submission definitely rejected',
+    );
+    final failed = owner.submissions.value.single;
+    await _pumpSized(
+      tester,
+      composer,
+      width: 720,
+      height: 400,
+      threadId: _threadId,
+      failedSubmission: failed,
+    );
+    await tester.enterText(input, 'new independent draft');
+    await tester.pump();
+    composer.transport
+      ..submitError = null
+      ..submitGate = (Completer<void>()..complete());
+    final retry = find.widgetWithText(TextButton, 'Retry');
+    expect(retry, findsNothing);
+    await _openDetails(tester);
+    expect(_detailsText('Rejected first attempt'), findsOneWidget);
+    await tester.tap(retry);
+    await pumpClientUntil(
+      tester,
+      () => owner.submissions.value.any(
+        (item) => item.phase == ComposerSubmissionPhase.accepted,
+      ),
+      'explicit retry accepted',
+    );
+    final sent = composer.transport.submittedInputs;
+    expect(sent.map((input) => input.text), [
+      'frozen payload',
+      'frozen payload',
+    ]);
+    expect(sent.last.inputId, isNot(sent.first.inputId));
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      'new independent draft',
+    );
+    await _close(tester, composer);
+  });
+
+  testWidgets('窄窗仅从折叠工具栏换模型；生效后发送最新草稿', (tester) async {
+    final composer = await _composer(tester, initialRouteUnavailable: true);
+    final oldRoute = composer.workspace.modelRoute!;
+    expect(oldRoute.available, isFalse);
+    tester.view.physicalSize = const Size(216, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await _pumpSized(
+      tester,
+      composer,
+      threadId: _threadId,
+      width: 216,
+      height: 400,
+      textScale: 2,
+    );
+
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    await tester.enterText(input, 'draft while the model is blocked');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
+    expect(composer.transport.submittedInputs, isEmpty);
+    expect(find.byKey(StudioDriverKeys.composerSubmit), findsNothing);
+
+    // The diagnostic is only a reason, not a second model switcher.
+    await _openDetails(tester);
+    expect(_detailsText('Initial route unavailable'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(ModelRouteSelector),
+      ),
+      findsNothing,
+    );
+    await _closeDetails(tester);
+    final model = find.byKey(StudioDriverKeys.model);
+    expect(model, findsNothing);
+    final more = find.byKey(ComposerConfigurationBar.moreKey);
+    await tester.ensureVisible(more);
+    expect(more.hitTestable(), findsOneWidget);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    final picker = tester.widget<ModelRouteSelector>(
+      find.byType(ModelRouteSelector),
+    );
+    expect(picker.inMenu, isTrue);
+    final next = picker.options.firstWhere(
+      (option) =>
+          (option.accountId, option.modelId) !=
+          (oldRoute.accountId, oldRoute.modelId),
+    );
+    await tester.ensureVisible(model);
+    expect(model.hitTestable(), findsOneWidget);
+    await tester.tap(model);
+    await tester.pumpAndSettle();
+    final choice = find.byKey(
+      StudioDriverKeys.modelOption(next.accountId, next.modelId),
+    );
+    await tester.ensureVisible(choice);
+    expect(choice.hitTestable(), findsOneWidget);
+    final gate = composer.transport.routeGate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    await tester.tap(choice);
+    await pumpClientUntil(
+      tester,
+      () => composer.transport.routeCommands == 1,
+      'dispatch the model change from the submenu',
+    );
+    await tester.pump();
+    await tester.showKeyboard(input);
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
+    expect(find.byKey(StudioDriverKeys.composerSubmit), findsNothing);
+    expect(composer.transport.submittedInputs, isEmpty);
+    gate.complete();
+    await pumpClientUntil(
+      tester,
+      () =>
+          composer.owner.state.modelRoute?.available == true &&
+          composer.owner.state.modelRoute?.modelId == next.modelId &&
+          composer.owner.state.modelRoute?.accountId == next.accountId &&
+          find.byKey(StudioDriverKeys.composerSubmit).evaluate().isNotEmpty,
+      'approved route comes back through the real command and session observation',
+    );
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      'draft while the model is blocked',
+    );
+    final newRoute = composer.owner.state.modelRoute!;
+    expect(
+      (newRoute.accountId, newRoute.modelId),
+      (next.accountId, next.modelId),
+    );
+    expect(newRoute.revision, greaterThan(oldRoute.revision));
+    composer.transport.submitGate = Completer<void>()..complete();
+    await tester.enterText(input, 'latest text on the chosen model');
+    await tester.pump();
+    final send = find.byKey(StudioDriverKeys.composerSubmit);
+    expect(send.hitTestable(), findsOneWidget);
+    await tester.tap(send);
+    await pumpClientUntil(
+      tester,
+      () => composer.graph.client.drafts
+          .composer(_threadId)
+          .submissions
+          .value
+          .any(
+            (submission) =>
+                submission.phase == ComposerSubmissionPhase.accepted,
+          ),
+      'current draft was accepted by the submit transport',
+    );
+    expect(
+      composer.transport.submittedInputs.single.text,
+      'latest text on the chosen model',
+    );
+    expect(composer.transport.submittedRouteRevisions, [newRoute.revision]);
+    expect(tester.takeException(), isNull);
     await _close(tester, composer);
   });
 
@@ -1873,6 +2138,90 @@ void main() {
       expect(_detailsText(message), findsOneWidget);
       await _closeDetails(tester);
     }
+    await _close(tester, composer);
+  });
+
+  testWidgets('工作区详情只检查当前目标，不会顺带发送草稿', (tester) async {
+    final composer = await _composer(tester);
+    // The recovery issue is the only send blocker in this scenario.
+    await composer.publish(execution: null, continuation: null);
+    expect(composer.owner.state.modelRoute?.available, isTrue);
+    expect(composer.workspace.storage?.blocksContinuation ?? false, isFalse);
+    await _pump(tester, composer);
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    final submit = find.byKey(StudioDriverKeys.composerSubmit);
+    final blocker = find.byKey(StudioDriverKeys.composerBlocker);
+    await tester.enterText(input, 'Keep this draft');
+    await pumpClientUntil(
+      tester,
+      () => submit.evaluate().isNotEmpty,
+      'draft can send before the only blocker is installed',
+    );
+    final issue = StudioRecoveryIssue(
+      id: 'workspace-check',
+      scope: RecoveryIssueScope.thread,
+      category: RecoveryIssueCategory.repository,
+      impact: RecoveryIssueImpact.executionBlocked,
+      availableActions: const [RecoveryIssueAction.retry],
+      workspaceId: composer.workspace.thread.workspaceId,
+      threadId: _threadId,
+      detail: 'The worktree needs checking',
+    );
+    Future<void> publishIssue(StudioRecoveryIssue next) async {
+      final revision =
+          (composer.graph.client.recoverySnapshot?.revision ?? 0) + 1;
+      composer.transport.emitRecovery(
+        RecoveryStateSnapshot(revision: revision, values: [next]),
+      );
+      await pumpClientUntil(
+        tester,
+        () => composer.graph.client.recoverySnapshot?.revision == revision,
+        'workspace recovery fact observed',
+      );
+      await tester.pump();
+    }
+
+    await publishIssue(issue);
+    await pumpClientUntil(
+      tester,
+      () => blocker.evaluate().isNotEmpty && submit.evaluate().isEmpty,
+      'composer observes the workspace blocker',
+    );
+    final recover = find.widgetWithText(TextButton, 'Check workspace again');
+    expect(recover, findsNothing);
+    await _openDetails(tester);
+    expect(recover, findsOneWidget);
+    await publishIssue(
+      StudioRecoveryIssue(
+        id: issue.id,
+        scope: issue.scope,
+        category: issue.category,
+        impact: issue.impact,
+        availableActions: issue.availableActions,
+        workspaceId: issue.workspaceId,
+        threadId: issue.threadId,
+        detail: 'The recovery issue changed while details were open',
+      ),
+    );
+    await tester.tap(recover);
+    await tester.pumpAndSettle();
+    expect(composer.transport.recoveryChecks, 0);
+    expect(composer.transport.submittedInputs, isEmpty);
+
+    await _openDetails(tester);
+    await tester.tap(recover);
+    await pumpClientUntil(
+      tester,
+      () =>
+          composer.graph.client.recoverySnapshot?.values.isEmpty == true &&
+          blocker.evaluate().isEmpty &&
+          submit.evaluate().isNotEmpty,
+      'composer projects the cleared recovery state and enables send',
+    );
+    expect(composer.transport.recoveryChecks, 1);
+    expect(composer.transport.submittedInputs, isEmpty);
+    expect(tester.widget<TextField>(input).controller!.text, 'Keep this draft');
+    expect(submit, findsOneWidget);
     await _close(tester, composer);
   });
 

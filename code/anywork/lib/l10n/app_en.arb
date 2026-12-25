@@ -825,7 +825,8 @@
   "composerWorkspaceModeLocal": "Project directory",
   "composerWorkspaceModeWorktree": "New worktree",
   "statusPlannerModel": "Main agent model",
-  "composerChangeModel": "Change model",
+  "composerRefreshEditor": "Refresh editor",
+  "composerRecoverWorkspace": "Check workspace again",
   "statusModelRouteUnavailable": "Current model unavailable; show reason",
   "statusModelRouteUnavailableDetail": "Current model unavailable: {reason}",
   "@statusModelRouteUnavailableDetail": {

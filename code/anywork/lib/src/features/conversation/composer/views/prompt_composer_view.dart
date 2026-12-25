@@ -6,10 +6,10 @@ import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/composer_action_button.dart';
 import '../../../../shared/conversation_composer.dart';
 import '../../../../shared/composer_exceptions.dart';
+import '../../../../shared/start_page_composer_view.dart';
 import '../state/composer_input_state.dart';
 import '../view_models/composer_actions.dart';
 import 'prompt_composer_exceptions.dart';
-import 'start_page_composer_view.dart';
 
 class PromptComposerView extends StatelessWidget {
   const PromptComposerView({
@@ -89,23 +89,15 @@ class PromptComposerView extends StatelessWidget {
             )
           : _primaryActionButton(context, action),
     );
-    final (:items, :primaryControl, modelIsFirst: _) = diagnostics.describe(
-      context,
-      state,
-    );
+    final items = diagnostics.describe(context, state);
     if (environmentBar case final environment?) {
       return StartPageComposerView(
         environmentBar: environment,
         composer: editor,
         exceptions: items,
-        primaryControl: primaryControl,
       );
     }
-    return ComposerInputSection(
-      composer: editor,
-      exceptions: items,
-      primaryControl: primaryControl,
-    );
+    return ComposerInputSection(composer: editor, exceptions: items);
   }
 
   /// 每种主动作占用同一个圆按钮槽，状态说明不挤占配置工具栏。

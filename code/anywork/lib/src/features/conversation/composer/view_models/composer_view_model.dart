@@ -187,10 +187,10 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
         !current.input.action.enterSubmits) {
       return;
     }
-    unawaited(_submitAfterClipboardWork(current));
+    unawaited(_submitAfterClipboardWork());
   }
 
-  Future<void> _submitAfterClipboardWork(ComposerViewState current) async {
+  Future<void> _submitAfterClipboardWork() async {
     final key = switch (target) {
       ThreadComposerTarget(:final threadId) => 'thread:$threadId',
       StartComposerTarget(:final workspaceId) => 'start:$workspaceId',
@@ -214,10 +214,29 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     });
   }
 
-  void reopenFirstInput() =>
-      _run(_client.drafts.startDraft.reopenRejectedStart);
+  void reopenFirstInput(String inputId) {
+    if (target case StartComposerTarget(:final workspaceId)) {
+      _run(
+        () =>
+            _client.drafts.startDraft.reopenRejectedStart(workspaceId, inputId),
+      );
+    }
+  }
 
-  void abandonFirstInput() => _run(_client.drafts.startDraft.discard);
+  void abandonFirstInput(String inputId) {
+    if (target case StartComposerTarget(:final workspaceId)) {
+      _run(
+        () => _client.drafts.startDraft.abandonFirstInput(workspaceId, inputId),
+      );
+    }
+  }
+
+  void recoverFirstInput(String inputId) => _submissionAction(
+    inputId,
+    retry: true,
+    expected: null,
+    recoverFirst: true,
+  );
 
   @override
   void cancelPreparation() {
@@ -398,13 +417,28 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
   }
 
   void refresh() {
+    final current = _current;
+    if (current == null ||
+        current.input.enabled ||
+        current.thread?.activeInteraction != null ||
+        current.thread?.executionClosed != false) {
+      return;
+    }
     if (target case ThreadComposerTarget(:final threadId)) {
       ref.read(timelineSessionOwnerProvider).refresh(threadId);
     }
   }
 
-  void retryRecovery() {
-    if (_retryingRecovery) return;
+  void retryRecovery(StudioRecoveryIssue expected) {
+    if (!ref.mounted || _retryingRecovery || !expected.canRetry) return;
+    final identity = ComposerFailureBlocker(null, recoveryIssue: expected);
+    if (!(_client.recoverySnapshot?.values.any(
+          (issue) =>
+              ComposerFailureBlocker(null, recoveryIssue: issue) == identity,
+        ) ??
+        false)) {
+      return;
+    }
     _retryingRecovery = true;
     unawaited(
       _run(_client.directoryCommands.retryRecovery)
@@ -462,14 +496,33 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     );
   }
 
-  void retrySubmission(String inputId) =>
-      _submissionAction(inputId, retry: true);
-  void removeSubmission(String inputId) =>
-      _submissionAction(inputId, retry: false);
+  void retrySubmission(String inputId, {ComposerSubmission? expected}) =>
+      _submissionAction(inputId, retry: true, expected: expected);
+  void removeSubmission(ComposerSubmission expected) =>
+      _submissionAction(expected.inputId, retry: false, expected: expected);
 
-  void _submissionAction(String inputId, {required bool retry}) {
-    if (!ref.mounted || !_submissionOperations.add(inputId)) return;
+  void _submissionAction(
+    String inputId, {
+    required bool retry,
+    required ComposerSubmission? expected,
+    bool recoverFirst = false,
+  }) {
+    if (!ref.mounted) return;
     final client = _client;
+    if (expected != null) {
+      // Timeline ownership or delivery facts may change before Flutter rebuilds.
+      final submissions = switch (target) {
+        ThreadComposerTarget(:final threadId) =>
+          client.drafts.existingComposer(threadId)?.submissions.value,
+        StartComposerTarget(:final workspaceId) =>
+          client.drafts.startDraft.submissions.value[workspaceId],
+      };
+      if (expected.phase != ComposerSubmissionPhase.failed ||
+          submissions?.any((item) => identical(item, expected)) != true) {
+        return;
+      }
+    }
+    if (!_submissionOperations.add(inputId)) return;
     _submissionFailures.remove(inputId);
     Future<void> perform() async {
       try {
@@ -485,7 +538,12 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
               await owner.removeSubmission(inputId);
             }
           case StartComposerTarget(:final workspaceId):
-            if (retry) {
+            if (recoverFirst) {
+              await client.drafts.startDraft.recoverFirstInput(
+                workspaceId,
+                inputId,
+              );
+            } else if (retry) {
               await client.drafts.startDraft.retrySubmission(
                 workspaceId,
                 inputId,

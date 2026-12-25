@@ -588,49 +588,125 @@ void main() {
     );
   });
 
-  testStartPage('失败项操作呈现 owner 的真实资格错误，未知结果不提供重发', (tester) async {
+  testStartPage('详情打开后已移除的旧提交不能重试，未知结果没有操作', (tester) async {
+    transport.failPreparation = true;
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
     final target = ComposerTarget.start(workspaceId: workspaceId);
-    graph.client.drafts.startDraft.updateDraft(
-      workspaceId,
-      'new editable draft',
+    final owner = graph.client.drafts.startDraft;
+    owner.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.worktree);
+    owner.updateDraft(workspaceId, 'old input');
+    expect(
+      await pumpClientFuture(
+        tester,
+        owner.submit(workspaceId),
+        'reject old input',
+      ),
+      isFalse,
     );
-    final stale = ComposerSubmission(
-      inputId: 'removed-input',
-      text: 'old input',
-      attachments: const [],
-      phase: ComposerSubmissionPhase.failed,
-    );
+    final failed = owner.submissions.value[workspaceId]!.single;
     final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    final details = find.byKey(const ValueKey('composer-exception-details'));
     await tester.pumpWidget(
-      harness(ComposerSubmissionControls(target: target, submission: stale)),
+      harness(ComposerSubmissionControls(target: target, submission: failed)),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.composerRetrySubmission));
-    await pumpClientUntil(
+    final retry = find.text(l10n.composerRetrySubmission);
+    expect(retry, findsNothing);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(retry, findsOneWidget);
+
+    // The timeline can stop owning this submission before the modal closes.
+    await pumpClientFuture(
       tester,
-      () => find.textContaining('not retryable').evaluate().isNotEmpty,
-      'owner rejects stale failed item',
+      owner.removeSubmission(workspaceId, failed.inputId),
+      'remove old frozen input while its details are open',
     );
-    expect(
-      graph.client.drafts.startDraft.state.forProject(workspaceId).text,
-      'new editable draft',
-      reason: '失败项动作不读取或清理当前编辑草稿',
-    );
+    await tester.pump();
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(transport.failedTexts, ['old input']);
+    expect(owner.state.forProject(workspaceId).text, 'old input');
+
     await tester.pumpWidget(
       harness(
         ComposerSubmissionControls(
           target: target,
-          submission: stale.withPhase(ComposerSubmissionPhase.unknownOutcome),
+          submission: failed.withPhase(
+            ComposerSubmissionPhase.unknownOutcome,
+            error: StateError('Reply was lost'),
+          ),
         ),
       ),
     );
     await tester.pump();
-    expect(find.text(l10n.composerRetrySubmission), findsNothing);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Reply was lost'), findsOneWidget);
+    expect(retry, findsNothing);
     expect(find.text(l10n.composerRemoveSubmission), findsNothing);
   });
+
+  for (final enter in [false, true]) {
+    testStartPage('明确失败后用${enter ? '回车' : '发送键'}提交编辑过的当前草稿', (tester) async {
+      transport.failPreparation = true;
+      final workspaceId = container
+          .read(selectionStoreProvider)
+          .selectedProjectId!;
+      final owner = graph.client.drafts.startDraft;
+      owner.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.worktree);
+      owner.updateDraft(workspaceId, 'old input');
+      expect(
+        await pumpClientFuture(
+          tester,
+          owner.submit(workspaceId),
+          'reject first attempt',
+        ),
+        isFalse,
+      );
+      final old = owner.submissions.value[workspaceId]!.single;
+      final input = find.byKey(StudioDriverKeys.composerInput);
+      await tester.pumpWidget(
+        harness(
+          SingleChildScrollView(
+            child: Composer(
+              target: ComposerTarget.start(workspaceId: workspaceId),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(input);
+      await tester.enterText(input, 'current edited input');
+      await tester.pump();
+      if (enter) {
+        await tester.testTextInput.receiveAction(TextInputAction.send);
+      } else {
+        final send = find.byKey(StudioDriverKeys.composerSubmit);
+        await tester.ensureVisible(send);
+        await tester.tap(send);
+      }
+      await pumpClientUntil(
+        tester,
+        () =>
+            !owner.state.locked &&
+            owner.submissions.value[workspaceId]
+                    ?.where(
+                      (item) => item.phase == ComposerSubmissionPhase.failed,
+                    )
+                    .length ==
+                2,
+        'edited attempt reaches the same transport and settles separately',
+      );
+      expect(transport.failedTexts, ['old input', 'current edited input']);
+      final attempts = owner.submissions.value[workspaceId]!;
+      expect(attempts.first, same(old));
+      expect(attempts.last.inputId, isNot(old.inputId));
+      expect(owner.state.forProject(workspaceId).text, 'current edited input');
+    });
+  }
 
   testStartPage('新建失败保留可复制正文，修改草稿后旧失败项不能重试', (tester) async {
     transport.failPreparation = true;
@@ -665,7 +741,7 @@ void main() {
       findsNothing,
     );
     expect(find.textContaining('worktree preparation failed'), findsOneWidget);
-    expect(find.text(l10n.composerRetrySubmission), findsOneWidget);
+    expect(find.text(l10n.composerRetrySubmission), findsNothing);
     expect(find.text(l10n.composerRemoveSubmission), findsNothing);
     expect(find.text(l10n.preparationRetainedBody), findsOneWidget);
     expect(
@@ -737,12 +813,22 @@ void main() {
     owner.updateDraft(workspaceId, 'new independent draft');
     owner.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.local);
     await tester.pump();
+    final details = find.byKey(const ValueKey('composer-exception-details'));
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(l10n.composerRetrySubmission));
     await tester.tap(find.text(l10n.composerRetrySubmission));
-    await pumpClientUntil(
-      tester,
-      () => find.textContaining('not retryable').evaluate().isNotEmpty,
-      'edited draft cannot be dispatched by the old retry gesture',
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('not retryable'),
+      ),
+      findsOneWidget,
     );
     expect(transport.failedWorkspaceModes, ['worktree']);
     expect(transport.failedTexts, [source]);
@@ -751,10 +837,6 @@ void main() {
       owner.state.forProject(workspaceId).workspaceMode,
       ThreadWorkspaceMode.local,
     );
-    final details = find.byKey(const ValueKey('composer-exception-details'));
-    await tester.ensureVisible(details);
-    await tester.tap(details);
-    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(l10n.composerRemoveSubmission));
     await tester.tap(find.text(l10n.composerRemoveSubmission));
     await pumpClientUntil(

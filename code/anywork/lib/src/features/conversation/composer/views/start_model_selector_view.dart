@@ -69,7 +69,9 @@ class StartModelSelectorView extends StatelessWidget {
               size: ModelRouteSelector.triggerIconSize,
               color: context.colors.error,
             ),
-      tooltip: available
+      tooltip: !state.enabled
+          ? l10n.statusSelectorsNotReady
+          : available
           ? l10n.statusPlannerModel
           : isAcp
           ? l10n.acpConversationServiceDisabled

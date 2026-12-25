@@ -129,7 +129,6 @@ class ModelRouteSelector extends StatefulWidget {
     this.unresolvedLabel,
     this.enabled = true,
     this.tooltip,
-    this.triggerLabel,
     this.onBlockedTap,
     this.labelMaxWidth = 180,
     this.inMenu = false,
@@ -149,7 +148,6 @@ class ModelRouteSelector extends StatefulWidget {
   final String? unresolvedLabel;
   final bool enabled;
   final String? tooltip;
-  final String? triggerLabel;
   final VoidCallback? onBlockedTap;
 
   /// Caps the quiet trigger label so long model names ellipsize instead of
@@ -183,7 +181,7 @@ class ModelRouteSelector extends StatefulWidget {
       canSelect: canSelect,
       label: StudioMenuLabel(
         leading: selected == null ? unresolvedLeading : null,
-        label: triggerLabel ?? selectedLabel,
+        label: selectedLabel,
         enabled: canSelect,
         maxWidth: labelMaxWidth,
       ),
@@ -222,21 +220,38 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
     final contentWidth = math.max(0.0, menuSize.width - 32);
 
     if (widget.inMenu) {
+      final label = Text(
+        '${widget.fieldLabel} · $selectedLabel',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+      final tooltip =
+          widget.tooltip ?? widget.unresolvedLabel ?? widget.fieldLabel;
+      if (!canSelect) {
+        return MenuItemButton(
+          key: widget.selectorKey,
+          overflowAxis: Axis.vertical,
+          leadingIcon: presentation.label.leading,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              label,
+              if (tooltip != widget.fieldLabel)
+                Text(tooltip, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        );
+      }
       return Tooltip(
-        message: widget.tooltip ?? widget.unresolvedLabel ?? widget.fieldLabel,
+        message: tooltip,
         child: SubmenuButton(
           key: widget.selectorKey,
           leadingIcon: presentation.label.leading,
           onOpen: _onOpen,
           menuStyle: MenuStyle(maximumSize: WidgetStatePropertyAll(menuSize)),
-          menuChildren: canSelect
-              ? _menuChildren(context, contentWidth, selected)
-              : const [],
-          child: Text(
-            '${widget.fieldLabel} · $selectedLabel',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          menuChildren: _menuChildren(context, contentWidth, selected),
+          child: label,
         ),
       );
     }

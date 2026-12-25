@@ -59,9 +59,12 @@ class _AcpStartComposerConnectorState
     }
   }
 
-  Future<void> _confirmAbandon(AcpStartComposerViewModel notifier) async {
+  Future<void> _confirmAbandon(
+    AcpStartComposerViewModel notifier,
+    String expectedInputId,
+  ) async {
     if (await confirmAbandonFirstInput(context) && mounted) {
-      await notifier.abandonFirstInput();
+      await notifier.abandonFirstInput(expectedInputId);
     }
   }
 
@@ -236,7 +239,7 @@ class _AcpStartComposerConnectorState
           ? () => unawaited(notifier.recoverFirstInput(state.retryInputId!))
           : null,
       onAbandonFirstInput: state.retryInputId != null
-          ? () => unawaited(_confirmAbandon(notifier))
+          ? () => unawaited(_confirmAbandon(notifier, state.retryInputId!))
           : null,
       onSignIn: state.authenticationRequired && state.accountId != null
           ? () => AccountDetailsRoute(

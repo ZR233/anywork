@@ -486,8 +486,18 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   }
 
   @override
-  Future<void> reopenRejectedStart() =>
-      _activeController?.reopenRejectedStart() ?? Future.value();
+  Future<void> abandonFirstInput(String workspaceId, String inputId) =>
+      _controllers[workspaceId]?.discard(expectedInputId: inputId) ??
+      Future.value();
+
+  @override
+  Future<void> reopenRejectedStart(String workspaceId, String inputId) =>
+      _controllers[workspaceId]?.reopenRejectedStart(inputId) ?? Future.value();
+
+  @override
+  Future<bool> recoverFirstInput(String workspaceId, String inputId) =>
+      _controllers[workspaceId]?.recoverFirstInput(inputId) ??
+      Future.value(false);
 
   @override
   Future<void> discard() => _activeController?.discard() ?? Future.value();
@@ -1229,8 +1239,26 @@ final class _WorkspaceDraftController {
     await _manager._transport.cancelSessionDraftStart(request);
   }
 
+  SessionDraftStartRequest? _activeFrozenInput(String inputId) {
+    if (_closed || submission != null || !_manager._isActiveController(this)) {
+      return null;
+    }
+    final pending = pendingStart;
+    return pending?.workspaceId == workspaceId &&
+            pending?.operationId == inputId
+        ? pending
+        : null;
+  }
+
+  Future<bool> recoverFirstInput(String inputId) {
+    final request = _activeFrozenInput(inputId);
+    return request == null
+        ? Future.value(false)
+        : _retryPendingInput(request, requireActive: true);
+  }
+
   Future<bool> retrySubmission(String inputId) async {
-    if (_manager._exitRequested || disposed) return false;
+    if (_closed) return false;
     final request = pendingStart;
     if (request == null) {
       final rejection = rejectedStart;
@@ -1245,9 +1273,23 @@ final class _WorkspaceDraftController {
     if (request.operationId != inputId || submission != null) {
       return false;
     }
+    return _retryPendingInput(request);
+  }
+
+  Future<bool> _retryPendingInput(
+    SessionDraftStartRequest request, {
+    bool requireActive = false,
+  }) {
     final navigation = _manager._dependencies.selectionNavigationGeneration
         ?.call();
-    final future = _writes.enqueue(() => _submit(navigation, retry: request));
+    final future = _writes.enqueue(() {
+      if (_closed ||
+          !identical(pendingStart, request) ||
+          (requireActive && !_manager._isActiveController(this))) {
+        return Future.value(false);
+      }
+      return _submit(navigation, retry: request);
+    });
     submission = future;
     _publish();
     return future.whenComplete(() {
@@ -1263,11 +1305,16 @@ final class _WorkspaceDraftController {
     }
   }
 
-  Future<void> reopenRejectedStart() {
-    if (_closed || submission != null) return Future.value();
+  Future<void> reopenRejectedStart(String inputId) {
+    if (_activeFrozenInput(inputId) == null) return Future.value();
     return _writes.enqueue(() async {
-      final pending = pendingStart;
-      if (pending == null) return;
+      final pending = _activeFrozenInput(inputId);
+      final preparation = _manager.state.preparations[workspaceId];
+      if (pending == null ||
+          preparation?.inputId != inputId ||
+          preparation?.canReopen != true) {
+        return;
+      }
       final draft = await _manager._transport.reopenSessionDraft(pending);
       saved = draft;
       pendingStart = null;
@@ -1278,10 +1325,14 @@ final class _WorkspaceDraftController {
     });
   }
 
-  Future<void> discard() {
+  Future<void> discard({String? expectedInputId}) {
     if (_closed || submission != null) return Future.value();
     return _writes.enqueue(() async {
-      final pending = pendingStart;
+      if (_closed || submission != null) return;
+      final pending = expectedInputId == null
+          ? pendingStart
+          : _activeFrozenInput(expectedInputId);
+      if (expectedInputId != null && pending == null) return;
       final draft = pending == null ? await _save() : await _load();
       await _manager._transport.discardSessionDraft(
         draft.threadId,

@@ -312,7 +312,6 @@ class ModelRoleSelector extends StatelessWidget {
     this.unavailableReason,
     this.blockedReason,
     this.onExplain,
-    this.onRouteWarning,
     super.key,
   });
 
@@ -335,7 +334,6 @@ class ModelRoleSelector extends StatelessWidget {
   final String? unavailableReason;
   final String? blockedReason;
   final ValueChanged<String>? onExplain;
-  final VoidCallback? onRouteWarning;
 
   static const double _warningWidth = 32;
   static const double _pendingSize = 12;
@@ -405,6 +403,7 @@ class ModelRoleSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final presentation = _presentation(context);
+    if (inMenu) return presentation.selector;
     final filterMessage = presentation.filterMessage;
     void explain(String message) =>
         _explainSelection(context, onExplain, message);
@@ -420,9 +419,8 @@ class ModelRoleSelector extends StatelessWidget {
               padding: EdgeInsets.zero,
               tooltip:
                   filterMessage ?? context.l10n.statusModelRouteUnavailable,
-              onPressed:
-                  onRouteWarning ??
-                  () => explain(filterMessage ?? _routeExplanation(context)),
+              onPressed: () =>
+                  explain(filterMessage ?? _routeExplanation(context)),
               icon: Icon(
                 Icons.warning_amber_outlined,
                 size: 15,

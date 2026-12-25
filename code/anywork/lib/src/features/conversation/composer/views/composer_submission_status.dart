@@ -13,17 +13,17 @@ class ComposerSubmissionStatus extends StatelessWidget {
     this.operationFailure,
     this.onRetry,
     this.onRemove,
-    this.pending = false,
+    this.actionTarget,
     this.reasonPresented = false,
     super.key,
-  });
+  }) : assert(actionTarget != null || (onRetry == null && onRemove == null));
 
   final ComposerSubmissionPhase phase;
   final Object? error;
   final Object? operationFailure;
   final VoidCallback? onRetry;
   final VoidCallback? onRemove;
-  final bool pending;
+  final Object? actionTarget;
   final bool reasonPresented;
 
   @override
@@ -58,16 +58,6 @@ class ComposerSubmissionStatus extends StatelessWidget {
         (reasonPresented || failure == null) && hasOperationFailure;
     return SelectionContainer.disabled(
       child: ComposerExceptionStrip(
-        showReason: !reasonPresented || hasOperationFailure,
-        primaryControl: pending
-            ? const Padding(
-                padding: EdgeInsets.all(12),
-                child: SizedBox.square(
-                  dimension: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              )
-            : null,
         exceptions: [
           ComposerException(
             summary: showOperationFirst ? '$actionError' : label,
@@ -76,15 +66,21 @@ class ComposerSubmissionStatus extends StatelessWidget {
                 : failure == null
                 ? null
                 : context.recoveryIssueFailureLabel(failure),
-            primary: onRetry == null
-                ? null
-                : ComposerExceptionAction(
-                    l10n.composerRetrySubmission,
-                    onRetry!,
-                  ),
-            secondary: [
-              if (onRemove case final remove?)
-                ComposerExceptionAction(l10n.composerRemoveSubmission, remove),
+            actions: [
+              if (onRetry case final retry?
+                  when phase == ComposerSubmissionPhase.failed)
+                ComposerExceptionAction(
+                  l10n.composerRetrySubmission,
+                  retry,
+                  id: (#retry, actionTarget),
+                ),
+              if (onRemove case final remove?
+                  when phase == ComposerSubmissionPhase.failed)
+                ComposerExceptionAction(
+                  l10n.composerRemoveSubmission,
+                  remove,
+                  id: (#remove, actionTarget),
+                ),
             ],
           ),
           if (hasOperationFailure && !showOperationFirst)

@@ -1775,7 +1775,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusPlannerModel => '主智能体模型';
 
   @override
-  String get composerChangeModel => '更换模型';
+  String get composerRefreshEditor => '刷新编辑器';
+
+  @override
+  String get composerRecoverWorkspace => '重新检查工作区';
 
   @override
   String get statusModelRouteUnavailable => '当前模型不可用，查看原因';
