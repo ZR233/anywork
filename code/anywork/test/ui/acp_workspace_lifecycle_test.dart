@@ -304,6 +304,14 @@ void main() {
     expect(prompt.target, same(harness.owner.state.target));
     expect(prompt.text, 'ACP 消息');
     admission.complete(run);
+    harness.emit(
+      AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.running,
+        promptRun: run,
+        parkedRun: null,
+        detail: null,
+      )),
+    );
     await flushUi();
     expect(draft.state.draft, isEmpty);
     expect(draft.state.submissionRevision, greaterThan(0));
@@ -528,6 +536,14 @@ void main() {
           localStop: AcpLocalStopView.user,
         ),
       ),
+    );
+    harness.emit(
+      const AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.cancelled,
+        promptRun: null,
+        parkedRun: null,
+        detail: null,
+      )),
     );
     await flushUi();
     expect(harness.owner.state.activeRun, isNull);
