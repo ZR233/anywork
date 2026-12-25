@@ -2,13 +2,29 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/studio_l10n.dart';
+import '../../../shared/studio_driver_keys.dart';
 import '../models/subagent_list_data.dart';
 import '../widgets/subagent_cat.dart';
 import '../widgets/subagent_row.dart';
 
-/// A sliver in the same scroll view as the current agent's details.
+typedef ChildDetailsBuilder = Widget Function(
+  SubagentRowData row,
+  Widget overview,
+);
+
+/// The sidebar shows either a directory or one agent. Unmounting the details
+/// releases their observations. The directory keeps its own scroll position.
 class SubagentList extends StatefulWidget {
-  const SubagentList({required this.data, required this.onOpen, super.key});
+  const SubagentList({
+    required this.data,
+    required this.currentDetails,
+    required this.childDetails,
+    required this.onOpen,
+    super.key,
+  });
+
+  final Widget currentDetails;
+  final ChildDetailsBuilder childDetails;
 
   final SubagentListData data;
   final ValueChanged<String> onOpen;
@@ -27,7 +43,18 @@ class _SubagentListState extends State<SubagentList> {
   ImageInfo? _sheet;
   bool _paused = false;
   bool _showClosed = false;
-  String? _expanded;
+  final _scrollPosition = PageStorageBucket();
+  bool _showCurrent = false;
+  String? _selectedId;
+
+  SubagentRowData? get _selected {
+    final id = _selectedId;
+    if (id == null) return null;
+    return widget.data.members
+        .followedBy(widget.data.closed)
+        .where((row) => row.threadId == id)
+        .firstOrNull;
+  }
 
   @override
   void initState() {
@@ -43,12 +70,7 @@ class _SubagentListState extends State<SubagentList> {
   @override
   void didUpdateWidget(SubagentList oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final id = _expanded;
-    if (id != null &&
-        !widget.data.members.any((row) => row.threadId == id) &&
-        !(_showClosed && widget.data.closed.any((row) => row.threadId == id))) {
-      _expanded = null;
-    }
+    if (_selectedId != null && _selected == null) _selectedId = null;
   }
 
   @override
@@ -62,24 +84,106 @@ class _SubagentListState extends State<SubagentList> {
   @override
   Widget build(BuildContext context) {
     final data = widget.data;
-    final motion =
+    final selected = _selected;
+    final allowMotion =
         TickerMode.valuesOf(context).enabled &&
-        !MediaQuery.disableAnimationsOf(context) &&
-        data.members.any((row) => row.action != CatAction.rest);
-    return SliverMainAxisGroup(
-      slivers: [
-        SliverToBoxAdapter(child: _header(context, motion)),
-        _rows(data.members, motion && !_paused ? _clock : null),
-        if (data.closed.isNotEmpty) ...[
-          SliverToBoxAdapter(child: _closedGroup(context)),
-          if (_showClosed) _rows(data.closed, null),
-        ],
-        SliverToBoxAdapter(
-          child: Divider(height: 1, color: context.colors.outlineVariant),
+        !MediaQuery.disableAnimationsOf(context);
+    final clock = allowMotion && !_paused ? _clock : null;
+    if (_showCurrent || selected != null) {
+      return _details(context, selected, clock);
+    }
+    return Material(
+      key: StudioDriverKeys.agentInfoPanel,
+      color: context.colors.surface,
+      child: PageStorage(
+        bucket: _scrollPosition,
+        child: CustomScrollView(
+          key: const PageStorageKey('members'),
+          scrollCacheExtent: const ScrollCacheExtent.pixels(0),
+          slivers: [
+            SliverToBoxAdapter(child: _current(context)),
+            SliverToBoxAdapter(
+              child: _header(
+                context,
+                allowMotion &&
+                    data.members.any((row) => row.action != CatAction.rest),
+              ),
+            ),
+            _rows(data.members, clock),
+            if (data.closed.isNotEmpty) ...[
+              SliverToBoxAdapter(child: _closedGroup(context)),
+              if (_showClosed) _rows(data.closed, null),
+            ],
+          ],
         ),
-      ],
+      ),
     );
   }
+
+  Widget _current(BuildContext context) => Column(
+    children: [
+      ListTile(
+        contentPadding: const EdgeInsetsDirectional.only(start: 16, end: 12),
+        leading: const Icon(Icons.person_outline, size: 20),
+        title: Text(
+          context.l10n.agentInfoCurrent,
+          style: context.text.titleSmall,
+        ),
+        trailing: const Icon(Icons.chevron_right, size: 18),
+        onTap: () => setState(() => _showCurrent = true),
+      ),
+      Divider(height: 1, color: context.colors.outlineVariant),
+    ],
+  );
+
+  Widget _details(
+    BuildContext context,
+    SubagentRowData? selected,
+    CatClock? clock,
+  ) => Material(
+    color: context.colors.surface,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              TextButton.icon(
+                onPressed: () => setState(() {
+                  _showCurrent = false;
+                  _selectedId = null;
+                }),
+                icon: const Icon(Icons.arrow_back, size: 16),
+                label: Text(context.l10n.agentInfoBackToList),
+              ),
+              if (selected != null)
+                TextButton.icon(
+                  onPressed: () => widget.onOpen(selected.threadId),
+                  label: Text(context.l10n.agentInfoOpenChild),
+                  icon: const Icon(Icons.arrow_forward, size: 16),
+                  iconAlignment: IconAlignment.end,
+                ),
+            ],
+          ),
+        ),
+        Divider(height: 1, color: context.colors.outlineVariant),
+        Expanded(
+          child: selected == null
+              ? widget.currentDetails
+              : widget.childDetails(
+                  selected,
+                  SubagentOverview(
+                    data: selected,
+                    clock: clock,
+                    sheet: _sheet?.image,
+                  ),
+                ),
+        ),
+      ],
+    ),
+  );
 
   Widget _header(BuildContext context, bool motion) {
     final count = widget.data.members.length;
@@ -145,17 +249,13 @@ class _SubagentListState extends State<SubagentList> {
       findChildIndexCallback: (key) => indices[key],
       itemBuilder: (_, index) {
         final row = rows[index];
-        final expanded = row.threadId == _expanded;
         return SubagentRow(
           key: ValueKey(row.threadId),
           data: row,
-          expanded: expanded,
           first: index == 0,
           clock: clock,
           sheet: _sheet?.image,
-          onTap: () =>
-              setState(() => _expanded = expanded ? null : row.threadId),
-          onOpen: () => widget.onOpen(row.threadId),
+          onTap: () => setState(() => _selectedId = row.threadId),
         );
       },
     );
@@ -165,13 +265,7 @@ class _SubagentListState extends State<SubagentList> {
     expanded: _showClosed,
     button: true,
     child: InkWell(
-      onTap: () => setState(() {
-        _showClosed = !_showClosed;
-        if (!_showClosed &&
-            widget.data.closed.any((row) => row.threadId == _expanded)) {
-          _expanded = null;
-        }
-      }),
+      onTap: () => setState(() => _showClosed = !_showClosed),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         child: Row(

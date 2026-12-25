@@ -17619,6 +17619,18 @@ abstract class AppLocalizations {
   /// **'Background tasks'**
   String get agentInfoBackgroundTasks;
 
+  /// No description provided for @agentInfoCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Current agent'**
+  String get agentInfoCurrent;
+
+  /// No description provided for @agentInfoBackToList.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to list'**
+  String get agentInfoBackToList;
+
   /// No description provided for @agentInfoSubagents.
   ///
   /// In en, this message translates to:

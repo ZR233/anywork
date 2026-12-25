@@ -53,6 +53,7 @@ final class SubagentRowData {
     required this.role,
     required this.status,
     required this.updatedAt,
+    this.acpIdentity,
     this.retired = false,
     this.model,
     this.parentTask,
@@ -63,6 +64,7 @@ final class SubagentRowData {
   final CatAppearance appearance;
   final String task;
   final String role;
+  final ({String sessionId, String agentId})? acpIdentity;
   final bool retired;
   final String? model;
   final String? parentTask;

@@ -4137,6 +4137,8 @@
   },
   "conversationTaskWakeDisabled": "已关闭周期唤醒",
   "agentInfoBackgroundTasks": "后台任务",
+  "agentInfoCurrent": "当前智能体",
+  "agentInfoBackToList": "返回列表",
   "agentInfoSubagents": "子智能体",
   "agentInfoOpenChild": "打开子会话",
   "agentInfoPauseCats": "暂停猫咪动画",

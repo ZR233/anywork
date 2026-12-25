@@ -457,6 +457,28 @@ SubagentList _members() {
     updatedAt: DateTime(2026, 12, 25, 10, 32),
   );
   return SubagentList(
+    currentDetails: AgentInfoPanelView(data: _nativeRoot, onRefresh: () {}),
+    childDetails: (row, overview) => AgentInfoPanelView(
+      memberOverview: overview,
+      onRefresh: () {},
+      data: NativeAgentInfoViewData(
+        name: row.role,
+        role: row.role,
+        isChild: true,
+        isLive: row.status != SubagentStatus.closed,
+        status: row.status == SubagentStatus.closed ? '历史' : '实时',
+        isLoading: false,
+        errorMessage: null,
+        modelName: row.model,
+        modelRouteFrozen: true,
+        workspaceMode: 'directory',
+        projectRoot: '/workspace/search',
+        prompt: AgentPromptBlockViewData(
+          label: '系统指令',
+          content: '在项目目录中完成「${row.task}」，记录验证结果并向主智能体汇报。',
+        ),
+      ),
+    ),
     onOpen: (_) {},
     data: SubagentListData([
       member(
@@ -503,11 +525,7 @@ Widget _sidebar(bool dark) => _host(
         kind: ConversationSidebarPanelKind.agentInfo,
         icon: Icons.smart_toy_outlined,
         label: '智能体信息',
-        builder: (_) => AgentInfoPanelView(
-          data: _nativeRoot,
-          onRefresh: () {},
-          subagentsSliver: _members(),
-        ),
+        builder: (_) => _members(),
       ),
     ],
     activeKind: ConversationSidebarPanelKind.agentInfo,
@@ -523,7 +541,7 @@ Widget _sidebar(bool dark) => _host(
 );
 
 @Preview(
-  name: 'Native 根智能体 · 子智能体与后台任务',
+  name: 'Native 根智能体 · 后台任务',
   group: 'Agent information',
   size: Size(1440, 960),
 )
@@ -531,7 +549,6 @@ Widget agentInfoNativeBackgroundAndChildren() => _shell(
   AgentInfoPanelView(
     data: _nativeRoot,
     onRefresh: () {},
-    subagentsSliver: _members(),
     now: () => DateTime.fromMillisecondsSinceEpoch(148_000),
     backgroundTasks: const [
       AgentBackgroundTaskViewData(

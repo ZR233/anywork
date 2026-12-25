@@ -34,7 +34,7 @@ class AgentInfoPanelView extends StatefulWidget {
     this.imageBuilder,
     this.backgroundTasks = const [],
     this.initiallyExpandBackgroundTasks = false,
-    this.subagentsSliver,
+    this.memberOverview,
     this.now,
     this.costDetails,
     super.key,
@@ -53,7 +53,7 @@ class AgentInfoPanelView extends StatefulWidget {
   final Widget Function(BuildContext context, String url)? imageBuilder;
   final List<AgentBackgroundTaskViewData> backgroundTasks;
   final bool initiallyExpandBackgroundTasks;
-  final Widget? subagentsSliver;
+  final Widget? memberOverview;
   final DateTime Function()? now;
   final Widget? costDetails;
 
@@ -100,12 +100,9 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
         child: Theme(
           data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
           child: CustomScrollView(
-            // Do not retain moving painters above or below the visible list.
-            scrollCacheExtent: widget.subagentsSliver == null
-                ? null
-                : const ScrollCacheExtent.pixels(0),
             slivers: [
-              ?widget.subagentsSliver,
+              if (widget.memberOverview case final overview?)
+                SliverToBoxAdapter(child: overview),
               SliverPadding(
                 padding: const EdgeInsets.all(16),
                 sliver: SliverList.list(

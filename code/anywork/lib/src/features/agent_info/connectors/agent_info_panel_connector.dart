@@ -43,10 +43,40 @@ AgentInfoStopAction? acpAgentInfoStopOperation({
   return () => interrupt(AcpInterruptRequestView(target: target, run: run));
 }
 
-class NativeAgentInfoPanelConnector extends ConsumerWidget {
+class NativeAgentInfoPanelConnector extends StatelessWidget {
   const NativeAgentInfoPanelConnector({required this.threadId, super.key});
 
   final String threadId;
+
+  @override
+  Widget build(BuildContext context) => SubagentListConnector(
+    threadId: threadId,
+    currentDetails: _NativeDetails(threadId: threadId),
+    childDetails: _childDetails,
+  );
+}
+
+Widget _childDetails(SubagentRowData row, Widget overview) {
+  final identity = row.acpIdentity;
+  if (identity == null) {
+    return _NativeDetails(threadId: row.threadId, overview: overview);
+  }
+  return _AcpDetails(
+    target: AcpSessionTargetView(
+      sessionId: identity.sessionId,
+      agentId: identity.agentId,
+      threadId: row.threadId,
+      instance: BigInt.zero,
+    ),
+    overview: overview,
+  );
+}
+
+class _NativeDetails extends ConsumerWidget {
+  const _NativeDetails({required this.threadId, this.overview});
+
+  final String threadId;
+  final Widget? overview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -60,6 +90,7 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
     return _AgentInfoQuery(
       threadId: threadId,
       request: (client, threadId, metadata),
+      overview: overview,
       read: () => client.readThreadAgentInfo(threadId),
       costDetails: _AgentCostDetails(threadId: threadId, native: true),
       present: (snapshot) => nativeAgentInfoViewData(snapshot, context.l10n),
@@ -97,15 +128,34 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
           }),
         );
     if (target == null) return const AgentInfoPanelView();
+    return SubagentListConnector(
+      threadId: threadId,
+      currentDetails: _AcpDetails(target: target, metadata: metadata),
+      childDetails: _childDetails,
+    );
+  }
+}
+
+class _AcpDetails extends ConsumerWidget {
+  const _AcpDetails({required this.target, this.metadata, this.overview});
+
+  final AcpSessionTargetView target;
+  final AcpAgentInfoMetadata? metadata;
+  final Widget? overview;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final threadId = target.threadId;
     final client = ref.watch(anyworkClientProvider);
     return _AgentInfoQuery(
       threadId: threadId,
       request: (client, target, metadata),
+      overview: overview,
       read: () => client.acpSessions.readAgentInfo(target),
       stop: (snapshot) => acpAgentInfoStopOperation(
         snapshot: snapshot,
         target: target,
-        observedTarget: metadata.target ?? target,
+        observedTarget: metadata?.target ?? target,
         interrupt: client.acpSessions.interrupt,
       ),
       costDetails: _AgentCostDetails(threadId: threadId),
@@ -120,11 +170,13 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
     required this.request,
     required this.read,
     required this.present,
+    this.overview,
     this.stop,
     this.backgroundTasks = const [],
     this.costDetails,
   });
 
+  final Widget? overview;
   final Widget? costDetails;
   final String threadId;
   final Object request;
@@ -184,10 +236,6 @@ class _AgentInfoQueryState<T extends Object>
     // Join only the visible thread's existing MCP facts. A location update
     // must not restart the on-demand agent information request.
     final mcp = ref.watch(threadMcpProvider(widget.threadId)).value;
-    final members = SubagentListConnector(
-      key: ValueKey(widget.threadId),
-      threadId: widget.threadId,
-    );
     final read = _result ??= Future.sync(widget.read);
     // FutureBuilder ignores completions from retired futures and from a
     // disposed panel. Waiting never displays the previous request's snapshot.
@@ -197,7 +245,7 @@ class _AgentInfoQueryState<T extends Object>
         if (result.connectionState != ConnectionState.done) {
           return AgentInfoPanelView(
             backgroundTasks: widget.backgroundTasks,
-            subagentsSliver: members,
+            memberOverview: widget.overview,
           );
         }
         if (result.error case final error?) {
@@ -205,7 +253,7 @@ class _AgentInfoQueryState<T extends Object>
             errorMessage: formatAcpError(error),
             onRetry: _reload,
             backgroundTasks: widget.backgroundTasks,
-            subagentsSliver: members,
+            memberOverview: widget.overview,
           );
         }
         final snapshot = result.requireData;
@@ -226,7 +274,7 @@ class _AgentInfoQueryState<T extends Object>
           stopInProgress: _stopInProgress,
           onRefresh: _reload,
           backgroundTasks: widget.backgroundTasks,
-          subagentsSliver: members,
+          memberOverview: widget.overview,
           isSafeLink: (url) => safeExternalWebUrl(url) != null,
           onOpenLink: (raw) => openSafeExternalWebUrl(
             context,

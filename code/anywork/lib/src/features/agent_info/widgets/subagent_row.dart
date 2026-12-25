@@ -10,22 +10,49 @@ import 'subagent_cat.dart';
 class SubagentRow extends StatelessWidget {
   const SubagentRow({
     required this.data,
-    required this.expanded,
     required this.first,
     required this.clock,
     required this.sheet,
     required this.onTap,
-    required this.onOpen,
     super.key,
   });
 
   final SubagentRowData data;
-  final bool expanded;
   final bool first;
   final CatClock? clock;
   final ui.Image? sheet;
   final VoidCallback onTap;
-  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: InkWell(
+      key: ValueKey('agent-info-child-thread:${data.threadId}'),
+      onTap: onTap,
+      child: _MemberIdentity(
+        data: data,
+        clock: clock,
+        sheet: sheet,
+        divider: !first,
+      ),
+    ),
+  );
+}
+
+class _MemberIdentity extends StatelessWidget {
+  const _MemberIdentity({
+    required this.data,
+    required this.clock,
+    required this.sheet,
+    this.divider = false,
+    this.detail = false,
+  });
+
+  final SubagentRowData data;
+  final CatClock? clock;
+  final ui.Image? sheet;
+  final bool divider;
+  final bool detail;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -34,46 +61,37 @@ class SubagentRow extends StatelessWidget {
       final compact = bounds.maxWidth < 360 * scale;
       final size = compact ? 60.0 : 80.0;
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!first)
+          if (divider)
             Divider(
               height: 1,
               indent: size + 22,
               endIndent: 16,
               color: context.colors.outlineVariant.withValues(alpha: .65),
             ),
-          Semantics(
-            expanded: expanded,
-            button: true,
-            child: InkWell(
-              key: ValueKey('agent-info-child-thread:${data.threadId}'),
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(12, 5, 12, 5),
-                child: Row(
-                  spacing: 10,
-                  children: [
-                    SubagentCat(
-                      appearance: data.appearance,
-                      action: data.action,
-                      size: size,
-                      sheet: sheet,
-                      clock: clock,
-                    ),
-                    Expanded(child: _identity(context, compact)),
-                    if (!compact) _Status(data.status),
-                    Icon(
-                      expanded ? Icons.expand_less : Icons.expand_more,
-                      size: 16,
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                  ],
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(12, 5, 12, 5),
+            child: Row(
+              spacing: 10,
+              children: [
+                SubagentCat(
+                  appearance: data.appearance,
+                  action: data.action,
+                  size: size,
+                  sheet: sheet,
+                  clock: clock,
                 ),
-              ),
+                Expanded(child: _identity(context, compact)),
+                if (!compact) _Status(data.status),
+                if (!detail)
+                  Icon(
+                    Icons.chevron_right,
+                    size: 16,
+                    color: context.colors.onSurfaceVariant,
+                  ),
+              ],
             ),
           ),
-          if (expanded) _details(context, compact ? 16 : size + 22),
         ],
       );
     },
@@ -97,15 +115,15 @@ class SubagentRow extends StatelessWidget {
       children: [
         Text(
           title,
-          maxLines: expanded ? null : 2,
-          overflow: expanded ? null : TextOverflow.ellipsis,
+          maxLines: detail ? null : 2,
+          overflow: detail ? null : TextOverflow.ellipsis,
           style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
         ),
-        if (facts.isNotEmpty)
+        if (!detail && facts.isNotEmpty)
           Text(
             facts.join(' · '),
-            maxLines: expanded ? null : 1,
-            overflow: expanded ? null : TextOverflow.ellipsis,
+            maxLines: detail ? null : 1,
+            overflow: detail ? null : TextOverflow.ellipsis,
             style: context.text.bodySmall?.copyWith(
               color: context.colors.onSurfaceVariant,
             ),
@@ -114,8 +132,22 @@ class SubagentRow extends StatelessWidget {
       ],
     );
   }
+}
 
-  Widget _details(BuildContext context, double indent) {
+class SubagentOverview extends StatelessWidget {
+  const SubagentOverview({
+    required this.data,
+    required this.clock,
+    required this.sheet,
+    super.key,
+  });
+
+  final SubagentRowData data;
+  final CatClock? clock;
+  final ui.Image? sheet;
+
+  @override
+  Widget build(BuildContext context) {
     final local = MaterialLocalizations.of(context);
     final date = data.updatedAt.toLocal();
     final time = local.formatTimeOfDay(
@@ -125,39 +157,34 @@ class SubagentRow extends StatelessWidget {
     final subtle = context.text.bodySmall?.copyWith(
       color: context.colors.onSurfaceVariant,
     );
-    return Padding(
-      padding: EdgeInsetsDirectional.fromSTEB(indent, 0, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 6,
-        children: [
-          if (data.retired) Text(context.l10n.agentRoleRetired, style: subtle),
-          if (data.parentTask case final parent? when parent.isNotEmpty)
-            Text(
-              '${context.l10n.agentInfoParentTask} · $parent',
-              style: subtle,
-            ),
-          if (data.summary case final summary?)
-            Text(summary, style: context.text.bodyMedium),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _MemberIdentity(data: data, clock: clock, sheet: sheet, detail: true),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 6,
             children: [
+              if (data.retired)
+                Text(context.l10n.agentRoleRetired, style: subtle),
+              if (data.parentTask case final parent? when parent.isNotEmpty)
+                Text(
+                  '${context.l10n.agentInfoParentTask} · $parent',
+                  style: subtle,
+                ),
+              if (data.summary case final summary?)
+                Text(summary, style: context.text.bodyMedium),
               Text(
                 '${context.l10n.agentInfoUpdated} ${local.formatShortDate(date)} $time',
                 style: subtle,
               ),
-              TextButton.icon(
-                onPressed: onOpen,
-                label: Text(context.l10n.agentInfoOpenChild),
-                icon: const Icon(Icons.arrow_forward, size: 16),
-                iconAlignment: IconAlignment.end,
-              ),
             ],
           ),
-        ],
-      ),
+        ),
+        Divider(height: 1, color: context.colors.outlineVariant),
+      ],
     );
   }
 }

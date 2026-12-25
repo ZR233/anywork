@@ -352,6 +352,9 @@ void main() {
     await tester.pump();
     expect(_panel, findsOneWidget);
     expect(tester.widget<StatusBarButton>(_entry).selected, isTrue);
+    expect(transport.reads, isEmpty);
+    await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
+    await tester.pump();
     expect(
       find.descendant(
         of: _panel,
@@ -401,6 +404,9 @@ void main() {
     expect(transport.reads, hasLength(3));
 
     await tester.tap(_entry);
+    await tester.pump();
+    expect(transport.reads, hasLength(3));
+    await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
     await tester.pump();
     expect(transport.reads, hasLength(4));
     transport.reads[3].reply.complete(_native(name: 'Reopened snapshot'));
@@ -1165,14 +1171,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(transport.reads, hasLength(1));
-      transport.reads.single.reply.complete(_native(name: 'Root agent'));
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey('agent-info-background-tasks')),
-        findsNothing,
-      );
+      expect(transport.reads, isEmpty);
       final member = graph.client.observedAgent('thread-reviewer')!;
       final initial = tester
           .widget<SubagentList>(find.byType(SubagentList))
@@ -1183,6 +1182,17 @@ void main() {
       expect(initial.threadId, member.threadId);
       expect(find.text(member.task), findsOneWidget);
 
+      await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
+      await tester.pump();
+      expect(find.text(member.task), findsNothing);
+      expect(transport.reads, hasLength(1));
+      transport.reads.single.reply.complete(_native(name: 'Root agent'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('agent-info-background-tasks')),
+        findsNothing,
+      );
       final session = graph.client.conversations.existingSession(
         'thread-main',
       )!;
@@ -1249,6 +1259,9 @@ void main() {
         findsOneWidget,
       );
 
+      await tester.tap(find.text(_l10n(tester).agentInfoBackToList));
+      await tester.pumpAndSettle();
+      expect(find.text('Root agent'), findsNothing);
       final client = graph.client;
       final before = client.existingSessionAgents(member.sessionId)!;
       const summary = '正在核对回归用例';
@@ -1294,7 +1307,26 @@ void main() {
       await tester.pump();
       expect(find.text(summary), findsOneWidget);
       expect(client.selection.state.selectedThreadId, 'thread-main');
-      expect(transport.reads, hasLength(1));
+      expect(transport.reads.map((read) => read.threadId), [
+        'thread-main',
+        member.threadId,
+      ]);
+      await tester.tap(find.text(_l10n(tester).agentInfoBackToList));
+      await tester.pump();
+      transport.reads.last.reply.complete(
+        _native(threadId: member.threadId, name: 'Late child', child: true),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Late child'), findsNothing);
+      expect(find.text(summary), findsNothing);
+      await tester.tap(find.text(member.task));
+      await tester.pump();
+      transport.reads.last.reply.complete(
+        _native(threadId: member.threadId, name: 'Focused child', child: true),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Focused child'), findsOneWidget);
+      expect(find.text('Root agent'), findsNothing);
       expect(
         transport.feeds.where((f) => f.threadId == member.threadId),
         isEmpty,

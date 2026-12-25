@@ -84,6 +84,9 @@ SubagentListData subagentListData({
     rows.add(
       SubagentRowData(
         threadId: agent.threadId,
+        acpIdentity: agent.activity is AcpStudioAgentActivity
+            ? (sessionId: agent.sessionId, agentId: agent.agentId)
+            : null,
         appearance: catAppearance(agent.sessionId, agent.agentId),
         task: task,
         role: agent.role.trim(),

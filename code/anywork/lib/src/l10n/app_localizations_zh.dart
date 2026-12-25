@@ -9378,6 +9378,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentInfoBackgroundTasks => '后台任务';
 
   @override
+  String get agentInfoCurrent => '当前智能体';
+
+  @override
+  String get agentInfoBackToList => '返回列表';
+
+  @override
   String get agentInfoSubagents => '子智能体';
 
   @override

@@ -4899,6 +4899,8 @@
   },
   "conversationTaskWakeDisabled": "Periodic wakeups disabled",
   "agentInfoBackgroundTasks": "Background tasks",
+  "agentInfoCurrent": "Current agent",
+  "agentInfoBackToList": "Back to list",
   "agentInfoSubagents": "Subagents",
   "agentInfoOpenChild": "Open conversation",
   "agentInfoPauseCats": "Pause cat animations",

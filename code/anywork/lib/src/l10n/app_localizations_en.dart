@@ -9919,6 +9919,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentInfoBackgroundTasks => 'Background tasks';
 
   @override
+  String get agentInfoCurrent => 'Current agent';
+
+  @override
+  String get agentInfoBackToList => 'Back to list';
+
+  @override
   String get agentInfoSubagents => 'Subagents';
 
   @override

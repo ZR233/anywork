@@ -189,33 +189,74 @@ void main() {
     );
   });
 
-  testWidgets('only one open row, grouped history and local motion controls', (
+  testWidgets(
+    'list and individual detail are exclusive, history and pause survive back',
+    (tester) async {
+      final active = _agent('work', state: const RunningStudioAgent('t'));
+      final idle = _agent('idle');
+      final closed = _agent('closed', state: const ClosedStudioAgent());
+      await tester.pumpWidget(_view(_list([active, idle, closed])));
+      expect(find.text('任务 closed'), findsNothing);
+      await tester.tap(find.text('任务 work'));
+      await tester.pump();
+      expect(find.text('摘要 work'), findsOneWidget);
+      await tester.pumpWidget(_view(_list([idle, active, closed])));
+      expect(find.text('摘要 work'), findsOneWidget);
+      expect(find.text('任务 idle'), findsNothing);
+      expect(find.text('当前智能体'), findsNothing);
+      await tester.tap(find.text('返回列表'));
+      await tester.pump();
+      await tester.tap(find.text('任务 idle'));
+      await tester.pump();
+      expect(find.text('摘要 work'), findsNothing);
+      expect(find.text('摘要 idle'), findsOneWidget);
+      await tester.tap(find.text('返回列表'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('暂停猫咪动画'));
+      await tester.pump();
+      expect(find.byTooltip('播放猫咪动画'), findsOneWidget);
+      expect(find.text('运行中'), findsOneWidget);
+      await tester.tap(find.text('已关闭'));
+      await tester.pump();
+      expect(find.text('任务 closed'), findsOneWidget);
+      await tester.tap(find.text('任务 closed'));
+      await tester.pump();
+      expect(find.text('任务 work'), findsNothing);
+      await tester.tap(find.text('返回列表'));
+      await tester.pump();
+      expect(find.byTooltip('播放猫咪动画'), findsOneWidget);
+      expect(find.text('任务 closed'), findsOneWidget);
+      await tester.tap(find.text('任务 idle'));
+      await tester.pump();
+      await tester.pumpWidget(_view(_list([closed])));
+      expect(find.byTooltip('播放猫咪动画'), findsNothing);
+      expect(find.text('任务 closed'), findsOneWidget);
+    },
+  );
+
+  testWidgets('returning from details restores the list position', (
     tester,
   ) async {
-    final active = _agent('work', state: const RunningStudioAgent('t'));
-    final idle = _agent('idle');
-    final closed = _agent('closed', state: const ClosedStudioAgent());
-    await tester.pumpWidget(_view(_list([active, idle, closed])));
-    expect(find.text('任务 closed'), findsNothing);
-    await tester.tap(find.text('任务 work'));
+    final data = _list([
+      for (var index = 0; index < 25; index++) _agent('item-$index'),
+    ]);
+    await tester.pumpWidget(_view(data));
+    await tester.tap(find.text('当前智能体'));
     await tester.pump();
-    expect(find.text('摘要 work'), findsOneWidget);
-    await tester.pumpWidget(_view(_list([idle, active, closed])));
-    expect(find.text('摘要 work'), findsOneWidget);
-    await tester.tap(find.text('任务 idle'));
+    expect(find.text('当前会话详情'), findsOneWidget);
+    expect(find.text('打开子会话'), findsNothing);
+    await tester.tap(find.text('返回列表'));
     await tester.pump();
-    expect(find.text('摘要 work'), findsNothing);
-    expect(find.text('摘要 idle'), findsOneWidget);
-    await tester.tap(find.byTooltip('暂停猫咪动画'));
+    final task = find.text('任务 item-15');
+    await tester.scrollUntilVisible(task, 240);
+    await tester.pumpAndSettle();
+    final before = tester.getTopLeft(task);
+    await tester.tap(task);
     await tester.pump();
-    expect(find.byTooltip('播放猫咪动画'), findsOneWidget);
-    expect(find.text('运行中'), findsOneWidget);
-    await tester.tap(find.text('已关闭'));
-    await tester.pump();
-    expect(find.text('任务 closed'), findsOneWidget);
-    await tester.pumpWidget(_view(_list([closed])));
-    expect(find.byTooltip('播放猫咪动画'), findsNothing);
-    expect(find.text('任务 closed'), findsOneWidget);
+    expect(find.text('摘要 item-15'), findsOneWidget);
+    await tester.tap(find.text('返回列表'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(task), before);
   });
 
   testWidgets(
@@ -258,8 +299,11 @@ Widget _view(SubagentListData data, {bool compact = false}) => MaterialApp(
       ),
       child: SizedBox(
         width: compact ? 320 : 480,
-        child: CustomScrollView(
-          slivers: [SubagentList(data: data, onOpen: (_) {})],
+        child: SubagentList(
+          data: data,
+          currentDetails: const Text('当前会话详情'),
+          childDetails: (_, overview) => SingleChildScrollView(child: overview),
+          onOpen: (_) {},
         ),
       ),
     ),
