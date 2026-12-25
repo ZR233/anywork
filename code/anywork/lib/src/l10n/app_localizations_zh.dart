@@ -2293,6 +2293,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusSkillsSection => '技能';
 
   @override
+  String agentSwitcherRunningCount(int count) {
+    return '$count 个正在运行';
+  }
+
+  @override
+  String agentSwitcherWaitingCount(int count) {
+    return '$count 个等待输入';
+  }
+
+  @override
   String get statusMcpSection => 'MCP';
 
   @override
@@ -3872,6 +3882,25 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsAgentProfileAccountField => '账号';
+
+  @override
+  String get agentBackendLabel => '后端';
+
+  @override
+  String get settingsAgentProfileAcpAccountField => 'ACP 连接';
+
+  @override
+  String get settingsAgentProfileOpenAcpAccounts => '打开 ACP 账号设置';
+
+  @override
+  String settingsAgentProfileAcpAccountDisabled(String name, String id) {
+    return '$name（$id，已禁用）';
+  }
+
+  @override
+  String settingsAgentProfileAcpAccountUnverified(String id) {
+    return '$id（尚未与账号设置核对）';
+  }
 
   @override
   String get settingsAgentProfileEffortDefault => '使用模型默认值';
@@ -7550,6 +7579,16 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get timelineToolDetailProfile => '协作角色';
+
+  @override
+  String timelineToolAcpRequestedOptions(int count) {
+    return '$count 项请求的 ACP 选项';
+  }
+
+  @override
+  String timelineToolAcpMoreOptions(int count) {
+    return '另有 $count 项';
+  }
 
   @override
   String get timelineToolDetailTaskDescription => '任务说明';

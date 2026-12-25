@@ -5,7 +5,7 @@ use crate::studio::runtime::discovery_fixture;
 use crate::{AcpOpenIntent, OpenAcpSessionRequest};
 use anyhow::{Context, Result};
 use futures::FutureExt;
-use pl_tool::collaboration::control::AgentCallContext;
+use pl_tool::collaboration::control::{AgentCallContext, ControlError};
 use pl_tool::collaboration::thread::{AgentControlHost, AgentMessage, AgentSpawn};
 use std::sync::Arc;
 use std::time::Duration;
@@ -311,17 +311,26 @@ fn save_profile_for_workspace(
     fixture: &Fixture,
     workspace_mode: crate::AgentWorkspaceMode,
 ) -> Result<()> {
+    save_acp_profile(fixture, "acp-child", "business-peer", workspace_mode)
+}
+
+fn save_acp_profile(
+    fixture: &Fixture,
+    profile_id: &str,
+    account_id: &str,
+    workspace_mode: crate::AgentWorkspaceMode,
+) -> Result<()> {
     fixture.runtime.settings().save_user_agent_profile(
-        "save-acp-child".into(),
+        format!("save-{profile_id}"),
         None,
-        "acp-child",
+        profile_id,
         &crate::config::UserAgentProfile {
             enabled: true,
             display_name: "ACP child".into(),
             description: "Ordinary ACP task".into(),
             when_to_use: "External coding task".into(),
             binding: crate::AgentBinding::Acp(crate::AcpAgentConfig {
-                account_id: "business-peer".into(),
+                account_id: account_id.into(),
             }),
             workspace_mode,
         },
@@ -777,6 +786,9 @@ async fn spawn_child(
         rename_during_open(fixture, caller, "during-new-child").await?;
     }
     let result = spawning.await?;
+    assert_eq!(result.receipt.backend, crate::AgentBackendKind::Acp);
+    assert!(result.receipt_wake.is_none());
+    assert!(result.receipt.observation_error.is_none());
     assert!(result.receipt.model.is_none());
     assert!(result.receipt.message_sequence.is_none());
     assert!(
@@ -800,6 +812,14 @@ async fn spawn_child(
         .resident_acp(identity.thread_id.as_str())?
         .context("ACP child resources")?;
     let first = completion(&resources, 0).await?;
+    assert_eq!(
+        result.receipt.run_ref,
+        Some(crate::session::run_ref::acp(
+            &resources.generation,
+            first.run.instance,
+            first.run.sequence,
+        ))
+    );
     assert_eq!(first.summary, "actual answer");
     assert_eq!(first.completion_sequence, 1);
     Ok((identity, resources, first))
@@ -1012,6 +1032,7 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                     .find(|row| row["id"] == agent.as_str())
                     .context("child row")?;
                 assert_eq!(row["lastCompleted"]["summary"], "actual answer");
+                assert_eq!(row["backend"], "acp");
                 assert_eq!(row["parentId"], caller.agent_id.as_str());
                 assert!(row.get("frozenModel").is_none());
                 wait_for_acknowledged_report(&resources, first.completion_sequence).await?;
@@ -1026,6 +1047,7 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                     )
                     .await?;
                 assert!(send.sequence.is_none());
+                assert!(send.observation_error.is_none());
                 let second = completion(&resources, first.completion_sequence).await?;
                 let second_ref = if native {
                     native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &second)
@@ -1141,6 +1163,7 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
                 .find(|row| row["id"] == agent.as_str())
                 .context("cold child")?;
             assert_eq!(row["lifecycle"]["kind"], "cold");
+            assert_eq!(row["backend"], "acp");
             hold_peer_open(fixture)?;
             let sending = host.send(
                 call(&host, &caller, "cold-send"),
@@ -1214,6 +1237,51 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
 }
 
 #[tokio::test]
+async fn open_session_rejects_explicitly_closed_acp_child() -> Result<()> {
+    with_mixed_root(false, |fixture, owner, caller, host| {
+        Box::pin(async move {
+            let (child, resources, first) =
+                spawn_child(fixture, &owner, &caller, &host, false).await?;
+            wait_for_acknowledged_report(&resources, first.completion_sequence).await?;
+            drop(resources);
+
+            let result = host
+                .close(
+                    call(&host, &caller, "close"),
+                    child.agent_id.as_str(),
+                    pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
+                )
+                .await?;
+            assert!(result.error.is_none(), "{result:?}");
+            assert!(result.agents[0].execution_closed);
+
+            let opened = fixture
+                .runtime
+                .acp()
+                .open_session(OpenAcpSessionRequest {
+                    account_id: "business-peer".into(),
+                    expected_connection_revision: fixture.revision,
+                    workspace_id: fixture.workspace.id.clone(),
+                    thread_id: Some(child.thread_id.to_string()),
+                    intent: AcpOpenIntent::Load {
+                        session_id: "remote-one".into(),
+                    },
+                })
+                .await;
+            let Err(error) = opened else {
+                anyhow::bail!("open_session reopened the explicitly closed ACP child");
+            };
+            let failure = error
+                .downcast_ref::<crate::AcpBusinessFailure>()
+                .with_context(|| format!("expected typed ACP failure, got {error:#}"))?;
+            assert_eq!(failure.kind, crate::AcpBusinessFailureKind::Closed);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tokio::test]
 async fn rebuilt_native_runtime_restores_acp_child_and_delivers_a_new_inbox_report() -> Result<()> {
     with_mixed_root(true, |fixture, owner, caller, host| {
         Box::pin(async move {
@@ -1247,6 +1315,7 @@ async fn acp_target_forbidden_arguments_fail_before_membership_or_process_prepar
 save_profile(&fixture)?;
 let (owner, caller, host) = host(&fixture, false).await?;
 for field in [
+    serde_json::json!({"parallel":true}),
     serde_json::json!({"modelSelection":{"accountId":"ignored","modelId":"ignored"}}),
     serde_json::json!({"writablePaths":[]}),
     serde_json::json!({"reviewTargetAgentId":"ignored"}),
@@ -2560,6 +2629,2099 @@ async fn acp_parent_joins_five_real_mixed_child_reports() -> Result<()> {
         assert_eq!(requests?.len(), 2);
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn acp_peer_host_mcp_http_joins_and_reads_mixed_child_reports() -> Result<()> {
+    peer_host_mcp_mixed_reports("collaboration-http", crate::HostMcpSource::External).await
+}
+
+#[tokio::test]
+async fn acp_peer_host_mcp_stdio_joins_and_reads_mixed_child_reports() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let executable = tokio::task::spawn_blocking(Fixture::cargo_host_mcp_binary).await??;
+    let payload = std::fs::read(&executable).with_context(|| {
+        format!(
+            "read current Cargo-built Host MCP at {}",
+            executable.display()
+        )
+    })?;
+    let bundle = tempfile::tempdir()?;
+    let target = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let directory = bundle.path().join(&target);
+    std::fs::create_dir(&directory)?;
+    std::fs::write(
+        directory.join("pl-studio-mcp.zst"),
+        zstd::bulk::compress(&payload, 1)?,
+    )?;
+    std::fs::write(
+        directory.join("pl-studio-mcp.metadata.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "target": target,
+            "sha256": hex::encode(Sha256::digest(&payload)),
+        }))?,
+    )?;
+    peer_host_mcp_mixed_reports(
+        "collaboration-stdio",
+        crate::HostMcpSource::Bundled(bundle.path().into()),
+    )
+    .await
+}
+
+fn save_host_mcp_native_profile(fixture: &Fixture, base_url: String) -> Result<()> {
+    use pl_model::config::{AccountConfig, AccountId};
+    use pl_model::model::ModelDefinition;
+
+    let account = AccountId::new("host-mcp-native-fixture")?;
+    let current = fixture.runtime.config_runtime.read()?;
+    fixture
+        .runtime
+        .config_runtime
+        .update(current.revision, |config| {
+            let mut config = config.clone();
+            config.models.accounts.insert(
+                account.clone(),
+                AccountConfig::from_explicit_models(
+                    pl_model::protocol::providers::openai::compatible_endpoint(
+                        "Host MCP Native fixture",
+                        base_url,
+                    ),
+                    vec![ModelDefinition::compatible("mixed-native-model")],
+                ),
+            );
+            Ok(config)
+        })?;
+    fixture.runtime.settings().save_user_agent_profile(
+        "save-host-mcp-native".into(),
+        None,
+        "host-mcp-native",
+        &crate::config::UserAgentProfile {
+            enabled: true,
+            display_name: "Host MCP Native child".into(),
+            description: "Ordinary Native task".into(),
+            when_to_use: "Host MCP mixed reports fixture".into(),
+            workspace_mode: crate::AgentWorkspaceMode::Directory,
+            binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                route: Some(crate::NewThreadModelRoute {
+                    account_id: account.to_string(),
+                    model_id: "mixed-native-model".into(),
+                    effort: None,
+                }),
+                system_instructions: Some("Complete the requested task.".into()),
+            }),
+        },
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_root_receives_and_reads_both_backend_reports_in_one_session() -> Result<()> {
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
+    use serde_json::{Value, json};
+
+    let fixture = Fixture::new("replay").await?;
+    let provider = FixtureServer::start(vec![Step::prompt(
+        Protocol::Chat,
+        "Native sibling task",
+        0,
+        Reply::Sse(vec![
+            json!({
+                "id":"native-mixed","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{"role":"assistant","content":"Native sibling answer"},"finish_reason":null}],
+            }),
+            json!({
+                "id":"native-mixed","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16},
+            }),
+        ]),
+    )])
+    .await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        save_host_mcp_native_profile(&fixture, provider.base_url())?;
+        let mut model = discovery_fixture::configuration(&provider)?;
+        let fixture_account = pl_model::config::AccountId::new("host-mcp-native-fixture")?;
+        let accounts = fixture
+            .runtime
+            .config_runtime
+            .read()?
+            .config
+            .models
+            .accounts;
+        model.models.accounts.insert(
+            fixture_account.clone(),
+            accounts
+                .get(&fixture_account)
+                .context("Native child provider")?
+                .clone(),
+        );
+        let (owner, caller, host) = Box::pin(host_with_model(&fixture, true, Some(model))).await?;
+        let (acp, resources, done) = spawn_child(&fixture, &owner, &caller, &host, false).await?;
+        let acp_ref =
+            native_inbox_report(&fixture.runtime, &caller, &acp, &resources, &done).await?;
+        wait_for_acknowledged_report(&resources, done.completion_sequence).await?;
+        let native = host
+            .spawn(
+                call(&host, &caller, "native-sibling"),
+                serde_json::from_value(json!({
+                    "profileId":"host-mcp-native", "taskSummary":"Native sibling",
+                    "message":"Native sibling task",
+                }))?,
+            )
+            .await?;
+        assert!(
+            native.receipt.message_accepted,
+            "{:?}",
+            native.message_error
+        );
+        let child = published_spawn_identity(&fixture, &caller, &native)?;
+        let root = owner
+            .observed_thread(caller.thread_id.as_str())
+            .context("Native parent")?;
+        let mut snapshots = root.subscribe();
+        let source = format!("studio.child:{}", child.thread_id);
+        let report = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(snap) = snapshots.next().await {
+                let matching = snap
+                    .inbox
+                    .iter()
+                    .filter(|item| item.message.source_id == source);
+                let events = matching.collect::<Vec<_>>();
+                if let [event] = events.as_slice() {
+                    return Ok(event.message.clone());
+                }
+                assert!(events.is_empty(), "duplicate Native terminal report");
+            }
+            anyhow::bail!("Native root closed before receiving the sibling report")
+        })
+        .await??;
+        let payload: Value = serde_json::from_str(report.payload.content())?;
+        assert_eq!(payload["runRefs"], json!([native.receipt.run_ref]));
+        assert_ne!(report.id, acp_ref);
+        for (identity, report_ref, answer) in [
+            (&acp, acp_ref.as_str(), "actual answer"),
+            (&child, report.id.as_str(), "Native sibling answer"),
+        ] {
+            let read = host
+                .read_agent_session(
+                    call(&host, &caller, "read-mixed-original"),
+                    serde_json::from_value(
+                        json!({"target":identity.agent_id,"reportRef":report_ref}),
+                    )?,
+                )
+                .await?;
+            let read = serde_json::to_value(read)?;
+            assert_eq!(read["reportRef"], report_ref);
+            assert_eq!(read["status"], "available");
+            assert!(
+                read["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(answer))
+            );
+            let closed = host
+                .close(
+                    call(&host, &caller, &format!("close-{}", identity.agent_id)),
+                    identity.agent_id.as_str(),
+                    pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
+                )
+                .await?;
+            assert!(
+                closed.error.is_none() && closed.agents[0].execution_closed,
+                "{closed:?}"
+            );
+            assert!(
+                owner
+                    .child_wake_bindings(identity.thread_id.as_str())
+                    .is_empty()
+            );
+        }
+        assert!(
+            root.snapshot().execution.is_none(),
+            "idle parent must not be prompted"
+        );
+        assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-one"]);
+        Ok(())
+    };
+    let result = std::panic::AssertUnwindSafe(scenario).catch_unwind().await;
+    let closed = close_fixture(&fixture, result).await;
+    let requests = provider.finish().await;
+    closed?;
+    assert_eq!(requests?.len(), 1);
+    Ok(())
+}
+
+async fn peer_host_mcp_mixed_reports(mode: &str, source: crate::HostMcpSource) -> Result<()> {
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
+    use serde_json::{Value, json};
+
+    let fixture = Fixture::with_mcp_source(mode, source).await?;
+    let provider = FixtureServer::start(vec![Step::prompt(
+        Protocol::Chat,
+        "collaboration-native-child",
+        0,
+        Reply::Sse(vec![
+            json!({
+                "id":"native-fixture","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{"role":"assistant","content":"Native fixture answer"},"finish_reason":null}],
+            }),
+            json!({
+                "id":"native-fixture","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16},
+            }),
+        ]),
+    )])
+    .await?;
+    let result = std::panic::AssertUnwindSafe(async {
+        save_profile(&fixture)?;
+        save_host_mcp_native_profile(&fixture, provider.base_url())?;
+        let mut opening = fixture.open().await?;
+        Fixture::ready(&mut opening).await?;
+        opening.completion.wait().await?;
+        let target = opening.target;
+        let owner = fixture
+            .runtime
+            .session_commands
+            .domain
+            .table()
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("ACP root owner")?;
+        let caller = owner.acp_identity(&target.thread_id).context("ACP root")?;
+        let root = owner
+            .resident_acp(&target.thread_id)?
+            .context("ACP root resources")?;
+        let profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
+        let selection = fixture.runtime.config_runtime.read()?.config.delegation;
+        let host = owner.acp_agent_host(&caller, &root, &profiles, selection)?;
+
+        let run = fixture
+            .runtime
+            .acp()
+            .prompt_session(
+                target.clone(),
+                vec![crate::acp_schema::ContentBlock::Text(
+                    crate::acp_schema::TextContent::new("collaboration-acp-root"),
+                )],
+            )
+            .await?;
+        let parent_done = completion(&root, 0).await?;
+        assert_eq!(parent_done.run.sequence, run.sequence);
+        assert!(parent_done.result.is_ok(), "{:?}", parent_done.result);
+        assert_eq!(parent_done.summary, "collaboration complete");
+        let reports: Vec<Value> = serde_json::from_slice(&std::fs::read(
+            fixture.home.path().join("collaboration-closed-loop.json"),
+        )?)?;
+        assert_eq!(reports.len(), 2);
+        let sessions = fixture.runtime.store.product().catalog().sessions();
+        let mut sessions = sessions
+            .iter()
+            .filter(|s| s.workspace_id == fixture.workspace.id);
+        let session = sessions.next().context("published root Session")?;
+        assert_eq!(session.session_id, caller.session_id.as_str());
+        assert_eq!(session.root_agent_id, caller.agent_id.as_str());
+        assert!(
+            sessions.next().is_none(),
+            "child published a second Session"
+        );
+        assert_eq!(
+            host.list(call(&host, &caller, "list-mixed")).await?.len(),
+            3
+        );
+        let sessions = fixture.business_sessions()?;
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["remote-one", "remote-2"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.path().join("collaboration-child-denied"))?,
+            "remote-2"
+        );
+        let prompts = peer_prompt_sessions(&fixture)?;
+        assert_eq!(prompts, ["remote-one", "remote-2"]);
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.path().join("spawns"))?
+                .lines()
+                .count(),
+            1,
+            "same-account ACP parent and child must share the original peer"
+        );
+
+        for report in reports {
+            assert_eq!(report["businessReportCount"], 1);
+            let agent = crate::AgentId::new(report["agentId"].as_str().context("agentId")?)?;
+            let identity = fixture
+                .runtime
+                .workspaces
+                .directory_state
+                .member_identity(&caller.session_id, &agent)
+                .context("published child identity")?;
+            assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
+            let child_id = identity.thread_id.as_str();
+            if report["backend"] == "acp" {
+                let child = owner
+                    .resident_acp(child_id)?
+                    .context("ACP child resources")?;
+                let done = completion(&child, 0).await?;
+                assert!(done.result.is_ok(), "{:?}", done.result);
+                assert_eq!(
+                    report["runRef"],
+                    crate::session::run_ref::acp(
+                        &child.generation,
+                        done.run.instance,
+                        done.run.sequence
+                    )
+                );
+                wait_for_acknowledged_report(&child, done.completion_sequence).await?;
+            } else {
+                assert_eq!(report["backend"], "native");
+                assert!(owner.observed_thread(child_id).is_some());
+            }
+            assert!(owner.child_wake_bindings(child_id).is_empty());
+            let closed = host
+                .close(
+                    call(&host, &caller, &format!("close-{agent}")),
+                    agent.as_str(),
+                    pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
+                )
+                .await?;
+            assert!(closed.error.is_none(), "{closed:?}");
+            assert!(closed.agents[0].execution_closed);
+            if report["backend"] == "acp" {
+                assert!(owner.resident_acp(child_id)?.is_none());
+            }
+            assert!(owner.observed_thread(child_id).is_none());
+            assert!(owner.child_wake_bindings(child_id).is_empty());
+        }
+        if mode == "collaboration-stdio" {
+            let joined = std::fs::read_to_string(fixture.home.path().join("stdio-joined.jsonl"))?;
+            let mut joined = joined
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            joined.sort_by(|a, b| a["sessionId"].as_str().cmp(&b["sessionId"].as_str()));
+            assert_eq!(joined.len(), 2);
+            assert_eq!(joined[0]["sessionId"], "remote-2");
+            assert_eq!(joined[1]["sessionId"], "remote-one");
+            assert_ne!(joined[0]["pid"], joined[1]["pid"]);
+        }
+        assert!(
+            fixture
+                .runtime
+                .acp()
+                .close_session(target)
+                .await?
+                .local_complete
+        );
+        assert!(root.cancellation.is_cancelled());
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    let closed = close_fixture(&fixture, result).await;
+    let requests = provider.finish().await;
+    closed?;
+    assert_eq!(
+        requests?.len(),
+        1,
+        "Native child must be prompted exactly once"
+    );
+    Ok(())
+}
+
+fn peer_prompt_sessions(fixture: &Fixture) -> Result<Vec<String>> {
+    let path = fixture.home.path().join("business-prompt-sessions.jsonl");
+    match std::fs::read_to_string(path) {
+        Ok(rows) => Ok(rows
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<std::result::Result<_, _>>()?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn acp_target(
+    identity: &crate::AgentThreadIdentity,
+    resources: &super::AcpResources,
+) -> crate::AcpSessionTarget {
+    crate::AcpSessionTarget {
+        session_id: identity.session_id.to_string(),
+        agent_id: identity.agent_id.to_string(),
+        thread_id: identity.thread_id.to_string(),
+        instance: resources.instance,
+    }
+}
+
+fn acp_spawn_request(profile: &str, options: serde_json::Value) -> Result<AgentSpawn> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "profileId": profile,
+        "taskSummary": "Verify ACP child publication",
+        "message": "first child task",
+        "acpConfig": options,
+    }))?)
+}
+
+fn published_spawn_identity(
+    fixture: &Fixture,
+    caller: &crate::AgentThreadIdentity,
+    result: &pl_tool::collaboration::control::AgentSpawnResult,
+) -> Result<crate::AgentThreadIdentity> {
+    let agent_id = crate::AgentId::new(result.receipt.agent_id.clone())?;
+    let identity = fixture
+        .runtime
+        .workspaces
+        .directory_state
+        .member_identity(&caller.session_id, &agent_id)
+        .context("spawn must remain published to the directory")?;
+    assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
+    Ok(identity)
+}
+
+async fn configure_parent_format(
+    fixture: &Fixture,
+    owner: &SessionRuntime,
+    caller: &crate::AgentThreadIdentity,
+) -> Result<()> {
+    let resources = owner
+        .resident_acp(caller.thread_id.as_str())?
+        .context("ACP parent")?;
+    fixture
+        .runtime
+        .acp()
+        .configure_session(
+            acp_target(caller, &resources),
+            "format".into(),
+            crate::acp_schema::SessionConfigOptionValue::ValueId {
+                value: "json".into(),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_acp_config_keeps_child_published_without_prompt_or_desired_config() -> Result<()> {
+    use serde_json::json;
+
+    let fixture = Fixture::new("child-config").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        configure_parent_format(&fixture, &owner, &caller).await?;
+        for (case, mode, options, error_text) in [
+            (
+                "unknown-id",
+                "child-config",
+                json!([{"id":"unknown","value":"plain"}]),
+                None,
+            ),
+            (
+                "unknown-value",
+                "child-config",
+                json!([{"id":"format","value":"xml"}]),
+                None,
+            ),
+            (
+                "different-readback",
+                "child-config-mismatch",
+                json!([{"id":"format","value":"plain"}]),
+                Some("readback differs"),
+            ),
+            (
+                "overwritten-option",
+                "child-config-overwrite",
+                json!([{"id":"format","value":"plain"},{"id":"explain","value":true}]),
+                Some("later ACP child options changed"),
+            ),
+        ] {
+            std::fs::write(fixture.home.path().join("mode"), mode)?;
+            let spawned = host
+                .spawn(
+                    call(&host, &caller, case),
+                    acp_spawn_request("acp-child", options)?,
+                )
+                .await?;
+            assert_eq!(
+                spawned.receipt.backend,
+                crate::AgentBackendKind::Acp,
+                "{case}"
+            );
+            assert!(!spawned.receipt.message_accepted, "{case}");
+            assert!(spawned.receipt.run_ref.is_none(), "{case}");
+            let error = spawned
+                .message_error
+                .as_ref()
+                .context("configuration failure")?;
+            if let Some(expected) = error_text {
+                assert!(error.to_string().contains(expected), "{case}: {error:#}");
+            }
+            let child = published_spawn_identity(&fixture, &caller, &spawned)?;
+            let id = child.thread_id.as_str();
+            let resources = owner.resident_acp(id)?.context("published ACP child")?;
+            let snapshot = resources.session()?.snapshot().await?;
+            assert!(snapshot.active_run.is_none() && snapshot.last_completed.is_none());
+            assert!(
+                super::saved_config::load(fixture.runtime.store.product().paths(), id)?.is_none(),
+                "{case} persisted unconfirmed DesiredConfig"
+            );
+            assert!(owner.child_wake_bindings(id).is_empty(), "{case}");
+            assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+            let closed = fixture
+                .runtime
+                .acp()
+                .close_session(acp_target(&child, &resources))
+                .await?;
+            assert!(
+                closed.local_complete && closed.owner_failures.is_empty(),
+                "{closed:?}"
+            );
+            assert!(resources.cancellation.is_cancelled() && owner.resident_acp(id)?.is_none());
+        }
+        assert_eq!(fixture.business_sessions()?.len(), 5);
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        let desired = super::saved_config::load(
+            fixture.runtime.store.product().paths(),
+            caller.thread_id.as_str(),
+        )?
+        .context("parent DesiredConfig")?;
+        assert_eq!(desired.selections.len(), 1);
+        assert_eq!(
+            desired.selections[0].value,
+            crate::acp_schema::SessionConfigOptionValue::ValueId {
+                value: "json".into()
+            }
+        );
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn missing_spawn_profile_and_removed_acp_account_do_not_reserve_children() -> Result<()> {
+    let fixture = Fixture::new("replay").await?;
+    let scenario = async {
+        let config = &fixture.runtime.config_runtime;
+        let accounts = config.read_acp_definitions();
+        let mut independent = accounts.definitions["business-peer"].definition.clone();
+        independent.id = "soon-removed".into();
+        config.save_acp_definition(&independent, None)?;
+        save_acp_profile(
+            &fixture,
+            "removed-child",
+            "soon-removed",
+            crate::AgentWorkspaceMode::Directory,
+        )?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let missing = host
+            .spawn(
+                call(&host, &caller, "missing-profile"),
+                acp_spawn_request("absent-profile", serde_json::json!([]))?,
+            )
+            .await
+            .expect_err("missing Profile must fail before reservation");
+        let ControlError::Service(source) = &missing else {
+            panic!("missing Profile did not fail configuration: {missing:?}");
+        };
+        assert!(
+            matches!(
+                source.downcast_ref::<crate::session::ThreadAssemblyError>(),
+                Some(crate::session::ThreadAssemblyError::Configuration(
+                    pl_studio_config::ConfigRuntimeError::Core(pl_protocol::PureError::ConfigError(message))
+                )) if message.contains("absent-profile")
+            ),
+            "{missing:?}"
+        );
+        let accounts = config.read_acp_definitions();
+        let entry = &accounts.definitions["soon-removed"];
+        config.delete_acp_definition("soon-removed", entry.document_revision)?;
+        let absent = host
+            .spawn(
+                call(&host, &caller, "removed-account"),
+                acp_spawn_request("removed-child", serde_json::json!([]))?,
+            )
+            .await
+            .expect_err("removed ACP account must not open a child");
+        assert!(
+            absent.to_string().contains("unknown ACP account"),
+            "{absent:#}"
+        );
+        assert_eq!(fixture.business_sessions()?.len(), 1);
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+        assert_eq!(
+            fixture.runtime.store.product().catalog().sessions().len(),
+            1
+        );
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn acp_spawn_with_stale_connection_revision_discards_its_reservation() -> Result<()> {
+    use sea_orm::{ConnectOptions, ConnectionTrait, Database};
+
+    let fixture = Fixture::new("replay").await?;
+    let scenario = async {
+        let config = &fixture.runtime.config_runtime;
+        let definitions = config.read_acp_definitions();
+        let mut child_account = definitions.definitions["business-peer"].definition.clone();
+        child_account.id = "changing-peer".into();
+        config.save_acp_definition(&child_account, None)?;
+        save_acp_profile(
+            &fixture,
+            "changing-child",
+            "changing-peer",
+            crate::AgentWorkspaceMode::Directory,
+        )?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+
+        // A real, separate SQLite writer allows the admission reads but fences
+        // the child's first preparation write after it captured the old account.
+        let db_path = fixture.runtime.store.product().paths().database();
+        let mut options = ConnectOptions::new(format!("sqlite://{}", db_path.display()));
+        options.max_connections(1);
+        let gate = Database::connect(options).await?;
+        gate.execute_unprepared("BEGIN IMMEDIATE").await?;
+        let spawn = host.spawn(
+            call(&host, &caller, "change-admitted-account"),
+            acp_spawn_request("changing-child", serde_json::json!([]))?,
+        );
+        tokio::pin!(spawn);
+        let admission = async {
+            loop {
+                if let Some((id, _)) = owner.0.state().session.unpublished_children().next() {
+                    return id.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let child_id = tokio::select! {
+            result = &mut spawn => anyhow::bail!("spawn passed the SQLite gate: {result:?}"),
+            id = tokio::time::timeout(Duration::from_secs(3), admission) => id?,
+        };
+        let before = config.read_acp_definitions();
+        let entry = &before.definitions["changing-peer"];
+        child_account
+            .env
+            .insert("ACP_FIXTURE_REVISION".into(), "updated".into());
+        let updated = config.save_acp_definition(&child_account, Some(entry.document_revision))?;
+        assert_ne!(
+            updated.acp.definitions["changing-peer"].connection_revision,
+            entry.connection_revision
+        );
+        gate.execute_unprepared("ROLLBACK").await?;
+        gate.close().await?;
+
+        let error = tokio::time::timeout(Duration::from_secs(10), spawn)
+            .await?
+            .expect_err("reserved child must not connect under an old definition");
+        let ControlError::Service(source) = &error else {
+            panic!("stale connection did not fail ACP preparation: {error:?}");
+        };
+        let Some(crate::session::ThreadAssemblyError::Resource {
+            operation: "prepare ACP child",
+            source,
+        }) = source.downcast_ref::<crate::session::ThreadAssemblyError>()
+        else {
+            panic!("stale connection did not settle unpublished cleanup: {error:?}");
+        };
+        let failure = source
+            .downcast_ref::<crate::AcpBusinessFailure>()
+            .context("typed ACP preparation error")?;
+        assert_eq!(failure.kind, crate::AcpBusinessFailureKind::Preparation);
+        assert_eq!(
+            failure.message,
+            "ACP account connection is closing or stale"
+        );
+        assert!(fixture.runtime.store.directory_member(&child_id)?.is_none());
+        assert!(owner.resident_acp(&child_id)?.is_none());
+        assert!(owner.child_wake_bindings(&child_id).is_empty());
+        assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+        assert_eq!(fixture.business_sessions()?.len(), 1);
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+async fn peer_gate(fixture: &Fixture, name: &str) -> Result<tokio::net::TcpListener> {
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    std::fs::write(
+        fixture.home.path().join(name),
+        listener.local_addr()?.port().to_string(),
+    )?;
+    Ok(listener)
+}
+
+async fn receive_peer_gate(
+    listener: &tokio::net::TcpListener,
+) -> Result<(String, tokio::net::tcp::OwnedWriteHalf)> {
+    use tokio::io::AsyncBufReadExt;
+    let (socket, _) = listener.accept().await?;
+    let (read, write) = socket.into_split();
+    let mut session_id = String::new();
+    tokio::io::BufReader::new(read)
+        .read_line(&mut session_id)
+        .await?;
+    Ok((session_id.trim_end().to_owned(), write))
+}
+
+#[tokio::test]
+async fn explicit_acp_root_close_cancels_gated_child_open_before_joining() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-open-gated").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let root = owner
+            .resident_acp(caller.thread_id.as_str())?
+            .context("ACP root")?;
+        let gate = peer_gate(&fixture, "open-gate-port").await?;
+        let spawn = host.spawn(
+            call(&host, &caller, "child-open"),
+            acp_spawn_request("acp-child", serde_json::json!([]))?,
+        );
+        tokio::pin!(spawn);
+        let (remote, mut release) = tokio::select! {
+            result = &mut spawn => anyhow::bail!("spawn settled before remote open gate: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)) => event??,
+        };
+        assert_eq!(remote, "remote-2");
+        let (child_id, cancellation) = {
+            let state = owner.0.state();
+            let (id, admission) = state
+                .session
+                .activation
+                .preparing_children()
+                .next()
+                .context("reservation for the held remote open")?;
+            assert!(state.session.is_unpublished_child(id));
+            (id.clone(), admission.cancellation.clone())
+        };
+        let close = fixture
+            .runtime
+            .acp()
+            .close_session(acp_target(&caller, &root));
+        tokio::pin!(close);
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => None,
+                result = &mut close => Some(result),
+            }
+        })
+        .await?;
+        assert!(
+            cancellation.is_cancelled(),
+            "root close never signalled the child reservation"
+        );
+        release.write_all(b"1").await?;
+        let (closed, spawned) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(
+                async {
+                    match closed {
+                        Some(result) => result,
+                        None => close.await,
+                    }
+                },
+                spawn
+            )
+        })
+        .await?;
+        assert!(
+            spawned.is_err(),
+            "cancelled unpublished child must not have a receipt"
+        );
+        let closed = closed?;
+        assert!(
+            closed.local_complete && closed.owner_failures.is_empty(),
+            "{closed:?}"
+        );
+        assert!(fixture.runtime.store.directory_member(&child_id)?.is_none());
+        assert!(owner.resident_acp(&child_id)?.is_none());
+        assert!(owner.child_wake_bindings(&child_id).is_empty());
+        assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn closing_published_acp_child_cancels_first_input_at_config_readback() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-config-gated").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        configure_parent_format(&fixture, &owner, &caller).await?;
+        let gate = peer_gate(&fixture, "config-gate-port").await?;
+        let spawn = host.spawn(
+            call(&host, &caller, "child-config"),
+            acp_spawn_request(
+                "acp-child",
+                serde_json::json!([{"id":"format","value":"plain"}]),
+            )?,
+        );
+        tokio::pin!(spawn);
+        let (remote, mut release) = tokio::select! {
+            result = &mut spawn => anyhow::bail!("spawn settled before remote config gate: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)) => event??,
+        };
+        assert_eq!(remote, "remote-2");
+        let rows = host
+            .list(call(&host, &caller, "published-during-config"))
+            .await?;
+        let row = rows
+            .iter()
+            .find(|row| row["parentId"] == caller.agent_id.as_str())
+            .context("child must already be published")?;
+        let agent = crate::AgentId::new(row["id"].as_str().context("child agentId")?)?;
+        let child = fixture
+            .runtime
+            .workspaces
+            .directory_state
+            .member_identity(&caller.session_id, &agent)
+            .context("published identity")?;
+        let id = child.thread_id.as_str();
+        let resources = owner.resident_acp(id)?.context("ACP child")?;
+        let close = fixture
+            .runtime
+            .acp()
+            .close_session(acp_target(&child, &resources));
+        tokio::pin!(close);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = &mut close => anyhow::bail!("close settled before cancellation: {result:?}"),
+                () = resources.cancellation.cancelled() => Ok(()),
+            }
+        }).await??;
+        release.write_all(b"1").await?;
+        let (closed, spawned) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(close, spawn)
+        })
+        .await?;
+        let spawned = spawned?;
+        assert!(!spawned.receipt.message_accepted);
+        assert!(spawned.receipt.run_ref.is_none());
+        assert!(matches!(&spawned.message_error, Some(ControlError::Closed)));
+        assert_eq!(
+            published_spawn_identity(&fixture, &caller, &spawned)?.thread_id,
+            child.thread_id
+        );
+        let closed = closed?;
+        assert!(
+            closed.local_complete && closed.owner_failures.is_empty(),
+            "{closed:?}"
+        );
+        assert!(owner.resident_acp(id)?.is_none());
+        assert!(owner.child_wake_bindings(id).is_empty());
+        assert!(super::saved_config::load(fixture.runtime.store.product().paths(), id)?.is_none());
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn acp_publication_ack_failure_preserves_closeable_child_across_restart() -> Result<()> {
+    use sea_orm::ConnectionTrait;
+
+    let fixture = Fixture::new("replay").await?;
+    let mut published = None;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let store = &fixture.runtime.store;
+        store
+            .database()
+            .execute_unprepared(
+                "CREATE TRIGGER reject_child_publication BEFORE UPDATE ON studio_objects
+             WHEN NEW.object_kind='threadPreparation'
+               AND json_extract(OLD.payload_json,'$.published')=0
+               AND json_extract(NEW.payload_json,'$.published')=1
+             BEGIN SELECT RAISE(ABORT,'controlled ACP child publication rejection'); END",
+            )
+            .await?;
+        let spawn = host
+            .spawn(
+                call(&host, &caller, "reject-publication-ack"),
+                acp_spawn_request("acp-child", serde_json::json!([]))?,
+            )
+            .await;
+        store
+            .database()
+            .execute_unprepared("DROP TRIGGER reject_child_publication")
+            .await?;
+        let spawn = spawn?;
+        let error = spawn
+            .message_error
+            .as_ref()
+            .context("failed SQLite publication ACK")?;
+        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+        let mut controlled_fault = false;
+        while let Some(cause) = source {
+            controlled_fault |= cause.downcast_ref::<sea_orm::DbErr>().is_some_and(|error| {
+                error
+                    .to_string()
+                    .contains("controlled ACP child publication rejection")
+            });
+            source = cause.source();
+        }
+        assert!(controlled_fault, "{error:?}");
+        assert!(!spawn.receipt.message_accepted);
+        assert!(spawn.receipt.run_ref.is_none());
+        let child = published_spawn_identity(&fixture, &caller, &spawn)?;
+        let id = child.thread_id.as_str();
+        assert!(
+            !store
+                .thread_preparation(id)
+                .await?
+                .context("durable preparation")?
+                .published
+        );
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+        assert!(owner.child_wake_bindings(id).is_empty());
+
+        let resources = owner.resident_acp(id)?.context("published ACP child")?;
+        let closed = fixture
+            .runtime
+            .acp()
+            .close_session(acp_target(&child, &resources))
+            .await?;
+        assert!(
+            closed.local_complete && closed.owner_failures.is_empty(),
+            "{closed:?}"
+        );
+        assert!(owner.resident_acp(id)?.is_none());
+        assert!(store.directory_member(id)?.is_some());
+        published = Some((caller, child));
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await?;
+    let (caller, child) = published.context("published directory identities")?;
+    let runtime = rebuild_collaboration_runtime(&fixture).await?;
+    let scenario = async {
+        let id = child.thread_id.as_str();
+        let store = &runtime.store;
+        assert!(
+            store
+                .thread_preparation(id)
+                .await?
+                .context("preserved ACP preparation")?
+                .published
+        );
+        let durable = store
+            .directory_member(id)?
+            .context("startup retained published ACP child")?;
+        assert_eq!(durable.agent.agent_id, child.agent_id.as_str());
+        assert_eq!(
+            durable.agent.parent_agent_id.as_deref(),
+            Some(caller.agent_id.as_str())
+        );
+        let (owner, host) = recover_collaboration_root(&fixture, &runtime, &caller).await?;
+        let closed = host
+            .close(
+                call(&host, &caller, "close-after-reconciliation"),
+                child.agent_id.as_str(),
+                pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
+            )
+            .await?;
+        assert!(closed.error.is_none(), "{closed:?}");
+        assert!(closed.agents[0].execution_closed);
+        assert!(owner.resident_acp(id)?.is_none());
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        Ok(())
+    };
+    close_runtime(
+        &runtime,
+        &fixture.workspace.id,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+async fn rebuild_collaboration_runtime(fixture: &Fixture) -> Result<crate::StudioRuntime> {
+    Ok(
+        crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
+            studio_home: Some(fixture.home.path().join("studio")),
+            host: crate::StudioHostKind::Test,
+            ..crate::StudioRuntimeOptions::desktop()
+        })
+        .await?,
+    )
+}
+
+async fn recover_collaboration_root(
+    fixture: &Fixture,
+    runtime: &crate::StudioRuntime,
+    caller: &crate::AgentThreadIdentity,
+) -> Result<(SessionRuntime, StudioAgentHost)> {
+    let revision = runtime.config_runtime.read_acp_definitions().definitions["business-peer"]
+        .connection_revision;
+    let mut opened = runtime
+        .acp()
+        .open_session(OpenAcpSessionRequest {
+            account_id: "business-peer".into(),
+            expected_connection_revision: revision,
+            workspace_id: fixture.workspace.id.clone(),
+            thread_id: Some(caller.thread_id.to_string()),
+            intent: AcpOpenIntent::Recover {
+                session_id: "remote-one".into(),
+            },
+        })
+        .await?;
+    Fixture::ready(&mut opened).await?;
+    opened.completion.wait().await?;
+    let owner = runtime
+        .session_commands
+        .domain
+        .table()
+        .get(&caller.session_id)
+        .context("recovered Session owner")?;
+    let resources = owner
+        .resident_acp(caller.thread_id.as_str())?
+        .context("recovered ACP root")?;
+    let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
+    let selection = runtime.config_runtime.read()?.config.delegation;
+    let host = owner.acp_agent_host(caller, &resources, &profiles, selection)?;
+    Ok((owner, host))
+}
+
+#[tokio::test]
+async fn explicit_child_config_survives_runtime_rebuild_without_parent_config_drift() -> Result<()>
+{
+    use serde_json::json;
+
+    let fixture = Fixture::new("child-config").await?;
+    let mut published = None;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        configure_parent_format(&fixture, &owner, &caller).await?;
+        let spawn = host
+            .spawn(
+                call(&host, &caller, "explicit-config"),
+                acp_spawn_request(
+                    "acp-child",
+                    json!([
+                        {"id":"format","value":"plain"},
+                        {"id":"explain","value":true},
+                    ]),
+                )?,
+            )
+            .await?;
+        assert!(spawn.receipt.message_accepted, "{:?}", spawn.message_error);
+        let child = published_spawn_identity(&fixture, &caller, &spawn)?;
+        let id = child.thread_id.as_str();
+        let resources = owner.resident_acp(id)?.context("configured ACP child")?;
+        let done = completion(&resources, 0).await?;
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        let (_, evt, _) = acp_parent_report(&owner, &caller, None).await?;
+        let report_ref = evt["messageId"]
+            .as_str()
+            .context("original report reference")?;
+        let desired = super::saved_config::load(fixture.runtime.store.product().paths(), id)?
+            .context("confirmed child DesiredConfig")?;
+        assert_eq!(desired.selections.len(), 2);
+        assert_eq!(desired.selections[0].id.to_string(), "format");
+        assert_eq!(
+            desired.selections[0].value,
+            crate::acp_schema::SessionConfigOptionValue::ValueId {
+                value: "plain".into()
+            }
+        );
+        assert_eq!(desired.selections[1].id.to_string(), "explain");
+        assert_eq!(
+            desired.selections[1].value,
+            crate::acp_schema::SessionConfigOptionValue::Boolean { value: true }
+        );
+        published = Some((
+            caller,
+            child,
+            resources.generation.clone(),
+            report_ref.to_owned(),
+            desired,
+        ));
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await?;
+    let (caller, child, generation, old_report, desired) =
+        published.context("original child run")?;
+    let runtime = rebuild_collaboration_runtime(&fixture).await?;
+    let scenario = async {
+        let (owner, host) = recover_collaboration_root(&fixture, &runtime, &caller).await?;
+        let id = child.thread_id.as_str();
+        assert!(
+            owner.resident_acp(id)?.is_none(),
+            "cold child must not be opened by the parent"
+        );
+        let accepted = host
+            .send(
+                call(&host, &caller, "run-recovered-child"),
+                AgentMessage {
+                    id: "after-runtime-rebuild".into(),
+                    target: child.agent_id.to_string(),
+                    message: "check restored config".into(),
+                },
+            )
+            .await?;
+        let resources = owner.resident_acp(id)?.context("new incarnation")?;
+        assert_ne!(resources.generation, generation);
+        let done = completion(&resources, 0).await?;
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        let (_, event, report) = acp_parent_report(&owner, &caller, None).await?;
+        assert_ne!(event["messageId"], old_report);
+        assert_eq!(report["runRef"], accepted.run_ref);
+        assert_eq!(report["generation"], resources.generation);
+        assert_eq!(
+            super::saved_config::load(runtime.store.product().paths(), id)?,
+            Some(desired)
+        );
+        let observed =
+            std::fs::read_to_string(fixture.home.path().join("business-prompt-configs.jsonl"))?;
+        let observed = observed
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        assert_eq!(
+            observed,
+            vec![json!({"sessionId":"remote-2","format":"plain","explain":true}); 2]
+        );
+        Ok(())
+    };
+    close_runtime(
+        &runtime,
+        &fixture.workspace.id,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_and_rejected_acp_spawn_reclaim_unpublished_capacity() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-open-rejection-gated").await?;
+    let scenario = async {
+        let project = fixture.home.path().join("workspace");
+        init_close_test_repo(&project)?;
+        save_profile_for_workspace(&fixture, crate::AgentWorkspaceMode::Worktree)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+
+        let permit = owner.agent_operation(caller.thread_id.as_str()).await;
+        let context = call(&host, &caller, "cancel-before-open");
+        let cancellation = context.cancellation.clone();
+        let pending = host.spawn(
+            context,
+            acp_spawn_request("acp-child", serde_json::json!([]))?,
+        );
+        tokio::pin!(pending);
+        assert!(futures::poll!(&mut pending).is_pending());
+        cancellation.cancel();
+        drop(permit);
+        assert!(matches!(pending.await, Err(ControlError::Closed)));
+        assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+        assert_eq!(fixture.business_sessions()?.len(), 1);
+
+        let gate = peer_gate(&fixture, "open-gate-port").await?;
+        for (index, keep_user_file) in [false, true].into_iter().enumerate() {
+            let spawn = host.spawn(
+                call(
+                    &host,
+                    &caller,
+                    &format!("rejected-after-reservation-{index}"),
+                ),
+                acp_spawn_request("acp-child", serde_json::json!([]))?,
+            );
+            tokio::pin!(spawn);
+            let (remote, mut release) = tokio::select! {
+                result = &mut spawn => anyhow::bail!("spawn settled before peer rejection gate: {result:?}"),
+                event = tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)) => event??,
+            };
+            assert_eq!(remote, format!("remote-{}", index + 2));
+            let child_id = owner
+                .0
+                .state()
+                .session
+                .unpublished_children()
+                .next()
+                .context("private ACP reservation")?
+                .0
+                .clone();
+            let sessions = fixture.business_sessions()?;
+            let checkout = std::path::PathBuf::from(
+                sessions[index + 1]["cwd"]
+                    .as_str()
+                    .context("private checkout")?,
+            );
+            assert_ne!(checkout, project);
+            assert!(checkout.is_dir());
+            let user_file = checkout.join(".anywork/keep-user-content.txt");
+            let pool_ignore = checkout
+                .join(pl_tool::workspace::SESSIONS_POOL)
+                .join(".gitignore");
+            if keep_user_file {
+                std::fs::write(&user_file, "not part of the child SessionFiles")?;
+                std::fs::write(&pool_ignore, "*\n# user rule\n")?;
+            }
+            release.write_all(b"1").await?;
+            let error = tokio::time::timeout(Duration::from_secs(15), spawn)
+                .await?
+                .expect_err("rejected peer open must not publish");
+            let rendered = format!("{error:?}");
+            assert!(
+                rendered.contains("fixture rejected gated child open"),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("thread_snapshot"), "{rendered}");
+            if keep_user_file {
+                assert!(
+                    rendered
+                        .contains("cleanup refused tracked, untracked or ignored local content"),
+                    "{rendered}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&user_file)?,
+                    "not part of the child SessionFiles"
+                );
+                assert_eq!(std::fs::read_to_string(&pool_ignore)?, "*\n# user rule\n");
+                assert!(owner.0.state().session.is_unpublished_child(&child_id));
+                std::fs::remove_file(user_file)?;
+                std::fs::write(pool_ignore, pl_tool::workspace::POOL_GITIGNORE)?;
+                owner.discard_unpublished_child(&child_id).await?;
+            } else {
+                assert!(!rendered.contains("SpawnCleanupError"), "{rendered}");
+            }
+            assert!(
+                !checkout.exists(),
+                "rejected ACP checkout was retained: {rendered}"
+            );
+            assert!(!git(&project, &["worktree", "list", "--porcelain"])?.contains(&child_id));
+            assert!(fixture.runtime.store.directory_member(&child_id)?.is_none());
+            assert!(owner.resident_acp(&child_id)?.is_none());
+            assert!(owner.child_wake_bindings(&child_id).is_empty());
+            let state = owner.0.state();
+            assert_eq!(state.session.unpublished_children().count(), 0);
+            assert_eq!(state.session.activation.preparing_children().count(), 0);
+            state
+                .session
+                .require_child_capacity(caller.thread_id.as_str())?;
+        }
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+
+        std::fs::write(fixture.home.path().join("mode"), "replay")?;
+        let (_, _, completed) = spawn_child(&fixture, &owner, &caller, &host, false).await?;
+        assert!(completed.result.is_ok());
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn acp_first_prompt_lost_after_peer_receipt_is_not_replayed() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-prompt-gated").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, true)).await?;
+        let gate = peer_gate(&fixture, "prompt-gate-port").await?;
+        let spawned = tokio::time::timeout(
+            Duration::from_secs(10),
+            host.spawn(
+                call(&host, &caller, "lose-first-reply"),
+                acp_spawn_request("acp-child", serde_json::json!([]))?,
+            ),
+        )
+        .await??;
+        assert!(
+            spawned.receipt.message_accepted,
+            "{:?}",
+            spawned.message_error
+        );
+        let child = published_spawn_identity(&fixture, &caller, &spawned)?;
+        let id = child.thread_id.as_str();
+        let resources = owner.resident_acp(id)?.context("accepted ACP run owner")?;
+        let (remote, mut release) =
+            tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)).await??;
+        assert_eq!(remote, "remote-one");
+        let session = resources.session()?;
+        let accepted = session
+            .snapshot()
+            .await?
+            .active_run
+            .context("admitted first prompt")?;
+        assert_eq!(
+            spawned.receipt.run_ref.as_deref(),
+            Some(
+                crate::session::run_ref::acp(
+                    &resources.generation,
+                    accepted.instance,
+                    accepted.sequence,
+                )
+                .as_str()
+            ),
+        );
+        let pid = fixture.pid("pid")?;
+        release.write_all(b"x").await?;
+        tokio::time::timeout(Duration::from_secs(10), session.wait_for_termination()).await?;
+        let lost = session.snapshot().await?;
+        assert!(lost.closing, "the lost original connection must terminate");
+        if let Some(completed) = lost.last_completed {
+            assert_eq!(completed.run, accepted);
+            assert!(
+                completed.result.is_err(),
+                "missing reply must not become success"
+            );
+            wait_for_acknowledged_report(&resources, completed.completion_sequence).await?;
+            assert!(owner.child_wake_bindings(id).is_empty());
+        } else {
+            assert_eq!(
+                lost.active_run,
+                Some(accepted),
+                "original run outcome is unknown"
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if fixture.pid("pid")? != pid
+                    && fixture
+                        .runtime
+                        .accounts()
+                        .read_acp_auth_state()
+                        .accounts
+                        .iter()
+                        .any(|account| {
+                            account.account_id == "business-peer"
+                                && matches!(account.connection, crate::AcpConnectionState::Ready)
+                        })
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await??;
+        assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-one"]);
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await?;
+    assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-one"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn closing_acp_child_settles_real_host_mcp_wait_for_its_run() -> Result<()> {
+    let fixture = Fixture::new("collaboration-wait").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let root = owner
+            .resident_acp(caller.thread_id.as_str())?
+            .context("ACP root")?;
+        let gate = peer_gate(&fixture, "prompt-gate-port").await?;
+        let spawned = tokio::time::timeout(
+            Duration::from_secs(10),
+            host.spawn(
+                call(&host, &caller, "wait-on-child"),
+                acp_spawn_request("acp-child", serde_json::json!([]))?,
+            ),
+        )
+        .await??;
+        let child = published_spawn_identity(&fixture, &caller, &spawned)?;
+        let id = child.thread_id.as_str();
+        let resources = owner.resident_acp(id)?.context("ACP child")?;
+        let (remote, _release) =
+            tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)).await??;
+        assert_eq!(remote, "remote-2");
+        let run_ref = spawned.receipt.run_ref.context("accepted run")?;
+        std::fs::write(fixture.home.path().join("wait-run-ref"), &run_ref)?;
+        let before = root.host_mcp_status().await["observedToolCalls"]
+            .as_u64()
+            .unwrap();
+        fixture
+            .runtime
+            .acp()
+            .prompt_session(
+                acp_target(&caller, &root),
+                vec![crate::acp_schema::ContentBlock::Text(
+                    crate::acp_schema::TextContent::new("collaboration-wait-root"),
+                )],
+            )
+            .await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while root.host_mcp_status().await["observedToolCalls"].as_u64() == Some(before) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(resources.session()?.snapshot().await?.active_run.is_some());
+        let closed = fixture
+            .runtime
+            .acp()
+            .close_session(acp_target(&child, &resources))
+            .await?;
+        assert!(
+            closed.local_complete && closed.owner_failures.is_empty(),
+            "{closed:?}"
+        );
+        let observed = completion(&root, 0).await?;
+        assert!(observed.result.is_ok(), "{:?}", observed.result);
+        let batch: serde_json::Value = serde_json::from_slice(&std::fs::read(
+            fixture.home.path().join("wait-result.json"),
+        )?)?;
+        let settled = batch["settledTargets"]
+            .as_array()
+            .context("settled exact wait")?;
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0]["runRef"], run_ref);
+        assert!(
+            matches!(settled[0]["status"].as_str(), Some("cancelled" | "failed")),
+            "{batch}"
+        );
+        let report = &settled[0]["reportRef"];
+        assert!(report.is_string());
+        assert_eq!(
+            batch["events"]
+                .as_array()
+                .context("wait events")?
+                .iter()
+                .filter(|event| event["messageId"] == *report)
+                .count(),
+            1
+        );
+        assert!(owner.resident_acp(id)?.is_none());
+        assert!(owner.child_wake_bindings(id).is_empty());
+        assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-2", "remote-one"]);
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn acp_child_terminal_delivery_overlaps_explicit_parent_close() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-prompt-gated").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let root = owner
+            .resident_acp(caller.thread_id.as_str())?
+            .context("ACP root")?;
+        let gate = peer_gate(&fixture, "prompt-gate-port").await?;
+        let spawned = tokio::time::timeout(
+            Duration::from_secs(10),
+            host.spawn(
+                call(&host, &caller, "terminal-during-close"),
+                acp_spawn_request("acp-child", serde_json::json!([]))?,
+            ),
+        )
+        .await??;
+        let child = published_spawn_identity(&fixture, &caller, &spawned)?;
+        let id = child.thread_id.as_str();
+        let resources = owner.resident_acp(id)?.context("ACP child")?;
+        let (_, mut release) =
+            tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)).await??;
+        // Hold only the existing root permit: the public close can seal root
+        // admission, but cannot yet join the tree or close child report delivery.
+        let root_permit = owner.agent_operation(caller.thread_id.as_str()).await;
+        let close = fixture
+            .runtime
+            .acp()
+            .close_session(acp_target(&caller, &root));
+        tokio::pin!(close);
+        assert!(futures::poll!(&mut close).is_pending());
+        assert!(
+            owner
+                .0
+                .state()
+                .session
+                .close
+                .is_sealed(caller.thread_id.as_str())
+        );
+        release.write_all(b"1").await?;
+        let done = completion(&resources, 0).await?;
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        let (_, event, report) = acp_parent_report(&owner, &caller, None).await?;
+        assert_eq!(
+            report["runRef"].as_str(),
+            spawned.receipt.run_ref.as_deref()
+        );
+        assert_eq!(event["messageKind"], "report");
+        wait_for_acknowledged_report(&resources, done.completion_sequence).await?;
+        drop(root_permit);
+        let closed = tokio::time::timeout(Duration::from_secs(15), close).await??;
+        assert!(
+            closed.local_complete && closed.owner_failures.is_empty(),
+            "{closed:?}"
+        );
+        assert!(owner.resident_acp(id)?.is_none());
+        assert!(owner.resident_acp(caller.thread_id.as_str())?.is_none());
+        assert!(owner.child_wake_bindings(id).is_empty());
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn closed_but_still_resident_acp_parent_does_not_block_child_settlement() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-prompt-gated").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let root_id = caller.thread_id.as_str();
+        let root = owner.resident_acp(root_id)?.context("ACP root")?;
+        let gate = peer_gate(&fixture, "prompt-gate-port").await?;
+        let spawned = host
+            .spawn(
+                call(&host, &caller, "terminal-after-parent-program-close"),
+                acp_spawn_request("acp-child", serde_json::json!([]))?,
+            )
+            .await?;
+        let child = published_spawn_identity(&fixture, &caller, &spawned)?;
+        let id = child.thread_id.as_str();
+        let resources = owner.resident_acp(id)?.context("ACP child")?;
+        let (_, mut release) =
+            tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)).await??;
+
+        // Force the account-close ordering: the parent Program is gone, but
+        // Session still owns its row while awaiting the child close.
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            root.join_close(crate::session::ClosePurpose::Preserve),
+        )
+        .await?
+        .require_complete()?;
+        assert!(owner.resident_acp(root_id)?.is_some());
+        assert_eq!(
+            root.program_owner
+                .get()
+                .context("parent Program")?
+                .snapshot()
+                .lifecycle,
+            any_agent::thread::ThreadLifecycle::Closed
+        );
+        release.write_all(b"1").await?;
+        let done = completion(&resources, 0).await?;
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        wait_for_acknowledged_report(&resources, done.completion_sequence).await?;
+        assert!(resources.delivery_error().is_none());
+        assert!(owner.child_wake_bindings(id).is_empty());
+        assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-2"]);
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn list_agents_prefers_resident_acp_during_preparation_handoff() -> Result<()> {
+    use crate::session::{Preparation, PreparedResources};
+
+    let fixture = Fixture::new("replay").await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let (child, resources, _) = spawn_child(&fixture, &owner, &caller, &host, false).await?;
+        let id = child.thread_id.as_str();
+        // Recreate the overlap without timing the release of the real preparation.
+        owner.0.state().session.activation.reserve(
+            id,
+            Preparation {
+                resources: PreparedResources::Acp(resources.clone()),
+                identity: Some(child.clone()),
+                settlement: None,
+                parent_id: Some(caller.thread_id.to_string()),
+                cancellation: resources.cancellation.clone(),
+                result: None,
+            },
+        );
+        let rows = host.list(call(&host, &caller, "handoff")).await;
+        owner.0.state().session.release_reservation(id);
+        let rows = rows?;
+        let mut matching = rows
+            .iter()
+            .filter(|row| row["id"] == child.agent_id.as_str());
+        let resident = matching.next().context("resident ACP row")?;
+        assert_eq!(resident["backend"], "acp");
+        assert_eq!(resident["lifecycle"]["kind"], "open");
+        assert!(
+            matching.next().is_none(),
+            "duplicate preparation row: {rows:?}"
+        );
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn closed_parent_observer_cannot_retract_accepted_native_or_acp_send() -> Result<()> {
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step};
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-prompt-gated").await?;
+    let native = ReplyStage::new();
+    let provider = FixtureServer::start(vec![
+        Step::prompt(Protocol::Chat, "bootstrap", 0, Reply::HttpError {
+            status: 400, code: "fixture".into(), message: "initial turn failed".into(),
+        }),
+        Step::prompt(Protocol::Chat, "followup", 1, native.gated(
+            vec![json!({
+                "id":"followup","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{"role":"assistant","content":"Completed"},"finish_reason":null}],
+            })],
+            vec![json!({
+                "id":"followup","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16},
+            })],
+        )),
+    ]).await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        save_host_mcp_native_profile(&fixture, provider.base_url())?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let root_id = caller.thread_id.as_str();
+        let root = owner.resident_acp(root_id)?.context("ACP root")?;
+        let (child, resources, first) =
+            spawn_child(&fixture, &owner, &caller, &host, false).await?;
+        let (cursor, _, _) = acp_parent_report(&owner, &caller, None).await?;
+        wait_for_acknowledged_report(&resources, first.completion_sequence).await?;
+        let mut request = acp_spawn_request("host-mcp-native", json!([]))?;
+        request.message = "bootstrap".into();
+        let spawned = host
+            .spawn(call(&host, &caller, "bootstrap"), request)
+            .await?;
+        let native_child = published_spawn_identity(&fixture, &caller, &spawned)?;
+        acp_parent_report(&owner, &caller, Some(cursor)).await?;
+        root.program_owner
+            .get()
+            .context("parent observation owner")?
+            .close()
+            .await?;
+        assert!(!root.cancellation.is_cancelled());
+        let gate = peer_gate(&fixture, "prompt-gate-port").await?;
+        let send = |target: &crate::AgentThreadIdentity, message: &str| {
+            host.send(
+                call(&host, &caller, message),
+                AgentMessage {
+                    id: message.into(),
+                    target: target.agent_id.to_string(),
+                    message: message.into(),
+                },
+            )
+        };
+        let acp = send(&child, "first child task").await?;
+        let sent = send(&native_child, "followup").await?;
+        for receipt in [&acp, &sent] {
+            let error = receipt
+                .observation_error
+                .as_deref()
+                .context("parent observer error")?;
+            assert!(error.contains("Do not replay"), "{error}");
+        }
+        let sequence = sent.sequence.context("accepted Native sequence")?;
+        assert_ne!(Some(sequence), spawned.receipt.message_sequence);
+        assert_eq!(
+            sent.run_ref,
+            crate::session::run_ref::native(native_child.thread_id.as_str(), sequence)
+        );
+        tokio::time::timeout(Duration::from_secs(10), native.wait_reached()).await?;
+        let (remote, mut release) =
+            tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)).await??;
+        assert_eq!(remote, "remote-2");
+        let run = resources
+            .session()?
+            .snapshot()
+            .await?
+            .active_run
+            .context("ACP follow-up")?;
+        assert_ne!(run, first.run);
+        assert_eq!(
+            acp.run_ref,
+            crate::session::run_ref::acp(&resources.generation, run.instance, run.sequence)
+        );
+        owner.retire_acp_instance(root_id, &root).await?;
+        release.write_all(b"1").await?;
+        native.release();
+        let done = completion(&resources, first.completion_sequence).await?;
+        assert_eq!(done.run, run);
+        wait_for_acknowledged_report(&resources, done.completion_sequence).await?;
+        Ok(())
+    };
+    let result = std::panic::AssertUnwindSafe(Box::pin(scenario))
+        .catch_unwind()
+        .await;
+    native.release();
+    let closed = close_fixture(&fixture, result).await;
+    let requests = provider.finish().await;
+    closed?;
+    assert_eq!(requests?.len(), 2, "Native bootstrap plus exactly one send");
+    assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-2", "remote-2"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn closed_parent_observer_cannot_retract_accepted_native_or_acp_spawn() -> Result<()> {
+    use pl_provider_fixture::{FixtureServer, Protocol, ReplyStage, Step};
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("child-prompt-gated").await?;
+    let native = ReplyStage::new();
+    let provider = FixtureServer::start(vec![Step::prompt(
+        Protocol::Chat,
+        "first child task",
+        0,
+        native.gated(
+            vec![json!({
+                "id":"accepted-native","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{"role":"assistant","content":"Native task completed"},"finish_reason":null}],
+            })],
+            vec![json!({
+                "id":"accepted-native","model":"mixed-native-model",
+                "choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16},
+            })],
+        ),
+    )]).await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        save_host_mcp_native_profile(&fixture, provider.base_url())?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let root_id = caller.thread_id.as_str();
+        let root = owner.resident_acp(root_id)?.context("ACP root")?;
+        let core = root
+            .program_owner
+            .get()
+            .context("parent observation owner")?;
+        core.close().await?;
+        assert!(
+            !root.cancellation.is_cancelled(),
+            "only the parent observation was closed"
+        );
+        let gate = peer_gate(&fixture, "prompt-gate-port").await?;
+
+        let acp = host
+            .spawn(
+                call(&host, &caller, "acp-acceptance"),
+                acp_spawn_request("acp-child", json!([]))?,
+            )
+            .await?;
+        let native_spawn = host
+            .spawn(
+                call(&host, &caller, "native-acceptance"),
+                acp_spawn_request("host-mcp-native", json!([]))?,
+            )
+            .await?;
+        for spawned in [&acp, &native_spawn] {
+            assert!(spawned.receipt.message_accepted);
+            assert!(spawned.message_error.is_none());
+            let error = spawned
+                .receipt
+                .observation_error
+                .as_deref()
+                .context("parent observer error")?;
+            assert!(error.contains("Do not replay"), "{error}");
+        }
+        let child = published_spawn_identity(&fixture, &caller, &acp)?;
+        let acp_resources = owner
+            .resident_acp(child.thread_id.as_str())?
+            .context("ACP child")?;
+        let native_child = published_spawn_identity(&fixture, &caller, &native_spawn)?;
+        let native_seq = native_spawn
+            .receipt
+            .message_sequence
+            .context("accepted Native sequence")?;
+        assert_eq!(
+            native_spawn.receipt.run_ref.as_deref(),
+            Some(
+                crate::session::run_ref::native(native_child.thread_id.as_str(), native_seq)
+                    .as_str()
+            ),
+        );
+        let (remote, mut release) =
+            tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)).await??;
+        assert_eq!(remote, "remote-2");
+        tokio::time::timeout(Duration::from_secs(10), native.wait_reached()).await?;
+        let run = acp_resources
+            .session()?
+            .snapshot()
+            .await?
+            .active_run
+            .context("ACP prompt in flight")?;
+        assert_eq!(
+            acp.receipt.run_ref.as_deref(),
+            Some(
+                crate::session::run_ref::acp(&acp_resources.generation, run.instance, run.sequence)
+                    .as_str()
+            ),
+        );
+        owner.retire_acp_instance(root_id, &root).await?;
+        assert!(owner.resident_acp(root_id)?.is_none());
+        release.write_all(b"1").await?;
+        native.release();
+        let done = completion(&acp_resources, 0).await?;
+        assert_eq!(done.run, run);
+        assert!(done.result.is_ok());
+        wait_for_acknowledged_report(&acp_resources, done.completion_sequence).await?;
+        assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-2"]);
+        Ok(())
+    };
+    let result = std::panic::AssertUnwindSafe(scenario).catch_unwind().await;
+    native.release();
+    let closed = close_fixture(&fixture, result).await;
+    let requests = provider.finish().await;
+    closed?;
+    assert_eq!(
+        requests?.len(),
+        1,
+        "Native input acceptance must not be replayed"
+    );
+    assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-2"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn separate_acp_child_finishes_while_disconnected_parent_is_cold_without_replay() -> Result<()>
+{
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new("replay").await?;
+    let child_peer = tempfile::tempdir_in(fixture.home.path())?;
+    let scenario = async {
+        let root = child_peer.path();
+        std::fs::write(root.join("mode"), "child-prompt-gated")?;
+        fixture
+            .runtime
+            .accounts()
+            .save_acp(crate::UpdateAcpAccountRequest {
+                operation_id: "save-independent-child-peer".into(),
+                expected_document_revision: None,
+                account: crate::AcpAccountUpdate {
+                    billing_policy: None,
+                    account_id: "child-peer".into(),
+                    name: "Independent child peer".into(),
+                    enabled: true,
+                    command: Some("/usr/bin/python3".into()),
+                    args: Some(vec![
+                        fixture
+                            .home
+                            .path()
+                            .join("peer.py")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ]),
+                    template: None,
+                    env: std::collections::BTreeMap::from([
+                        (
+                            "ACP_FIXTURE_ROOT".into(),
+                            root.to_string_lossy().into_owned(),
+                        ),
+                        ("HOME".into(), root.to_string_lossy().into_owned()),
+                        ("PYTHONNOUSERSITE".into(), "1".into()),
+                    ]),
+                },
+            })?;
+        save_acp_profile(
+            &fixture,
+            "independent-child",
+            "child-peer",
+            crate::AgentWorkspaceMode::Directory,
+        )?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let root_id = caller.thread_id.as_str();
+        let parent = owner.resident_acp(root_id)?.context("original ACP root")?;
+        let gate = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        std::fs::write(
+            root.join("prompt-gate-port"),
+            gate.local_addr()?.port().to_string(),
+        )?;
+        let spawned = host
+            .spawn(
+                call(&host, &caller, "independent-child"),
+                acp_spawn_request("independent-child", json!([]))?,
+            )
+            .await?;
+        assert!(
+            spawned.receipt.message_accepted,
+            "{:?}",
+            spawned.message_error
+        );
+        let child = published_spawn_identity(&fixture, &caller, &spawned)?;
+        let resources = owner
+            .resident_acp(child.thread_id.as_str())?
+            .context("ACP child")?;
+        let (remote, mut release) =
+            tokio::time::timeout(Duration::from_secs(10), receive_peer_gate(&gate)).await??;
+        assert_eq!(
+            remote, "remote-one",
+            "independent peer assigns its own session IDs"
+        );
+        let parent_pid = fixture.pid("pid")?;
+        let child_pid: u32 = std::fs::read_to_string(root.join("pid"))?.parse()?;
+        let child_start =
+            pl_provider_fixture::proc_start_ticks(child_pid).context("child peer process")?;
+        assert_ne!(parent_pid, child_pid);
+
+        std::fs::write(fixture.home.path().join("mode"), "prompt-exit")?;
+        fixture
+            .runtime
+            .acp()
+            .prompt_session(
+                acp_target(&caller, &parent),
+                vec![crate::acp_schema::ContentBlock::Text(
+                    crate::acp_schema::TextContent::new("disconnect only the parent peer"),
+                )],
+            )
+            .await?;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            parent.session()?.wait_for_termination(),
+        )
+        .await?;
+        std::fs::write(fixture.home.path().join("mode"), "replay")?;
+        owner.retire_acp_instance(root_id, &parent).await?;
+        assert!(
+            owner.resident_acp(root_id)?.is_none(),
+            "parent must be cold at report delivery"
+        );
+        assert_eq!(
+            pl_provider_fixture::proc_start_ticks(child_pid),
+            Some(child_start)
+        );
+        assert!(resources.session()?.snapshot().await?.active_run.is_some());
+
+        release.write_all(b"1").await?;
+        let done = completion(&resources, 0).await?;
+        assert!(done.result.is_ok());
+        assert_eq!(done.summary, "actual answer");
+        wait_for_acknowledged_report(&resources, done.completion_sequence).await?;
+        assert!(
+            owner.resident_acp(root_id)?.is_none(),
+            "delivery must not activate the parent"
+        );
+        assert!(
+            owner
+                .child_wake_bindings(child.thread_id.as_str())
+                .is_empty()
+        );
+        let (recovered, host) =
+            recover_collaboration_root(&fixture, &fixture.runtime, &caller).await?;
+        let new_parent = recovered.resident_acp(root_id)?.context("new ACP root")?;
+        assert_ne!(new_parent.generation, parent.generation);
+        let owner_core = new_parent
+            .program_owner
+            .get()
+            .context("new parent observation owner")?;
+        let inbox = owner_core.snapshot();
+        assert!(
+            inbox
+                .inbox
+                .iter()
+                .all(|row| row.message.kind != any_agent::context::AgentMessageKind::Report)
+        );
+        assert!(
+            inbox.consumed_message_identities.is_empty(),
+            "no fabricated reliable delivery"
+        );
+
+        // The original remains readable from the live child, not a parent replay.
+        let report_ref = format!(
+            "studio.acp.{}:{}:{}:{}",
+            child.agent_id.as_str().len(),
+            child.agent_id,
+            resources.generation,
+            done.completion_sequence,
+        );
+        let detail = host
+            .read_agent_session(
+                call(&host, &caller, "read-cold-parent-original"),
+                serde_json::from_value(json!({"target":child.agent_id,"reportRef":report_ref}))?,
+            )
+            .await?;
+        let detail = serde_json::to_value(detail)?;
+        assert_eq!(detail["reportRef"], report_ref);
+        assert_eq!(detail["status"], "available");
+        assert_eq!(detail["content"], "actual answer");
+        assert_eq!(
+            std::fs::read_to_string(root.join("business-prompt-sessions.jsonl"))?,
+            "\"remote-one\"\n",
+        );
+        assert_eq!(peer_prompt_sessions(&fixture)?, ["remote-one"]);
+        Ok(())
+    };
+    close_fixture(
+        &fixture,
+        std::panic::AssertUnwindSafe(scenario).catch_unwind().await,
+    )
+    .await
 }
 
 #[tokio::test]

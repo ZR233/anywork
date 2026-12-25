@@ -31,6 +31,11 @@ pub(super) struct InitialRoot {
     pub(super) cached_configuration: Option<(uuid::Uuid, crate::AcpConfigSnapshot)>,
 }
 
+pub(super) struct ChildDefaults {
+    config: super::super::saved_config::SavedAcpSessionConfig,
+    persist: bool,
+}
+
 pub(super) struct MemberOpen {
     pub(super) owner: crate::session::SessionRuntime,
     pub(super) identity: crate::AgentThreadIdentity,
@@ -46,8 +51,16 @@ pub(super) struct MemberOpen {
     pub(super) usage: Option<crate::studio::WorkspaceUsageLease>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) headless: bool,
-    pub(super) inherited_config: Option<super::super::saved_config::SavedAcpSessionConfig>,
+    pub(super) inherited_config: Option<ChildDefaults>,
     pub(super) remote_claim: Option<pl_studio_session::directory_state::AcpRemoteSessionClaim>,
+}
+
+pub(crate) struct OpenedChild {
+    pub(crate) identity: crate::AgentThreadIdentity,
+    pub(crate) resources: Arc<AcpResources>,
+    pub(crate) workspace: crate::AgentWorkspaceAssignmentSnapshot,
+    // A durable association can outlive a lost race to publish the resident instance.
+    pub(crate) publication_error: Option<AcpBusinessFailure>,
 }
 
 pub(super) struct PendingOpen {
@@ -108,14 +121,15 @@ impl PendingOpen {
 }
 
 impl AcpBusinessOwner {
-    pub(crate) async fn activate_child(
+    /// Only register or join the original incarnation under the member permits.
+    /// The caller awaits `completion` outside those permits, then revalidates it.
+    pub(crate) async fn begin_child_activation(
         &self,
         owner: &crate::session::SessionRuntime,
         caller: &str,
         target: &str,
     ) -> Result<Arc<AcpResources>> {
         if let Some(resources) = owner.resident_acp(target)? {
-            resources.completion.wait().await?;
             return Ok(resources);
         }
         let member = self.factory.directory_member(target)?;
@@ -174,13 +188,9 @@ impl AcpBusinessOwner {
             inherited_config: None,
             remote_claim: None,
         })?;
-        let resources = pending.resources.clone();
-        pending
-            .opening
-            .await
-            .context("ACP child preparation stopped")??;
-        resources.completion.wait().await?;
-        Ok(resources)
+        // Headless activation needs no display observer. Completion includes failures
+        // from before launch and is only published once the preparer has settled.
+        Ok(pending.resources)
     }
 
     pub(crate) async fn open_child(
@@ -189,7 +199,8 @@ impl AcpBusinessOwner {
         request: &crate::session::ChildThreadRequest,
         profile: &crate::AgentProfile,
         definition: crate::config::AcpServiceDefinition,
-    ) -> Result<(Arc<AcpResources>, crate::AgentWorkspaceAssignmentSnapshot)> {
+        has_explicit_config: bool,
+    ) -> Result<OpenedChild> {
         ensure!(
             profile.workspace_mode != crate::AgentWorkspaceMode::Review
                 && request.model_selection.is_none()
@@ -204,10 +215,15 @@ impl AcpBusinessOwner {
             .await?;
         let inherited_config = self
             .resolve_inherited_child_config(&prepared.parent.agent.thread_id, &definition.id)
-            .await;
+            .await
+            .map(|config| ChildDefaults {
+                config,
+                persist: !has_explicit_config,
+            });
+        let identity = prepared.child_identity;
         let pending = self.begin_open(MemberOpen {
             owner: owner.clone(),
-            identity: prepared.child_identity,
+            identity: identity.clone(),
             project: prepared.project,
             definition,
             session_record: prepared.parent.session,
@@ -223,21 +239,56 @@ impl AcpBusinessOwner {
             inherited_config,
             remote_claim: None,
         })?;
-        let resources = pending.resources.clone();
+        let resources = pending.resources;
         pending
             .opening
             .await
             .context("ACP child preparation stopped")??;
-        let completion = resources.completion.wait();
-        tokio::pin!(completion);
-        tokio::select! {
-            result = &mut completion => result?,
-            () = request.cancellation.cancelled() => {
-                resources.cancel();
-                completion.await?;
+        // The background preparer observes the reservation's cancellation and joins its own
+        // protocol operation. A caller cancellation after publication must not kill the member.
+        let publication_error = resources.completion.wait().await.err();
+        if let Some(error) = &publication_error {
+            let associated = self
+                .events
+                .agent_execution_identity(&request.id)
+                .is_some_and(|(agent, binding, _)| {
+                    agent == identity && matches!(binding, crate::AgentBinding::Acp(_))
+                });
+            if !associated {
+                return Err(error.clone().into());
             }
+            // The peer reference was committed before close won. Leave a cold directory
+            // member, not a private workspace eligible for destructive rollback.
+            let unpublished = owner
+                .0
+                .state()
+                .session
+                .retire_unpublished_child(&request.id);
+            drop(unpublished);
         }
-        Ok((resources.clone(), prepared.assignment))
+        Ok(OpenedChild {
+            identity,
+            resources,
+            workspace: prepared.assignment,
+            publication_error,
+        })
+    }
+
+    pub(crate) async fn record_child_config(
+        &self,
+        id: &str,
+        resources: &AcpResources,
+        selections: Vec<crate::studio::DraftAcpSelection>,
+    ) -> Result<()> {
+        self.config_store
+            .record_initial(
+                self.store.product().paths().clone(),
+                id.to_owned(),
+                resources.account_summary.id.clone(),
+                selections,
+                None,
+            )
+            .await
     }
 
     pub(in crate::studio::runtime) fn new(
@@ -315,6 +366,7 @@ impl AcpBusinessOwner {
         } = request;
         let agent_id = identity.agent_id.to_string();
         let thread_id = identity.thread_id.to_string();
+        let new_child = identity.parent_agent_id.is_some() && matches!(intent, AcpOpenIntent::New);
         let now = if initial.is_some() {
             session_record.created_at
         } else {
@@ -342,7 +394,7 @@ impl AcpBusinessOwner {
             headless,
             permission_policy,
         );
-        if initial.is_some() || (identity.parent_agent_id.is_some() && previous.is_none()) {
+        if initial.is_some() || new_child {
             resources.begin_initial_configuration();
         }
         let preparation =
@@ -562,11 +614,13 @@ impl AcpBusinessOwner {
                         }
                         configured
                     } else {
-                        let is_new_child_inheritance = inherited_config.is_some();
+                        let persist_inheritance =
+                            inherited_config.as_ref().is_some_and(|defaults| defaults.persist);
                         let paths = business.store.product().paths().clone();
                         let load_thread_id = identity.thread_id.to_string();
                         let saved = match inherited_config {
-                            Some(config) => Some(config),
+                            Some(defaults) => Some(defaults.config),
+                            None if new_child => None,
                             None => match business
                                 .config_store
                                 .load(paths, load_thread_id.clone())
@@ -586,19 +640,23 @@ impl AcpBusinessOwner {
                         if let Some(saved) = saved.filter(|cfg| {
                             cfg.account_id == definition.id && !cfg.is_empty()
                         }) {
-                            let applied = initial_config::apply(
+                            let replay = initial_config::apply(
                                 session,
                                 &saved.selections,
                                 &[],
                                 saved.legacy_mode.clone(),
                                 initial_config::ApplyMode::BestEffort,
-                            )
-                            .await
-                            .unwrap_or_default();
+                            );
+                            // Retain the opened peer identity even if replay hangs. The
+                            // original SDK driver closes its admitted RPC independently.
+                            let applied = tokio::select! { biased;
+                                () = resources.cancellation.cancelled() => Default::default(),
+                                result = replay => result.unwrap_or_default(),
+                            };
                             // Load/Resume/Recover replay is strictly read-only so transient peer
                             // option differences never overwrite saved user intent on disk.
                             // Only persist inherited selections for a newly created child thread.
-                            if is_new_child_inheritance
+                            if persist_inheritance
                                 && (!applied.applied_selections.is_empty()
                                     || applied.applied_legacy_mode.is_some())
                             {
@@ -644,13 +702,9 @@ impl AcpBusinessOwner {
                         .await
                         .map_err(|error| projection::preparation(&error.to_string()))?;
                     preparation
-                        .publish()
+                        .publish(new_child)
                         .map_err(|_| projection::preparation("ACP publication was closed"))?;
-                    if identity.parent_agent_id.is_some() {
-                        owner
-                            .publish_acp_child_resources(identity.thread_id.as_str())
-                            .map_err(|error| projection::preparation(&error.to_string()))?;
-                    } else {
+                    if identity.parent_agent_id.is_none() {
                         if let Some(record) = business
                             .store
                             .thread_preparation(identity.thread_id.as_str())
@@ -672,8 +726,6 @@ impl AcpBusinessOwner {
                                 session.title_changes(),
                             )
                             .await;
-                    }
-                    if identity.parent_agent_id.is_none() {
                         resources.start_interaction_wakeups().await;
                     }
                     if let Some(root) = initial.take() {
@@ -691,7 +743,11 @@ impl AcpBusinessOwner {
                             None => std::future::pending::<()>().await,
                         }
                     } => {
-                        resources.cancel();
+                        if !new_child
+                            || owner.0.state().session.is_unpublished_child(identity.thread_id.as_str())
+                        {
+                            resources.cancel();
+                        }
                         operation.await
                     }
                 }

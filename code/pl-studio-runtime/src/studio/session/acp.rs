@@ -103,13 +103,16 @@ impl AcpPreparation {
             .validate_acp_preparation(self.identity.thread_id.as_str(), self.resources.as_ref())
     }
 
-    /// Publication returns product membership, never a fabricated Native handle.
-    pub(crate) fn publish(&self) -> Result<crate::AgentThreadIdentity, ThreadAssemblyError> {
-        self.owner.0.state().session.publish_acp(
+    pub(crate) fn publish(&self, new_child: bool) -> Result<(), ThreadAssemblyError> {
+        let unpublished = self.owner.0.state().session.publish_acp(
             &self.identity,
             self.binding.clone(),
             self.resources.clone(),
-        )
+            new_child,
+        )?;
+        // Dropping the old workspace owner can release leases; never do it under state.
+        drop(unpublished);
+        Ok(())
     }
 }
 
@@ -342,14 +345,6 @@ impl SessionRuntime {
         })
     }
 
-    pub(crate) fn publish_acp_child_resources(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        let mut state = self.0.state();
-        let unpublished = state.session.publish_acp_child(id)?;
-        drop(state);
-        drop(unpublished);
-        Ok(())
-    }
-
     pub(crate) async fn bind_acp_result_delivery(
         &self,
         identity: &crate::AgentThreadIdentity,
@@ -458,12 +453,21 @@ impl SessionRuntime {
                         Ok(response) if response.stop_reason == StopReason::Cancelled => TaskStatus::Cancelled,
                         _ => TaskStatus::Failed,
                     };
-                    super::run_ref::publish_report(
+                    match super::run_ref::publish_report(
                         core,
                         message,
                         [super::run_ref::acp(&generation, completed.run.instance, completed.run.sequence)],
                         status,
-                    ).await?;
+                    ).await {
+                        Ok(()) => {}
+                        // Account shutdown starts all member closes together. The parent's
+                        // Program can be permanently closed before Session retires its row.
+                        // Still try delivery first: sealing admission alone does not close
+                        // the Inbox. Only a closed recipient in teardown owes no wake.
+                        Err(any_agent::thread::ThreadError::Closed)
+                            if resources.cancellation.is_cancelled() => {}
+                        Err(error) => return Err(error.into()),
+                    }
                     owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);
                     Ok(())
                 } else {

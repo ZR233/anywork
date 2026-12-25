@@ -308,7 +308,6 @@ impl SessionCommandOwner {
             .table()
             .get(&id)
             .context("ACP Session owner is missing")?;
-        let operation = owner.agent_operation(&target.thread_id).await;
         let identity = owner
             .acp_identity(&target.thread_id)
             .context("ACP product identity is missing")?;
@@ -324,7 +323,17 @@ impl SessionCommandOwner {
             "ACP runtime generation is stale"
         );
         let is_root = identity.parent_agent_id.is_none();
-        let _seal = owner.seal_agent_operation(&target.thread_id);
+        let root_seal = is_root
+            .then(|| owner.seal_acp_root_close(&target.thread_id, &resources))
+            .transpose()?;
+        let operation = owner.agent_operation(&target.thread_id).await;
+        ensure!(
+            owner
+                .resident_acp(&target.thread_id)?
+                .is_some_and(|current| Arc::ptr_eq(&current, &resources)),
+            "ACP runtime generation is stale"
+        );
+        let _seal = root_seal.unwrap_or_else(|| owner.seal_agent_operation(&target.thread_id));
         drop(operation);
         let (session_report, member_error) = if is_root {
             let report =

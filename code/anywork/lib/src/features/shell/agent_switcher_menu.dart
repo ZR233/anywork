@@ -35,7 +35,7 @@ class AgentSwitcherMenu extends ConsumerStatefulWidget {
   final List<StudioRecoveryIssue> recoveryIssues;
   final String? selectedThreadId;
 
-  /// 有本会话待决交互的成员；只影响状态色，不改变停止资格。
+  /// Native 会话待决交互；与 ACP 元数据独立，不改变停止资格。
   final Set<String> pendingInteractionThreadIds;
 
   @override
@@ -163,49 +163,68 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
     _attachStopCommands();
   }
 
-  bool _hasPendingInteraction(StudioAgentView agent) =>
-      widget.pendingInteractionThreadIds.contains(agent.threadId);
-
-  /// 菜单计数只统计仍有意义的成员：永久关闭的成员不再计入，正在关闭仍计入。
-  ///
-  /// 这只影响标题里的数量，菜单仍列出全部成员，行内的停止、停止资格与选择行为
-  /// 都不因计数而改变。
-  int _countedMembers(List<StudioAgentView> agents) =>
-      agents.where((agent) => _nativeState(agent) is! ClosedStudioAgent).length;
-
-  Color _aggregateAgentColor(
-    BuildContext context,
-    List<StudioAgentView> agents,
-  ) {
-    if (agents.any((agent) => _nativeState(agent) is CloseFailedStudioAgent)) {
-      return context.colors.error;
+  bool _hasPendingInteraction(StudioAgentView agent, SessionDirectoryRow? row) {
+    if (_isClosed(agent)) return false;
+    if (_isAcp(agent, row)) {
+      return _acpActivity(agent, row) ==
+          AcpDirectoryActivity.waitingInteraction;
     }
-    if (agents.any(_hasPendingInteraction)) {
-      return context.statusColors.warning;
-    }
-    if (agents.any((agent) => _nativeState(agent)?.isActive ?? false)) {
-      return context.statusColors.activeIndicator;
-    }
-    if (agents.any((agent) => agent.activity is AcpStudioAgentActivity)) {
-      return context.colors.onSurfaceVariant;
-    }
-    return context.statusColors.success;
+    return _nativeState(agent) is WaitingInteractionStudioAgent ||
+        widget.pendingInteractionThreadIds.contains(agent.threadId);
   }
 
-  Color _statusColor(BuildContext context, StudioAgentView agent) {
-    if (_nativeState(agent) is CloseFailedStudioAgent) {
-      return context.colors.error;
+  bool _isRunning(StudioAgentView agent, SessionDirectoryRow? row) =>
+      !_hasPendingInteraction(agent, row) &&
+      (_isAcp(agent, row)
+          ? _acpActivity(agent, row) == AcpDirectoryActivity.running
+          : _nativeState(agent) is RunningStudioAgent);
+
+  _AgentMenuTone _tone(StudioAgentView agent, SessionDirectoryRow? row) {
+    if (_isClosed(agent)) return _AgentMenuTone.neutral;
+    if (!_isAcp(agent, row) && _nativeState(agent) is CloseFailedStudioAgent) {
+      return _AgentMenuTone.error;
     }
-    if (_hasPendingInteraction(agent)) {
-      return context.statusColors.warning;
+    if (_hasPendingInteraction(agent, row)) return _AgentMenuTone.warning;
+    if (_isAcp(agent, row)) {
+      if (row?.backend is! AcpAgentBackendView) return _AgentMenuTone.neutral;
+      return _acpActivity(agent, row) == null
+          ? _AgentMenuTone.idle
+          : _AgentMenuTone.active;
     }
-    if (_nativeState(agent)?.isActive ?? false) {
-      return context.statusColors.activeIndicator;
-    }
-    if (agent.activity is AcpStudioAgentActivity) {
-      return context.colors.onSurfaceVariant;
-    }
-    return context.statusColors.success;
+    return (_nativeState(agent)?.isActive ?? false)
+        ? _AgentMenuTone.active
+        : _AgentMenuTone.idle;
+  }
+
+  Widget _countBadge(
+    BuildContext context,
+    int count, {
+    required String label,
+    required IconData icon,
+    required _AgentMenuTone tone,
+  }) {
+    final color = tone.colorOf(context);
+    return Tooltip(
+      message: label,
+      // The badge announces the count explicitly instead of announcing it twice.
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: label,
+        excludeSemantics: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(width: 6),
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 2),
+            Text(
+              '$count',
+              style: context.text.labelSmall?.copyWith(color: color),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// 行内停止：目标固定为该行渲染时的执行编号，结果状态完全由命令板表达。
@@ -293,7 +312,24 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
     final byAgentId = {
       for (final member in widget.agents) member.agentId: member,
     };
-    final aggregateColor = _aggregateAgentColor(context, agents);
+    // Metadata enriches the directory; absence of a row cannot remove a member.
+    final byThreadId = {
+      for (final row in widget.workspaceRows) row.threadId: row,
+    };
+    final rootProjectId = widget.workspaceRows
+        .where((row) => row.isRootRow)
+        .firstOrNull
+        ?.workspaceId;
+    var aggregateTone = _AgentMenuTone.idle;
+    var running = 0;
+    var waiting = 0;
+    for (final agent in agents) {
+      final row = byThreadId[agent.threadId];
+      final tone = _tone(agent, row);
+      if (tone.index > aggregateTone.index) aggregateTone = tone;
+      if (_hasPendingInteraction(agent, row)) waiting++;
+      if (_isRunning(agent, row)) running++;
+    }
     final viewport = MediaQuery.sizeOf(context);
     final availableWidth = (viewport.width - 24)
         .clamp(0.0, double.infinity)
@@ -325,6 +361,8 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
         for (final agent in agents)
           _agentRow(
             agent,
+            row: byThreadId[agent.threadId],
+            rootProjectId: rootProjectId,
             selected: agent.threadId == widget.selectedThreadId,
             menuWidth: menuWidth,
             depth: _agentDepth(agent, byAgentId),
@@ -333,9 +371,29 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.circle, size: 6, color: aggregateColor),
+          Icon(Icons.circle, size: 6, color: aggregateTone.colorOf(context)),
           const SizedBox(width: 8),
-          Text(context.l10n.statusAgentsCount(_countedMembers(agents))),
+          Text(
+            context.l10n.statusAgentsCount(
+              agents.where((agent) => !_isClosed(agent)).length,
+            ),
+          ),
+          if (running > 0)
+            _countBadge(
+              context,
+              running,
+              label: context.l10n.agentSwitcherRunningCount(running),
+              icon: Icons.play_arrow_rounded,
+              tone: _AgentMenuTone.active,
+            ),
+          if (waiting > 0)
+            _countBadge(
+              context,
+              waiting,
+              label: context.l10n.agentSwitcherWaitingCount(waiting),
+              icon: Icons.help_outline,
+              tone: _AgentMenuTone.warning,
+            ),
           const SizedBox(width: 4),
           const Icon(Icons.keyboard_arrow_down, size: 14),
         ],
@@ -368,23 +426,19 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
   /// 不让有无停止按钮、错误图标或状态说明改变列位与行高。
   Widget _agentRow(
     StudioAgentView agent, {
+    required SessionDirectoryRow? row,
+    required String? rootProjectId,
     required bool selected,
     required double menuWidth,
     required int depth,
   }) {
-    final row = widget.workspaceRows
-        .where((row) => row.threadId == agent.threadId)
-        .firstOrNull;
-    final rootProjectId = widget.workspaceRows
-        .where((candidate) => candidate.isRootRow)
-        .firstOrNull
-        ?.workspaceId;
     final recoveryIssue = recoveryIssuesForTarget(
       widget.recoveryIssues,
       workspaceId: row?.workspaceId ?? rootProjectId,
       threadId: agent.threadId,
     ).firstOrNull;
-    final nativeState = _nativeState(agent);
+    final isAcp = _isAcp(agent, row);
+    final nativeState = isAcp ? null : _nativeState(agent);
     final summary = row?.title.trim().isNotEmpty == true
         ? row!.title
         : agent.task.trim().isNotEmpty
@@ -398,31 +452,34 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
         : (isRetiredAgentRow(agent)
               ? context.l10n.agentRoleRetired
               : context.roleLabel(role));
-    final frozen = agent.frozenModel ?? row?.frozenModel;
-    final account = ref
-        .watch(modelSelectionAccountsProvider)
-        .where((account) => account.id == frozen?.accountId)
-        .firstOrNull;
+    final frozen = isAcp ? null : agent.frozenModel ?? row?.frozenModel;
+    final account = frozen == null
+        ? null
+        : ref
+              .watch(modelSelectionAccountsProvider)
+              .where((account) => account.id == frozen.accountId)
+              .firstOrNull;
     final descriptor = account?.models
         .where((model) => model.modelId == frozen?.modelId)
         .firstOrNull;
-    final modelLabel = agent.activity is AcpStudioAgentActivity
-        ? null
+    final modelLabel = isAcp
+        ? context.l10n.accountsAcp
         : frozen == null
         ? context.l10n.delegationModelNotRecorded
         : descriptor?.displayName.isNotEmpty == true
         ? descriptor!.displayName
         : frozen.modelId;
-    final modelTooltip = modelLabel == null
-        ? (roleLabel ?? role)
-        : frozen == null
-        ? modelLabel
+    final subtitle = [?roleLabel, modelLabel].join(' · ');
+    final modelTooltip = isAcp || frozen == null
+        ? subtitle
         : '$modelLabel\n${frozen.accountId} / ${frozen.modelId}\n${context.l10n.statusReasoningEffort}: ${frozen.effort ?? context.l10n.statisticsReasoningEffortUnspecified}';
-    final stop = AgentListStopState.resolve(
-      agent: agent,
-      acceptedExecutionId: _acceptedStopFor(agent),
-    );
-    final stopFailure = _stopFailureFor(agent);
+    final stop = isAcp
+        ? const AgentListStopState(action: AgentListStopAction.none)
+        : AgentListStopState.resolve(
+            agent: agent,
+            acceptedExecutionId: _acceptedStopFor(agent),
+          );
+    final stopFailure = isAcp ? null : _stopFailureFor(agent);
     final unconfirmed =
         stop.action == AgentListStopAction.stop &&
         _stopPendingFor(agent.threadId, stop.executionId!) &&
@@ -433,7 +490,9 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
         context.l10n.agentStopWaitingScheduling,
       _ => null,
     };
-    final defaultStatus = nativeState == null
+    final defaultStatus = isAcp
+        ? _acpStatusLabel(context, agent, row)
+        : nativeState == null
         ? context.l10n.agentListStatusUnknown
         : context.threadStatusLabel(_agentThreadStatus(nativeState));
     final statusDetail = stopFailure != null
@@ -540,10 +599,9 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
                     ),
                     Tooltip(
                       message: modelTooltip,
+                      excludeFromSemantics: isAcp,
                       child: Text(
-                        modelLabel == null
-                            ? (roleLabel ?? role)
-                            : '${roleLabel ?? role} · $modelLabel',
+                        subtitle,
                         key: StudioDriverKeys.agentModel(agent.threadId),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -599,6 +657,9 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
                   Expanded(
                     child: Tooltip(
                       message: statusDetail,
+                      // The text already announces the full status, even when
+                      // its visual label is shortened.
+                      excludeFromSemantics: true,
                       child: Text(
                         status,
                         semanticsLabel: statusDetail,
@@ -611,7 +672,7 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
                               ? context.colors.error
                               : unconfirmed
                               ? context.statusColors.warning
-                              : _statusColor(context, agent),
+                              : _tone(agent, row).colorOf(context),
                         ),
                       ),
                     ),
@@ -685,6 +746,59 @@ const double _agentIndentStep = 12;
 const double _agentCheckSize = 18;
 const double _agentActionSize = 36;
 const double _agentRecoverySize = 24;
+
+// Ordering sets the trigger's priority when multiple members have a status.
+enum _AgentMenuTone {
+  idle,
+  neutral,
+  active,
+  warning,
+  error;
+
+  Color colorOf(BuildContext context) => switch (this) {
+    idle => context.statusColors.success,
+    neutral => context.colors.onSurfaceVariant,
+    active => context.statusColors.activeIndicator,
+    warning => context.statusColors.warning,
+    error => context.colors.error,
+  };
+}
+
+bool _isAcp(StudioAgentView agent, SessionDirectoryRow? row) =>
+    agent.activity is AcpStudioAgentActivity ||
+    row?.backend is AcpAgentBackendView;
+
+bool _isClosed(StudioAgentView agent) => switch (agent.activity) {
+  AcpStudioAgentActivity(:final explicitlyClosed) => explicitlyClosed,
+  NativeStudioAgentActivity(:final state) => state is ClosedStudioAgent,
+};
+
+AcpDirectoryActivity? _acpActivity(
+  StudioAgentView agent,
+  SessionDirectoryRow? row,
+) => !_isClosed(agent) && row?.backend is AcpAgentBackendView
+    ? row!.acpActivity
+    : null;
+
+String _acpStatusLabel(
+  BuildContext context,
+  StudioAgentView agent,
+  SessionDirectoryRow? row,
+) {
+  final l10n = context.l10n;
+  if (_isClosed(agent)) {
+    return context.threadStatusLabel(ThreadStatusView.closed);
+  }
+  if (row?.backend is! AcpAgentBackendView) return l10n.agentListStatusUnknown;
+  return switch (_acpActivity(agent, row)) {
+    AcpDirectoryActivity.waitingInteraction =>
+      l10n.statusTurnWaitingForUserInput,
+    AcpDirectoryActivity.running => l10n.agentDetailStatusRunning,
+    AcpDirectoryActivity.parked => l10n.acpStatusWaitingForWake,
+    AcpDirectoryActivity.cancelling => l10n.toolStatusCancelling,
+    null => context.threadStatusLabel(ThreadStatusView.idle),
+  };
+}
 
 String _stopFailureText(BuildContext context, Object error) {
   final reason = studioFailureReason(error);

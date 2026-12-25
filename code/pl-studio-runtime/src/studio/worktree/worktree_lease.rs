@@ -186,6 +186,15 @@ fn lock_state(
 struct LeaseEntry {
     lease: WorktreeLease,
     ticket: u64,
+    /// Physical site observed by this process's successful creation, never
+    /// synthesized from a restored lease or a later checkout at the same path.
+    created_site: Option<CreatedWorktreeSite>,
+}
+
+#[derive(Clone)]
+pub(in crate::studio) struct CreatedWorktreeSite {
+    pub site: String,
+    pub pool_ignore_was_absent: bool,
 }
 
 impl WorktreeLeaseOwner {
@@ -258,7 +267,11 @@ impl WorktreeLeaseOwner {
                     // Hydrated values have already crossed the product database transaction.
                     0
                 };
-                entry.insert(LeaseEntry { lease, ticket });
+                entry.insert(LeaseEntry {
+                    lease,
+                    ticket,
+                    created_site: None,
+                });
             }
         }
         Ok(())
@@ -300,6 +313,36 @@ impl WorktreeLeaseOwner {
             .is_some_and(|entry| {
                 entry.lease == *lease && self.writer.saved_watermark() >= entry.ticket
             })
+    }
+
+    pub(super) fn record_created_site(
+        &self,
+        lease: &WorktreeLease,
+        site: CreatedWorktreeSite,
+    ) -> Result<()> {
+        let mut state = lock_state(&self.state);
+        anyhow::ensure!(
+            state.creating.contains(&lease.owner_thread_id),
+            "worktree no longer belongs to an active creation"
+        );
+        let entry = state
+            .entries
+            .get_mut(&lease.owner_thread_id)
+            .filter(|entry| entry.lease == *lease && entry.created_site.is_none())
+            .ok_or_else(|| anyhow::anyhow!("worktree creation owner or revision changed"))?;
+        entry.created_site = Some(site);
+        Ok(())
+    }
+
+    pub(in crate::studio) fn original_created_site(
+        &self,
+        lease: &WorktreeLease,
+    ) -> Option<CreatedWorktreeSite> {
+        lock_state(&self.state)
+            .entries
+            .get(&lease.owner_thread_id)
+            .filter(|entry| entry.lease == *lease && self.writer.saved_watermark() >= entry.ticket)
+            .and_then(|entry| entry.created_site.clone())
     }
 
     /// Persists one revised lease fact without claiming it as this process's active binding.
@@ -350,8 +393,26 @@ impl WorktreeLeaseOwner {
                 "new worktree lease must be prepared"
             );
         }
+        let created_site = entries
+            .get(&lease.owner_thread_id)
+            .filter(|previous| {
+                !matches!(
+                    lease.state,
+                    WorktreeLeaseState::Prepared | WorktreeLeaseState::Cleaned
+                ) && previous.lease.path == lease.path
+                    && previous.lease.repository_root == lease.repository_root
+                    && previous.lease.ssh_alias == lease.ssh_alias
+            })
+            .and_then(|entry| entry.created_site.clone());
         let ticket = self.writer.record_worktree_lease(lease.clone());
-        entries.insert(lease.owner_thread_id.clone(), LeaseEntry { lease, ticket });
+        entries.insert(
+            lease.owner_thread_id.clone(),
+            LeaseEntry {
+                lease,
+                ticket,
+                created_site,
+            },
+        );
         Ok(ticket)
     }
 

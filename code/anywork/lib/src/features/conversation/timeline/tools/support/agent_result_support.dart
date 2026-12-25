@@ -24,6 +24,14 @@ const List<String> defaultAgentReadableKeys = [
 /// Default identifier fallback keys when no human-readable label is available.
 const List<String> defaultAgentIdKeys = ['target', 'agentId', 'threadId', 'id'];
 
+/// Only explicit wire values identify a historical backend.
+String? toolAgentBackendLabel(AppLocalizations l10n, Object? value) =>
+    switch (value) {
+      'acp' => l10n.accountsAcp,
+      'native' => l10n.acpBackendNativeLabel,
+      _ => null,
+    };
+
 /// Returns `true` when [value] looks like an opaque `thread-...` identifier
 /// that should never be displayed verbatim on a collapsed primary row.
 bool isRawThreadIdentifier(String value) {

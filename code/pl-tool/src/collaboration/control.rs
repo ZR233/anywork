@@ -36,6 +36,7 @@ impl ControlError {
 pub struct SpawnReceipt {
     pub agent_id: String,
     pub profile_id: String,
+    pub backend: pl_protocol::AgentBackendKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<pl_protocol::NewThreadModelRoute>,
     pub delegation: DelegationSettings,
@@ -47,6 +48,9 @@ pub struct SpawnReceipt {
     /// Opaque reference of the first accepted run; absent if no task was accepted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_ref: Option<String>,
+    /// The run was accepted, but the parent could not register it for observation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_error: Option<String>,
 }
 
 /// Publication survives a failure to admit the first input.
@@ -68,6 +72,9 @@ pub struct AgentSendResult {
     pub sequence: Option<u64>,
     /// Opaque reference of this accepted run, not proof of completion.
     pub run_ref: String,
+    /// A registration failure does not retract this acceptance or authorize replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_error: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -127,5 +134,124 @@ impl AgentWorktreeCleanup {
             self,
             Self::NotApplicable | Self::NotPresent { .. } | Self::Removed { .. }
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AgentSendResult, SpawnReceipt};
+    use pl_protocol::{AgentBackendKind, DelegationSettings, NewThreadModelRoute};
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn spawn_receipt_serializes_native_and_acp_identity_without_unrelated_fields() {
+        let native = SpawnReceipt {
+            agent_id: "worker".into(),
+            profile_id: "native-profile".into(),
+            backend: AgentBackendKind::Native,
+            model: Some(NewThreadModelRoute {
+                account_id: "models".into(),
+                model_id: "chosen".into(),
+                effort: None,
+            }),
+            delegation: DelegationSettings::default(),
+            workspace: None,
+            message_accepted: true,
+            message_sequence: Some(8),
+            run_ref: Some("run.native.v1.fixture".into()),
+            observation_error: None,
+        };
+        assert_eq!(
+            to_value(&native).unwrap(),
+            json!({
+                "agentId": "worker",
+                "profileId": "native-profile",
+                "backend": "native",
+                "model": {"accountId": "models", "modelId": "chosen"},
+                "delegation": {"mode": "profile", "preference": "balanced"},
+                "messageAccepted": true,
+                "messageSequence": 8,
+                "runRef": "run.native.v1.fixture",
+            })
+        );
+        let acp = SpawnReceipt {
+            profile_id: "acp-profile".into(),
+            backend: AgentBackendKind::Acp,
+            model: None,
+            message_sequence: None,
+            run_ref: Some("run.acp.v1.fixture".into()),
+            ..native
+        };
+        assert_eq!(
+            to_value(acp).unwrap(),
+            json!({
+                "agentId": "worker",
+                "profileId": "acp-profile",
+                "backend": "acp",
+                "delegation": {"mode": "profile", "preference": "balanced"},
+                "messageAccepted": true,
+                "runRef": "run.acp.v1.fixture",
+            })
+        );
+    }
+
+    #[test]
+    fn receipts_keep_acceptance_distinct_from_observation_failure() {
+        let rejected = SpawnReceipt {
+            agent_id: "worker".into(),
+            profile_id: "acp-profile".into(),
+            backend: AgentBackendKind::Acp,
+            model: None,
+            delegation: DelegationSettings::default(),
+            workspace: None,
+            message_accepted: false,
+            message_sequence: None,
+            run_ref: None,
+            observation_error: None,
+        };
+        let mut expected = json!({
+            "agentId": "worker",
+            "profileId": "acp-profile",
+            "backend": "acp",
+            "delegation": {"mode": "profile", "preference": "balanced"},
+            "messageAccepted": false,
+        });
+        assert_eq!(to_value(&rejected).unwrap(), expected);
+
+        let accepted = SpawnReceipt {
+            message_accepted: true,
+            run_ref: Some("run.acp.v1.accepted".into()),
+            observation_error: Some("parent observation closed".into()),
+            ..rejected
+        };
+        expected["messageAccepted"] = json!(true);
+        expected["runRef"] = json!("run.acp.v1.accepted");
+        expected["observationError"] = json!("parent observation closed");
+        assert_eq!(to_value(accepted).unwrap(), expected);
+
+        let send = AgentSendResult {
+            receipt_wake: None,
+            target: "worker".into(),
+            message_id: "message-1".into(),
+            sequence: None,
+            run_ref: "run.acp.v1.accepted".into(),
+            observation_error: Some("parent observation closed".into()),
+        };
+        let mut expected = json!({
+            "target": "worker",
+            "messageId": "message-1",
+            "runRef": "run.acp.v1.accepted",
+            "observationError": "parent observation closed",
+        });
+        assert_eq!(to_value(&send).unwrap(), expected);
+        expected.as_object_mut().unwrap().remove("observationError");
+        assert_eq!(
+            to_value(AgentSendResult {
+                observation_error: None,
+                ..send
+            })
+            .unwrap(),
+            expected
+        );
     }
 }

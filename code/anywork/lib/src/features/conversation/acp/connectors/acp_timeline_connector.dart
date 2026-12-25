@@ -22,6 +22,7 @@ import '../state/acp_timeline_row.dart';
 import '../widgets/acp_content_block_view.dart';
 import '../widgets/acp_timeline_process_group_view.dart';
 import '../view_models/acp_content_view_model.dart';
+import '../view_models/acp_session_view_model.dart';
 import '../view_models/acp_timeline_view_model.dart';
 import '../views/acp_conversation_content_view.dart';
 
@@ -64,6 +65,9 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
       threadId: threadId,
       header: header,
       rows: _window.rows,
+      showEmptySessionPrompt: !ref.watch(
+        acpConversationClosedProvider(threadId),
+      ),
       onReconnect: header.canRecover
           ? () => unawaited(
               ref

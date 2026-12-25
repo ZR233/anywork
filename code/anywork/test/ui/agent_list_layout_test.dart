@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/shell/agent_switcher_menu.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -149,6 +150,7 @@ Future<void> _pumpAgentMenu(
   List<StudioAgentView> agents, {
   String? selectedThreadId = _selectedId,
   List<StudioRecoveryIssue> recoveryIssues = const [],
+  List<SessionDirectoryRow> workspaceRows = const [],
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -165,7 +167,7 @@ Future<void> _pumpAgentMenu(
         home: Scaffold(
           body: AgentSwitcherMenu(
             agents: agents,
-            workspaceRows: const [],
+            workspaceRows: workspaceRows,
             recoveryIssues: recoveryIssues,
             selectedThreadId: selectedThreadId,
           ),
@@ -250,6 +252,28 @@ Future<void> _openLayoutMenu(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 300));
 }
 
+Finder _tooltipWithin(Finder scope, String message) => find.descendant(
+  of: scope,
+  // Flutter's byTooltip cannot match an unannounced material_ui Tooltip:
+  // its RawTooltip has no semanticsTooltip and the wrapper isn't SDK Tooltip.
+  matching: find.byWidgetPredicate(
+    (widget) => widget is Tooltip && widget.message == message,
+    description: 'material_ui Tooltip with message "$message"',
+  ),
+);
+
+Future<void> _expectTooltipOverlay(
+  WidgetTester tester,
+  Finder tooltip,
+  String message,
+) async {
+  expect(tester.state<TooltipState>(tooltip).ensureTooltipVisible(), isTrue);
+  await tester.pumpAndSettle();
+  expect(find.text(message), findsOneWidget);
+  Tooltip.dismissAllToolTips();
+  await tester.pumpAndSettle();
+}
+
 Future<void> _closeLayoutGraph(WidgetTester tester, AppGraph graph) async {
   final anchors = find.byType(MenuAnchor);
   if (anchors.evaluate().isNotEmpty) {
@@ -265,43 +289,159 @@ Future<void> _closeLayoutGraph(WidgetTester tester, AppGraph graph) async {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   testWidgets(
-    'ACP member uses unknown state without inventing a model or stop',
+    'ACP activity enriches directory members without offering Native stop',
     (tester) async {
       final graph = await _layoutGraph(tester);
-      final agent = StudioAgentView(
-        agentId: 'acp-agent',
-        sessionId: 'session',
-        parentAgentId: 'root-agent',
-        threadId: 'acp-thread',
-        role: 'executor',
-        delegationMode: DelegationMode.profile,
-        delegationPreference: DelegationPreference.balanced,
-        task: 'ACP child',
-        activity: const AcpStudioAgentActivity(explicitlyClosed: true),
-        updatedAt: DateTime.utc(2026),
-      );
-      await _pumpAgentMenu(tester, graph, [
-        agent,
-      ], selectedThreadId: 'acp-thread');
-      await _openLayoutMenu(tester);
-      final row = find.byKey(StudioDriverKeys.agentRow('acp-thread'));
-      expect(row, findsOneWidget);
-      expect(
-        find.descendant(of: row, matching: find.text('Unknown')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(StudioDriverKeys.agentStop('acp-thread')),
-        findsNothing,
-      );
-      expect(find.text('Model not recorded'), findsNothing);
-      expect(tester.takeException(), isNull);
+      final semantics = tester.ensureSemantics();
+      try {
+        const threadId = 'acp-thread';
+        for (final (hasRow, activity, closed, label, tone, badge) in [
+          (
+            true,
+            AcpDirectoryActivity.running,
+            false,
+            'Running',
+            'active',
+            '1 running',
+          ),
+          (
+            true,
+            AcpDirectoryActivity.waitingInteraction,
+            false,
+            'Waiting for input',
+            'warning',
+            '1 waiting for input',
+          ),
+          (
+            true,
+            AcpDirectoryActivity.parked,
+            false,
+            'Waiting to resume',
+            'active',
+            null,
+          ),
+          (
+            true,
+            AcpDirectoryActivity.cancelling,
+            false,
+            'Cancelling',
+            'active',
+            null,
+          ),
+          (true, AcpDirectoryActivity.running, true, 'Closed', 'neutral', null),
+          (true, null, false, 'Idle', 'idle', null),
+          (false, null, false, 'Unknown', 'neutral', null),
+        ]) {
+          final agent = StudioAgentView(
+            agentId: 'acp-agent',
+            sessionId: 'session',
+            parentAgentId: 'root-agent',
+            threadId: threadId,
+            role: 'executor',
+            delegationMode: DelegationMode.profile,
+            delegationPreference: DelegationPreference.balanced,
+            task: 'ACP child',
+            activity: AcpStudioAgentActivity(explicitlyClosed: closed),
+            updatedAt: DateTime.utc(2026),
+          );
+          await _pumpAgentMenu(
+            tester,
+            graph,
+            [agent],
+            selectedThreadId: threadId,
+            workspaceRows: [
+              if (hasRow)
+                SessionDirectoryRow(
+                  sessionId: agent.sessionId,
+                  agentId: agent.agentId,
+                  parentAgentId: agent.parentAgentId,
+                  threadId: threadId,
+                  workspaceId: 'project',
+                  title: 'ACP metadata title',
+                  mode: null,
+                  delegationMode: agent.delegationMode,
+                  delegationPreference: agent.delegationPreference,
+                  workspacePath: '/project',
+                  backend: const AcpAgentBackendView(
+                    reference: AcpSessionReferenceView(
+                      accountId: 'test-acp',
+                      acpSessionId: 'acp-session',
+                      cwd: '/project',
+                    ),
+                  ),
+                  acpActivity: activity,
+                  updatedAt: agent.updatedAt,
+                ),
+            ],
+          );
+          final trigger = find.byKey(StudioDriverKeys.agentSwitcher);
+          final triggerContext = tester.element(trigger);
+          final color = switch (tone) {
+            'idle' => triggerContext.statusColors.success,
+            'active' => triggerContext.statusColors.activeIndicator,
+            'warning' => triggerContext.statusColors.warning,
+            _ => triggerContext.colors.onSurfaceVariant,
+          };
+          expect(
+            tester
+                .widget<Icon>(
+                  find.descendant(
+                    of: trigger,
+                    matching: find.byIcon(Icons.circle),
+                  ),
+                )
+                .color,
+            color,
+            reason: label,
+          );
+          expect(find.text(closed ? '0 agents' : '1 agent'), findsOneWidget);
+          for (final message in ['1 running', '1 waiting for input']) {
+            expect(
+              _tooltipWithin(trigger, message),
+              badge == message ? findsOneWidget : findsNothing,
+              reason: label,
+            );
+          }
+          if (badge != null) {
+            expect(find.bySemanticsLabel(RegExp(badge)), findsWidgets);
+            await _expectTooltipOverlay(
+              tester,
+              _tooltipWithin(trigger, badge),
+              badge,
+            );
+          }
+          await _openLayoutMenu(tester);
+          final row = find.byKey(StudioDriverKeys.agentRow(threadId));
+          expect(row, findsOneWidget);
+          final status = find.descendant(of: row, matching: find.text(label));
+          expect(
+            tester.widget<Text>(status).style?.color,
+            color,
+            reason: label,
+          );
+          expect(tester.widget<Text>(status).semanticsLabel, label);
+          expect(find.bySemanticsLabel(RegExp('Executor · ACP')), findsWidgets);
+          expect(
+            find.byKey(StudioDriverKeys.agentStop(threadId)),
+            findsNothing,
+          );
+          expect(
+            find.text(hasRow ? 'ACP metadata title' : 'ACP child'),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+        }
+      } finally {
+        semantics.dispose();
+      }
       await _closeLayoutGraph(tester, graph);
     },
   );
-
-  TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('shows agent states and stop actions in the layout', (
     tester,
@@ -327,9 +467,14 @@ void main() {
       find.byKey(StudioDriverKeys.agentStop('thread-closing')),
       findsNothing,
     );
-    expect(
-      find.byTooltip('Stopped, waiting for the main agent to schedule'),
-      findsOneWidget,
+    const waitingDetail = 'Stopped, waiting for the main agent to schedule';
+    await _expectTooltipOverlay(
+      tester,
+      _tooltipWithin(
+        find.byKey(StudioDriverKeys.agentRow('thread-waiting')),
+        waitingDetail,
+      ),
+      waitingDetail,
     );
     await _closeLayoutGraph(tester, graph);
   }, timeout: const Timeout(Duration(seconds: 30)));

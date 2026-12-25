@@ -503,6 +503,22 @@ impl WorktreeManager {
         Ok((site, registered.is_some()))
     }
 
+    pub(crate) async fn has_session_pool_ignore(
+        &self,
+        handle: &WorktreeHandle,
+    ) -> Result<bool, WorktreeError> {
+        self.validate_handle(handle)?;
+        self.backend
+            .path_exists(
+                &self.pool_root,
+                &handle
+                    .path
+                    .join(pl_tool::workspace::SESSIONS_POOL)
+                    .join(".gitignore"),
+            )
+            .await
+    }
+
     async fn validate_child_delivery(
         &self,
         request: &WorktreeRetirementRequest,

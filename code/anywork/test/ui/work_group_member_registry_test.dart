@@ -699,7 +699,7 @@ void main() {
   });
 
   testWidgets(
-    'AgentMemberItem hides raw thread IDs and keeps category/issue icons',
+    'AgentMemberItem shows recorded ACP backend without exposing raw thread IDs',
     (tester) async {
       await tester.pumpWidget(
         _host(
@@ -720,6 +720,7 @@ void main() {
                       'identity': {
                         'role': 'reviewer',
                         'taskSummary': '审查阶段 B 变更',
+                        'backend': 'acp',
                       },
                       'outcome': {'kind': 'completed'},
                     },
@@ -745,7 +746,7 @@ void main() {
       );
 
       expect(find.byType(StudioCompactChip), findsOneWidget);
-      expect(find.text('reviewer'), findsOneWidget);
+      expect(find.text('ACP · reviewer'), findsOneWidget);
       expect(find.text('审查阶段 B 变更'), findsOneWidget);
       expect(find.text('用时 3 秒'), findsOneWidget);
       expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);

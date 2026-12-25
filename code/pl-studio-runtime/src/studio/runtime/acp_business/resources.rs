@@ -508,6 +508,7 @@ impl AcpResources {
         &self,
         content: Vec<sdk::ContentBlock>,
         initial: bool,
+        cancellation: &CancellationToken,
     ) -> Result<RunId, pl_acp::session::Error> {
         use pl_acp::session::Error;
         let _gate = self.hold_business_prompt_admission().await?;
@@ -522,8 +523,12 @@ impl AcpResources {
         self.ensure_report_slot(session)?;
         let continuation = self.continuation.clone();
         let admitted = move |_| continuation.revoke();
-        // Drop the SDK token before releasing the gate if the operation is cancelled.
-        let admission = AcpUnsentPrompt::new();
+        // The driver checks cancellation under the admission lock at commit, not
+        // just before queueing. Dropping an unsent guard must not cancel its caller.
+        // Always join the reply: cancellation cannot retract an admitted RunId.
+        let admission = AcpUnsentPrompt::retain(pl_acp::session::UserPromptAdmission::new(
+            cancellation.child_token(),
+        ));
         if !initial
             && !self.has_parent_report_delivery()
             && let Some(run) = session.snapshot().await?.active_run

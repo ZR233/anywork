@@ -13,7 +13,7 @@ is stable, verify the affected behavior, using independent review when warranted
 Reuse applicable checks and supplement gaps with hands-on evidence where useful.
 This does not disable CI or override explicit user requests.
 
-In automatic delegation, roles do not prescribe model tiers. Use the current catalog
+For Native Profiles in automatic delegation, roles do not prescribe model tiers. Use the current catalog
 and `subagent-workflow` as needed. Compare suitable lightweight models for exploration,
 with concrete reasons for a more expensive model or higher effort. Existing child
 routes remain frozen. These defaults do not require a new configuration key.
@@ -23,6 +23,8 @@ routes remain frozen. These defaults do not require a new configuration key.
 Store each UTF-8 TOML file at `<studio-home>/agents/<profile-id>.toml`.
 The filename supplies the ID; use 1–64 lowercase ASCII letters, digits, `-` or `_`.
 Built-in child IDs and root IDs are reserved. Current schema is `3`.
+All four built-in child Profiles are Native. ACP Profiles are user-defined and can
+be created and edited either in the GUI Agents settings or in these TOML files.
 
 ```toml
 schema_version = 3
@@ -61,18 +63,31 @@ account_id = "antigravity"
 
 This replaces the whole Native binding, including its route. It references an
 existing user-level ACP definition; do not persist a runtime connection revision
-in the Profile. It has no Native model or instruction placeholders. ACP Profiles
-can dispatch ordinary children when their referenced definition is valid and enabled,
-in both delegation modes. Automatic model selection applies only to Native children;
-do not supply `modelSelection`, Native effort, `writablePaths`, structured review or
-Native workflow arguments to an ACP child. New ACP children use the service's default
-session configuration unless `spawn_agent.acpConfig` explicitly supplies an ordered
-array such as `[{"id":"model","value":"gemini-4-hydrogen"}]`. IDs and string/boolean
-values must be declared by that service; they are applied and confirmed before the
-first message, without changing the Profile or account. Invalid/dynamically changed
-options prevent submission and preserve the created member with `messageAccepted=false`.
-There is no implicit inheritance of a parent's selected model. Later configuration
-changes belong to that session. Native targets reject ACP configuration overrides.
+in the Profile. It has no Native model or instruction placeholders. Both Native and
+ACP roots can use an eligible ACP Profile as a direct child, including alongside
+Native children. Non-root members have no dispatch tools such as `spawn_agent` or
+`agent_once` and cannot create grandchildren.
+
+In both `profile` and `automatic` modes an ACP child uses the account bound to its
+Profile. Only Native Profiles require `modelSelection` when spawned in `automatic`
+mode; Native Profiles in `profile` mode use their fixed route. For ACP, choose
+`unrestricted`, `directory`, or `worktree`, not `review`. Do not pass
+`modelSelection`, `writablePaths`, `parallel=true`, `reviewTargetAgentId`,
+`reviewFeedback`, or Native workflow arguments to an ACP child.
+
+To set first-session options, use only the optional ordered `spawn_agent.acpConfig`
+array, for example `[{"id":"model","value":"gemini-4-hydrogen"}]` if the service
+currently declares those IDs. Use a declared option ID and a declared value ID or
+boolean as appropriate. A new ACP child may inherit its parent's `DesiredConfig`
+as a best-effort default only when they use the same ACP account; it does not inherit
+dynamic Native model routing. After publication the host sets each explicit option,
+reads it back, and checks all requested values again for overwrites before submitting
+the first prompt. Only those explicitly confirmed entries are saved in the child's
+own `DesiredConfig`, not inferred from the full snapshot or saved to the Profile or
+account. Cold recovery uses the child's saved intent; later changes belong to the
+child's session owner. If initial configuration fails after publication, the child
+remains listed with `messageAccepted=false` and no first prompt is submitted. Native
+targets do not use ACP configuration.
 
 ACP callers receive the `anywork_` collaboration tools through direct HTTP when advertised,
 or the standard ACP v1 stdio MCP transport otherwise. The host provides the authenticated

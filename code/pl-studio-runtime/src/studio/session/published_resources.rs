@@ -276,6 +276,48 @@ impl SessionRuntime {
         seal(&self.0, &mut self.0.state(), vec![id.to_owned()])
     }
 
+    /// A spawn or cold send may own the root permit while waiting on a peer RPC.
+    /// Fence the exact root generation and signal its admitted preparations first.
+    pub(crate) fn seal_acp_root_close(
+        &self,
+        id: &str,
+        expected: &Arc<crate::studio::runtime::acp_business::AcpResources>,
+    ) -> Result<AgentOperationSeal, ThreadAssemblyError> {
+        let mut state = self.0.state();
+        let session = &state.session;
+        let current = session
+            .members
+            .get(id)
+            .and_then(|entry| match &entry.runtime {
+                super::AgentRuntime::Acp(acp) => Some(acp),
+                super::AgentRuntime::Native(_) => None,
+            })
+            .or_else(|| session.activation.preparation(id)?.resources.acp())
+            .or_else(|| session.activation.failed(id)?.resources.acp());
+        if !current.is_some_and(|current| Arc::ptr_eq(current, expected)) {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        let signals = session
+            .activation
+            .preparing_children()
+            .filter(|(_, child)| child.parent == id)
+            .map(|(_, child)| child.cancellation.clone())
+            .chain(
+                session
+                    .activation
+                    .preparations()
+                    .filter(|(_, entry)| entry.parent_id.as_deref() == Some(id))
+                    .map(|(_, entry)| entry.cancellation.clone()),
+            )
+            .collect::<Vec<_>>();
+        let admission = seal(&self.0, &mut state, vec![id.to_owned()]);
+        drop(state);
+        for signal in signals {
+            signal.cancel();
+        }
+        Ok(admission)
+    }
+
     pub(crate) async fn seal_agent_operations(&self, ids: &[String]) -> AgentOperationSeal {
         let mut ids = ids.to_vec();
         ids.sort();

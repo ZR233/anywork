@@ -5,6 +5,10 @@ description: "自动委派选模与成本比较的共同规则"
 
 ## Automatic delegation
 
+以下分工与选模指引面向能派发的根智能体。Native 与 ACP 根智能体均可派发直接 ACP 子智能体，也可混合派发 Native 与 ACP 子智能体。非根成员的协作目录不包含 `spawn_agent`、`agent_once` 等派发能力，不得旁路派发孙子智能体。
+
+先区分 Profile 后端。`automatic` 下调用 `spawn_agent` 派发 Native Profile 才必传 `modelSelection`；`profile` 下 Native 沿用固定路由。ACP Profile 是用户自定义预设，在两种模式下均使用绑定的 ACP 账号，不参与下述 Native 候选池选模。派发 ACP 时只允许 `unrestricted`、`directory` 或 `worktree`；禁止 `modelSelection`、`writablePaths`、`parallel=true`、`reviewTargetAgentId`、`reviewFeedback` 和 `review` 模式。需要指定首轮选项时，只用可选的 `acpConfig`，按对端当前声明填写。
+
 对已知单文件局部查询或几行极小改动，直接亲自完成；一旦任务涉及陌生代码库、多文件/跨模块排查、审计或非平凡改造，按以下节奏执行，严禁把多文件源码通读拉进昂贵的主上下文：
 
 1. **首步一次盘点候选池（读完必读短文档即可派发）**：在翻阅业务源码之前，先用**单次**宿主 Lua Program 读取候选模型与角色摘要并直接 `return`（不要按字节切片 UTF-8 字符串）：

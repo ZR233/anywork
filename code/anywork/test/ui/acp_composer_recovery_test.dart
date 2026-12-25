@@ -1,9 +1,14 @@
+import 'dart:async';
+
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_connector.dart';
+import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_connector.dart';
 import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_composer_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_session_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
+import 'package:anywork/src/features/conversation/acp/views/acp_conversation_content_view.dart';
+import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/acp_sessions.dart';
@@ -36,68 +41,214 @@ void _push(ControlledAcpObservation source, AcpSessionFrameView frame) {
   }
 }
 
-void main() {
-  testWidgets('Accepted 前失败不由 Riverpod 自动重试同一次打开', (tester) async {
-    final transport = _ColdTransport();
-    transport.seedThread(
-      SessionDirectoryRow(
-        sessionId: 'session',
-        agentId: 'agent',
-        threadId: 'thread',
-        workspaceId: 'workspace',
-        title: 'ACP',
-        mode: null,
-        delegationMode: DelegationMode.profile,
-        delegationPreference: DelegationPreference.balanced,
-        workspacePath: '/project',
-        role: 'root',
-        backend: const AcpAgentBackendView(
-          reference: AcpSessionReferenceView(
-            accountId: 'account',
-            acpSessionId: 'remote',
-            cwd: '/project',
-          ),
+AppGraph _coldGraph(
+  WidgetTester tester,
+  ControlledAcpBusinessPort port, {
+  bool child = false,
+}) {
+  final transport = _ColdTransport();
+  transport.seedThread(
+    SessionDirectoryRow(
+      sessionId: 'session',
+      agentId: 'agent',
+      parentAgentId: child ? 'root-agent' : null,
+      threadId: 'thread',
+      workspaceId: 'workspace',
+      title: 'ACP',
+      mode: null,
+      delegationMode: DelegationMode.profile,
+      delegationPreference: DelegationPreference.balanced,
+      workspacePath: '/project',
+      role: child ? 'executor' : 'root',
+      backend: const AcpAgentBackendView(
+        reference: AcpSessionReferenceView(
+          accountId: 'account',
+          acpSessionId: 'remote',
+          cwd: '/project',
         ),
-        updatedAt: DateTime.utc(2026),
+      ),
+      updatedAt: DateTime.utc(2026),
+    ),
+  );
+  transport.baselines[const AccountSummariesTarget()] = AccountSummariesFrame(
+    testStamp('settings', 1),
+    const [
+      AccountSummary(
+        identity: AcpAccountIdentity('account'),
+        name: 'ACP',
+        isDefault: false,
+        acpEnabled: true,
+        acpConnectionRevision: 1,
+        capabilities: AccountCapabilities(
+          setDefault: false,
+          edit: true,
+          remove: true,
+          queryUsage: false,
+          syncModels: false,
+          editModels: false,
+          acpAuth: true,
+        ),
+      ),
+    ],
+  );
+  final graph = testAppGraph(
+    transport: transport,
+    statisticsFeed: const TestStatisticsFeedPort(),
+    accountFeed: transport,
+    accountConfiguration: transport,
+    accountModels: transport,
+    accountUsage: transport,
+    acpPort: transport,
+    acpBusinessPort: port,
+  );
+  addTearDown(() async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    final budget = testCloseBudget();
+    final report = await pumpClientFuture(
+      tester,
+      graph.close(budget: budget),
+      'close cold ACP graph',
+    );
+    expect(report.complete, isTrue, reason: '${report.unresolved}');
+    final root = await pumpClientFuture(
+      tester,
+      graph.closeLifecycleRoot(budget),
+      'close cold ACP lifecycle root',
+    );
+    expect(root.complete, isTrue, reason: '${root.unresolved}');
+  });
+  return graph;
+}
+
+Future<void> _showColdWorkspace(WidgetTester tester, AppGraph graph) =>
+    tester.pumpWidget(
+      ProviderScope(
+        overrides: [appGraphProvider.overrideWithValue(graph)],
+        child: acpTestApp(const AcpWorkspaceConnector(threadId: 'thread')),
       ),
     );
-    transport.baselines[const AccountSummariesTarget()] = AccountSummariesFrame(
-      testStamp('settings', 1),
-      const [
-        AccountSummary(
-          identity: AcpAccountIdentity('account'),
-          name: 'ACP',
-          isDefault: false,
-          acpEnabled: true,
-          acpConnectionRevision: 1,
-          capabilities: AccountCapabilities(
-            setDefault: false,
-            edit: true,
-            remove: true,
-            queryUsage: false,
-            syncModels: false,
-            editModels: false,
-            acpAuth: true,
-          ),
+
+void _publishMember(
+  AppGraph graph, {
+  required bool child,
+  required bool closed,
+}) {
+  graph.client.applySessionAgents(
+    'session',
+    AgentDirectoryState(
+      revision: 1,
+      values: [
+        StudioAgentView(
+          agentId: 'agent',
+          sessionId: 'session',
+          parentAgentId: child ? 'root-agent' : null,
+          threadId: 'thread',
+          role: child ? 'executor' : 'root',
+          delegationMode: DelegationMode.profile,
+          delegationPreference: DelegationPreference.balanced,
+          task: 'ACP member',
+          activity: AcpStudioAgentActivity(explicitlyClosed: closed),
+          updatedAt: DateTime.utc(2026),
         ),
       ],
+    ),
+  );
+}
+
+void _expectClosedChild(WidgetTester tester) {
+  final finder = find.byType(AcpConversationContentView);
+  final l10n = tester.element(finder).l10n;
+  expect(find.text(l10n.composerAgentReadOnlyTitle), findsOneWidget);
+  expect(find.text(l10n.acpStatusObservationEnded), findsOneWidget);
+  expect(find.text(l10n.acpNoticeErrorTitle), findsNothing);
+  expect(find.byKey(const ValueKey('acp-reconnect-button')), findsNothing);
+}
+
+void main() {
+  testWidgets('显式关闭的冷 ACP 子成员只读，不发出 open', (tester) async {
+    final port = ControlledAcpBusinessPort();
+    final graph = _coldGraph(tester, port, child: true);
+    graph.client.admitSessionAgents('session');
+
+    await _showColdWorkspace(tester, graph);
+    await tester.pump();
+    _publishMember(graph, child: true, closed: true);
+    await tester.pumpAndSettle();
+
+    expect(port.calls.where((call) => call.$1 == 'open'), isEmpty);
+    _expectClosedChild(tester);
+  });
+
+  testWidgets('冷打开遇到类型化 closed 时不显示错误卡或 Reconnect', (tester) async {
+    final admission = Completer<AcpSessionObservationPort>();
+    final port = ControlledAcpBusinessPort()..admission = admission;
+    final graph = _coldGraph(tester, port, child: true);
+    graph.client.admitSessionAgents('session');
+    _publishMember(graph, child: true, closed: false);
+    const errorMessage = 'Studio could not complete the operation';
+
+    await _showColdWorkspace(tester, graph);
+    await pumpClientFuture(tester, port.enteredOpen.future, 'ACP open sent');
+    admission.completeError(
+      AcpBusinessFailureView(
+        kind: AcpBusinessFailureKindView.closed,
+        message: errorMessage,
+      ),
     );
+    await tester.pumpAndSettle();
+
+    expect(port.calls.where((call) => call.$1 == 'open'), hasLength(1));
+    expect(find.text(errorMessage), findsNothing);
+    _expectClosedChild(tester);
+  });
+
+  for (final child in [false, true]) {
+    testWidgets('未关闭的冷 ACP ${child ? '子' : '根'}成员恢复原会话历史', (tester) async {
+      final source = ControlledAcpObservation([
+        AcpAcceptedFrameView(
+          target: AcpSessionTargetView(
+            sessionId: 'session',
+            agentId: 'agent',
+            threadId: 'thread',
+            instance: BigInt.one,
+          ),
+          hasObservation: true,
+        ),
+        AcpEventFrameView(
+          AcpEntryPageEventView([acpTextEntry(0, 'Restored ACP history')]),
+        ),
+        AcpEventFrameView(
+          AcpReadyEventView(
+            AcpNewSessionResponseView(sessionId: acpRemoteFixture),
+          ),
+        ),
+        const AcpSettledFrameView(AcpSuccessView<void>(null)),
+      ]);
+      final port = ControlledAcpBusinessPort()..sources.add(source);
+      final graph = _coldGraph(tester, port, child: child);
+      graph.client.admitSessionAgents('session');
+      _publishMember(graph, child: child, closed: false);
+
+      await _showColdWorkspace(tester, graph);
+      await tester.pumpAndSettle();
+
+      final request =
+          port.calls.singleWhere((call) => call.$1 == 'open').$2
+              as OpenAcpSessionRequestView;
+      expect(request.threadId, 'thread');
+      expect(request.intent, isA<AcpRecoverIntentView>());
+      expect(find.text('Restored ACP history'), findsOneWidget);
+    });
+  }
+
+  testWidgets('Accepted 前失败不由 Riverpod 自动重试同一次打开', (tester) async {
     final source = ControlledAcpObservation([])
       ..readError = AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.notReady,
         message: 'failed before Accepted',
       );
     final port = ControlledAcpBusinessPort()..sources.add(source);
-    final graph = testAppGraph(
-      transport: transport,
-      statisticsFeed: const TestStatisticsFeedPort(),
-      accountFeed: transport,
-      accountConfiguration: transport,
-      accountModels: transport,
-      accountUsage: transport,
-      acpPort: transport,
-      acpBusinessPort: port,
-    );
+    final graph = _coldGraph(tester, port);
     final container = ProviderContainer(
       overrides: [appGraphProvider.overrideWithValue(graph)],
     );
@@ -105,21 +256,9 @@ void main() {
       acpConversationOwnerProvider('thread'),
       (_, _) {},
     );
-    addTearDown(() async {
+    addTearDown(() {
       listener.close();
       container.dispose();
-      final report = await pumpClientFuture(
-        tester,
-        graph.close(budget: testCloseBudget()),
-        'close cold ACP graph',
-      );
-      expect(report.complete, isTrue, reason: '${report.unresolved}');
-      final root = await pumpClientFuture(
-        tester,
-        transport.lifecycleRoot.close(budget: testCloseBudget()),
-        'close cold ACP lifecycle root',
-      );
-      expect(root.complete, isTrue, reason: '${root.unresolved}');
     });
     await pumpClientFuture(
       tester,

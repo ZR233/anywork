@@ -23,6 +23,101 @@ pub struct AcpTransportFixture {
 }
 
 impl AcpTransportFixture {
+    /// Runtime unit tests do not get Cargo's integration-test executable path
+    /// for a binary owned by another package. Use only this test's target tree.
+    pub fn cargo_host_mcp_binary() -> Result<std::path::PathBuf> {
+        use std::path::{Path, PathBuf};
+        use std::sync::OnceLock;
+
+        static BINARY: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
+        fn locate() -> Result<PathBuf> {
+            let test = std::env::current_exe()?;
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            // Cargo has put unit tests both under deps/ and under
+            // build/<package>/<hash>/out/. Only recognized profile ancestors
+            // can select a profile; an intermediate build hash never can.
+            let inferred = test.ancestors().skip(1).find(|dir| {
+                matches!(
+                    dir.file_name().and_then(std::ffi::OsStr::to_str),
+                    Some("debug" | "release")
+                )
+            });
+            let profile = inferred
+                .and_then(Path::file_name)
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or(if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                });
+            let host_triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+            let inferred_target = inferred.and_then(Path::parent);
+            let cross_target = inferred_target.and_then(Path::file_name)
+                == Some(std::ffi::OsStr::new(&host_triple));
+            let target = std::env::var_os("CARGO_TARGET_DIR")
+                .map(|path| workspace.join(path))
+                .or_else(|| {
+                    inferred_target
+                        .and_then(|dir| {
+                            if cross_target {
+                                dir.parent()
+                            } else {
+                                Some(dir)
+                            }
+                        })
+                        .map(Path::to_path_buf)
+                })
+                .unwrap_or_else(|| workspace.join("target"));
+            let profile_dir = if cross_target {
+                target.join(&host_triple)
+            } else {
+                target.clone()
+            }
+            .join(profile);
+            let binary = profile_dir.join(format!("pl-studio-mcp{}", std::env::consts::EXE_SUFFIX));
+            // Even an existing executable may predate the current sources.
+            // OnceLock amortizes Cargo's freshness check across this test binary.
+
+            let mut cargo = std::process::Command::new(
+                std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+            );
+            cargo.current_dir(env!("CARGO_MANIFEST_DIR")).args([
+                "build",
+                "--locked",
+                "-p",
+                "pl-studio-mcp",
+                "--bin",
+                "pl-studio-mcp",
+                "--profile",
+                if profile == "debug" { "dev" } else { profile },
+            ]);
+            if cross_target {
+                cargo.arg("--target").arg(&host_triple);
+            }
+            cargo.arg("--target-dir").arg(target);
+            let output = cargo
+                .output()
+                .context("build real pl-studio-mcp for the ACP fixture")?;
+            anyhow::ensure!(
+                output.status.success(),
+                "building pl-studio-mcp for the ACP fixture failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            anyhow::ensure!(
+                binary.is_file(),
+                "Cargo did not produce {}",
+                binary.display()
+            );
+            Ok(binary)
+        }
+        BINARY
+            .get_or_init(|| locate().map_err(|error| format!("{error:#}")))
+            .as_ref()
+            .cloned()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
     pub fn business_sessions(&self) -> Result<Vec<serde_json::Value>> {
         let sessions = std::fs::read_to_string(self.home.path().join("sessions"))?;
         let mut sessions = sessions

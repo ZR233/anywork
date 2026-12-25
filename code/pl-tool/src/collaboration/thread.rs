@@ -117,7 +117,7 @@ pub struct AgentSpawn {
     /// Optional observations and response format. Omit for an isolated task.
     #[serde(default)]
     pub handoff: super::handoff::AgentHandoff,
-    /// 可选的工作区相对可写目录，仅 directory Profile 接受。
+    /// 可选的工作区相对可写目录，仅 Native directory Profile 接受。
     pub writable_paths: Option<Vec<String>>,
     /// 被审查的直接子智能体 agentId；review Profile 必填，其他 Profile 拒绝。宿主采用该成员的冻结工作区。
     pub review_target_agent_id: Option<String>,
@@ -371,26 +371,26 @@ impl AgentControlKind {
             Self::Spawn => return super::spawn_schema::declaration(profiles, mode),
             Self::Send => pl_agent_tool::ToolDefinition::json(
                 "send_message",
-                const { pl_agent_tool::checked_tool_description("Send a prompt to a direct child.\n\nInterrupt its active turn and continue with this message after tool cleanup; start it if idle. The receipt returns runRef for the accepted run; it does not confirm completion.") },
+                const { pl_agent_tool::checked_tool_description("Send a prompt to a direct child.\n\nNative can interrupt an active turn and continue after tool cleanup. ACP may reject a busy child and omits sequence. runRef identifies acceptance, not completion. ACP parents observe runRef with anywork_wait. An observationError does not undo acceptance. Never automatically replay a failed or uncertain send.") },
                 pl_agent_tool::typed::input_schema_for::<SendInput>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentSendResult>())
                 .expect("static send message schema"),
             Self::List => pl_agent_tool::ToolDefinition::json(
                 "list_agents",
-                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nIn Lua, guard optional fields before indexing, for example: if agent.lastTurn then print(agent.lastTurn.state.kind) end.") },
+                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nPublished members include backend (native or acp); preparing rows may omit it. ACP members have no Native model or turn history. Use runRef, not this list, to track a specific accepted run. In Lua, guard optional fields before indexing, for example: if agent.lastTurn then print(agent.lastTurn.state.kind) end.") },
                 pl_agent_tool::typed::input_schema_for::<Empty>(),
             ).expect("valid tool definition"),
             Self::Interrupt => pl_agent_tool::ToolDefinition::json(
                 "interrupt_agent",
-                const { pl_agent_tool::checked_tool_description("Pause queued execution and interrupt a descendant agent's active turn.") },
+                const { pl_agent_tool::checked_tool_description("Interrupt a descendant agent's active turn.\n\nNative also pauses queued execution. ACP interrupts the current run only; it does not close the child or retract its accepted runRef.") },
                 pl_agent_tool::typed::input_schema_for::<Target>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentInterruptResult>())
                 .expect("static interrupt result schema"),
             Self::Close => pl_agent_tool::ToolDefinition::json(
                 "close_agent",
-                const { pl_agent_tool::checked_tool_description("Close a child agent after its work is settled.\n\nFor a direct Native child, provide the final evaluation from the accepted terminal report. Use skipEvaluation when intentionally closing without a rating or when the target cannot be evaluated. The evaluation receipt is retained if later cleanup fails. Closing waits for execution and saved results, then removes owned worktrees. History and evaluation records remain available. Finish follow-up work before closing.") },
+                const { pl_agent_tool::checked_tool_description("Close a child agent after its work is settled.\n\nACP children require skipEvaluation=true. For a direct Native child, provide the final evaluation from the accepted terminal report. Use skipEvaluation when intentionally closing without a rating or when the target cannot be evaluated. The evaluation receipt is retained if later cleanup fails. Closing waits for execution and saved results, then removes owned worktrees. History and evaluation records remain available. Finish follow-up work before closing.") },
                 pl_agent_tool::typed::input_schema_for::<CloseInput>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentCloseOutcome>())

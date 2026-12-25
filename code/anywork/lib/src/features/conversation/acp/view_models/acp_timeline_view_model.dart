@@ -55,6 +55,9 @@ AcpTimelineHeaderViewState acpTimelineHeaderViewModel(
   Ref ref,
   String threadId,
 ) {
+  if (ref.watch(acpConversationClosedProvider(threadId))) {
+    return const AcpTimelineHeaderViewState(loading: false);
+  }
   final owner = ref.watch(acpConversationOwnerProvider(threadId)).asData?.value;
   final asyncState = ref.watch(acpConversationStateProvider(threadId));
   final state = asyncState.value;

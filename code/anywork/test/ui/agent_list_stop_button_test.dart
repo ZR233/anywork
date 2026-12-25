@@ -29,6 +29,15 @@ const _cancellingChild = 'thread-child-cancelling';
 const _preparingChild = 'thread-child-preparing';
 const _closingChild = 'thread-child-closing';
 const _closeFailedChild = 'thread-child-close-failed';
+
+Finder _runningChildStatusTooltip(String message) => find.descendant(
+  of: find.byKey(StudioDriverKeys.agentRow(_runningChild)),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is Tooltip && widget.message == message,
+    description: 'material_ui status Tooltip with message "$message"',
+  ),
+);
+
 const _execution = AgentExecutionView(
   id: 'child-execution',
   phase: AgentExecutionPhase.running,
@@ -264,6 +273,32 @@ void main() {
     }
   });
 
+  testWidgets('缺少 ACP 目录行时显示 Unknown 且不提供行内停止', (tester) async {
+    final graph = await _graph(tester, _AgentStopTransport());
+    const threadId = 'acp-child-without-row';
+    await _pump(tester, graph, [
+      StudioAgentView(
+        agentId: threadId,
+        sessionId: _rootId,
+        parentAgentId: _rootId,
+        threadId: threadId,
+        role: 'executor',
+        delegationMode: DelegationMode.profile,
+        delegationPreference: DelegationPreference.balanced,
+        task: 'ACP member',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: false),
+        updatedAt: DateTime.utc(2026),
+      ),
+    ]);
+    await _openMenu(tester);
+    final row = find.byKey(StudioDriverKeys.agentRow(threadId));
+    expect(
+      find.descendant(of: row, matching: find.text('Unknown')),
+      findsOneWidget,
+    );
+    expect(find.byKey(StudioDriverKeys.agentStop(threadId)), findsNothing);
+  });
+
   testWidgets('行内停止只停该行执行，不切页、不开会话、不建草稿', (tester) async {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
@@ -363,7 +398,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(
-      find.byTooltip(
+      _runningChildStatusTooltip(
         'Stop was not accepted: The observed execution already ended or was replaced.',
       ),
       findsOneWidget,
@@ -703,7 +738,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(
-      find.byTooltip(
+      _runningChildStatusTooltip(
         'Stop was not accepted: The observed execution already ended or was replaced.',
       ),
       findsOneWidget,
@@ -1064,7 +1099,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.byTooltip(
+      _runningChildStatusTooltip(
         'The last action could not be confirmed. '
         'Check the session state before retrying.',
       ),
@@ -1143,7 +1178,7 @@ void main() {
       'row stop failure from the command board',
     );
     expect(
-      find.byTooltip(
+      _runningChildStatusTooltip(
         'Stop was not accepted: The observed execution already ended or was replaced.',
       ),
       findsOneWidget,
