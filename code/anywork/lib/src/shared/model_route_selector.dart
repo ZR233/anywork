@@ -250,7 +250,15 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
           leadingIcon: presentation.label.leading,
           onOpen: _onOpen,
           menuStyle: MenuStyle(maximumSize: WidgetStatePropertyAll(menuSize)),
-          menuChildren: _menuChildren(context, contentWidth, selected),
+          // SubmenuButton does not expose crossAxisUnconstrained. Its panel
+          // width limit alone clips an oversized row without sizing its hit box.
+          menuChildren: [
+            for (final item in _menuChildren(context, contentWidth, selected))
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: menuSize.width),
+                child: item,
+              ),
+          ],
           child: label,
         ),
       );
@@ -260,6 +268,7 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
       tooltip: widget.tooltip ?? widget.unresolvedLabel ?? widget.fieldLabel,
       enabled: canSelect,
       onBlockedTap: widget.onBlockedTap,
+      crossAxisUnconstrained: false,
       menuStyle: MenuStyle(maximumSize: WidgetStatePropertyAll(menuSize)),
       buttonStyle: studioConfigurationButtonStyle(enabled: canSelect),
       alignmentOffset: const Offset(6, 6),

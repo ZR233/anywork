@@ -872,7 +872,8 @@ void main() {
     final composer = await _composer(tester, initialRouteUnavailable: true);
     final oldRoute = composer.workspace.modelRoute!;
     expect(oldRoute.available, isFalse);
-    tester.view.physicalSize = const Size(216, 800);
+    const viewport = Size(216, 800);
+    tester.view.physicalSize = viewport;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -921,6 +922,9 @@ void main() {
           (oldRoute.accountId, oldRoute.modelId),
     );
     await tester.ensureVisible(model);
+    final modelRect = tester.getRect(model);
+    expect(modelRect.left, greaterThanOrEqualTo(0));
+    expect(modelRect.right, lessThanOrEqualTo(viewport.width));
     expect(model.hitTestable(), findsOneWidget);
     await tester.tap(model);
     await tester.pumpAndSettle();
@@ -928,6 +932,9 @@ void main() {
       StudioDriverKeys.modelOption(next.accountId, next.modelId),
     );
     await tester.ensureVisible(choice);
+    final choiceRect = tester.getRect(choice);
+    expect(choiceRect.left, greaterThanOrEqualTo(0));
+    expect(choiceRect.right, lessThanOrEqualTo(viewport.width));
     expect(choice.hitTestable(), findsOneWidget);
     final gate = composer.transport.routeGate = Completer<void>();
     addTearDown(() {
