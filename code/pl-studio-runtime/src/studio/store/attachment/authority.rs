@@ -213,7 +213,12 @@ impl HostAttachmentAuthorization {
             identity,
         };
         let current_path = tokio::fs::canonicalize(&self.path).await?;
-        ensure!(current_path == self.path, "Host attachment target changed");
+        // Compare equivalent Windows spellings without resolving the stored path a second time:
+        // doing so would also accept a link redirected since authorization was issued.
+        ensure!(
+            dunce::simplified(&current_path) == dunce::simplified(&self.path),
+            "Host attachment target changed"
+        );
         let current = tokio::fs::symlink_metadata(&current_path).await?;
         ensure!(
             version.matches_path_metadata(&current)?,
@@ -429,7 +434,8 @@ impl ThreadLocations {
                     .iter()
                     .find(|entry| {
                         entry.attachment_id == record.id
-                            && entry.path.starts_with(&destination.resources)
+                            && dunce::simplified(&entry.path)
+                                .starts_with(dunce::simplified(&destination.resources))
                     })
                     .context("missing SSH attachment authority")?;
                 let checked = self
@@ -498,14 +504,27 @@ pub(in crate::studio) fn location_note(
         AttachmentDomain::Host => "host",
         AttachmentDomain::Workspace => "workspace",
     };
-    let location = serde_json::json!({
-        "path": path.to_str().context("attachment path is not valid Unicode")?,
+    let mut location = serde_json::json!({
         "filename": filename,
         "authorization_id": authorization_id,
     });
+    if authorization_id.is_none() {
+        location["path"] = path
+            .to_str()
+            .context("attachment path is not valid Unicode")?
+            .into();
+    }
     let mut message = format!("Attachment location (domain={domain}): {location}");
-    if authorization_id.is_some() {
-        message.push_str("\nUse transfer_file / anywork_transfer_file with source.kind=attached_source and this authorization_id to transfer it into the workspace.");
+    if let Some(authorization_id) = authorization_id {
+        let id = serde_json::to_string(authorization_id)?;
+        message.push_str(&format!(
+            "\nThe filename is metadata, not a readable path. In run_code, call \
+             return tools.transfer_file({{action=\"start\", source={{kind=\"attached_source\", \
+             authorization_id={id}}}, destination={{domain=\"workspace\"}}}}). \
+             After the transfer succeeds, read the returned destination in the workspace; \
+             if it continues in the background, wait for its terminal result first. \
+             Do not guess the destination path."
+        ));
     }
     ensure!(
         message.len() <= 3072,
@@ -518,12 +537,276 @@ pub(in crate::studio) fn location_note(
 mod tests {
     use super::*;
 
+    /// Keep the product home short enough to exercise ordinary Windows paths, not just paths
+    /// which require verbatim syntax. Canonicalize only the home, never the authorized file.
+    async fn ssh_attachment() -> Result<(
+        tempfile::TempDir,
+        StudioStore,
+        crate::AttachmentRecord,
+        HostAttachmentAuthorization,
+    )> {
+        use pl_studio_storage::{
+            paths::StudioPaths,
+            studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord},
+        };
+
+        let directory = tempfile::tempdir()?;
+        let home = dunce::canonicalize(directory.path())?;
+        let store = StudioStore::prepare_database(&StudioPaths::from_home(home).database()).await?;
+        let mut thread = crate::Thread::placeholder("ssh-attachment");
+        thread.workspace_id = "attachment-project".into();
+        thread.workspace_path = "/srv/project".into();
+        thread.agent_path.clone_from(&thread.id);
+        crate::test_support::storage::register_test_thread(&store, &thread).await?;
+        store
+            .product()
+            .persist_directory_summaries(&DirectoryDelta::upsert_project(ProjectDirectoryRecord {
+                id: thread.workspace_id.clone(),
+                kind: crate::WorkspaceKind::Project,
+                name: "SSH attachments".into(),
+                path: thread.workspace_path.clone(),
+                ssh_alias: Some("attachment-host".into()),
+                created_at: 1,
+                updated_at: 1,
+                last_opened_at: None,
+                closed: false,
+            }))
+            .await?;
+        let destination = store.composer_destination(&thread.id)?;
+        assert!(destination.remote);
+        let original = destination
+            .resource_store
+            .retain_bytes(
+                Arc::from(b"SSH Native text attachment".as_slice()),
+                "text/plain",
+            )
+            .await?;
+        let record = crate::AttachmentRecord {
+            id: "attachment-text".into(),
+            thread_id: thread.id,
+            modality: crate::StudioAttachmentModality::File,
+            media_type: "text/plain".into(),
+            filename: Some("notes.txt".into()),
+            storage: AttachmentStorage::Retained {
+                domain: AttachmentDomain::Host,
+                original,
+                normalized: None,
+                preview: None,
+            },
+            width: None,
+            height: None,
+            created_at: 1,
+        };
+        let authority = destination
+            .archive_authority(&record, &CancellationToken::new())
+            .await?;
+        assert_eq!(
+            authority.path.parent(),
+            Some(destination.resources.as_path())
+        );
+        #[cfg(windows)]
+        {
+            use std::path::{Component, Prefix};
+            assert!(matches!(
+                authority.path.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+            ));
+            let canonical = tokio::fs::canonicalize(&authority.path).await?;
+            assert_ne!(canonical, authority.path);
+            assert!(
+                !canonical.starts_with(&destination.resources),
+                "fixture must reproduce the mixed Windows path spellings"
+            );
+            assert_eq!(
+                dunce::simplified(&canonical),
+                authority.path,
+                "run with a short TEMP path so this file has an equivalent ordinary spelling"
+            );
+        }
+        Ok((directory, store, record, authority))
+    }
+
+    fn text_facts(record: &crate::AttachmentRecord) -> FileFacts {
+        let AttachmentStorage::Retained { original, .. } = &record.storage else {
+            unreachable!()
+        };
+        FileFacts {
+            slot: 0,
+            source_id: original.id().into(),
+            phase: pl_model::attachment_delivery::Phase::FirstSend,
+            modality: crate::AttachmentModality::File,
+            media_type: Some("text/plain".into()),
+            bytes: Some(original.byte_len()),
+            dimensions: None,
+            has_safe_url: false,
+            may_disclose_location: true,
+            has_readable_location: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn ssh_retained_text_location_accepts_logical_and_existing_canonical_authorities()
+    -> Result<()> {
+        for canonical in [false, true] {
+            let (_directory, store, record, mut authority) = ssh_attachment().await?;
+            // New Native submissions retain resources.join(key); old authorizations may already
+            // carry std canonicalize's verbatim spelling. Neither storage form is rewritten.
+            if canonical {
+                authority.path = tokio::fs::canonicalize(&authority.path).await?;
+            }
+            drop(
+                store
+                    .record_attachments(
+                        &record.thread_id,
+                        vec![record.clone()],
+                        vec![authority.clone()],
+                    )
+                    .await?,
+            );
+            let checked = store
+                .validate_host_attachment_authorization(
+                    &authority.session_id,
+                    &record.thread_id,
+                    &authority.authorization_id,
+                )
+                .await?;
+            assert_eq!(checked, authority);
+            // Exercise the same native endpoint conversion and handle-version check as the
+            // transfer owner, without an SSH server or a second transfer implementation.
+            let host = pl_remote_helper::Executor::local()?;
+            let path = host.path(checked.path.to_str().context("source path Unicode")?)?;
+            let canonical_path = tokio::fs::canonicalize(&checked.path).await?;
+            assert_eq!(
+                path,
+                host.path(canonical_path.to_str().context("canonical path Unicode")?)?
+            );
+            let range = host
+                .fs()
+                .read_range(pl_remote_helper::fs::transfer::ReadRange {
+                    path: path.as_str().into(),
+                    expected_version: None,
+                    offset: 0,
+                    length: 0,
+                })
+                .await?;
+            assert!(checked.matches_transfer_version(&range.version));
+            host.close().await?;
+            let note = store
+                .location_resolver(&record.thread_id)
+                .resolve(&text_facts(&record), CancellationToken::new())
+                .await?;
+            assert!(note.contains("notes.txt"));
+            assert!(note.contains(&authority.authorization_id));
+            assert!(!note.contains("\"path\""), "{note}");
+            assert!(!note.contains(&authority.path.to_string_lossy().to_string()));
+            let command = note
+                .split("In run_code, call ")
+                .nth(1)
+                .and_then(|text| text.split_once("). "))
+                .context("missing executable transfer example")?
+                .0;
+            assert_eq!(
+                command,
+                format!(
+                    "return tools.transfer_file({{action=\"start\", source={{kind=\"attached_source\", \
+                     authorization_id=\"{}\"}}, destination={{domain=\"workspace\"}}}}",
+                    authority.authorization_id
+                )
+            );
+            assert!(note.contains("read the returned destination in the workspace"));
+            assert!(
+                store
+                    .validate_host_attachment_authorization(
+                        "other-session",
+                        &record.thread_id,
+                        &authority.authorization_id,
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(
+                store
+                    .validate_host_attachment_authorization(
+                        &authority.session_id,
+                        "other-thread",
+                        &authority.authorization_id,
+                    )
+                    .await
+                    .is_err()
+            );
+            store.product().close().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ssh_location_rejects_authority_outside_resources_even_for_the_same_file() -> Result<()>
+    {
+        let (_directory, store, record, mut authority) = ssh_attachment().await?;
+        let resources = authority.path.parent().context("resource parent")?;
+        let outside = resources.with_file_name("resources-other");
+        tokio::fs::create_dir(&outside).await?;
+        let alias = outside.join(authority.path.file_name().context("resource filename")?);
+        tokio::fs::hard_link(&authority.path, &alias).await?;
+        authority.path = tokio::fs::canonicalize(alias).await?;
+        // The file version and Thread grant are valid, but the location resolver must still
+        // require the actual resources directory (not a sibling with the same string prefix).
+        authority.validate_source().await?;
+        drop(
+            store
+                .record_attachments(&record.thread_id, vec![record.clone()], vec![authority])
+                .await?,
+        );
+        let error = store
+            .location_resolver(&record.thread_id)
+            .resolve(&text_facts(&record), CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("missing SSH attachment authority"),
+            "{error:#}"
+        );
+        store.product().close().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn local_location_keeps_its_readable_path() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("notes.txt");
+        let note = location_note(AttachmentDomain::Workspace, &path, "notes.txt", None)?;
+        let (_, location) = note.split_once(": ").context("missing location JSON")?;
+        let location: serde_json::Value = serde_json::from_str(location)?;
+        assert_eq!(location["path"], path.to_str().unwrap());
+        assert_eq!(location["filename"], "notes.txt");
+        assert!(location["authorization_id"].is_null());
+        assert!(!note.contains("tools.transfer_file"));
+        let authorized = location_note(
+            AttachmentDomain::Host,
+            &path,
+            "notes.txt",
+            Some("test-authorization"),
+        )?;
+        let json = authorized
+            .split_once(": ")
+            .context("missing authorization JSON")?
+            .1
+            .lines()
+            .next()
+            .context("empty authorization")?;
+        let json: serde_json::Value = serde_json::from_str(json)?;
+        assert!(json.get("path").is_none(), "{authorized}");
+        assert_eq!(json["authorization_id"], "test-authorization");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn host_authority_rejects_replacement_with_the_same_size_and_mtime() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("chosen.txt");
+        let path = dunce::canonicalize(directory.path())?.join("chosen.txt");
         tokio::fs::write(&path, b"chosen").await?;
-        let path = tokio::fs::canonicalize(path).await?;
         let chosen = tokio::fs::File::open(&path).await?;
         let version = FileVersion::read(&chosen).await?;
         let authorization = HostAttachmentAuthorization::new(
@@ -538,6 +821,9 @@ mod tests {
         let authorization: HostAttachmentAuthorization =
             toml::from_str(&toml::to_string(&authorization)?)?;
         authorization.validate_source().await?;
+        let mut canonical_authorization = authorization.clone();
+        canonical_authorization.path = tokio::fs::canonicalize(&path).await?;
+        canonical_authorization.validate_source().await?;
 
         // Keep the original object alive so the filesystem cannot reuse its ID.
         tokio::fs::rename(&path, path.with_file_name("previous.txt")).await?;
@@ -552,11 +838,44 @@ mod tests {
         assert_eq!(replacement_version.byte_size, version.byte_size);
         assert_eq!(replacement_version.modified, version.modified);
         assert_ne!(replacement_version.identity, version.identity);
-        let error = authorization.validate_source().await.unwrap_err();
-        assert!(
-            error.to_string().contains("source version changed"),
-            "{error:#}"
-        );
+        for authority in [authorization, canonical_authorization] {
+            let error = authority.validate_source().await.unwrap_err();
+            assert!(
+                error.to_string().contains("source version changed"),
+                "{error:#}"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_authority_rejects_parent_link_even_when_it_leads_to_the_same_file() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let root = dunce::canonicalize(directory.path())?;
+        let parent = root.join("original");
+        tokio::fs::create_dir(&parent).await?;
+        let path = parent.join("chosen.txt");
+        tokio::fs::write(&path, b"chosen").await?;
+        let file = tokio::fs::File::open(&path).await?;
+        let version = FileVersion::read(&file).await?;
+        let authority = HostAttachmentAuthorization::new(
+            "session",
+            "thread",
+            "file",
+            path.clone(),
+            "chosen.txt".into(),
+            &version,
+        )?;
+        authority.validate_source().await?;
+        let moved = root.join("moved");
+        tokio::fs::rename(&parent, &moved).await?;
+        std::os::unix::fs::symlink(&moved, &parent)?;
+        // Identity and content still match; physical redirection alone must invalidate the grant.
+        version.verify(&tokio::fs::File::open(&path).await?).await?;
+        let error = authority.validate_source().await.unwrap_err();
+        assert!(error.to_string().contains("target changed"), "{error:#}");
         Ok(())
     }
 }
