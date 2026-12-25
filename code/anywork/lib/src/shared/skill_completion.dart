@@ -4,6 +4,13 @@ import 'package:anywork_client/models.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+/// Builds a catalog consumer in a stable position, borrowing its observation
+/// only while the editor requests it. The editor never owns a catalog copy.
+typedef SkillCatalogBuilder = Widget Function(
+  bool observing,
+  Widget Function(List<SkillSummaryView>) builder,
+);
+
 /// Native-only word completion. The editor and draft remain owned by Composer.
 ///
 /// RawAutocomplete replaces the entire field and ignores selection-only changes;
@@ -19,19 +26,19 @@ class SkillCompletion extends StatefulWidget {
     required this.skills,
     required this.enabled,
     required this.onChanged,
-    required this.onSubmit,
-    required this.builder,
+    required this.child,
+    this.catalogBuilder,
     super.key,
   });
 
   final TextEditingController controller;
-  final Object scope;
+  final Object? scope;
   final FocusNode focusNode;
   final List<SkillSummaryView> skills;
   final bool enabled;
   final ValueChanged<String> onChanged;
-  final VoidCallback onSubmit;
-  final Widget Function(VoidCallback submit) builder;
+  final Widget child;
+  final SkillCatalogBuilder? catalogBuilder;
 
   @override
   State<SkillCompletion> createState() => _SkillCompletionState();
@@ -74,15 +81,17 @@ class _SkillCompletionState extends State<SkillCompletion> {
   int _highlight = 0;
   bool _refreshScheduled = false;
 
-  List<SkillSummaryView> get _matches {
-    if (!widget.enabled ||
-        !widget.focusNode.hasFocus ||
-        widget.controller.value == _dismissed) {
-      return const [];
-    }
-    final word = _SkillWord.at(widget.controller.value);
-    if (word == null) return const [];
-    return widget.skills
+  bool get _observing =>
+      widget.scope != null &&
+      widget.enabled &&
+      widget.focusNode.hasFocus &&
+      widget.controller.value != _dismissed &&
+      _SkillWord.at(widget.controller.value) != null;
+
+  List<SkillSummaryView> _matches(List<SkillSummaryView> skills) {
+    if (!_observing) return const [];
+    final word = _SkillWord.at(widget.controller.value)!;
+    return skills
         .where(
           (skill) =>
               skill.userInvocable &&
@@ -116,13 +125,6 @@ class _SkillCompletionState extends State<SkillCompletion> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshScheduled = false;
       if (!mounted) return;
-      final matches = _matches;
-      _highlight = _highlight.clamp(0, math.max(0, matches.length - 1));
-      if (matches.isEmpty) {
-        _portal.hide();
-      } else {
-        _portal.show();
-      }
       setState(() {});
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -137,7 +139,6 @@ class _SkillCompletionState extends State<SkillCompletion> {
       _dismissed = null;
       _highlight = 0;
     }
-    _scheduleRefresh();
   }
 
   @override
@@ -153,8 +154,8 @@ class _SkillCompletionState extends State<SkillCompletion> {
     setState(() {});
   }
 
-  bool _complete([SkillSummaryView? skill]) {
-    final matches = _matches;
+  bool _complete(List<SkillSummaryView> skills, [SkillSummaryView? skill]) {
+    final matches = _matches(skills);
     final word = _SkillWord.at(widget.controller.value);
     if (matches.isEmpty || word == null) return false;
     final selectedName = skill?.name;
@@ -182,22 +183,39 @@ class _SkillCompletionState extends State<SkillCompletion> {
     return true;
   }
 
-  void _submit() {
-    if (!_complete()) widget.onSubmit();
-  }
+  int _portalRevision = 0;
 
   @override
   Widget build(BuildContext context) {
-    final matches = _matches;
+    final catalogBuilder = widget.catalogBuilder;
+    if (catalogBuilder != null) {
+      return catalogBuilder(_observing, _buildCompletion);
+    }
+    return _buildCompletion(widget.skills);
+  }
+
+  Widget _buildCompletion(List<SkillSummaryView> skills) {
+    final matches = _matches(skills);
+    _highlight = _highlight.clamp(0, math.max(0, matches.length - 1));
+    final revision = ++_portalRevision;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || revision != _portalRevision) return;
+      if (_observing && matches.isNotEmpty) {
+        _portal.show();
+      } else {
+        _portal.hide();
+      }
+    });
     final shortcuts = <ShortcutActivator, Intent>{};
+    if (_observing) {
+      shortcuts[const SingleActivator(LogicalKeyboardKey.escape)] =
+          const _SkillDismiss();
+    }
     if (matches.isNotEmpty) {
       shortcuts.addAll(const {
         SingleActivator(LogicalKeyboardKey.arrowUp): _SkillMove(-1),
         SingleActivator(LogicalKeyboardKey.arrowDown): _SkillMove(1),
         SingleActivator(LogicalKeyboardKey.tab): _SkillAccept(),
-        SingleActivator(LogicalKeyboardKey.enter): _SkillAccept(),
-        SingleActivator(LogicalKeyboardKey.numpadEnter): _SkillAccept(),
-        SingleActivator(LogicalKeyboardKey.escape): _SkillDismiss(),
       });
     }
     return Shortcuts(
@@ -205,9 +223,9 @@ class _SkillCompletionState extends State<SkillCompletion> {
       child: Actions(
         actions: {
           _SkillMove: _SkillAction<_SkillMove>(
-            enabled: () => _matches.isNotEmpty,
+            enabled: () => _matches(skills).isNotEmpty,
             onInvoke: (intent) {
-              final current = _matches;
+              final current = _matches(skills);
               if (current.isNotEmpty) {
                 setState(
                   () => _highlight = (_highlight + intent.delta).clamp(
@@ -220,14 +238,14 @@ class _SkillCompletionState extends State<SkillCompletion> {
             },
           ),
           _SkillAccept: _SkillAction<_SkillAccept>(
-            enabled: () => _matches.isNotEmpty,
+            enabled: () => _matches(skills).isNotEmpty,
             onInvoke: (_) {
-              _complete();
+              _complete(skills);
               return null;
             },
           ),
           _SkillDismiss: _SkillAction<_SkillDismiss>(
-            enabled: () => _matches.isNotEmpty,
+            enabled: () => _observing,
             onInvoke: (_) {
               _dismiss();
               return null;
@@ -258,9 +276,9 @@ class _SkillCompletionState extends State<SkillCompletion> {
                         maxHeight: math.min(280.0, available),
                       ),
                       child: _SkillOptions(
-                        skills: _matches,
+                        skills: _matches(skills),
                         highlight: _highlight,
-                        onSelected: _complete,
+                        onSelected: (skill) => _complete(skills, skill),
                       ),
                     ),
                   ),
@@ -268,7 +286,7 @@ class _SkillCompletionState extends State<SkillCompletion> {
               ),
             );
           },
-          child: widget.builder(_submit),
+          child: widget.child,
         ),
       ),
     );
@@ -337,27 +355,65 @@ class _SkillOptionsState extends State<_SkillOptions> {
   }
 
   @override
-  Widget build(BuildContext context) => Scrollbar(
-    key: SkillCompletion.optionsKey,
-    controller: _scroll,
-    child: SingleChildScrollView(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Scrollbar(
+      key: SkillCompletion.optionsKey,
       controller: _scroll,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < widget.skills.length; i++)
-            ListTile(
-              key: i == widget.highlight ? _highlightKey : null,
-              selected: i == widget.highlight,
-              title: Text('\$${widget.skills[i].name}'),
-              subtitle: Text(
-                widget.skills[i].description,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+      child: SingleChildScrollView(
+        controller: _scroll,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < widget.skills.length; i++)
+              ListTile(
+                key: i == widget.highlight ? _highlightKey : null,
+                selected: i == widget.highlight,
+                title: Text(
+                  '\$${widget.skills[i].name}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                trailing: i == widget.highlight && constraints.maxWidth >= 64
+                    ? ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: (constraints.maxWidth - 16) / 3,
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              border: Border.fromBorderSide(
+                                BorderSide(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .outlineVariant,
+                                ),
+                              ),
+                              borderRadius: const BorderRadius.all(
+                                Radius.circular(4),
+                              ),
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 2,
+                              ),
+                              child: Text('Tab'),
+                            ),
+                          ),
+                        ),
+                      )
+                    : null,
+                subtitle: Text(
+                  widget.skills[i].description,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () => widget.onSelected(widget.skills[i]),
               ),
-              onTap: () => widget.onSelected(widget.skills[i]),
-            ),
-        ],
+          ],
+        ),
       ),
     ),
   );

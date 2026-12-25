@@ -13,7 +13,9 @@ import 'package:anywork/src/features/settings/settings_section.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/platform/file_picking.dart';
 import 'package:anywork/src/presentation/providers/client_provider.dart';
+import 'package:anywork/src/presentation/providers/typed_observation.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/skill_completion.dart';
 import 'package:anywork_client/observation_composition.dart';
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -66,6 +68,15 @@ void main() {
             'schema_version = 1\nid = "ssh_only"\nkind = "server"\n'
             'transport = "stdio"\ncommand = "dart"\nenabled = true\n',
       );
+      transport.skillCatalogs['project-local'] = _publishedSkills(
+        'project-local',
+        'local-skill',
+      );
+      transport.skillCatalogs[remote.id] = _publishedSkills(
+        remote.id,
+        'remote-skill',
+        others: const ['runtime-review'],
+      );
       final router = await _startSettings(tester, transport: transport);
       final settings = find.byKey(StudioDriverKeys.settingsPage);
       final departingSettings = tester.element(settings);
@@ -96,6 +107,26 @@ void main() {
             !departingSettings.mounted &&
             reachable(remoteRow),
         'old settings route exits and chat shows the remote project row',
+      );
+
+      final draft = find.byKey(StudioDriverKeys.composerInput);
+      await _pumpUntil(tester, () => reachable(draft), 'local chat editor');
+      const unsent = r'未发送草稿 $';
+      await tester.enterText(draft, unsent);
+      await _pumpUntil(
+        tester,
+        () =>
+            client.observations.demandCount<SkillsStateSnapshot>(
+                  'project-local',
+                ) ==
+                1 &&
+            find.text(r'$local-skill').hitTestable().evaluate().isNotEmpty,
+        'focused local skill word observes its catalog',
+      );
+      final draftInput = _editable(tester, draft);
+      expect(draftInput.focusNode.hasFocus, isTrue);
+      final draftState = tester.state(
+        find.descendant(of: draft, matching: find.byType(EditableText)),
       );
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -129,7 +160,11 @@ void main() {
             at(route(SettingsSection.skills).location) &&
             reachable(find.byKey(const ValueKey('settings-manage-skills'))) &&
             client.observations.demandCount<SkillsStateSnapshot>(remote.id) ==
-                1,
+                1 &&
+            client.observations.demandCount<SkillsStateSnapshot>(
+                  'project-local',
+                ) ==
+                0,
         'clicked project skills route, controls and observation',
       );
       expect(
@@ -158,6 +193,29 @@ void main() {
         client.observations.demandCount<SkillsStateSnapshot>('project-local'),
         0,
       );
+
+      // The old workspace publishes after its route is covered. No observation
+      // may be recreated and its data must not enter the remote projection.
+      transport.publishSkills(
+        'project-local',
+        _publishedSkills('project-local', 'late-local-skill', revision: 2),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>('project-local'),
+        0,
+      );
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>(remote.id),
+        1,
+      );
+      expect(
+        find.byKey(const PageStorageKey('skill-details-remote-skill')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('late-local-skill'), findsNothing);
+      expect(find.byKey(SkillCompletion.optionsKey), findsNothing);
+      expect(draftInput.controller.text, unsent);
 
       final filter = find.descendant(
         of: find.byType(SkillsTab),
@@ -210,6 +268,17 @@ void main() {
             reachable(probe) &&
             reachable(reset),
         'language services controls',
+      );
+      await _pumpUntil(
+        tester,
+        () =>
+            client.observations.demandCount<SkillsStateSnapshot>(remote.id) ==
+            0,
+        'leaving Skills settings releases the remote catalog',
+      );
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>('project-local'),
+        0,
       );
       await tester.tap(probe);
       await _pumpUntil(
@@ -329,6 +398,69 @@ void main() {
       expect(client.selection.state.selectedProjectId, chat.selectedProjectId);
       expect(client.selection.state.selectedThreadId, chat.selectedThreadId);
       expect(tester.takeException(), isNull);
+
+      router.go(const StudioRoute().location);
+      await _pumpUntil(tester, () => reachable(draft), 'return to local chat');
+      final restored = _editable(tester, draft);
+      expect(restored.controller, same(draftInput.controller));
+      expect(restored.focusNode, same(draftInput.focusNode));
+      expect(
+        tester.state(
+          find.descendant(of: draft, matching: find.byType(EditableText)),
+        ),
+        same(draftState),
+      );
+      expect(restored.controller.text, unsent);
+      // Clicking restores focus but places the caret at the click position.
+      // Use the editor's normal document-end shortcut; never rewrite the draft.
+      await tester.tap(draft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.end);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(restored.focusNode.hasFocus, isTrue);
+      expect(
+        restored.controller.selection,
+        TextSelection.collapsed(offset: unsent.length),
+      );
+      expect(restored.controller.value.composing, TextRange.empty);
+      expect(restored.controller.text, unsent);
+
+      // Client retirement/reopening also uses the root async queue. Virtual
+      // frames alone can leave the old ready snapshot visible indefinitely.
+      await pumpClientUntil(
+        tester,
+        () =>
+            client.observations.demandCount<SkillsStateSnapshot>(
+              'project-local',
+            ) ==
+            1,
+        'returning to focused skill word restores local demand',
+      );
+      final container = ProviderScope.containerOf(tester.element(draft));
+      await pumpClientUntil(tester, () {
+        final state = container.read(
+          observe<SkillsStateSnapshot>('project-local'),
+        );
+        return state.stamp?.revision == 2 &&
+            state.value?.revision == 2 &&
+            state.value!.summaries.any(
+              (skill) => skill.name == 'late-local-skill',
+            );
+      }, 'Client admits the current local Skills frame and catalog revision 2');
+      await pumpClientUntil(
+        tester,
+        () =>
+            find.text(r'$late-local-skill').hitTestable().evaluate().isNotEmpty,
+        'current local catalog renders a tappable completion',
+      );
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>(remote.id),
+        0,
+      );
+      expect(client.selection.state.selectedProjectId, chat.selectedProjectId);
+      expect(client.selection.state.selectedThreadId, chat.selectedThreadId);
+      expect(restored.controller.text, unsent);
     },
   );
 
@@ -1193,6 +1325,41 @@ LspServerStateView _fixtureLsp(String status) => LspServerStateView(
   ),
 );
 
+SkillsStateSnapshot _publishedSkills(
+  String id,
+  String name, {
+  List<String> others = const [],
+  int revision = 1,
+}) => SkillsStateSnapshot.fromState(
+  workspaceId: id,
+  state: ReadyObservedResource(
+    revision: revision,
+    updatedAt: 0,
+    lastCheckedAt: null,
+    value: SkillsStateData(
+      configFingerprint: 'route-regression',
+      catalogRevision: revision,
+      skills: [name, ...others],
+      warnings: const [],
+      summaries: [
+        for (final name in [name, ...others])
+          SkillSummaryView(
+            name: name,
+            description: 'Route-specific skill',
+            source: 'project',
+            providerId: 'route-test',
+            modelInvocable: true,
+            userInvocable: true,
+            resourceBase: const SkillResourceBaseView(
+              SkillResourceBaseKind.opaque,
+              'route-test',
+            ),
+          ),
+      ],
+    ),
+  ),
+);
+
 class _ScopedSettingsTransport extends TestDemoStudioTransport {
   final activated = <String>[];
   final lspTargets = <(String, String)>[];
@@ -1202,12 +1369,43 @@ class _ScopedSettingsTransport extends TestDemoStudioTransport {
   Completer<void>? deferLocalSearch;
   Completer<void>? lspProbeGate;
   LspStateSnapshot? lspSnapshot;
+  final skillCatalogs = <String, SkillsStateSnapshot>{};
+  final _skillSources = <String, Set<StreamController<ObservationRawFrame>>>{};
+
+  void publishSkills(String id, SkillsStateSnapshot catalog) {
+    skillCatalogs[id] = catalog;
+    for (final source
+        in _skillSources[id] ??
+            const <StreamController<ObservationRawFrame>>{}) {
+      if (!source.isClosed) {
+        source.add(
+          observationSnapshot(StudioObservation.skills.requestFor(id), catalog),
+        );
+      }
+    }
+  }
 
   @override
   TestObservationFrames testObservationFrames(
     ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) {
+    if (StudioObservation.of(topic) == StudioObservation.skills &&
+        skillCatalogs.containsKey(topic.key)) {
+      final id = topic.key as String;
+      late final StreamController<ObservationRawFrame> controller;
+      controller = StreamController<ObservationRawFrame>(
+        onListen: () =>
+            controller.add(observationSnapshot(topic, skillCatalogs[id]!)),
+        onCancel: () {
+          final sources = _skillSources[id];
+          sources?.remove(controller);
+          if (sources?.isEmpty ?? false) _skillSources.remove(id);
+        },
+      );
+      (_skillSources[id] ??= {}).add(controller);
+      return TestObservationFrames.controller(controller);
+    }
     final state = lspSnapshot;
     if (state == null || StudioObservation.of(topic) != StudioObservation.lsp) {
       return upstream;

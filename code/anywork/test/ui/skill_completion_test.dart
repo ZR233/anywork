@@ -60,6 +60,40 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('极窄候选区域仍省略长名称且不溢出', (tester) async {
+    final controller = TextEditingController(text: r'$');
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              width: 96,
+              child: SkillCompletion(
+                controller: controller,
+                scope: 'narrow',
+                focusNode: focus,
+                skills: [_skill('office-very-long-skill-name')],
+                enabled: true,
+                onChanged: (_) {},
+                child: TextField(controller: controller, focusNode: focus),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    focus.requestFocus();
+    controller.selection = const TextSelection.collapsed(offset: 1);
+    await tester.pumpAndSettle();
+    expect(find.byType(ListTile), findsOneWidget);
+    expect(tester.getSize(find.byKey(SkillCompletion.optionsKey)).width, 96);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Tab 只替换光标技能词，保留中文上下文、后缀和焦点', (tester) async {
     final host = await _mount(tester);
     final field = find.byType(TextField);
@@ -100,7 +134,7 @@ void main() {
     expect(host.submissions, 0);
   });
 
-  testWidgets('方向键高亮滚动跟随，Enter 补全而不是发送', (tester) async {
+  testWidgets('方向键高亮滚动跟随，Tab 接受且显示键帽', (tester) async {
     final host = await _mount(
       tester,
       skills: [
@@ -121,10 +155,85 @@ void main() {
     expect(find.text('\$office-10').hitTestable(), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pumpAndSettle();
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(find.text('Tab'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pumpAndSettle();
     expect(host.text, '中文上下文 \$office-09 ');
     expect(host.submissions, 0);
+  });
+
+  testWidgets('列表打开时 Enter、小键盘 Enter 和平台发送均不补词', (tester) async {
+    final host = await _mount(tester);
+    final field = find.byType(TextField);
+    for (final key in [
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.numpadEnter,
+    ]) {
+      await tester.enterText(field, r'$office');
+      await tester.pumpAndSettle();
+      expect(find.byType(ListTile), findsWidgets);
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+      // Widget tests do not translate desktop Enter into a platform send action.
+      expect(host.text, r'$office');
+      expect(host.submissions, 0);
+    }
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pumpAndSettle();
+    expect(host.text, r'$office');
+    expect(host.submissions, 1);
+  });
+
+  testWidgets('无匹配的 Tab 遍历到下一控件，不修改文本', (tester) async {
+    final host = await _mount(tester);
+    await tester.enterText(find.byType(TextField), r'$unknown');
+    await tester.pumpAndSettle();
+    final focus = tester.widget<TextField>(find.byType(TextField)).focusNode!;
+    expect(focus.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(host.text, r'$unknown');
+    expect(focus.hasFocus, isFalse);
+    expect(host.nextFocus.hasFocus, isTrue);
+    expect(host.submissions, 0);
+  });
+
+  testWidgets('可编辑状态和 Native 范围变化不重建编辑器或丢失光标', (tester) async {
+    final host = await _mount(tester);
+    await tester.enterText(find.byType(TextField), r'$office');
+    await tester.pumpAndSettle();
+    final editable = tester.state(find.byType(EditableText));
+    final field = tester.widget<TextField>(find.byType(TextField));
+    final selection = host.controller.selection;
+    for (final workspace in ['second', null, 'first']) {
+      host.rebuild(() => host.workspace = workspace);
+      await tester.pumpAndSettle();
+      expect(tester.state(find.byType(EditableText)), same(editable));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller,
+        same(field.controller),
+      );
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(host.controller.selection, selection);
+    }
+  });
+
+  testWidgets('不可编辑时取消补全，重新编辑保留草稿及编辑器身份', (tester) async {
+    final host = await _mount(tester);
+    await tester.enterText(find.byType(TextField), r'$office');
+    await tester.pumpAndSettle();
+    final editor = tester.state(find.byType(EditableText));
+    host.rebuild(() => host.enabled = false);
+    await tester.pumpAndSettle();
+    expect(find.byType(ListTile), findsNothing);
+    expect(host.text, r'$office');
+    host.rebuild(() => host.enabled = true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(EditableText)), same(editor));
+    expect(host.text, r'$office');
+    expect(find.text(r'$office-docx'), findsOneWidget);
   });
 
   testWidgets('Esc 收起后平台 Enter 正常发送，无匹配也不拦截发送', (tester) async {
@@ -200,8 +309,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.testTextInput.receiveAction(TextInputAction.send);
     await tester.pumpAndSettle();
-    expect(host.text, '请用 \$office-new ');
-    expect(host.submissions, 0);
+    expect(host.text, '请用 \$office');
+    expect(host.submissions, 1);
   });
 
   testWidgets('ACP 默认不接补全，非空白边界和非折叠选区不触发', (tester) async {
@@ -231,7 +340,9 @@ class _Host {
   late TextEditingController controller;
   String text = '';
   int submissions = 0;
+  final nextFocus = FocusNode();
   String? workspace = 'first';
+  bool enabled = true;
   List<SkillSummaryView> skills = [
     _skill('my-office'),
     _skill('office-pptx'),
@@ -246,6 +357,7 @@ Future<_Host> _mount(
   double textScale = 1,
 }) async {
   final host = _Host();
+  addTearDown(host.nextFocus.dispose);
   if (skills != null) host.skills = skills;
   await tester.pumpWidget(
     MaterialApp(
@@ -266,18 +378,29 @@ Future<_Host> _mount(
           child: StatefulBuilder(
             builder: (context, setState) {
               host.rebuild = setState;
-              return ConversationComposer(
-                identity: 'draft',
-                skillCompletionScope: host.workspace,
-                skills: host.skills,
-                text: host.text,
-                inputKey: const ValueKey('skill-input'),
-                onTextChanged: (text) => setState(() => host.text = text),
-                onSubmit: () => host.submissions++,
-                primaryAction: const ComposerActionPresentation(
-                  state: ComposerActionButtonState.send,
-                  tooltip: '发送',
-                ),
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ConversationComposer(
+                    identity: 'draft',
+                    enabled: host.enabled,
+                    skillCompletionScope: host.workspace,
+                    skills: host.skills,
+                    text: host.text,
+                    inputKey: const ValueKey('skill-input'),
+                    onTextChanged: (text) => setState(() => host.text = text),
+                    onSubmit: () => host.submissions++,
+                    primaryAction: const ComposerActionPresentation(
+                      state: ComposerActionButtonState.send,
+                      tooltip: '发送',
+                    ),
+                  ),
+                  TextButton(
+                    focusNode: host.nextFocus,
+                    onPressed: () {},
+                    child: const Text('下一控件'),
+                  ),
+                ],
               );
             },
           ),

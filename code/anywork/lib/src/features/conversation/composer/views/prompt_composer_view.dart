@@ -1,3 +1,5 @@
+import '../../../../shared/skill_completion.dart';
+
 import 'package:anywork_client/models.dart' show SkillSummaryView;
 import 'package:material_ui/material_ui.dart';
 
@@ -24,6 +26,7 @@ class PromptComposerView extends StatelessWidget {
     this.creationCard = false,
     this.compact = false,
     this.skills = const [],
+    this.skillCatalogBuilder,
     this.skillCompletionScope,
     super.key,
   });
@@ -38,6 +41,7 @@ class PromptComposerView extends StatelessWidget {
   final bool creationCard;
   final bool compact;
   final List<SkillSummaryView> skills;
+  final SkillCatalogBuilder? skillCatalogBuilder;
   final Object? skillCompletionScope;
 
   ComposerPrimaryAction get _action => state.action;
@@ -54,6 +58,7 @@ class PromptComposerView extends StatelessWidget {
       identity: targetKey,
       skillCompletionScope: skillCompletionScope,
       skills: skills,
+      skillCatalogBuilder: skillCatalogBuilder,
       text: state.text,
       inputKey: StudioDriverKeys.composerInput,
       enabled: state.enabled,

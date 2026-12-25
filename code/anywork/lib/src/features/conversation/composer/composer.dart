@@ -81,32 +81,6 @@ class Composer extends ConsumerWidget {
               builder: (context, ref, _) {
                 final nativeWorkspaceId =
                     workspaceId ?? view.thread?.row?.workspaceId;
-                final settings = ref
-                    .watch(settingsStoreProvider)
-                    .canonical
-                    ?.skills;
-                final observation = nativeWorkspaceId == null
-                    ? null
-                    : ref.watch(
-                        observe<SkillsStateSnapshot>(nativeWorkspaceId),
-                      );
-                final catalog = observation?.phase == ObservationPhase.ready
-                    ? observation?.value
-                    : null;
-                final skills =
-                    nativeWorkspaceId != null &&
-                        catalog != null &&
-                        settings != null &&
-                        settings.enabled &&
-                        catalog.workspaceId == nativeWorkspaceId
-                    ? catalog.summaries
-                          .where(
-                            (skill) =>
-                                skill.userInvocable &&
-                                !settings.disabled.contains(skill.name),
-                          )
-                          .toList()
-                    : const <SkillSummaryView>[];
                 return ComposerContentView(
                   key: ValueKey(target),
                   target: target,
@@ -115,7 +89,44 @@ class Composer extends ConsumerWidget {
                   compact: compact,
                   liveStorage: liveStorage,
                   onAddProject: onAddProject,
-                  skills: skills,
+                  skillCatalogBuilder: (observing, builder) => Consumer(
+                    builder: (context, ref, _) {
+                      final settings = ref
+                          .watch(settingsStoreProvider)
+                          .canonical
+                          ?.skills;
+                      final visible = ModalRoute.isCurrentOf(context) ?? true;
+                      final observation =
+                          !observing ||
+                              !visible ||
+                              settings?.enabled != true ||
+                              nativeWorkspaceId == null
+                          ? null
+                          : ref.watch(
+                              observe<SkillsStateSnapshot>(nativeWorkspaceId),
+                            );
+                      final catalog =
+                          observation?.phase == ObservationPhase.ready
+                          ? observation?.value
+                          : null;
+                      final skills =
+                          nativeWorkspaceId != null &&
+                              catalog != null &&
+                              settings != null &&
+                              settings.enabled &&
+                              catalog.workspaceId == nativeWorkspaceId
+                          ? catalog.summaries
+                                .where(
+                                  (skill) =>
+                                      skill.userInvocable &&
+                                      !settings.disabled.contains(skill.name),
+                                )
+                                .toList()
+                          : const <SkillSummaryView>[];
+
+                      return builder(skills);
+                    },
+                  ),
                   skillCompletionScope: nativeWorkspaceId,
                 );
               },

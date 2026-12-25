@@ -66,6 +66,7 @@ class ConversationComposer extends StatelessWidget {
     this.onKeyEvent,
     this.skillCompletionScope,
     this.skills = const [],
+    this.skillCatalogBuilder,
     super.key,
   });
 
@@ -74,6 +75,7 @@ class ConversationComposer extends StatelessWidget {
   /// Null for ACP. A changed workspace retires only completion, not the draft.
   final Object? skillCompletionScope;
   final List<SkillSummaryView> skills;
+  final SkillCatalogBuilder? skillCatalogBuilder;
   final String text;
   final Key inputKey;
   final ValueChanged<String> onTextChanged;
@@ -274,7 +276,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
   @override
   Widget build(BuildContext context) {
     final action = _composer.primaryAction;
-    Widget buildEditor(VoidCallback submit) => MultilineEnterShortcuts(
+    Widget buildEditor() => MultilineEnterShortcuts(
       controller: _controller,
       child: TextField(
         key: _composer.inputKey,
@@ -286,7 +288,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         maxLines: 8,
         textInputAction: TextInputAction.send,
         onChanged: _composer.onTextChanged,
-        onSubmitted: (_) => submit(),
+        onSubmitted: (_) => _submit(),
         decoration: InputDecoration(
           hintText: context.l10n.composerHint,
           isDense: true,
@@ -299,18 +301,16 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         ),
       ),
     );
-    Widget editor = _composer.skillCompletionScope == null
-        ? buildEditor(_submit)
-        : SkillCompletion(
-            scope: _composer.skillCompletionScope!,
-            controller: _controller,
-            focusNode: _focusNode,
-            skills: _composer.skills,
-            enabled: _composer.enabled,
-            onChanged: _composer.onTextChanged,
-            onSubmit: _submit,
-            builder: buildEditor,
-          );
+    Widget editor = SkillCompletion(
+      scope: _composer.skillCompletionScope,
+      controller: _controller,
+      focusNode: _focusNode,
+      skills: _composer.skills,
+      enabled: _composer.enabled,
+      onChanged: _composer.onTextChanged,
+      catalogBuilder: _composer.skillCatalogBuilder,
+      child: buildEditor(),
+    );
     if (_composer.onPaste case final onPaste?) {
       editor = Actions(
         actions: {
