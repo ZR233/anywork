@@ -294,7 +294,8 @@ void main() {
       expect(badge(find.bySemanticsLabel('Running')), findsOneWidget);
       for (final (activity, label, revision) in [
         (AcpDirectoryActivity.waitingInteraction, 'Waiting for input', 3),
-        (AcpDirectoryActivity.cancelling, 'Stopping current execution', 4),
+        (AcpDirectoryActivity.parked, 'Waiting to resume', 4),
+        (AcpDirectoryActivity.cancelling, 'Stopping current execution', 5),
       ]) {
         transport.emitThread(
           acp.copyWith(title: 'Renamed A', acpActivity: activity),
@@ -310,11 +311,14 @@ void main() {
         if (activity == AcpDirectoryActivity.waitingInteraction) {
           expect(badge(find.byIcon(Icons.help_outline)), findsOneWidget);
           expect(circles, findsNothing);
+        } else if (activity == AcpDirectoryActivity.parked) {
+          expect(badge(find.byIcon(Icons.hourglass_empty)), findsOneWidget);
+          expect(circles, findsNothing);
         } else {
           expect(circles, findsOneWidget);
         }
       }
-      transport.emitThread(acp.copyWith(title: 'Renamed A'), 'A', revision: 5);
+      transport.emitThread(acp.copyWith(title: 'Renamed A'), 'A', revision: 6);
       await pumpClientUntil(
         tester,
         () => badge(find.byType(Tooltip)).evaluate().isEmpty,

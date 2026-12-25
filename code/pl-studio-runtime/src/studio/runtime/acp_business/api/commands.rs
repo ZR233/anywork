@@ -13,11 +13,13 @@ impl SessionCommandOwner {
             .map_err(projection::failure)?
             .context("ACP observation is already claimed")?;
         let active_skills = resources.observe_active_skills();
+        let activity = resources.subscribe_activity();
         Ok(AcpSessionObservation::new(
             observer,
-            resources.completion.clone(),
+            &resources,
+            None,
+            activity,
             resources.subscribe_workflow(),
-            resources.program_owner.clone(),
             active_skills,
         ))
     }

@@ -16,7 +16,12 @@ part 'session_directory.freezed.dart';
 
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
-enum BridgeAcpDirectoryActivity { running, waitingInteraction, cancelling }
+enum BridgeAcpDirectoryActivity {
+  running,
+  waitingInteraction,
+  parked,
+  cancelling,
+}
 
 /// ACP 对端会话的冻结引用，不携带本机执行状态或连接修订。
 class BridgeAcpSessionReference {

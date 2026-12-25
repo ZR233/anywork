@@ -148,7 +148,7 @@ final class AcpAgentBackendView extends AgentBackendView {
   int get hashCode => Object.hash(runtimeType, reference);
 }
 
-enum AcpDirectoryActivity { running, waitingInteraction, cancelling }
+enum AcpDirectoryActivity { running, waitingInteraction, parked, cancelling }
 
 /// 会话目录行：typed 身份四元组加目录事实，是 root/child 与成员归属的唯一判据。
 ///

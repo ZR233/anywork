@@ -23,6 +23,7 @@ use crate::studio::runtime::{SessionCommandOwner, SessionReadOwner, StudioRuntim
 /// An accepted product member and its SDK observation, when available.
 pub struct AcpSessionOpen {
     pub target: AcpSessionTarget,
+    pub activity: AcpSessionActivity,
     pub observation: Option<AcpSessionObservation>,
     pub completion: AcpSessionCompletion,
     pub history_incomplete: bool,
@@ -1112,16 +1113,19 @@ impl SessionReadOwner {
     ) -> Result<AcpBusinessSnapshot, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
         let workflow_state = resources.workflow_snapshot();
-        resources
+        let session = resources
             .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .snapshot()
-            .await
-            .map(|snapshot| {
-                let active_skills = resources.observe_active_skills();
-                projection::snapshot(target, snapshot, workflow_state, active_skills)
-            })
-            .map_err(projection::failure)
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?;
+        let (snapshot, activity) =
+            session.snapshot_with(|snapshot| resources.activity_at(snapshot));
+        let active_skills = resources.observe_active_skills();
+        Ok(projection::snapshot(
+            target,
+            snapshot,
+            activity,
+            workflow_state,
+            active_skills,
+        ))
     }
 }
 
@@ -1150,7 +1154,7 @@ fn validate_existing_member<'a>(
 async fn observe_resident(
     session: &SessionDirectoryRecord,
     agent: &AgentDirectoryRecord,
-    acp: &AcpResources,
+    acp: &Arc<AcpResources>,
     observation: Option<sdk::Observer>,
     reattached: Option<sdk::Snapshot>,
 ) -> AcpSessionOpen {
@@ -1175,17 +1179,21 @@ async fn observe_resident(
         .as_ref()
         .is_some_and(|snapshot| snapshot.resumed_without_history);
     let info_snapshot = snapshot.as_ref().and_then(projection::info_snapshot);
+    let activity_updates = acp.subscribe_activity();
+    let activity = acp.read_activity();
     let workflow_updates = acp.subscribe_workflow();
     let workflow_state = acp.workflow_snapshot();
     let active_skills = acp.observe_active_skills();
     AcpSessionOpen {
         target: target(session, agent, acp),
+        activity: activity.clone(),
         observation: observation.map(|observer| {
             AcpSessionObservation::new(
                 observer,
-                acp.completion.clone(),
+                acp,
+                Some(activity),
+                activity_updates,
                 workflow_updates,
-                acp.program_owner.clone(),
                 active_skills.clone(),
             )
         }),
@@ -1411,8 +1419,14 @@ pub(super) async fn submit_acp_prompt(
         .as_ref()
         .map(super::AcpUnsentPrompt::token)
         .or(admission);
-    resources.revoke_park();
-    let admitted = resources.retain_host_state_on_admission(host_state);
+    let continuation = resources.continuation.clone();
+    let retain_host_state = resources.retain_host_state_on_admission(host_state);
+    let admitted = move |run| {
+        // Only actual SDK admission may supersede a park. Stale Replace,
+        // cancelled Composer preparation, and definite Busy leave it intact.
+        continuation.revoke();
+        retain_host_state(run);
+    };
     let expected_run = expected_run.map(|run| sdk::RunId {
         instance: run.instance,
         sequence: run.sequence,

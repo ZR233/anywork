@@ -766,6 +766,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_acp_server_info_snapshot(dynamic raw);
 
   @protected
+  BridgeAcpSessionActivity dco_decode_box_autoadd_bridge_acp_session_activity(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAcpSessionFrame dco_decode_box_autoadd_bridge_acp_session_frame(
     dynamic raw,
   );
@@ -2437,6 +2442,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpServerInfoSnapshot dco_decode_bridge_acp_server_info_snapshot(
     dynamic raw,
   );
+
+  @protected
+  BridgeAcpSessionActivity dco_decode_bridge_acp_session_activity(dynamic raw);
 
   @protected
   BridgeAcpSessionEvent dco_decode_bridge_acp_session_event(dynamic raw);
@@ -6677,6 +6685,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpSessionActivity sse_decode_box_autoadd_bridge_acp_session_activity(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpSessionFrame sse_decode_box_autoadd_bridge_acp_session_frame(
     SseDeserializer deserializer,
   );
@@ -8832,6 +8845,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpServerInfoSnapshot sse_decode_bridge_acp_server_info_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpSessionActivity sse_decode_bridge_acp_session_activity(
     SseDeserializer deserializer,
   );
 
@@ -14121,6 +14139,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_acp_session_activity(
+    BridgeAcpSessionActivity self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_acp_session_frame(
     BridgeAcpSessionFrame self,
     SseSerializer serializer,
@@ -16595,6 +16619,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_server_info_snapshot(
     BridgeAcpServerInfoSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_session_activity(
+    BridgeAcpSessionActivity self,
     SseSerializer serializer,
   );
 

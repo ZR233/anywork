@@ -7,8 +7,8 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use super::Gap;
 use super::schema::*;
+use super::{Gap, PromptActivity};
 use crate::auth::CleanupBudget;
 
 /// 会话打开意图。Recover 按本次协商能力选择一次打开请求。
@@ -642,6 +642,8 @@ pub struct Snapshot {
     pub modes: Option<SessionModeState>,
     pub active_run: Option<RunId>,
     pub stopping_run: Option<RunId>,
+    /// Prompt activity at this exact snapshot cut, without consuming the observer.
+    pub prompt_activity: Option<PromptActivity>,
     pub last_completed: Option<Completed>,
     pub host_instructions: Option<HostInstructionsSnapshot>,
     pub observation_gap: Option<Gap>,

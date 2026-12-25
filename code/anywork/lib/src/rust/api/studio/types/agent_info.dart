@@ -24,6 +24,7 @@ class BridgeAcpAgentInfoSnapshot {
   final String? peerSessionId;
   final String connectionStatus;
   final bool isLive;
+  final BridgeAcpSessionActivity activity;
   final BridgeAcpServerInfoSnapshot? serverInfo;
   final BridgeAcpCapabilitiesSummary? capabilities;
   final BridgeAcpReportedConfigValue? reportedModel;
@@ -56,6 +57,7 @@ class BridgeAcpAgentInfoSnapshot {
     this.peerSessionId,
     required this.connectionStatus,
     required this.isLive,
+    required this.activity,
     this.serverInfo,
     this.capabilities,
     this.reportedModel,
@@ -88,6 +90,7 @@ class BridgeAcpAgentInfoSnapshot {
       peerSessionId.hashCode ^
       connectionStatus.hashCode ^
       isLive.hashCode ^
+      activity.hashCode ^
       serverInfo.hashCode ^
       capabilities.hashCode ^
       reportedModel.hashCode ^
@@ -122,6 +125,7 @@ class BridgeAcpAgentInfoSnapshot {
           peerSessionId == other.peerSessionId &&
           connectionStatus == other.connectionStatus &&
           isLive == other.isLive &&
+          activity == other.activity &&
           serverInfo == other.serverInfo &&
           capabilities == other.capabilities &&
           reportedModel == other.reportedModel &&

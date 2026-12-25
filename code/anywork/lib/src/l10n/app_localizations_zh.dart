@@ -7000,6 +7000,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpStatusRunning => '正在运行';
 
   @override
+  String get acpStatusWaitingForWake => '等待唤醒';
+
+  @override
   String get acpStatusStopping => '正在中断';
 
   @override

@@ -301,12 +301,14 @@ pub(super) fn info_snapshot(snapshot: &sdk::Snapshot) -> Option<AcpSessionInfoSn
 pub(super) fn snapshot(
     target: AcpSessionTarget,
     snapshot: sdk::Snapshot,
+    activity: AcpSessionActivity,
     workflow_state: Option<AcpWorkflowStateSnapshot>,
     active_skills: Vec<pl_studio_protocol::ActiveSkill>,
 ) -> AcpBusinessSnapshot {
     let info = info_snapshot(&snapshot);
     AcpBusinessSnapshot {
         target,
+        activity,
         acp_session_id: snapshot.session_id.map(|id| id.to_string()),
         ready: snapshot.ready,
         closing: snapshot.closing,
@@ -374,6 +376,7 @@ mod tests {
             modes: None,
             active_run: None,
             stopping_run: None,
+            prompt_activity: None,
             last_completed: None,
             host_instructions: None,
             observation_gap: None,

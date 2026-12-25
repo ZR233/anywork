@@ -36,6 +36,7 @@ import 'package:path/path.dart' as p;
 import 'support/agy_remote_workspace.dart';
 import 'support/agy_host_evidence.dart';
 import 'support/agy_phase_runner.dart';
+import 'support/agy_park_only.dart';
 import 'support/agy_load_only.dart';
 import 'support/agy_restart.dart';
 import 'support/agy_title_only.dart';
@@ -56,6 +57,11 @@ void main() {
     (tester) async {
       if (Platform.environment['ANYWORK_AGY_LIVE'] != '1') {
         throw StateError('Explicit live opt-in requires ANYWORK_AGY_LIVE=1');
+      }
+      final parkOnly = Platform.environment['ANYWORK_AGY_PARK_ONLY'] == '1';
+      if (parkOnly) {
+        // Never silently select another live scenario when park was requested.
+        requireAgyParkEnvironment(Platform.environment);
       }
       if (Platform.environment.containsKey('ANYWORK_AGY_RESTART_PHASE')) {
         await runAgyRestart(binding: binding, tester: tester);
@@ -136,7 +142,8 @@ void main() {
           (!managed || statisticsOnly) &&
           !titleOnly &&
           !draftOnly &&
-          !programOnly;
+          !programOnly &&
+          !parkOnly;
       if (statisticsOnly && !verifySpeed) {
         throw StateError(
           'Statistics-only acceptance requires a local AGY conversation',
@@ -159,7 +166,7 @@ void main() {
           Platform.environment['ANYWORK_AGY_ARGS'] ?? '["acp"]',
         ) as List<dynamic>;
         commandArgs = arguments.cast<String>();
-        if (titleOnly) {
+        if (titleOnly || parkOnly) {
           // No login, permission bypass, alternate config or other CLI actions.
           expect(commandArgs, orderedEquals(['acp']));
         }
@@ -395,7 +402,9 @@ void main() {
         'cached ACP options available before first input',
         timeout: const Duration(seconds: 90),
       );
-      final savedDraft = await draftTransport.openSessionDraft();
+      final savedDraft = await draftTransport.openSessionDraft(
+        workspaceId: project.id,
+      );
       expect(
         graph.client.acpSessions.conversationForThread(savedDraft.threadId),
         isNull,
@@ -410,6 +419,20 @@ void main() {
           record: record,
           closeHarness: closeHarness,
         );
+        return;
+      }
+      if (parkOnly) {
+        await runAgyParkOnly(
+          scene: scene,
+          draftThreadId: savedDraft.threadId,
+          project: project,
+          options: configuration.options,
+          home: Directory(home),
+          evidence: evidence,
+          record: record,
+          closeHarness: closeHarness,
+        );
+        await accountProcesses?.verifyClosed();
         return;
       }
       evidence['initialConfig'] = _configuration(

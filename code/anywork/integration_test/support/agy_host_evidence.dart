@@ -233,12 +233,14 @@ bool _validProgramEvidence(
             'id',
             'status',
             'reason',
+            'hasOriginalResult',
             'eventCount',
             'settledTargetCount',
             'programEvents',
           }) &&
           (data['id'] == null || _isProgramId(data['id'])) &&
           (data['status'] == null || _taskStatuses.contains(data['status'])) &&
+          data['hasOriginalResult'] is bool &&
           const {
             'conditionMet',
             'actionableEvent',

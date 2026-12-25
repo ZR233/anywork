@@ -273,7 +273,8 @@ class SidebarThreadRow extends StatelessWidget {
   ThreadStatusView? get _status => switch (row.backend) {
     NativeAgentBackendView(:final status) => status,
     AcpAgentBackendView() => switch (row.acpActivity) {
-      AcpDirectoryActivity.running => ThreadStatusView.running,
+      AcpDirectoryActivity.running ||
+      AcpDirectoryActivity.parked => ThreadStatusView.running,
       AcpDirectoryActivity.waitingInteraction =>
         ThreadStatusView.waitingInteraction,
       AcpDirectoryActivity.cancelling => ThreadStatusView.cancelling,
@@ -309,7 +310,11 @@ class SidebarThreadRow extends StatelessWidget {
                 child: Center(
                   child: archived || status == null
                       ? const SizedBox.shrink()
-                      : _ThreadStatusBadge(status: status),
+                      : _ThreadStatusBadge(
+                          status: status,
+                          parked:
+                              row.acpActivity == AcpDirectoryActivity.parked,
+                        ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -470,7 +475,9 @@ class SidebarThreadRow extends StatelessWidget {
         ? context.l10n.sidebarLocal
         : 'SSH · $alias';
     final status = _status;
-    final statusLabel = status == null
+    final statusLabel = row.acpActivity == AcpDirectoryActivity.parked
+        ? context.l10n.acpStatusWaitingForWake
+        : status == null
         ? 'ACP'
         : context.threadStatusLabel(status);
     final updated = _relativeUpdatedLabel(context, row.updatedAt);

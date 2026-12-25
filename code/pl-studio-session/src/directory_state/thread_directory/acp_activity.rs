@@ -24,6 +24,7 @@ impl AcpActivitySource {
 
 pub(super) struct AcpActivityProjection {
     source: AcpActivitySource,
+    attached: bool,
     pub(super) activity: Option<AcpDirectoryActivity>,
 }
 
@@ -45,6 +46,15 @@ impl StudioDirectoryState {
         &self,
         agent: &AgentDirectoryRecord,
         instance: u64,
+    ) -> Option<AcpActivityObservation> {
+        self.attach_acp_activity_with(agent, instance, None)
+    }
+
+    pub fn attach_acp_activity_with(
+        &self,
+        agent: &AgentDirectoryRecord,
+        instance: u64,
+        initial: Option<AcpDirectoryActivity>,
     ) -> Option<AcpActivityObservation> {
         let AgentBackend::Acp { reference } = &agent.backend else {
             return None;
@@ -74,10 +84,11 @@ impl StudioDirectoryState {
             agent.thread_id.clone(),
             AcpActivityProjection {
                 source: source.clone(),
-                activity: None,
+                attached: true,
+                activity: initial,
             },
         );
-        if previous.is_some_and(|previous| previous.activity.is_some()) {
+        if previous.and_then(|previous| previous.activity) != initial {
             self.notify_acp_activity(&mut index, &agent.thread_id);
         }
         Some(AcpActivityObservation {
@@ -114,7 +125,9 @@ impl AcpActivityObservation {
             .acp_activity
             .get_mut(&self.thread_id)
             .filter(|projection| {
-                projection.source == self.source && projection.activity != activity
+                projection.attached
+                    && projection.source == self.source
+                    && projection.activity != activity
             })
         {
             projection.activity = activity;
@@ -130,16 +143,17 @@ impl Drop for AcpActivityObservation {
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if index
+        if let Some(projection) = index
             .acp_activity
-            .get(&self.thread_id)
-            .is_some_and(|projection| projection.source == self.source)
-            && index
-                .acp_activity
-                .remove(&self.thread_id)
-                .is_some_and(|projection| projection.activity.is_some())
+            .get_mut(&self.thread_id)
+            .filter(|projection| projection.source == self.source)
         {
-            self.events.notify_acp_activity(&mut index, &self.thread_id);
+            // Retire the source, retaining only its admission watermark
+            // until directory membership changes.
+            projection.attached = false;
+            if projection.activity.take().is_some() {
+                self.events.notify_acp_activity(&mut index, &self.thread_id);
+            }
         }
     }
 }

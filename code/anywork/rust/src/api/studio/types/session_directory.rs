@@ -95,6 +95,7 @@ pub enum BridgeAgentBackend {
 pub enum BridgeAcpDirectoryActivity {
     Running,
     WaitingInteraction,
+    Parked,
     Cancelling,
 }
 

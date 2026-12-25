@@ -364,6 +364,18 @@ impl Session {
         content: Vec<ContentBlock>,
         admission: &CancellationToken,
     ) -> Result<RunId, Error> {
+        self.submit_host_prompt_with_admission(content, admission, |_| {})
+            .await
+    }
+
+    /// Receives the exact run at the same cut as SDK Host prompt admission.
+    /// The callback must be short and must not reenter this Session.
+    pub async fn submit_host_prompt_with_admission(
+        &self,
+        content: Vec<ContentBlock>,
+        admission: &CancellationToken,
+        admitted: impl FnOnce(RunId) + Send + 'static,
+    ) -> Result<RunId, Error> {
         let permit = tokio::select! {
             biased;
             () = admission.cancelled() => return Err(Error::Stale),
@@ -378,7 +390,7 @@ impl Session {
                     host: content,
                     client_input_id: None,
                 },
-                admitted: Box::new(|_| {}),
+                admitted: Box::new(admitted),
                 reply,
             },
         ));
@@ -1122,7 +1134,7 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn publish_activity(&self) {
+    fn prompt_activity(&self) -> Option<PromptActivity> {
         let activity = self
             .active
             .as_ref()
@@ -1140,11 +1152,15 @@ impl State {
                     PromptActivity::Running
                 }
             });
-        let activity = activity.or_else(|| {
+        activity.or_else(|| {
             self.stopping_run
                 .filter(|_| !self.closing && !self.finished)
                 .map(|_| PromptActivity::Cancelling)
-        });
+        })
+    }
+
+    fn publish_activity(&self) {
+        let activity = self.prompt_activity();
         if let Some(changes) = &self.activity_changes {
             changes.send_if_modified(|previous| {
                 if *previous == activity {
@@ -1281,6 +1297,7 @@ impl State {
             modes: self.modes.clone(),
             active_run: self.active.as_ref().map(|run| run.id),
             stopping_run: self.stopping_run,
+            prompt_activity: self.prompt_activity(),
             last_completed: self.last_completed.clone(),
             host_instructions: self.host_instructions.clone(),
             observation_gap: self.events.gap(),

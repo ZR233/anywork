@@ -13233,6 +13233,12 @@ abstract class AppLocalizations {
   /// **'Running'**
   String get acpStatusRunning;
 
+  /// No description provided for @acpStatusWaitingForWake.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting to resume'**
+  String get acpStatusWaitingForWake;
+
   /// No description provided for @acpStatusStopping.
   ///
   /// In en, this message translates to:

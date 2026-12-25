@@ -80,7 +80,7 @@ AcpTimelineHeaderViewState acpTimelineHeaderViewModel(
   return AcpTimelineHeaderViewState(
     loading: asyncState.isLoading || state?.openPending == true,
     ready: state?.ready ?? false,
-    running: state?.activeRun != null,
+    running: state?.activity.kind == AcpSessionActivityKind.running,
     disconnected: state?.disconnected ?? false,
     observationEnded: state?.observationEnded ?? false,
     canRecover: owner?.canRecover ?? asyncState.hasError,
@@ -105,7 +105,7 @@ AcpTimelineHistory acpTimelineRowsViewModel(Ref ref, String threadId) {
       return (
         contentTarget: value?.contentTarget,
         content: value?.content ?? const <AcpConversationContentItem>[],
-        running: value?.activeRun != null,
+        running: value?.activity.kind == AcpSessionActivityKind.running,
         replaying:
             value?.ready == false &&
             value?.observationEnded == false &&

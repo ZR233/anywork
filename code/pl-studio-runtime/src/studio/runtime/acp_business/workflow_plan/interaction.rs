@@ -822,6 +822,27 @@ impl AcpWorkflowPlanOwner {
         self.interaction_wakes.subscribe()
     }
 
+    pub(in crate::studio::runtime::acp_business) fn interaction_wake_due(&self) -> bool {
+        let guard = self.inner.lock();
+        guard.wake_claim.is_none()
+            && guard.unconfirmed_write.is_none()
+            && guard
+                .interactions
+                .iter()
+                .any(|record| record.needs_wake(&guard.plan))
+    }
+
+    pub(in crate::studio::runtime::acp_business) fn interaction_activity(&self) -> (bool, bool) {
+        let guard = self.inner.lock();
+        let pending = guard.active_interaction().is_some();
+        let waking = guard.wake_claim.is_some()
+            || guard
+                .interactions
+                .iter()
+                .any(|record| record.needs_wake(&guard.plan));
+        (pending, waking)
+    }
+
     pub(in crate::studio::runtime) fn claim_interaction_wake(&self) -> Option<String> {
         let mut guard = self.inner.lock();
         if guard.wake_claim.is_some() || guard.unconfirmed_write.is_some() {
@@ -911,6 +932,7 @@ impl AcpWorkflowPlanOwner {
             .is_some_and(|claim| claim.id == id)
         {
             guard.wake_claim = None;
+            self.interaction_wakes.send_modify(|version| *version += 1);
         }
         Ok(())
     }

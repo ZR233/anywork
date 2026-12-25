@@ -469,7 +469,7 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
     if (interrupting && !hasSendableInput) {
       return AcpComposerPrimaryActionKind.stopping;
     }
-    if (isRunning && !hasSendableInput) {
+    if ((isRunning || canInterrupt) && !hasSendableInput) {
       return AcpComposerPrimaryActionKind.stop;
     }
     return isRunning
@@ -482,6 +482,8 @@ enum AcpSessionStatusPhase {
   connecting,
   ready,
   running,
+  waitingInteraction,
+  parked,
   stopping,
   completed,
   disconnected,

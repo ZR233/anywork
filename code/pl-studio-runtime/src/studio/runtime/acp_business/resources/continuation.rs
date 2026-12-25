@@ -131,6 +131,24 @@ struct ParkRecord {
     registration: Arc<ParkRegistration>,
     state: ParkState,
     last_error: Option<String>,
+    local_stop: Option<ParkStop>,
+    /// An interaction may wake first, before this park's condition is ready.
+    interaction_run: Option<RunId>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum ParkStop {
+    Stopping,
+    Cancelled,
+    Failed(String),
+}
+
+pub(super) struct ParkActivity {
+    pub(super) origin: RunId,
+    pub(super) state: ParkState,
+    pub(super) error: Option<String>,
+    pub(super) local_stop: Option<ParkStop>,
+    pub(super) completion_run: RunId,
 }
 
 #[derive(Debug)]
@@ -195,6 +213,8 @@ impl ContinuationOwner {
             registration: Arc::new(registration),
             state: ParkState::Registered,
             last_error: None,
+            local_stop: None,
+            interaction_run: None,
         });
         bump(&mut inner, &self.changed);
         let park_id = inner
@@ -224,11 +244,16 @@ impl ContinuationOwner {
     /// Stop addresses the originating run, even after its ACP prompt ended.
     /// A stale run must never revoke the new prompt's continuation.
     pub(super) fn revoke_origin(&self, origin: RunId) -> bool {
+        self.stop_origin(origin, ParkStop::Cancelled, true)
+    }
+
+    fn stop_origin(&self, origin: RunId, stop: ParkStop, allow_interaction_run: bool) -> bool {
         let mut inner = self.inner.lock();
         let Some(park) = &mut inner.park else {
             return false;
         };
-        if park.registration.origin != origin
+        if (park.registration.origin != origin
+            && !(allow_interaction_run && park.interaction_run == Some(origin)))
             || !matches!(
                 park.state,
                 ParkState::Registered | ParkState::Armed | ParkState::Claimed
@@ -237,9 +262,51 @@ impl ContinuationOwner {
             return false;
         }
         park.state = ParkState::Revoked;
+        park.local_stop = Some(stop);
         park.registration.trace("parkRevoked", None);
         bump(&mut inner, &self.changed);
         true
+    }
+
+    /// The park is irrevocably sealed before scope cleanup can block. A
+    /// dropped waiter cannot leave a permanently stopping observation.
+    pub(super) fn begin_stop(&self, origin: RunId) -> Option<ParkStopGuard<'_>> {
+        self.stop_origin(origin, ParkStop::Stopping, false)
+            .then_some(ParkStopGuard {
+                owner: self,
+                origin,
+            })
+    }
+
+    pub(super) fn activity(&self) -> Option<ParkActivity> {
+        self.inner.lock().park.as_ref().map(|park| ParkActivity {
+            origin: park.registration.origin,
+            state: park.state,
+            error: park.last_error.clone(),
+            local_stop: park.local_stop.clone(),
+            completion_run: park.interaction_run.unwrap_or(park.registration.origin),
+        })
+    }
+
+    pub(super) fn interaction_admitted(&self, run: RunId) {
+        let mut inner = self.inner.lock();
+        if let Some(park) = &mut inner.park
+            && matches!(park.state, ParkState::Armed)
+        {
+            park.interaction_run = Some(run);
+        }
+    }
+
+    pub(super) fn fail_waiting(&self, message: String) {
+        let mut inner = self.inner.lock();
+        if let Some(park) = &mut inner.park
+            && matches!(park.state, ParkState::Armed)
+        {
+            park.state = ParkState::Revoked;
+            park.last_error = Some(message);
+            park.registration.trace("parkRevoked", None);
+            bump(&mut inner, &self.changed);
+        }
     }
 
     /// Reconciles the exact origin against the current SDK snapshot.  A park
@@ -252,7 +319,7 @@ impl ContinuationOwner {
         if !matches!(park.state, ParkState::Registered | ParkState::Armed) {
             return;
         }
-        let origin = park.registration.origin;
+        let origin = park.interaction_run.unwrap_or(park.registration.origin);
         if snapshot.active_run == Some(origin) {
             return;
         }
@@ -264,7 +331,10 @@ impl ContinuationOwner {
             let newer_completion = snapshot.last_completed.as_ref().is_some_and(|done| {
                 done.run.instance == origin.instance && done.run.sequence > origin.sequence
             });
-            if snapshot.active_run.is_some_and(|run| run != origin) || newer_completion {
+            let newer_active = snapshot.active_run.is_some_and(|run| {
+                run.instance == origin.instance && run.sequence > origin.sequence
+            });
+            if newer_active || newer_completion {
                 park.state = ParkState::Revoked;
                 park.registration.trace("parkRevoked", None);
                 bump(&mut inner, &self.changed);
@@ -328,7 +398,8 @@ impl ContinuationOwner {
         self.set_state(registration, state, error);
     }
 
-    pub(crate) fn state(&self) -> Option<(String, ParkState)> {
+    #[cfg(test)]
+    fn state(&self) -> Option<(String, ParkState)> {
         self.inner
             .lock()
             .park
@@ -354,6 +425,11 @@ impl ContinuationOwner {
             ParkState::Revoked => park.registration.trace("parkRevoked", None),
             _ => {}
         }
+        // Busy is local to the wake driver, which already waits for the next
+        // completion/readiness edge. Do not wake it with its own retry.
+        if state != ParkState::Armed {
+            bump(&mut inner, &self.changed);
+        }
     }
 
     pub(crate) fn is_claimed(&self, registration: &ParkRegistration) -> bool {
@@ -361,6 +437,37 @@ impl ContinuationOwner {
         inner.park.as_ref().is_some_and(|park| {
             park.state == ParkState::Claimed && equivalent(&park.registration, registration)
         })
+    }
+}
+
+pub(super) struct ParkStopGuard<'a> {
+    owner: &'a ContinuationOwner,
+    origin: RunId,
+}
+
+impl ParkStopGuard<'_> {
+    pub(super) fn finish(self, result: &Result<(), pl_acp::session::Error>) {
+        self.settle(match result {
+            Ok(()) => ParkStop::Cancelled,
+            Err(error) => ParkStop::Failed(error.to_string()),
+        });
+    }
+
+    fn settle(&self, stop: ParkStop) {
+        let mut inner = self.owner.inner.lock();
+        if let Some(park) = &mut inner.park
+            && park.registration.origin == self.origin
+            && matches!(&park.local_stop, Some(ParkStop::Stopping))
+        {
+            park.local_stop = Some(stop);
+            bump(&mut inner, &self.owner.changed);
+        }
+    }
+}
+
+impl Drop for ParkStopGuard<'_> {
+    fn drop(&mut self) {
+        self.settle(ParkStop::Failed("ACP park stop did not settle".into()));
     }
 }
 
@@ -409,7 +516,9 @@ fn bump(inner: &mut Inner, changed: &watch::Sender<u64>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::activity::project;
     use super::*;
+    use crate::AcpSessionActivity as Activity;
     use pl_acp::session::{Completed, LocalStop, schema};
 
     fn registration(origin: RunId) -> ParkRegistration {
@@ -456,6 +565,7 @@ mod tests {
             modes: None,
             active_run: None,
             stopping_run: None,
+            prompt_activity: None,
             last_completed: Some(Completed {
                 run: origin,
                 completion_sequence: 1,
@@ -476,6 +586,105 @@ mod tests {
             completed_turns: 1,
             updated_at: None,
         }
+    }
+
+    #[test]
+    fn request_completion_does_not_end_parked_work_or_an_interposed_interaction() {
+        use pl_acp::session::PromptActivity;
+
+        let owner = ContinuationOwner::default();
+        let origin = RunId {
+            instance: 7,
+            sequence: 3,
+        };
+        let interaction = RunId {
+            sequence: 4,
+            ..origin
+        };
+        let continuation = RunId {
+            sequence: 5,
+            ..origin
+        };
+        owner
+            .register(registration(origin), "generation-1", 7)
+            .unwrap();
+        let activity = |snapshot: &pl_acp::session::Snapshot, pending| {
+            project(snapshot, owner.activity(), (pending, false), false)
+        };
+        let mut origin_active = snapshot(origin, true);
+        origin_active.active_run = Some(origin);
+        origin_active.last_completed = None;
+        assert_eq!(
+            activity(&origin_active, false),
+            Activity::Running {
+                run: super::super::super::projection::run(origin)
+            }
+        );
+        let origin_complete = snapshot(origin, true);
+        let origin_run = super::super::super::projection::run(origin);
+        let parked = Activity::Parked { run: origin_run };
+        assert_eq!(activity(&origin_complete, false), parked);
+        assert_eq!(
+            activity(&origin_complete, true),
+            Activity::WaitingInteraction {
+                prompt_run: None,
+                parked_run: Some(origin_run)
+            },
+        );
+        owner.reconcile(&origin_complete);
+        owner.interaction_admitted(interaction);
+        let interaction_complete = snapshot(interaction, true);
+        assert_eq!(activity(&interaction_complete, false), parked);
+        owner.reconcile(&interaction_complete);
+        let claim = owner.candidate().expect("park still owns following work");
+        let mut active = interaction_complete.clone();
+        active.active_run = Some(continuation);
+        let continuation_run = super::super::super::projection::run(continuation);
+        assert_eq!(
+            activity(&active, false),
+            Activity::Running {
+                run: continuation_run
+            }
+        );
+        owner.finish(&claim, ParkSubmission::Accepted, None);
+        active.prompt_activity = Some(PromptActivity::Cancelling);
+        assert_eq!(
+            activity(&active, true),
+            Activity::Stopping {
+                run: continuation_run
+            }
+        );
+        assert_eq!(
+            activity(&snapshot(continuation, false), false),
+            Activity::Cancelled
+        );
+    }
+
+    #[test]
+    fn park_admission_error_is_not_the_origin_success() {
+        let owner = ContinuationOwner::default();
+        let origin = RunId {
+            instance: 7,
+            sequence: 3,
+        };
+        owner
+            .register(registration(origin), "generation-1", 7)
+            .unwrap();
+        let completed = snapshot(origin, true);
+        owner.reconcile(&completed);
+        let claim = owner.candidate().unwrap();
+        owner.finish(
+            &claim,
+            ParkSubmission::Unknown,
+            Some("RPC disconnected".into()),
+        );
+        assert_eq!(
+            project(&completed, owner.activity(), (false, false), false),
+            Activity::Failed {
+                message: "RPC disconnected".into()
+            },
+        );
+        assert!(owner.candidate().is_none());
     }
 
     #[test]

@@ -65,6 +65,16 @@ final class _AttachmentTransport extends TestConversationTransport {
   }
 }
 
+AcpActivityUpdatedEventView _promptActivity(
+  AcpRunIdView run, {
+  AcpSessionActivityKind kind = AcpSessionActivityKind.running,
+}) => AcpActivityUpdatedEventView((
+  kind: kind,
+  promptRun: run,
+  parkedRun: null,
+  detail: null,
+));
+
 IconButton _sendButtonWidget(WidgetTester tester, String threadId) {
   final primary = find.byKey(
     ValueKey(AcpViewKeyValues.composerPrimaryAction(threadId)),
@@ -207,6 +217,7 @@ void main() {
       await tester.pumpWidget(
         h.scope(const AcpComposerConnector(threadId: 'thread')),
       );
+      h.emit(_promptActivity(oldRun));
       h.emit(AcpHostPromptStartedEventView(oldRun));
       await tester.pumpAndSettle();
       final action = find.byKey(
@@ -322,6 +333,7 @@ void main() {
     await tester.pumpWidget(
       h.scope(const AcpComposerConnector(threadId: 'thread')),
     );
+    h.emit(_promptActivity(previous));
     h.emit(AcpHostPromptStartedEventView(previous));
     await tester.pumpAndSettle();
     expect(h.owner.state.activeRun, previous);
@@ -1085,6 +1097,8 @@ void main() {
     expect(prompt.text, '从草稿发送');
     expect(draft.state.draft, isEmpty);
     expect(draft.state.submissionRevision, greaterThan(0));
+    harness.emit(_promptActivity(harness.port.run));
+    await tester.pumpAndSettle();
     expect(find.text('中断'), findsNothing);
     expect(find.byTooltip('中断'), findsOneWidget);
   });
@@ -1134,6 +1148,7 @@ void main() {
         composing: TextRange(start: 1, end: 3),
       );
       sending.complete(run);
+      harness.emit(_promptActivity(run));
       await tester.pump();
       expect(harness.owner.state.activeRun, run);
       expect(draft.state.draft, '下一条草稿');
@@ -1147,6 +1162,7 @@ void main() {
       await tester.tap(action);
       await tester.pump();
       harness.emit(AcpRunStoppingEventView(run, true));
+      harness.emit(_promptActivity(run, kind: AcpSessionActivityKind.stopping));
       await tester.pump();
       expect(find.byTooltip('正在中断'), findsWidgets);
       expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
@@ -1190,6 +1206,14 @@ void main() {
         completeRun();
       }
       harness.emit(AcpRunStoppingEventView(run, false));
+      harness.emit(
+        const AcpActivityUpdatedEventView((
+          kind: AcpSessionActivityKind.cancelled,
+          promptRun: null,
+          parkedRun: null,
+          detail: null,
+        )),
+      );
       await tester.pumpAndSettle();
       expect(harness.owner.state.activeRun, isNull);
       expect(harness.owner.state.stoppingRun, isNull);
@@ -1218,6 +1242,7 @@ void main() {
     expect(find.byTooltip('中断'), findsNothing);
 
     final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.two);
+    harness.emit(_promptActivity(run));
     harness.emit(AcpHostPromptStartedEventView(run));
     await tester.pumpAndSettle();
     final stop = find.byTooltip('中断');
@@ -1257,6 +1282,14 @@ void main() {
       ),
     );
     harness.emit(AcpRunStoppingEventView(run, false));
+    harness.emit(
+      const AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.cancelled,
+        promptRun: null,
+        parkedRun: null,
+        detail: null,
+      )),
+    );
     await tester.pumpAndSettle();
     expect(stop, findsNothing);
     expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);

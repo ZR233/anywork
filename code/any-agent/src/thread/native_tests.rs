@@ -1380,7 +1380,8 @@ async fn external_idle_wake_ignores_output_and_rearms_on_tool_completion() {
                 .await
                 .unwrap();
         }
-        let query = ObserveRequest::new(JoinCondition::Any)
+        // Explicit idle reminders still break a precise All join.
+        let query = ObserveRequest::new(JoinCondition::All)
             .with_targets(vec![ObserveTarget::Task(task.id.clone())])
             .with_cursor(cursor)
             .with_deadline(Some(since + Duration::from_secs(35)));
@@ -1400,6 +1401,120 @@ async fn external_idle_wake_ignores_output_and_rearms_on_tool_completion() {
     host.wait_task(&task.id, CancellationToken::new())
         .await
         .unwrap();
+    host.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn external_all_wait_does_not_break_on_the_default_idle_reminder() {
+    use crate::thread::{
+        external::ExternalProgram,
+        observe::{
+            JoinCondition, ObservationQuery, ObservationReason, ObserveRequest, ObserveTarget,
+        },
+    };
+
+    let host = AgentHost::start_external("wait-all-default-idle".into()).unwrap();
+    let started = CancellationToken::new();
+    let finish = CancellationToken::new();
+    install(
+        &host,
+        {
+            let started = started.clone();
+            let finish = finish.clone();
+            move |_, _| {
+                let finish = finish.clone();
+                started.cancel();
+                async move {
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output":"done"})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let task = host
+        .submit_external(
+            ExternalProgram {
+                input: OpaquePayload::new(
+                    "application/json",
+                    1,
+                    r#"{"code":"held","defaultIdle":true,"wakeIntervalMs":30000}"#,
+                )
+                .unwrap(),
+                client_request_id: None,
+                prompt_id: Some("park-origin".into()),
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    started.cancelled().await;
+    let all = ObserveRequest::new(JoinCondition::All)
+        .with_targets(vec![ObserveTarget::Task(task.id.clone())]);
+    assert_eq!(
+        host.initial_observation(&all).await.unwrap().reason,
+        ObservationReason::Pending
+    );
+
+    tokio::time::advance(Duration::from_secs(30)).await;
+    observe(&host, |snapshot| {
+        snapshot
+            .inbox
+            .iter()
+            .any(|record| record.is_program_tick() && record.message.source_id == task.id)
+    })
+    .await;
+    // The tick actually exists and Any can see its eligibility without offering
+    // an independent batch that All would then correctly have to replay.
+    let any = ObserveRequest {
+        condition: JoinCondition::Any,
+        ..all.clone()
+    };
+    assert_eq!(
+        host.check_condition(&any).await.unwrap().reason,
+        ObservationReason::Actionable
+    );
+    assert_eq!(
+        host.check_condition(&all).await.unwrap().reason,
+        ObservationReason::Pending
+    );
+    let pending = host.initial_observation(&all).await.unwrap();
+    assert_eq!(pending.reason, ObservationReason::Pending);
+    assert!(pending.batch.events.is_empty());
+
+    let mut delivery = host.subscribe_delivery().into_watch();
+    finish.cancel();
+    let completed = host
+        .observe_join(all.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(completed.reason, ObservationReason::Condition);
+    assert!(delivery.has_changed().unwrap());
+    delivery.changed().await.unwrap();
+    assert_eq!(completed.settled.len(), 1);
+    assert_eq!(
+        completed.settled[0].target,
+        ObserveTarget::Task(task.id.clone())
+    );
+    assert_eq!(completed.settled[0].status, task::TaskStatus::Succeeded);
+    assert_eq!(
+        completed.batch.events.len(),
+        1,
+        "terminal result supersedes the unoffered tick"
+    );
+    assert_eq!(completed.batch.events[0]["type"], "task_completed");
+    assert_eq!(
+        completed.batch.events[0]["id"].as_str(),
+        Some(task.id.as_str())
+    );
+
+    let replay = host
+        .observe_once(all, ObservationQuery::Batch, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(replay.batch.cursor, completed.batch.cursor);
+    assert_eq!(replay.batch.events, completed.batch.events);
     host.close().await.unwrap();
 }
 

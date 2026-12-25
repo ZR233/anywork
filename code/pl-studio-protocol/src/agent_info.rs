@@ -118,6 +118,8 @@ pub struct AcpAgentInfoSnapshot {
     pub peer_session_id: Option<String>,
     pub connection_status: String,
     pub is_live: bool,
+    #[serde(default)]
+    pub activity: crate::AcpSessionActivity,
     pub server_info: Option<AcpServerInfoSnapshot>,
     pub capabilities: Option<AcpCapabilitiesSummary>,
     pub reported_model: Option<AcpReportedConfigValue>,

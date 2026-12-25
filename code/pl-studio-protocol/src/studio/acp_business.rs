@@ -96,6 +96,54 @@ pub struct AcpRunId {
     pub sequence: u64,
 }
 
+/// Logical work of one resident ACP session, independent of its connection
+/// and of the ordered history of individual prompt requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AcpSessionActivity {
+    #[default]
+    Idle,
+    Running {
+        run: AcpRunId,
+    },
+    WaitingInteraction {
+        prompt_run: Option<AcpRunId>,
+        parked_run: Option<AcpRunId>,
+    },
+    Parked {
+        run: AcpRunId,
+    },
+    /// A resolved interaction still needs to be delivered by the host.
+    Waking,
+    Stopping {
+        run: AcpRunId,
+    },
+    Completed {
+        stop_reason: String,
+    },
+    Cancelled,
+    Failed {
+        message: String,
+    },
+}
+
+impl AcpSessionActivity {
+    pub fn directory_activity(&self) -> Option<crate::AcpDirectoryActivity> {
+        use crate::AcpDirectoryActivity as Row;
+        Some(match self {
+            Self::Running { .. } => Row::Running,
+            Self::WaitingInteraction { .. } => Row::WaitingInteraction,
+            Self::Parked { .. } | Self::Waking => Row::Parked,
+            Self::Stopping { .. } => Row::Cancelling,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AcpSubmitComposerRequest {
     pub target: AcpSessionTarget,
@@ -395,6 +443,9 @@ pub enum AcpEntryChange {
     rename_all_fields = "camelCase"
 )]
 pub enum AcpSessionEvent {
+    ActivityUpdated {
+        activity: AcpSessionActivity,
+    },
     Initialized {
         capabilities: Box<AgentCapabilities>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,6 +520,8 @@ pub enum AcpSessionFrame {
     Accepted {
         target: AcpSessionTarget,
         has_observation: bool,
+        #[serde(default)]
+        activity: AcpSessionActivity,
         /// The SDK selected Resume, which does not provide history.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         history_incomplete: bool,
@@ -496,6 +549,8 @@ pub enum AcpSessionFrame {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpBusinessSnapshot {
     pub target: AcpSessionTarget,
+    #[serde(default)]
+    pub activity: AcpSessionActivity,
     pub acp_session_id: Option<String>,
     pub ready: bool,
     pub closing: bool,

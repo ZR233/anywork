@@ -164,7 +164,52 @@ Future<AcpConversationSession> _open(AcpSessionClient client) async {
   return owner;
 }
 
+AcpSessionFrameView _runningActivity(AcpRunIdView run) => _event(
+  AcpActivityUpdatedEventView((
+    kind: AcpSessionActivityKind.running,
+    promptRun: run,
+    parkedRun: null,
+    detail: null,
+  )),
+);
+
 void main() {
+  test(
+    'park and host continuation stop identities are independent of replay',
+    () async {
+      final source = ControlledAcpObservation([
+        AcpAcceptedFrameView(
+          target: _target,
+          hasObservation: true,
+          activity: (
+            kind: AcpSessionActivityKind.parked,
+            promptRun: null,
+            parkedRun: _run,
+            detail: null,
+          ),
+        ),
+        _ready(),
+        _settled,
+      ]);
+      final port = _port(source);
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+      expect(owner.state.activeRun, isNull);
+      await owner.interrupt();
+      expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
+
+      // The resumed run can become observable before delivery of the origin's
+      // physical completion or the ordered HostPromptStarted event.
+      _push(source, _runningActivity(_nextRun));
+      _push(source, _event(AcpCompletedEventView(_completion(_run))));
+      await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
+      expect(owner.state.activity.kind, AcpSessionActivityKind.running);
+      await owner.interrupt();
+      expect((port.calls.last.$2 as AcpInterruptRequestView).run, _nextRun);
+    },
+  );
+
   test('completion annotates only the indicated text part without changing the previous snapshot', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final client = AcpSessionClient(port: _port(source));
@@ -1597,6 +1642,8 @@ void main() {
     expect(rememberedAnswer.rememberForSession, isTrue);
     _push(source, _event(permission));
     await owner.source.waitFor((s) => s.pendingPermissions.isNotEmpty);
+    _push(source, _runningActivity(_run));
+    await owner.source.waitFor((s) => s.activity.stoppableRun == _run);
     await owner.interrupt();
     expect(owner.state.pendingPermissions, isEmpty);
     expect(
@@ -1786,6 +1833,8 @@ void main() {
 
       _push(source, _event(AcpHostPromptStartedEventView(_run)));
       await owner.source.waitFor((s) => s.activeRun == _run);
+      _push(source, _runningActivity(_run));
+      await owner.source.waitFor((s) => s.activity.stoppableRun == _run);
       final stopping = owner.interrupt();
       _push(source, _event(AcpCompletedEventView(_completion(_run))));
       _push(source, _event(AcpHostPromptStartedEventView(_nextRun)));
@@ -1893,9 +1942,24 @@ void main() {
       await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
       expect(owner.state.activeRun, isNull);
       expect(owner.state.stoppingRun, _run);
+      _push(
+        source,
+        _event(
+          AcpActivityUpdatedEventView((
+            kind: AcpSessionActivityKind.stopping,
+            promptRun: _run,
+            parkedRun: null,
+            detail: null,
+          )),
+        ),
+      );
+      await owner.source.waitFor(
+        (s) => s.activity.kind == AcpSessionActivityKind.stopping,
+      );
       await owner.interrupt();
       expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
 
+      _push(source, _event(AcpActivityUpdatedEventView(acpIdleActivity)));
       _push(source, _event(AcpRunStoppingEventView(_run, false)));
       await owner.source.waitFor((s) => s.stoppingRun == null);
       port.run = _nextRun;
@@ -1919,7 +1983,10 @@ void main() {
       addTearDown(client.dispose);
       final owner = await _open(client);
       await owner.send(_input);
+      _push(source, _runningActivity(_run));
+      await owner.source.waitFor((s) => s.activity.stoppableRun == _run);
       final interrupting = owner.interrupt();
+      _push(source, _event(AcpActivityUpdatedEventView(acpIdleActivity)));
       _push(source, _event(AcpCompletedEventView(_completion(_run))));
       await owner.source.waitFor((s) => s.lastCompleted != null);
       port.run = _nextRun;

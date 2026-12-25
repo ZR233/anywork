@@ -146,6 +146,7 @@ AcpAgentInfoSnapshot _acpAgentInfoSnapshotFromFrb(
   serviceKind: value.serviceKind,
   peerSessionId: value.peerSessionId,
   connectionStatus: value.connectionStatus,
+  activity: acp_mapper.acpActivityFromFrb(value.activity),
   isLive: value.isLive,
   serverInfo: value.serverInfo == null
       ? null

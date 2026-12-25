@@ -137,6 +137,7 @@ impl From<p::AcpAgentInfoSnapshot> for BridgeAcpAgentInfoSnapshot {
             peer_session_id: value.peer_session_id,
             connection_status: value.connection_status,
             is_live: value.is_live,
+            activity: value.activity.into(),
             server_info: value.server_info.map(super::acp_business::server_info),
             capabilities: value.capabilities.map(Into::into),
             reported_model: value.reported_model.map(Into::into),

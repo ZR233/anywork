@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -67,7 +68,12 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
         state?.disconnected == true ||
         state?.observationEnded == true ||
         (state?.error != null && state?.ready != true);
-    final interrupting = !canRecover && state?.stoppingRun != null;
+    final activity = state?.activity ?? acpIdleActivity;
+    final interrupting =
+        !canRecover &&
+        (activity.kind == AcpSessionActivityKind.stopping ||
+            (activity.promptRun != null &&
+                activity.promptRun == state?.stoppingRun));
     final session = (
       hasState: state != null,
       disconnected: state?.disconnected ?? false,
@@ -77,7 +83,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       configPending: state?.configPending ?? false,
       configError: state?.configError,
       sendPending: state?.sendPending ?? false,
-      isRunning: state?.activeRun != null || interrupting,
+      isRunning: activity.promptRun != null || interrupting,
     );
 
     final blocker = session.sendPending
@@ -114,7 +120,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       isRunning: session.isRunning && !canRecover,
       interrupting: interrupting,
       canInterrupt:
-          session.isRunning &&
+          activity.stoppableRun != null &&
           !session.sendPending &&
           !draft.isSubmissionPending &&
           !interrupting &&

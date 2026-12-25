@@ -596,6 +596,42 @@ final class AcpCompletedEventView extends AcpSessionEventView {
   final AcpCompletedRunView completed;
 }
 
+enum AcpSessionActivityKind {
+  idle,
+  running,
+  waitingInteraction,
+  parked,
+  stopping,
+  completed,
+  cancelled,
+  failed,
+}
+
+/// Resident logical work, not the history or lifecycle of individual prompts.
+typedef AcpSessionActivityView = ({
+  AcpSessionActivityKind kind,
+  AcpRunIdView? promptRun,
+  AcpRunIdView? parkedRun,
+  String? detail,
+});
+
+const acpIdleActivity = (
+  kind: AcpSessionActivityKind.idle,
+  promptRun: null,
+  parkedRun: null,
+  detail: null,
+);
+
+extension AcpSessionActivityActions on AcpSessionActivityView {
+  AcpRunIdView? get stoppableRun =>
+      kind == AcpSessionActivityKind.stopping ? null : promptRun ?? parkedRun;
+}
+
+final class AcpActivityUpdatedEventView extends AcpSessionEventView {
+  const AcpActivityUpdatedEventView(this.activity);
+  final AcpSessionActivityView activity;
+}
+
 final class AcpWorkflowStateUpdatedEventView extends AcpSessionEventView {
   const AcpWorkflowStateUpdatedEventView(this.state);
   final AcpWorkflowStateView state;
@@ -628,6 +664,7 @@ final class AcpAcceptedFrameView extends AcpSessionFrameView {
   const AcpAcceptedFrameView({
     required this.target,
     required this.hasObservation,
+    this.activity = acpIdleActivity,
     this.historyIncomplete = false,
     this.activeRun,
     this.stoppingRun,
@@ -637,6 +674,7 @@ final class AcpAcceptedFrameView extends AcpSessionFrameView {
   });
   final AcpSessionTargetView target;
   final bool hasObservation;
+  final AcpSessionActivityView activity;
   final bool historyIncomplete;
   final AcpRunIdView? activeRun;
   final AcpRunIdView? stoppingRun;
@@ -658,6 +696,7 @@ final class AcpEventFrameView extends AcpSessionFrameView {
 final class AcpBusinessSnapshotView {
   AcpBusinessSnapshotView({
     required this.target,
+    this.activity = acpIdleActivity,
     required this.ready,
     required this.closing,
     required this.configPending,
@@ -678,6 +717,7 @@ final class AcpBusinessSnapshotView {
        authMethods = List.unmodifiable(authMethods),
        activeSkills = List.unmodifiable(activeSkills);
   final AcpSessionTargetView target;
+  final AcpSessionActivityView activity;
   final AcpRemoteSessionId? acpSessionId;
   final bool ready;
   final bool closing;

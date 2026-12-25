@@ -22,46 +22,20 @@ String? _trimOrNull(String? value) {
   return trimmed == null || trimmed.isEmpty ? null : trimmed;
 }
 
-(AcpStopReasonKind?, String?) _mapStopReason(AcpCompletedRunView? completed) {
-  if (completed == null) return (null, null);
-  if (completed.result case AcpFailureView<AcpPromptResponseView>(
-    :final error,
-  )) {
-    return (AcpStopReasonKind.other, formatAcpError(error));
-  }
-  switch (completed.localStop) {
-    case AcpLocalStopView.user:
-      return (AcpStopReasonKind.cancelled, null);
-    case AcpLocalStopView.replacement:
-    case AcpLocalStopView.closing:
-      return (null, null);
-    case null:
-      break;
-  }
-  final result = completed.result;
-  if (result case AcpSuccessView<AcpPromptResponseView>(:final value)) {
-    return (
-      switch (value.stopReason) {
-        AcpStopReasonView.endTurn => AcpStopReasonKind.endTurn,
-        AcpStopReasonView.maxTokens => AcpStopReasonKind.maxTokens,
-        AcpStopReasonView.maxTurnRequests => AcpStopReasonKind.maxTurnRequests,
-        AcpStopReasonView.refusal => AcpStopReasonKind.refusal,
-        AcpStopReasonView.cancelled => AcpStopReasonKind.cancelled,
-      },
-      null,
-    );
-  }
-  return (null, null);
-}
-
-(AcpStopReasonKind?, String?) _mapStopReasonWithFallback(
-  AcpCompletedRunView? completed,
-  String? rawStopReason,
+(AcpStopReasonKind?, String?) _mapActivityResult(
+  AcpSessionActivityView activity,
 ) {
-  // A structured completion can intentionally suppress an internal stop.
-  // Only a snapshot without that completion needs the peer's raw reason.
-  if (completed != null) return _mapStopReason(completed);
-  final raw = _trimOrNull(rawStopReason);
+  final raw = _trimOrNull(activity.detail);
+  switch (activity.kind) {
+    case AcpSessionActivityKind.cancelled:
+      return (AcpStopReasonKind.cancelled, null);
+    case AcpSessionActivityKind.failed:
+      return (AcpStopReasonKind.other, raw);
+    case AcpSessionActivityKind.completed:
+      break;
+    default:
+      return (null, null);
+  }
   if (raw == null) return (null, null);
   return switch (raw) {
     'end_turn' || 'endTurn' => (AcpStopReasonKind.endTurn, null),
@@ -135,15 +109,13 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
             (state?.observationEnded ?? false) ||
             asyncState.hasError ||
             (state?.error != null && state?.ready != true),
-        isRunning: state?.activeRun != null,
-        stopping: state?.stoppingRun != null,
-        stopReason: _mapStopReason(state?.lastCompleted),
+        activity: state?.activity ?? acpIdleActivity,
         history: state?.history,
       );
     }),
   );
 
-  final (stopReason, stopReasonRaw) = selected.stopReason;
+  final (stopReason, stopReasonRaw) = _mapActivityResult(selected.activity);
   final phase =
       preparing && (!selected.ready || selected.disconnected || selected.ended)
       ? AcpSessionStatusPhase.connecting
@@ -153,13 +125,17 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
       ? AcpSessionStatusPhase.ended
       : selected.loading || !selected.ready
       ? AcpSessionStatusPhase.connecting
-      : selected.stopping
-      ? AcpSessionStatusPhase.stopping
-      : selected.isRunning
-      ? AcpSessionStatusPhase.running
-      : stopReason != null
-      ? AcpSessionStatusPhase.completed
-      : AcpSessionStatusPhase.ready;
+      : switch (selected.activity.kind) {
+          AcpSessionActivityKind.idle => AcpSessionStatusPhase.ready,
+          AcpSessionActivityKind.running => AcpSessionStatusPhase.running,
+          AcpSessionActivityKind.waitingInteraction =>
+            AcpSessionStatusPhase.waitingInteraction,
+          AcpSessionActivityKind.parked => AcpSessionStatusPhase.parked,
+          AcpSessionActivityKind.stopping => AcpSessionStatusPhase.stopping,
+          AcpSessionActivityKind.completed ||
+          AcpSessionActivityKind.cancelled ||
+          AcpSessionActivityKind.failed => AcpSessionStatusPhase.completed,
+        };
 
   return AcpStatusBarViewState(
     phase: phase,
@@ -235,10 +211,6 @@ AcpSessionDetailViewState acpSessionDetailViewModel(Ref ref, String threadId) {
   final server = state?.serverInfo;
   final serverName = _trimOrNull(server?.title) ?? _trimOrNull(server?.name);
   final serverVersion = _trimOrNull(server?.version);
-  final (lastStopReason, lastStopReasonRaw) = _mapStopReasonWithFallback(
-    state?.lastCompleted,
-    state?.lastStopReasonRaw,
-  );
 
   return AcpSessionDetailViewState(
     phase: statusBar.phase,
@@ -248,8 +220,8 @@ AcpSessionDetailViewState acpSessionDetailViewModel(Ref ref, String threadId) {
     serverVersion: serverVersion,
     remoteSessionId:
         _trimOrNull(state?.remoteSessionId?.value) ?? referenceSessionId,
-    lastStopReason: lastStopReason,
-    lastStopReasonRaw: lastStopReasonRaw,
+    lastStopReason: statusBar.stopReason,
+    lastStopReasonRaw: statusBar.stopReasonRaw,
     completedTurns: state?.completedTurns,
     updatedAt: state?.snapshotUpdatedAt,
     configItems: _mapDetailConfigItems(state),

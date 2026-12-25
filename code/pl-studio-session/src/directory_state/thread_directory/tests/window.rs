@@ -4,7 +4,9 @@ use pl_studio_protocol::{StudioError, StudioErrorCode, ThreadDirectoryFilter};
 
 #[tokio::test]
 async fn acp_root_activity_changes_filtered_membership_without_persisting_status() -> Result<()> {
-    use pl_studio_protocol::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
+    use pl_studio_protocol::AcpDirectoryActivity::{
+        Cancelling, Parked, Running, WaitingInteraction,
+    };
     let mut external = row("acp", "p1", 20);
     external.mode = None;
     external.backend = pl_studio_protocol::AgentBackend::Acp {
@@ -36,7 +38,7 @@ async fn acp_root_activity_changes_filtered_membership_without_persisting_status
     let activity = events
         .attach_acp_activity(&agent, 1)
         .context("ACP instance")?;
-    for state in [Running, Cancelling] {
+    for state in [Running, Parked, Cancelling] {
         activity.update(Some(state));
         let first = query(&events, &running, None, 1)?;
         assert_eq!(first.rows[0].thread_id, "acp");

@@ -1,7 +1,7 @@
 use crate::protocol::*;
 use any_agent::thread::{AgentHost, ThreadSnapshot, ThreadSubscription};
 use pl_acp::session::{Event, Observer, schema};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::watch;
 
 use super::{AcpResources, projection};
@@ -39,6 +39,9 @@ impl AcpSessionCompletion {
 pub struct AcpSessionObservation {
     pub(super) observer: Observer,
     completion: AcpSessionCompletion,
+    activity_updates: Option<watch::Receiver<()>>,
+    activity_owner: Weak<AcpResources>,
+    last_activity: Option<AcpSessionActivity>,
     workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
     program_updates: Option<ThreadSubscription>,
     program_owner: Arc<OnceLock<AgentHost>>,
@@ -51,14 +54,22 @@ pub struct AcpSessionObservation {
 impl AcpSessionObservation {
     pub(super) fn new(
         observer: Observer,
-        completion: AcpSessionCompletion,
+        resources: &Arc<AcpResources>,
+        initial_activity: Option<AcpSessionActivity>,
+        mut activity_updates: watch::Receiver<()>,
         workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
-        program_owner: Arc<OnceLock<AgentHost>>,
         active_skills: Vec<pl_studio_protocol::ActiveSkill>,
     ) -> Self {
+        if initial_activity.is_none() && resources.read_activity() != AcpSessionActivity::Idle {
+            activity_updates.mark_changed();
+        }
+        let program_owner = resources.program_owner.clone();
         Self {
             observer,
-            completion,
+            completion: resources.completion.clone(),
+            activity_updates: Some(activity_updates),
+            activity_owner: Arc::downgrade(resources),
+            last_activity: Some(initial_activity.unwrap_or_default()),
             workflow_updates,
             program_updates: program_owner.get().map(AgentHost::subscribe),
             program_owner,
@@ -79,6 +90,19 @@ impl AcpSessionObservation {
             }
             let event = tokio::select! {
                 biased;
+                change = watch_change(&mut self.activity_updates) => {
+                    if change.is_some()
+                        && let Some(owner) = self.activity_owner.upgrade()
+                    {
+                        let activity = owner.read_activity();
+                        if self.last_activity.as_ref() == Some(&activity) {
+                            continue;
+                        }
+                        self.last_activity = Some(activity.clone());
+                        return Some(AcpSessionEvent::ActivityUpdated { activity });
+                    }
+                    continue;
+                }
                 state = watch_change(&mut self.workflow_updates) => {
                     if let Some(Some(state)) = state {
                         return Some(AcpSessionEvent::WorkflowStateUpdated {

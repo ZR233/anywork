@@ -3503,6 +3503,7 @@
   "acpStatusConnecting": "Connecting",
   "acpStatusReady": "Ready",
   "acpStatusRunning": "Running",
+  "acpStatusWaitingForWake": "Waiting to resume",
   "acpStatusStopping": "Stopping",
   "acpStatusDisconnected": "Disconnected",
   "acpStatusObservationEnded": "Ended",

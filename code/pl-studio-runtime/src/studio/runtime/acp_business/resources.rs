@@ -1,3 +1,4 @@
+mod activity;
 #[cfg(test)]
 mod agy_live_acceptance;
 mod close;
@@ -36,7 +37,7 @@ use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
 use close::{CloseMachine, CloseStatus};
-pub(crate) use continuation::{ParkRegistration, ParkRegistrationReceipt, ParkState};
+pub(crate) use continuation::{ParkRegistration, ParkRegistrationReceipt};
 pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
 use permission_decisions::{PermissionDecisions, TerminalPermission};
 use pl_studio_statistics::ledger::calls::AcpCostSessionOrigin;
@@ -274,7 +275,8 @@ pub(crate) struct AcpResources {
     /// The one ephemeral continuation owner for this physical ACP instance.
     /// It is deliberately not persisted and is driven by the interaction
     /// wakeup worker below.
-    pub(super) continuation: continuation::ContinuationOwner,
+    pub(super) continuation: Arc<continuation::ContinuationOwner>,
+    activity_updates: watch::Sender<()>,
     /// Serializes ACP prompt admission with park claims and user
     /// prompt/replacement/Stop invalidation.  It is held only for the SDK
     /// admission call, never while waiting for readiness or delivery.
@@ -363,6 +365,7 @@ impl AcpResources {
             prompt_publication: Arc::default(),
             composer_receipts: Default::default(),
             continuation: Default::default(),
+            activity_updates: watch::channel(()).0,
             prompt_admission: Mutex::new(()),
             permission_policy,
             #[cfg(all(test, target_os = "linux"))]
@@ -481,19 +484,22 @@ impl AcpResources {
         let _admission = self.prompt_admission.lock().await;
         self.ensure_input_ready()
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        let snapshot = self.session()?.snapshot().await?;
-        ensure!(
-            snapshot.ready && !snapshot.closing,
-            "ACP session is not ready for a park"
-        );
-        let active = snapshot
-            .active_run
-            .filter(|run| *run == registration.origin)
-            .context("ACP park origin is no longer the active prompt")?;
-        // Studio's instance identity and the ACP SDK's RunId have different allocators.
-        // The resource generation fences Studio ownership; the validated snapshot fences SDK identity.
-        self.continuation
-            .register(registration, &self.generation, active.instance)
+        self.session()?
+            .snapshot_with(|snapshot| {
+                ensure!(
+                    snapshot.ready && !snapshot.closing,
+                    "ACP session is not ready for a park"
+                );
+                let active = snapshot
+                    .active_run
+                    .filter(|run| *run == registration.origin)
+                    .context("ACP park origin is no longer the active prompt")?;
+                // Publish intent at the same cut as the qualified SDK run,
+                // before its physical completion can be observed.
+                self.continuation
+                    .register(registration, &self.generation, active.instance)
+            })
+            .1
     }
 
     /// Submit collaboration input under the same gate as Composer and host wakeups.
@@ -514,9 +520,8 @@ impl AcpResources {
         }
         let session = self.session().map_err(|_| Error::NotReady)?;
         self.ensure_report_slot(session)?;
-        if !initial {
-            self.continuation.revoke();
-        }
+        let continuation = self.continuation.clone();
+        let admitted = move |_| continuation.revoke();
         // Drop the SDK token before releasing the gate if the operation is cancelled.
         let admission = AcpUnsentPrompt::new();
         if !initial
@@ -532,12 +537,12 @@ impl AcpResources {
                         admission: Some(admission.token()),
                         ..Default::default()
                     },
-                    |_| {},
+                    admitted,
                 )
                 .await
         } else {
             session
-                .submit_with_admission(content, Vec::new(), None, Some(admission.token()), |_| {})
+                .submit_with_admission(content, Vec::new(), None, Some(admission.token()), admitted)
                 .await
         }
     }
@@ -554,16 +559,8 @@ impl AcpResources {
         }
     }
 
-    pub(in crate::studio::runtime) fn park_state(&self) -> Option<(String, ParkState)> {
-        self.continuation.state()
-    }
-
     pub(super) fn continuation_changes(&self) -> watch::Receiver<u64> {
         self.continuation.changes()
-    }
-
-    pub(in crate::studio::runtime) fn revoke_park(&self) {
-        self.continuation.revoke();
     }
 
     pub(super) async fn association_published(&self) -> bool {
@@ -950,17 +947,17 @@ impl AcpResources {
         run: pl_acp::session::RunId,
     ) -> Result<(), pl_acp::session::Error> {
         use pl_acp::session::Error;
-        let admission = self.prompt_admission.lock().await;
+        let _admission = self.prompt_admission.lock().await;
         let session = self.session().map_err(|_| Error::NotReady)?;
         let active = session.snapshot().await?.active_run;
-        if active.is_none() && self.continuation.revoke_origin(run) {
-            drop(admission);
-            return stop_external_run_scope(self.program_owner.get().cloned(), run).await;
+        if active.is_none()
+            && let Some(stop) = self.begin_park_stop(run)
+        {
+            let result = stop_external_run_scope(self.program_owner.get().cloned(), run).await;
+            stop.finish(&result);
+            return result;
         }
-        if active == Some(run) {
-            self.continuation.revoke_origin(run);
-        }
-        session
+        let result = session
             .interrupt_with_cleanup(
                 run,
                 Some(Box::pin(stop_external_run_scope(
@@ -968,7 +965,28 @@ impl AcpResources {
                     run,
                 ))),
             )
-            .await
+            .await;
+        match result {
+            Ok(()) if active == Some(run) => {
+                self.continuation.revoke_origin(run);
+                Ok(())
+            }
+            Err(Error::Stale)
+                if session
+                    .snapshot_with(|snapshot| snapshot.active_run.is_none())
+                    .1 =>
+            {
+                // The original prompt can end naturally between reading it
+                // and the stop command. It is still the same park target.
+                let Some(stop) = self.begin_park_stop(run) else {
+                    return Err(Error::Stale);
+                };
+                let result = stop_external_run_scope(self.program_owner.get().cloned(), run).await;
+                stop.finish(&result);
+                result
+            }
+            result => result,
+        }
     }
 
     pub(super) fn replacement_options(
@@ -1178,12 +1196,12 @@ impl AcpResources {
         self.obligations.store(true, Ordering::Release);
     }
 
-    pub(super) async fn settle_association(&self) -> Result<()> {
+    pub(super) async fn settle_association(self: &Arc<Self>) -> Result<()> {
         let _gate = self.association_gate.lock().await;
         self.publish_association().await
     }
 
-    async fn publish_association(&self) -> Result<()> {
+    async fn publish_association(self: &Arc<Self>) -> Result<()> {
         let association = self.owned.lock().await.association.clone();
         if let Some(Association {
             events,
@@ -1231,42 +1249,58 @@ impl AcpResources {
             owned.remote_claim.take();
             if !self.cancellation.is_cancelled()
                 && let Some(session) = self.session.get()
-                && let Some(observation) =
-                    events.attach_acp_activity(&activity_source, self.instance)
             {
-                use crate::AcpDirectoryActivity;
-                use pl_acp::session::PromptActivity;
-
+                let session = session.clone();
                 let mut changes = session.activity_changes();
+                let mut completions = session.completion_changes();
                 let mut workflow = self.subscribe_workflow();
+                let mut interaction = self
+                    .workflow_plan
+                    .get()
+                    .map(|owner| owner.subscribe_interaction_wake());
+                let mut continuation = self.continuation_changes();
                 let close = self.cancellation.clone();
+                let resources = Arc::downgrade(self);
+                let initial = session
+                    .snapshot_with(|snapshot| self.activity_at(snapshot))
+                    .1;
+                self.activity_updates.send_replace(());
+                let observation = events.attach_acp_activity_with(
+                    &activity_source,
+                    self.instance,
+                    initial.directory_activity(),
+                );
                 owned.activity_join = Some(tokio::spawn(async move {
                     loop {
-                        if close.is_cancelled() {
-                            break;
+                        {
+                            let Some(resources) =
+                                resources.upgrade().filter(|_| !close.is_cancelled())
+                            else {
+                                break;
+                            };
+                            let activity = session
+                                .snapshot_with(|snapshot| resources.activity_at(snapshot))
+                                .1;
+                            if let Some(observation) = &observation {
+                                observation.update(activity.directory_activity());
+                            }
+                            // This is invalidation, not retained business data.
+                            // A fresh observer may have seen an intermediate
+                            // cut even when the directory never published it.
+                            resources.activity_updates.send_replace(());
                         }
-                        let activity = *changes.borrow_and_update();
-                        let pending = workflow.as_mut().is_some_and(|changes| {
-                            changes
-                                .borrow_and_update()
-                                .as_ref()
-                                .is_some_and(|snapshot| snapshot.pending_interaction.is_some())
-                        });
-                        observation.update(match activity {
-                            Some(PromptActivity::Cancelling) => {
-                                Some(AcpDirectoryActivity::Cancelling)
-                            }
-                            Some(PromptActivity::WaitingInteraction) => {
-                                Some(AcpDirectoryActivity::WaitingInteraction)
-                            }
-                            _ if pending => Some(AcpDirectoryActivity::WaitingInteraction),
-                            Some(PromptActivity::Running) => Some(AcpDirectoryActivity::Running),
-                            None => None,
-                        });
                         tokio::select! {
                             biased;
                             () = close.cancelled() => break,
                             result = changes.changed() => if result.is_err() { break; },
+                            result = completions.changed() => if result.is_err() { break; },
+                            result = continuation.changed() => if result.is_err() { break; },
+                            result = async {
+                                match interaction.as_mut() {
+                                    Some(changes) => changes.changed().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => if result.is_err() { interaction = None; },
                             result = async {
                                 match workflow.as_mut() {
                                     Some(changes) => changes.changed().await,
