@@ -34,8 +34,7 @@ class AgentInfoPanelView extends StatefulWidget {
     this.imageBuilder,
     this.backgroundTasks = const [],
     this.initiallyExpandBackgroundTasks = false,
-    this.runningChildThreads = const [],
-    this.onSelectChildThread,
+    this.subagentsSliver,
     this.now,
     this.costDetails,
     super.key,
@@ -54,8 +53,7 @@ class AgentInfoPanelView extends StatefulWidget {
   final Widget Function(BuildContext context, String url)? imageBuilder;
   final List<AgentBackgroundTaskViewData> backgroundTasks;
   final bool initiallyExpandBackgroundTasks;
-  final List<AgentRunningChildThreadViewData> runningChildThreads;
-  final ValueChanged<String>? onSelectChildThread;
+  final Widget? subagentsSliver;
   final DateTime Function()? now;
   final Widget? costDetails;
 
@@ -102,7 +100,12 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
         child: Theme(
           data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
           child: CustomScrollView(
+            // Do not retain moving painters above or below the visible list.
+            scrollCacheExtent: widget.subagentsSliver == null
+                ? null
+                : const ScrollCacheExtent.pixels(0),
             slivers: [
+              ?widget.subagentsSliver,
               SliverPadding(
                 padding: const EdgeInsets.all(16),
                 sliver: SliverList.list(
@@ -130,10 +133,6 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
                       const SizedBox(height: 18),
                     ],
                     ?widget.costDetails,
-                    if (widget.runningChildThreads.isNotEmpty) ...[
-                      _runningChildThreadsSection(context),
-                      const SizedBox(height: 12),
-                    ],
                     if (widget.backgroundTasks.isNotEmpty) ...[
                       _backgroundTasksSection(context),
                       const SizedBox(height: 12),
@@ -812,109 +811,6 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
     icon: Icons.content_copy,
     iconSize: 16,
   );
-
-  Widget _runningChildThreadsSection(BuildContext context) {
-    final l10n = context.l10n;
-    return _section(
-      context,
-      key: const ValueKey('agent-info-running-child-threads'),
-      title: l10n.agentInfoRunningChildThreads,
-      children: [
-        for (final child in widget.runningChildThreads)
-          _runningChildThreadTile(context, child),
-      ],
-    );
-  }
-
-  Widget _runningChildThreadTile(
-    BuildContext context,
-    AgentRunningChildThreadViewData child,
-  ) {
-    final l10n = context.l10n;
-    final statusLabel = switch (child.status) {
-      AgentChildThreadStatus.running => l10n.agentInfoChildStatusRunning,
-      AgentChildThreadStatus.waitingInteraction =>
-        l10n.agentInfoChildStatusWaiting,
-      AgentChildThreadStatus.stopping => l10n.agentInfoChildStatusStopping,
-    };
-    final indicatorColor = switch (child.status) {
-      AgentChildThreadStatus.waitingInteraction => StudioTone.warning.indicator(
-        context,
-      ),
-      AgentChildThreadStatus.running ||
-      AgentChildThreadStatus.stopping => StudioTone.active.indicator(context),
-    };
-    final title = child.task.isNotEmpty ? child.task : child.role;
-    final content = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: context.colors.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(StudioRadii.sm),
-        border: Border.all(color: context.colors.outlineVariant),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 6,
-        children: [
-          Row(
-            spacing: 8,
-            children: [
-              SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 1.8,
-                  color: indicatorColor,
-                ),
-              ),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.text.bodySmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              _chip(context, statusLabel),
-            ],
-          ),
-          if (child.summary case final summary? when summary.isNotEmpty)
-            Text(
-              summary,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: context.text.bodySmall?.copyWith(
-                color: context.colors.onSurfaceVariant,
-              ),
-            ),
-          if (child.role.isNotEmpty || child.modelId != null)
-            Wrap(
-              spacing: 4,
-              runSpacing: 4,
-              children: [
-                if (child.role.isNotEmpty && !_sameLabel(child.role, title))
-                  _chip(context, child.role),
-                if (child.modelId case final modelId? when modelId.isNotEmpty)
-                  _chip(context, modelId),
-              ],
-            ),
-        ],
-      ),
-    );
-    final onSelect = widget.onSelectChildThread;
-    if (onSelect == null) return content;
-    return Material(
-      type: MaterialType.transparency,
-      child: InkWell(
-        key: ValueKey('agent-info-child-thread:${child.threadId}'),
-        onTap: () => onSelect(child.threadId),
-        borderRadius: BorderRadius.circular(StudioRadii.sm),
-        child: content,
-      ),
-    );
-  }
 
   Widget _backgroundTasksSection(BuildContext context) {
     final l10n = context.l10n;

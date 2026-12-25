@@ -1,0 +1,267 @@
+import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/features/agent_info/agent_info_views.dart';
+import 'package:anywork/src/features/agent_info/view_models/subagent_list_view_model.dart';
+import 'package:anywork/src/features/agent_info/widgets/subagent_cat.dart';
+import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork_client/models.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+StudioAgentView _agent(
+  String id, {
+  String? parent = 'root',
+  String session = 'search',
+  String role = 'explorer',
+  String? task,
+  StudioAgentState state = const IdleStudioAgent(),
+  AgentExecutionPhase? phase,
+  bool scheduled = false,
+  StudioAgentActivity? activity,
+}) => StudioAgentView(
+  agentId: id,
+  sessionId: session,
+  threadId: 'thread-$id',
+  parentAgentId: parent,
+  task: task ?? '任务 $id',
+  role: role,
+  summary: '摘要 $id',
+  delegationMode: DelegationMode.profile,
+  delegationPreference: DelegationPreference.balanced,
+  activity:
+      activity ??
+      NativeStudioAgentActivity(
+        state: state,
+        execution: phase == null
+            ? null
+            : AgentExecutionView(id: 'run', phase: phase),
+        awaitingScheduling: scheduled,
+      ),
+  updatedAt: DateTime.utc(2026),
+);
+
+final _root = _agent('root', parent: null, role: 'root');
+
+SubagentListData _list(
+  List<StudioAgentView> agents, {
+  bool current = true,
+  List<ChildInteractionSummary> interactions = const [],
+}) => subagentListData(
+  threadId: _root.threadId,
+  agents: [_root, ...agents],
+  current: current,
+  interactions: interactions,
+);
+
+void main() {
+  test('creation identity survives cold reconstruction, changed task, role, order and phase', () {
+    final initial = _list([_agent('agent-5'), _agent('other')]);
+    final reopened = _list([
+      _agent('other'),
+      _agent(
+        'agent-5',
+        task: '新任务',
+        role: 'reviewer',
+        phase: AgentExecutionPhase.running,
+      ),
+    ]);
+    final cat = initial.members.first.appearance;
+    expect(cat, (breed: 0, coat: 3, hat: 1, collar: 2, dye: 5, offset: 4));
+    expect(reopened.members.last.appearance, cat);
+    expect(reopened.members.last.action, CatAction.read);
+    expect(reopened.members.first.appearance, isNot(cat));
+    expect(catAppearance('other-session', 'agent-5'), isNot(cat));
+  });
+
+  test('descendants keep their parent and never include siblings, orphans or foreign agents', () {
+    final rows = [
+      _root,
+      _agent('grandchild', parent: 'child'),
+      _agent('sibling'),
+      _agent('foreign', parent: 'child', session: 'other'),
+      _agent('orphan', parent: 'unknown'),
+      _agent('child'),
+      _agent('nested', parent: 'grandchild'),
+      _agent('nested', parent: 'grandchild'),
+    ];
+    final data = subagentListData(threadId: 'thread-child', agents: rows);
+    expect(data.members.map((row) => row.task), ['任务 grandchild', '任务 nested']);
+    expect(data.members.last.parentTask, '任务 grandchild');
+    expect(subagentListData(threadId: 'missing', agents: rows).isEmpty, isTrue);
+  });
+
+  test('only current running executions work, stopped and external states remain distinct', () {
+    const running = RunningStudioAgent('turn');
+    const waiting = WaitingInteractionStudioAgent('turn', 'interaction');
+    final data = _list([
+      _agent('prepare', phase: AgentExecutionPhase.preparing),
+      _agent(
+        'save',
+        state: running,
+        phase: AgentExecutionPhase.awaitingStorage,
+      ),
+      _agent('schedule', scheduled: true),
+      _agent('stop', state: waiting, phase: AgentExecutionPhase.stopping),
+      _agent('closing', state: const ClosingStudioAgent()),
+      _agent('failed', state: const CloseFailedStudioAgent()),
+      _agent('closed', state: const ClosedStudioAgent()),
+      _agent(
+        'external',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: false),
+      ),
+      _agent(
+        'requested',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: true),
+      ),
+    ]);
+    expect(data.members.map((row) => row.status), [
+      SubagentStatus.preparing,
+      SubagentStatus.awaitingStorage,
+      SubagentStatus.scheduled,
+      SubagentStatus.stopping,
+      SubagentStatus.closing,
+      SubagentStatus.closeFailed,
+      SubagentStatus.unknown,
+      SubagentStatus.closeRequested,
+    ]);
+    expect(data.closed.single.action, CatAction.rest);
+    final roles = [
+      'explorer',
+      'executor',
+      'worktree_executor',
+      'reviewer',
+      'custom',
+    ];
+    final jobs = [
+      for (final role in roles) _agent(role, role: role, state: running),
+    ];
+    expect(_list(jobs).members.map((row) => row.action), [
+      CatAction.search,
+      CatAction.type,
+      CatAction.repair,
+      CatAction.read,
+      CatAction.write,
+    ]);
+    expect(
+      _list(jobs, current: false).members.map((row) => row.action),
+      everyElement(CatAction.rest),
+    );
+  });
+
+  test('waiting labels require the same child and interaction', () {
+    const waiting = WaitingInteractionStudioAgent('turn', 'interaction');
+    final rows = [
+      _agent('a', state: waiting),
+      _agent('b', state: waiting),
+      _agent('c', state: const WaitingInteractionStudioAgent('turn', 'new')),
+    ];
+    final data = _list(
+      rows,
+      interactions: [
+        for (final (id, kind) in [
+          ('a', InteractionKind.userInput),
+          ('b', InteractionKind.toolApproval),
+          ('c', InteractionKind.toolApproval),
+        ])
+          ChildInteractionSummary(
+            childThreadId: 'thread-$id',
+            interactionId: 'interaction',
+            kind: kind,
+            revision: 1,
+            interaction: PendingInteraction(
+              id: 'interaction',
+              threadId: 'thread-$id',
+              turnId: 'turn',
+              kind: kind,
+              title: '',
+              body: '',
+            ),
+          ),
+      ],
+    );
+    expect(data.members.map((row) => row.status), [
+      SubagentStatus.input,
+      SubagentStatus.approval,
+      SubagentStatus.waiting,
+    ]);
+    expect(
+      data.members.map((row) => row.action),
+      everyElement(CatAction.drink),
+    );
+  });
+
+  testWidgets('only one open row, grouped history and local motion controls', (
+    tester,
+  ) async {
+    final active = _agent('work', state: const RunningStudioAgent('t'));
+    final idle = _agent('idle');
+    final closed = _agent('closed', state: const ClosedStudioAgent());
+    await tester.pumpWidget(_view(_list([active, idle, closed])));
+    expect(find.text('任务 closed'), findsNothing);
+    await tester.tap(find.text('任务 work'));
+    await tester.pump();
+    expect(find.text('摘要 work'), findsOneWidget);
+    await tester.pumpWidget(_view(_list([idle, active, closed])));
+    expect(find.text('摘要 work'), findsOneWidget);
+    await tester.tap(find.text('任务 idle'));
+    await tester.pump();
+    expect(find.text('摘要 work'), findsNothing);
+    expect(find.text('摘要 idle'), findsOneWidget);
+    await tester.tap(find.byTooltip('暂停猫咪动画'));
+    await tester.pump();
+    expect(find.byTooltip('播放猫咪动画'), findsOneWidget);
+    expect(find.text('运行中'), findsOneWidget);
+    await tester.tap(find.text('已关闭'));
+    await tester.pump();
+    expect(find.text('任务 closed'), findsOneWidget);
+    await tester.pumpWidget(_view(_list([closed])));
+    expect(find.byTooltip('播放猫咪动画'), findsNothing);
+    expect(find.text('任务 closed'), findsOneWidget);
+  });
+
+  testWidgets(
+    'narrow layout keeps long tasks and state readable with reduced motion',
+    (tester) async {
+      const title = '检查文件搜索快捷键和跨工作区索引更新策略以及兼容性 VeryLongUnbrokenIdentifier';
+      final member = _agent(
+        'a',
+        task: title,
+        phase: AgentExecutionPhase.running,
+      );
+      await tester.pumpWidget(_view(_list([member]), compact: true));
+      expect(find.byTooltip('暂停猫咪动画'), findsNothing);
+      expect(
+        tester.widget<SubagentCat>(find.byType(SubagentCat)).clock,
+        isNull,
+      );
+      await tester.tap(find.text(title));
+      await tester.pump();
+      expect(tester.widget<Text>(find.text(title)).maxLines, isNull);
+      expect(find.text('运行中'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+Widget _view(SubagentListData data, {bool compact = false}) => MaterialApp(
+  theme: pureStudioTheme(),
+  locale: const Locale('zh'),
+  supportedLocales: AppLocalizations.supportedLocales,
+  localizationsDelegates: [
+    AppLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ],
+  home: Scaffold(
+    body: MediaQuery(
+      data: MediaQueryData(
+        disableAnimations: compact,
+        textScaler: TextScaler.linear(compact ? 1.6 : 1),
+      ),
+      child: SizedBox(
+        width: compact ? 320 : 480,
+        child: CustomScrollView(
+          slivers: [SubagentList(data: data, onOpen: (_) {})],
+        ),
+      ),
+    ),
+  ),
+);

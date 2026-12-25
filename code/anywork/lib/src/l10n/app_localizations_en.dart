@@ -9919,7 +9919,34 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentInfoBackgroundTasks => 'Background tasks';
 
   @override
-  String get agentInfoRunningChildThreads => 'Running sub-threads';
+  String get agentInfoSubagents => 'Subagents';
+
+  @override
+  String get agentInfoOpenChild => 'Open conversation';
+
+  @override
+  String get agentInfoPauseCats => 'Pause cat animations';
+
+  @override
+  String get agentInfoResumeCats => 'Play cat animations';
+
+  @override
+  String get agentInfoAwaitingStorage => 'Awaiting save';
+
+  @override
+  String get agentInfoClosing => 'Closing';
+
+  @override
+  String get agentInfoCloseRequested => 'Close requested';
+
+  @override
+  String get rightSidebarSwitch => 'Switch panel';
+
+  @override
+  String get agentInfoParentTask => 'Parent task';
+
+  @override
+  String get agentInfoUpdated => 'Updated';
 
   @override
   String get agentInfoChildStatusRunning => 'Running';

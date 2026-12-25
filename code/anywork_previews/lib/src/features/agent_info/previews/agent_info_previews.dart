@@ -438,8 +438,92 @@ Widget _panel(AgentInfoViewData data, {bool showSources = false}) =>
       initiallyShowSources: showSources,
     );
 
+SubagentList _members() {
+  SubagentRowData member(
+    int id,
+    String role,
+    String task,
+    String model, {
+    SubagentStatus status = SubagentStatus.running,
+    String? summary,
+  }) => SubagentRowData(
+    threadId: 'thread-$id',
+    appearance: catAppearance('search', 'agent-$id'),
+    task: task,
+    role: role,
+    model: model,
+    status: status,
+    summary: summary,
+    updatedAt: DateTime(2026, 12, 25, 10, 32),
+  );
+  return SubagentList(
+    onOpen: (_) {},
+    data: SubagentListData([
+      member(
+        17,
+        'explorer',
+        '梳理文件搜索入口',
+        'GLM-5',
+        summary: '已找到文件树和最近打开列表两个入口，正在核对两边的筛选规则。',
+      ),
+      member(
+        5,
+        'executor',
+        '实现拼音匹配',
+        'GPT-5.4',
+        summary: '全拼匹配已经接入，正在为文件名补充首字母索引。',
+      ),
+      member(4, 'worktree_executor', '接入搜索快捷键', 'Kimi K2'),
+      member(15, 'reviewer', '核对回归用例', 'GPT-5.4'),
+      member(1, '测试者', '确认索引更新方式', 'Kimi K2', status: SubagentStatus.input),
+      member(11, '文档作者', '编写使用说明', 'GLM-5'),
+      member(18, 'explorer', '检查索引缓存', 'GLM-5', status: SubagentStatus.closed),
+    ]),
+  );
+}
+
 @Preview(
-  name: 'Native 根智能体 · 运行中子线程与后台任务',
+  name: 'Subagents · 右栏列表',
+  group: 'Agent information',
+  size: Size(456, 840),
+)
+Widget subagentSidebar() => _sidebar(false);
+
+@Preview(
+  name: 'Subagents · 深色窄栏',
+  group: 'Agent information',
+  size: Size(320, 840),
+)
+Widget subagentNarrowSidebar() => _sidebar(true);
+
+Widget _sidebar(bool dark) => _host(
+  ConversationRightSidebar(
+    entries: [
+      ConversationSidebarPanelEntry(
+        kind: ConversationSidebarPanelKind.agentInfo,
+        icon: Icons.smart_toy_outlined,
+        label: '智能体信息',
+        builder: (_) => AgentInfoPanelView(
+          data: _nativeRoot,
+          onRefresh: () {},
+          subagentsSliver: _members(),
+        ),
+      ),
+    ],
+    activeKind: ConversationSidebarPanelKind.agentInfo,
+    presentation: const ConversationSidebarPresentation(
+      sideBySideFeasible: true,
+      isExpandedFull: false,
+    ),
+    onSelectKind: (_) {},
+    onToggleLayoutMode: () {},
+    onCollapse: () {},
+  ),
+  dark: dark,
+);
+
+@Preview(
+  name: 'Native 根智能体 · 子智能体与后台任务',
   group: 'Agent information',
   size: Size(1440, 960),
 )
@@ -447,26 +531,8 @@ Widget agentInfoNativeBackgroundAndChildren() => _shell(
   AgentInfoPanelView(
     data: _nativeRoot,
     onRefresh: () {},
-    onSelectChildThread: (_) {},
+    subagentsSliver: _members(),
     now: () => DateTime.fromMillisecondsSinceEpoch(148_000),
-    runningChildThreads: const [
-      AgentRunningChildThreadViewData(
-        threadId: 'child-research',
-        agentId: 'agent-child-1',
-        role: 'research',
-        task: '梳理状态栏组件与时间线边界',
-        summary: '正在核对 WorkGroupMembersView 与 AnimatedList 增量更新路径',
-        modelId: 'gpt-6.2-sol',
-        status: AgentChildThreadStatus.running,
-      ),
-      AgentRunningChildThreadViewData(
-        threadId: 'child-tester',
-        agentId: 'agent-child-2',
-        role: 'executor',
-        task: '验证截图与无头预览渲染',
-        status: AgentChildThreadStatus.waitingInteraction,
-      ),
-    ],
     backgroundTasks: const [
       AgentBackgroundTaskViewData(
         identity: 'program-check',

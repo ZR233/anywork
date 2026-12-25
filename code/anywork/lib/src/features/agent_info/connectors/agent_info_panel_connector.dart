@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/models.dart' show CostSummary, StudioAgentView;
+import 'package:anywork_client/models.dart' show CostSummary;
 import 'package:anywork_client/statistics.dart'
     show AgentStatisticsFound, AgentStatisticsPage, HistoryQuery, UsageCosts;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,7 +14,6 @@ import '../../../presentation/providers/client_provider.dart';
 import '../../../presentation/providers/mcp_store.dart';
 import '../../../shared/resource_labels.dart';
 import '../../../shared/billing/cost_overview.dart';
-import '../../../presentation/providers/project_store.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
 import '../../../presentation/providers/thread_session_store.dart';
 import '../../../shared/studio_markdown.dart';
@@ -24,6 +23,7 @@ import '../../conversation/timeline/connectors/timeline_media_connector.dart';
 import '../agent_info_views.dart';
 import '../view_models/agent_info_view_model.dart';
 import '../widgets/agent_statistics_history_dialog.dart';
+import 'subagent_list_connector.dart';
 
 typedef AgentInfoStopAction = Future<void> Function();
 
@@ -57,13 +57,6 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
     final activity = ref.watch(
       threadSessionStoreProvider(threadId).select((state) => state.activity),
     );
-    final sessionId = ref.watch(
-      threadMetadataStoreProvider(threadId)
-          .select((state) => state.frame?.row?.sessionId),
-    );
-    final agents = sessionId == null
-        ? null
-        : ref.watch(sessionAgentsProvider(sessionId))?.value;
     return _AgentInfoQuery(
       threadId: threadId,
       request: (client, threadId, metadata),
@@ -71,12 +64,6 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
       costDetails: _AgentCostDetails(threadId: threadId, native: true),
       present: (snapshot) => nativeAgentInfoViewData(snapshot, context.l10n),
       backgroundTasks: nativeAgentBackgroundTasks(activity),
-      runningChildThreads: nativeAgentRunningChildThreads(
-        threadId: threadId,
-        agents: agents?.values ?? const <StudioAgentView>[],
-      ),
-      onSelectChildThread: (targetThreadId) =>
-          unawaited(client.directoryCommands.selectThread(targetThreadId)),
     );
   }
 }
@@ -135,8 +122,6 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
     required this.present,
     this.stop,
     this.backgroundTasks = const [],
-    this.runningChildThreads = const [],
-    this.onSelectChildThread,
     this.costDetails,
   });
 
@@ -147,9 +132,6 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
   final AgentInfoStopAction? Function(T snapshot)? stop;
   final AgentInfoViewData Function(T) present;
   final List<AgentBackgroundTaskViewData> backgroundTasks;
-  final List<AgentRunningChildThreadViewData> runningChildThreads;
-  final ValueChanged<String>? onSelectChildThread;
-
   @override
   ConsumerState<_AgentInfoQuery<T>> createState() => _AgentInfoQueryState<T>();
 }
@@ -202,6 +184,10 @@ class _AgentInfoQueryState<T extends Object>
     // Join only the visible thread's existing MCP facts. A location update
     // must not restart the on-demand agent information request.
     final mcp = ref.watch(threadMcpProvider(widget.threadId)).value;
+    final members = SubagentListConnector(
+      key: ValueKey(widget.threadId),
+      threadId: widget.threadId,
+    );
     final read = _result ??= Future.sync(widget.read);
     // FutureBuilder ignores completions from retired futures and from a
     // disposed panel. Waiting never displays the previous request's snapshot.
@@ -211,8 +197,7 @@ class _AgentInfoQueryState<T extends Object>
         if (result.connectionState != ConnectionState.done) {
           return AgentInfoPanelView(
             backgroundTasks: widget.backgroundTasks,
-            runningChildThreads: widget.runningChildThreads,
-            onSelectChildThread: widget.onSelectChildThread,
+            subagentsSliver: members,
           );
         }
         if (result.error case final error?) {
@@ -220,8 +205,7 @@ class _AgentInfoQueryState<T extends Object>
             errorMessage: formatAcpError(error),
             onRetry: _reload,
             backgroundTasks: widget.backgroundTasks,
-            runningChildThreads: widget.runningChildThreads,
-            onSelectChildThread: widget.onSelectChildThread,
+            subagentsSliver: members,
           );
         }
         final snapshot = result.requireData;
@@ -242,8 +226,7 @@ class _AgentInfoQueryState<T extends Object>
           stopInProgress: _stopInProgress,
           onRefresh: _reload,
           backgroundTasks: widget.backgroundTasks,
-          runningChildThreads: widget.runningChildThreads,
-          onSelectChildThread: widget.onSelectChildThread,
+          subagentsSliver: members,
           isSafeLink: (url) => safeExternalWebUrl(url) != null,
           onOpenLink: (raw) => openSafeExternalWebUrl(
             context,
