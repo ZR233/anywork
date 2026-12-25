@@ -13,6 +13,7 @@ import 'composer_action_button.dart';
 import 'composer_input_frame.dart';
 import 'composer_notice.dart';
 import 'studio_driver_keys.dart';
+import 'skill_completion.dart';
 
 /// The shared drop surface awaits the handler before releasing borrowed files.
 typedef ComposerDropHandler = Future<void> Function(
@@ -63,10 +64,16 @@ class ConversationComposer extends StatelessWidget {
     this.onDropFiles,
     this.onPaste,
     this.onKeyEvent,
+    this.skillCompletionScope,
+    this.skills = const [],
     super.key,
   });
 
   final Object identity;
+
+  /// Null for ACP. A changed workspace retires only completion, not the draft.
+  final Object? skillCompletionScope;
+  final List<SkillSummaryView> skills;
   final String text;
   final Key inputKey;
   final ValueChanged<String> onTextChanged;
@@ -267,7 +274,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
   @override
   Widget build(BuildContext context) {
     final action = _composer.primaryAction;
-    Widget editor = MultilineEnterShortcuts(
+    Widget buildEditor(VoidCallback submit) => MultilineEnterShortcuts(
       controller: _controller,
       child: TextField(
         key: _composer.inputKey,
@@ -279,7 +286,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         maxLines: 8,
         textInputAction: TextInputAction.send,
         onChanged: _composer.onTextChanged,
-        onSubmitted: (_) => _submit(),
+        onSubmitted: (_) => submit(),
         decoration: InputDecoration(
           hintText: context.l10n.composerHint,
           isDense: true,
@@ -292,6 +299,18 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         ),
       ),
     );
+    Widget editor = _composer.skillCompletionScope == null
+        ? buildEditor(_submit)
+        : SkillCompletion(
+            scope: _composer.skillCompletionScope!,
+            controller: _controller,
+            focusNode: _focusNode,
+            skills: _composer.skills,
+            enabled: _composer.enabled,
+            onChanged: _composer.onTextChanged,
+            onSubmit: _submit,
+            builder: buildEditor,
+          );
     if (_composer.onPaste case final onPaste?) {
       editor = Actions(
         actions: {

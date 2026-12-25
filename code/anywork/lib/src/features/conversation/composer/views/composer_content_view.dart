@@ -35,6 +35,8 @@ class ComposerContentView extends StatefulWidget {
     this.compact = false,
     this.liveStorage,
     this.onAddProject,
+    this.skills = const [],
+    this.skillCompletionScope,
     super.key,
   });
 
@@ -44,6 +46,8 @@ class ComposerContentView extends StatefulWidget {
   final bool compact;
   final ThreadStorageStateView? liveStorage;
   final VoidCallback? onAddProject;
+  final List<SkillSummaryView> skills;
+  final Object? skillCompletionScope;
 
   @override
   State<ComposerContentView> createState() => _ComposerContentViewState();
@@ -106,6 +110,8 @@ class _ComposerContentViewState extends State<ComposerContentView>
     );
 
     Widget input({Widget? environmentBar}) => PromptComposerView(
+      skills: widget.skills,
+      skillCompletionScope: widget.skillCompletionScope,
       key: ValueKey(widget.target),
       state: state.input,
       actions: actions,

@@ -1,9 +1,12 @@
 import 'package:anywork_client/studio_client.dart';
+import 'package:anywork_client/observations.dart' show ObservationPhase;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/studio_l10n.dart';
 import '../../../shared/composer_exceptions.dart';
+import '../../../presentation/providers/typed_observation.dart';
+import '../../../presentation/providers/settings_store.dart';
 import '../acp/connectors/acp_start_composer_connector.dart';
 import '../timeline/live_status/live_status_state.dart';
 import '../timeline/live_status/live_status_view_model.dart';
@@ -74,14 +77,48 @@ class Composer extends ConsumerWidget {
                 onAddProject: onAddProject,
               ),
             )
-          : ComposerContentView(
-              key: ValueKey(target),
-              target: target,
-              state: view,
-              actions: ref.read(provider.notifier),
-              compact: compact,
-              liveStorage: liveStorage,
-              onAddProject: onAddProject,
+          : Consumer(
+              builder: (context, ref, _) {
+                final nativeWorkspaceId =
+                    workspaceId ?? view.thread?.row?.workspaceId;
+                final settings = ref
+                    .watch(settingsStoreProvider)
+                    .canonical
+                    ?.skills;
+                final observation = nativeWorkspaceId == null
+                    ? null
+                    : ref.watch(
+                        observe<SkillsStateSnapshot>(nativeWorkspaceId),
+                      );
+                final catalog = observation?.phase == ObservationPhase.ready
+                    ? observation?.value
+                    : null;
+                final skills =
+                    nativeWorkspaceId != null &&
+                        catalog != null &&
+                        settings != null &&
+                        settings.enabled &&
+                        catalog.workspaceId == nativeWorkspaceId
+                    ? catalog.summaries
+                          .where(
+                            (skill) =>
+                                skill.userInvocable &&
+                                !settings.disabled.contains(skill.name),
+                          )
+                          .toList()
+                    : const <SkillSummaryView>[];
+                return ComposerContentView(
+                  key: ValueKey(target),
+                  target: target,
+                  state: view,
+                  actions: ref.read(provider.notifier),
+                  compact: compact,
+                  liveStorage: liveStorage,
+                  onAddProject: onAddProject,
+                  skills: skills,
+                  skillCompletionScope: nativeWorkspaceId,
+                );
+              },
             ),
     );
   }
