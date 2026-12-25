@@ -220,21 +220,46 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
     final contentWidth = math.max(0.0, menuSize.width - 32);
 
     if (widget.inMenu) {
+      final label = Text(
+        '${widget.fieldLabel} · $selectedLabel',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+      final tooltip =
+          widget.tooltip ?? widget.unresolvedLabel ?? widget.fieldLabel;
+      if (!canSelect) {
+        return MenuItemButton(
+          key: widget.selectorKey,
+          overflowAxis: Axis.vertical,
+          leadingIcon: presentation.label.leading,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              label,
+              if (tooltip != widget.fieldLabel)
+                Text(tooltip, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        );
+      }
       return Tooltip(
-        message: widget.tooltip ?? widget.unresolvedLabel ?? widget.fieldLabel,
+        message: tooltip,
         child: SubmenuButton(
           key: widget.selectorKey,
           leadingIcon: presentation.label.leading,
           onOpen: _onOpen,
           menuStyle: MenuStyle(maximumSize: WidgetStatePropertyAll(menuSize)),
-          menuChildren: canSelect
-              ? _menuChildren(context, contentWidth, selected)
-              : const [],
-          child: Text(
-            '${widget.fieldLabel} · $selectedLabel',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          // SubmenuButton does not expose crossAxisUnconstrained. Its panel
+          // width limit alone clips an oversized row without sizing its hit box.
+          menuChildren: [
+            for (final item in _menuChildren(context, contentWidth, selected))
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: menuSize.width),
+                child: item,
+              ),
+          ],
+          child: label,
         ),
       );
     }
@@ -243,6 +268,7 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
       tooltip: widget.tooltip ?? widget.unresolvedLabel ?? widget.fieldLabel,
       enabled: canSelect,
       onBlockedTap: widget.onBlockedTap,
+      crossAxisUnconstrained: false,
       menuStyle: MenuStyle(maximumSize: WidgetStatePropertyAll(menuSize)),
       buttonStyle: studioConfigurationButtonStyle(enabled: canSelect),
       alignmentOffset: const Offset(6, 6),

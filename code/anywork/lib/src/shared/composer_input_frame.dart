@@ -7,7 +7,8 @@ import 'composer_action_button.dart';
 class ComposerInputFrame extends StatelessWidget {
   const ComposerInputFrame({
     super.key,
-    required this.body,
+    required this.editor,
+    this.attachments,
     required this.primaryAction,
     this.configuration,
     this.attachmentAction,
@@ -16,7 +17,8 @@ class ComposerInputFrame extends StatelessWidget {
     this.dragging = false,
   });
 
-  final List<Widget> body;
+  final Widget editor;
+  final Widget? attachments;
   final Widget primaryAction;
   final Widget? configuration;
   final Widget? attachmentAction;
@@ -39,7 +41,8 @@ class ComposerInputFrame extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ...body,
+        ?attachments,
+        editor,
         Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
@@ -67,7 +70,7 @@ class ComposerInputFrame extends StatelessWidget {
           border: border,
           enabledBorder: border,
         ),
-        child: SingleChildScrollView(child: content),
+        child: content,
       ),
     );
   }

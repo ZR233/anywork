@@ -1,4 +1,5 @@
 import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
+import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/features/conversation/acp/views/acp_start_composer_view.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,42 @@ import 'package:material_ui/material_ui.dart';
 import 'acp_components_support.dart';
 
 void main() {
+  testWidgets('ACP 专用登录仍可操作，并位于整个创建卡上方', (tester) async {
+    var logins = 0;
+    await tester.pumpWidget(
+      acpTestApp(
+        AcpStartComposerView(
+          state: const AcpStartComposerViewState(
+            workspaceId: 'workspace',
+            text: '保留输入',
+            accountId: 'account',
+            authenticationRequired: true,
+            failureMessage: 'Technical authentication diagnostic',
+          ),
+          environmentBar: const Text('Workspace'),
+          onDraftChanged: (_) {},
+          onSubmit: () => fail('Authentication must still block creation'),
+          onSignIn: () => logins++,
+        ),
+      ),
+    );
+    final card = find.byKey(const ValueKey('start-creation-card'));
+    final l10n = tester.element(card).l10n;
+    final login = find.widgetWithText(TextButton, l10n.acpAuthLogin);
+    expect(
+      tester.getRect(login).bottom,
+      lessThanOrEqualTo(tester.getRect(card).top),
+    );
+    expect(find.text('Technical authentication diagnostic'), findsNothing);
+    await tester.tap(login);
+    expect(logins, 1);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '保留输入',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('首条消息才可发送，提交冻结草稿且主按钮尺寸不变', (tester) async {
     var state = const AcpStartComposerViewState(
       workspaceId: 'workspace',

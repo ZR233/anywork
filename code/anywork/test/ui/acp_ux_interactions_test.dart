@@ -213,7 +213,7 @@ void main() {
               onInterrupt: () {},
               onPickLocalAttachments: () async {},
               onAddRemoteAttachment: (_) async {},
-              onRemoveAttachment: (_) {},
+              onRemoveAttachment: (_) async {},
             ),
           ),
           taskPanel: (
@@ -315,7 +315,7 @@ void main() {
               onInterrupt: () {},
               onPickLocalAttachments: () async {},
               onAddRemoteAttachment: (_) async {},
-              onRemoveAttachment: (_) {},
+              onRemoveAttachment: (_) async {},
             ),
           ),
         ),
@@ -966,7 +966,7 @@ void main() {
                   onInterrupt: () {},
                   onPickLocalAttachments: () async {},
                   onAddRemoteAttachment: (_) async {},
-                  onRemoveAttachment: (_) {},
+                  onRemoveAttachment: (_) async {},
                 ),
               ),
               statusBar: const AcpStatusBarView(

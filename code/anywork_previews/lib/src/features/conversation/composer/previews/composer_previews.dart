@@ -5,6 +5,7 @@ import 'package:anywork/src/shared/composer_configuration_bar.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/domain/models/composer_primary_action.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/platform/dropped_file.dart';
@@ -13,9 +14,12 @@ import 'package:anywork/src/features/conversation/composer/state/composer_input_
 import 'package:anywork/src/features/conversation/composer/state/start_backend_view_state.dart';
 import 'package:anywork/src/features/conversation/composer/view_models/composer_actions.dart';
 import 'package:anywork/src/features/conversation/composer/views/prompt_composer_view.dart';
+import 'package:anywork/src/features/conversation/composer/views/prompt_composer_exceptions.dart';
+import 'package:anywork/src/features/conversation/composer/views/composer_submission_status.dart';
 import 'package:anywork/src/features/conversation/composer/views/composer_submission_body.dart';
 import 'package:anywork/src/features/conversation/composer/views/composer_route_selectors.dart';
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
+import 'package:anywork/src/features/conversation/composer/views/start_environment_view.dart';
 import 'package:anywork/src/features/status/session_selectors.dart';
 import 'package:anywork/src/shared/composer_action_button.dart';
 
@@ -32,6 +36,65 @@ import '../../timeline/previews/timeline_preview_fixtures.dart';
 )
 Widget composerInputPreview() =>
     _composerPreviewHost(const _PreviewInput(key: ValueKey('native-editable')));
+
+@Preview(name: '输入异常 / 01 中文正常输入', group: '输入异常', size: Size(760, 300))
+Widget composerNormalChinesePreview() => _composerPreviewHost(
+  const _PreviewInput(
+    key: ValueKey('exceptions-normal'),
+    initialText: '请整理本周的评审反馈，列出需要跟进的三项工作。',
+  ),
+);
+
+@Preview(name: '输入异常 / 02 模型不可用', group: '输入异常', size: Size(760, 320))
+@Preview(
+  name: '输入异常 / 02 模型不可用 · 窄窗工具栏换模型',
+  group: '输入异常',
+  size: Size(280, 460),
+  textScaleFactor: 1.6,
+)
+Widget composerModelBlockedPreview() => _composerPreviewHost(
+  const _PreviewInput(
+    key: ValueKey('exceptions-model'),
+    scenario: _ExceptionScenario.model,
+    initialText: '请根据设计稿检查项目选择器的交互。',
+  ),
+);
+
+@Preview(name: '输入异常 / 03 工作区阻塞可重试恢复', group: '输入异常', size: Size(760, 320))
+Widget composerRecoveryPreview() => _composerPreviewHost(
+  const _PreviewInput(
+    key: ValueKey('exceptions-recovery'),
+    scenario: _ExceptionScenario.recovery,
+    initialText: '比较这两个提交，说明对现有会话的影响。',
+  ),
+);
+
+@Preview(
+  name: '输入异常 / 04 窄窗长诊断（点击原因行打开并复制）',
+  group: '输入异常',
+  size: Size(320, 600),
+  textScaleFactor: 1.6,
+)
+Widget composerLongDiagnosticPreview() => _composerPreviewHost(
+  const _PreviewInput(
+    key: ValueKey('exceptions-narrow'),
+    scenario: _ExceptionScenario.longDiagnostic,
+    initialText: '保留这份待发送的草稿。',
+  ),
+);
+
+@Preview(name: '输入异常 / 05 起始页创建卡外阻塞', group: '输入异常', size: Size(760, 380))
+Widget composerCreationExceptionPreview() => _composerPreviewHost(
+  const _PreviewInput(
+    key: ValueKey('exceptions-start'),
+    scenario: _ExceptionScenario.recovery,
+    newConversation: true,
+    showEnvironment: true,
+    initialText: '整理项目启动前需要确认的事项。',
+  ),
+);
+
+enum _ExceptionScenario { normal, model, recovery, longDiagnostic }
 
 @Preview(name: 'Composer / 本地引用与剪贴板图片', group: 'Composer', size: Size(760, 420))
 @Preview(name: 'Composer / 附件窄窗', group: 'Composer', size: Size(360, 480))
@@ -171,7 +234,11 @@ Widget composerActionStatesPreview() => _composerPreviewHost(
 
 @Preview(name: 'Composer / 失败正文可选择复制', group: 'Composer', size: Size(760, 640))
 Widget composerSubmissionPreview() => _composerPreviewHost(
-  const _PreviewInput(key: ValueKey('native-submission'), showSubmission: true),
+  const _PreviewInput(
+    key: ValueKey('native-submission'),
+    showSubmission: true,
+    initialText: '这份新草稿不受旧提交的重试或移除影响。',
+  ),
 );
 
 Widget _composerPreviewHost(
@@ -202,16 +269,20 @@ class _PreviewInput extends StatefulWidget {
     required super.key,
     this.showSubmission = false,
     this.newConversation = false,
+    this.showEnvironment = false,
     this.initialText = '输入下一条消息',
     this.execution,
     this.attachments = const [],
+    this.scenario = _ExceptionScenario.normal,
   });
   final bool showSubmission;
   // Preview-only distinction; production owns creation layout and controls.
   final bool newConversation;
+  final bool showEnvironment;
   final String initialText;
   final AgentExecutionView? execution;
   final List<AttachmentRef> attachments;
+  final _ExceptionScenario scenario;
   @override
   State<_PreviewInput> createState() => _PreviewInputState();
 }
@@ -221,13 +292,54 @@ class _PreviewInputState extends State<_PreviewInput>
     implements ComposerActions {
   late String _text = widget.initialText;
   String? _serviceTier;
+  var _workspaceMode = ThreadWorkspaceMode.local;
+  DelegationMode? _delegationMode;
+  DelegationPreference? _delegationPreference;
+  bool _workspaceRecovered = false;
+  late bool _showSubmission = widget.showSubmission;
+  ComposerSubmissionPhase _submissionPhase = ComposerSubmissionPhase.failed;
+  String? _submittedText;
+  late String _accountId = widget.scenario == _ExceptionScenario.model
+      ? 'disabled-preview-account'
+      : 'preview-account';
+  late String _modelId = widget.scenario == _ExceptionScenario.model
+      ? 'retired-preview-model'
+      : 'preview-model';
+
+  bool get _modelBlocked => _accountId == 'disabled-preview-account';
+  bool get _recoveryBlocked =>
+      !_workspaceRecovered &&
+      (widget.scenario == _ExceptionScenario.recovery ||
+          widget.scenario == _ExceptionScenario.longDiagnostic);
+
+  StudioRecoveryIssue get _recoveryIssue => StudioRecoveryIssue(
+    id: 'fixture-worktree-recovery',
+    scope: RecoveryIssueScope.thread,
+    category: RecoveryIssueCategory.repository,
+    impact: RecoveryIssueImpact.executionBlocked,
+    availableActions: const [RecoveryIssueAction.retry],
+    workspaceId: 'demo-project',
+    threadId: 'demo-conversation',
+    detail: widget.scenario == _ExceptionScenario.longDiagnostic
+        ? '工作区状态核验未完成。上次准备在切换工作树时中断，'
+              '共享目录中保留了待核验的分支引用，请重新检查。\n\n'
+              '/home/demo/projects/研究工作区/交付准备/起始页/会话工作区/preview-input-layout\n\n'
+              '阶段：验证项目根目录 → 检查工作树元数据 → 核对分支。'
+              '当前只读历史仍可用；已编辑的消息和附件未发送。'
+        : '工作树的上一次准备没有完成，重新检查工作区后可以发送。',
+  );
+
+  void _selectModel(String accountId, String modelId) => setState(() {
+    _accountId = accountId;
+    _modelId = modelId;
+  });
 
   @override
   Widget build(BuildContext context) => Column(
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (widget.showSubmission) ...[
+      if (_showSubmission) ...[
         ComposerSubmissionBody(
           submission: ComposerSubmission(
             inputId: 'preview-failed-submission',
@@ -238,19 +350,75 @@ class _PreviewInputState extends State<_PreviewInput>
                 '[不可打开的链接](javascript:alert)\n\n'
                 '![外部图片](https://example.com/image.png)',
             attachments: const [],
-            phase: ComposerSubmissionPhase.failed,
+            phase: _submissionPhase,
           ),
           isSafeLink: (raw) => safeExternalWebUrl(raw) != null,
           onLink: (_) {},
         ),
-        Text(context.l10n.composerSubmissionFailed),
+        ComposerSubmissionStatus(
+          phase: _submissionPhase,
+          error: StateError('合成失败：请求未完成。'),
+          actionTarget: 'preview-failed-submission',
+          onRetry: () => setState(
+            () => _submissionPhase = ComposerSubmissionPhase.accepted,
+          ),
+          onRemove: () => setState(() => _showSubmission = false),
+        ),
         const SizedBox(height: 16),
       ],
+      if (_submittedText case final message?)
+        ComposerSubmissionBody(
+          submission: ComposerSubmission(
+            inputId: 'preview-current-draft',
+            text: message,
+            attachments: const [],
+            phase: ComposerSubmissionPhase.accepted,
+          ),
+          isSafeLink: (raw) => safeExternalWebUrl(raw) != null,
+          onLink: (_) {},
+        ),
       PromptComposerView(
         targetKey: widget.key!,
         creationCard: widget.newConversation,
+        environmentBar: widget.showEnvironment
+            ? StartEnvironmentView(
+                projectSelector: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8),
+                  child: Text('示例项目'),
+                ),
+                defaultMode: DelegationMode.automatic,
+                defaultPreference: DelegationPreference.balanced,
+                modeOverride: _delegationMode,
+                preferenceOverride: _delegationPreference,
+                workspaceMode: _workspaceMode,
+                isStandalone: false,
+                enabled: true,
+                onModeChanged: (value) =>
+                    setState(() => _delegationMode = value),
+                onPreferenceChanged: (value) =>
+                    setState(() => _delegationPreference = value),
+                onWorkspaceModeChanged: (value) =>
+                    setState(() => _workspaceMode = value),
+              )
+            : null,
         actions: this,
+        diagnostics: PromptComposerDiagnostics(
+          modelDetail: _modelBlocked ? '此合成账号的原模型已停用。' : null,
+          onRetryRecovery: _recoveryBlocked
+              ? (_) => setState(() => _workspaceRecovered = true)
+              : null,
+          actionFailure:
+              !_workspaceRecovered &&
+                  widget.scenario == _ExceptionScenario.longDiagnostic
+              ? StateError('另一个诊断：没有完成附件引用的读取。')
+              : null,
+        ),
         state: ComposerInputState(
+          blocker: _modelBlocked
+              ? const ComposerModelBlocker()
+              : _recoveryBlocked
+              ? ComposerRecoveryBlocker(_recoveryIssue)
+              : null,
           composer: ComposerThreadState.idle(
             draft: _text,
             attachments: widget.attachments,
@@ -295,13 +463,15 @@ class _PreviewInputState extends State<_PreviewInput>
               ...modelRouteConfigurationEntries(
                 accounts: _previewAccounts,
                 pending: false,
-                accountId: 'preview-account',
-                modelId: 'preview-model',
+                accountId: _accountId,
+                modelId: _modelId,
                 effort: 'high',
                 serviceTier: _serviceTier,
+                available: !_modelBlocked,
+                routeBlockerPresented: _modelBlocked,
                 unavailableReason:
                     context.l10n.statusModelRouteUnavailableFallback,
-                onModelSelected: (_, _) {},
+                onModelSelected: _selectModel,
                 onEffortSelected: (_) {},
                 onServiceTierSelected: (value) =>
                     setState(() => _serviceTier = value),
@@ -342,7 +512,10 @@ class _PreviewInputState extends State<_PreviewInput>
   @override
   void updateText(String text) => setState(() => _text = text);
   @override
-  void submit() => setState(() => _text = '');
+  void submit() => setState(() {
+    _submittedText = _text;
+    _text = '';
+  });
   @override
   void cancelPreparation() {}
   @override
@@ -350,7 +523,7 @@ class _PreviewInputState extends State<_PreviewInput>
   @override
   void continueConversation() {}
   @override
-  void removeAttachment(String attachmentId) {}
+  Future<void> removeAttachment(String attachmentId) async {}
   @override
   void addUrl(String url) {}
   @override

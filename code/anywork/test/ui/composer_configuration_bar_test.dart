@@ -405,6 +405,45 @@ void main() {
     });
   }
 
+  testWidgets('模型折叠项不可用时直接显示原因，不打开候选或派发', (tester) async {
+    const reason = '当前会话处于关闭状态，不能修改模型';
+    await tester.pumpWidget(
+      acpTestApp(
+        Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 90,
+            child: ComposerConfigurationBar(
+              moreTooltip: '更多设置',
+              entries: modelRouteConfigurationEntries(
+                accounts: _accounts,
+                pending: false,
+                accountId: 'account',
+                modelId: 'one',
+                unavailableReason: '不可用',
+                blockedReason: reason,
+                onModelSelected: (_, _) => fail('禁用的模型菜单不派发选择'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(ComposerConfigurationBar.moreKey));
+    await tester.pumpAndSettle();
+    final model = find.byKey(StudioDriverKeys.model);
+    expect(tester.widget<MenuItemButton>(model).onPressed, isNull);
+    expect(
+      find.descendant(of: model, matching: find.text(reason)),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(StudioDriverKeys.modelOption('account', 'two')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('新会话更多菜单保留服务、模型候选及禁用服务，不嵌套根锚点', (tester) async {
     final selections = <Object?>[];
     await tester.pumpWidget(

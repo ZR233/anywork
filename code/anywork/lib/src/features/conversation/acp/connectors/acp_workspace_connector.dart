@@ -162,6 +162,7 @@ class AcpWorkspaceConnector extends ConsumerWidget {
                     false => AcpComposerConnector(
                       threadId: threadId,
                       compact: compact,
+                      hasStatusBar: true,
                     ),
                     null => const SizedBox.shrink(),
                   },

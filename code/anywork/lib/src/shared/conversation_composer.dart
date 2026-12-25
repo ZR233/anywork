@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,6 +11,7 @@ import '../platform/desktop_drop_adapter.dart';
 import '../platform/dropped_file.dart';
 import 'composer_action_button.dart';
 import 'composer_input_frame.dart';
+import 'composer_notice.dart';
 import 'studio_driver_keys.dart';
 
 /// The shared drop surface awaits the handler before releasing borrowed files.
@@ -52,7 +55,6 @@ class ConversationComposer extends StatelessWidget {
     this.compact = false,
     this.dragging = false,
     this.configuration,
-    this.diagnostics = const [],
     this.attachments = const [],
     this.onRemoveAttachment,
     this.canAttach = false,
@@ -76,9 +78,8 @@ class ConversationComposer extends StatelessWidget {
   final bool compact;
   final bool dragging;
   final Widget? configuration;
-  final List<Widget> diagnostics;
   final List<AttachmentRef> attachments;
-  final ValueChanged<String>? onRemoveAttachment;
+  final Future<void> Function(String)? onRemoveAttachment;
   final bool canAttach;
   final Future<void> Function(bool Function() isCurrent)? onPickLocal;
   final Future<void> Function(String url, bool Function() isCurrent)? onAddUrl;
@@ -105,7 +106,8 @@ class _ConversationComposerScope extends StatefulWidget {
       _ConversationComposerState();
 }
 
-class _ConversationComposerState extends State<_ConversationComposerScope> {
+class _ConversationComposerState extends State<_ConversationComposerScope>
+    with ComposerNotice<_ConversationComposerScope> {
   ConversationComposer get _composer => widget.composer;
 
   late final _controller = TextEditingController.fromValue(
@@ -118,6 +120,8 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
     ..addListener(_handleFocusChanged);
   var _focusGeneration = 0;
   var _dragging = false;
+  final _attachmentErrors = <String, String>{};
+  final _removing = <String>{};
 
   void _handleFocusChanged() {
     if (!_focusNode.hasFocus) _focusGeneration++;
@@ -134,6 +138,9 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
   @override
   void didUpdateWidget(covariant _ConversationComposerScope oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _attachmentErrors.removeWhere(
+      (id, _) => !_composer.attachments.any((item) => item.id == id),
+    );
     if (_composer.text == _controller.text) return;
     final previousLength = _controller.text.length;
     final selection = _controller.selection;
@@ -200,6 +207,27 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
       return;
     }
     action.onPressed?.call();
+  }
+
+  Future<void> _removeAttachment(String id) async {
+    final remove = _composer.onRemoveAttachment;
+    if (remove == null || !_removing.add(id)) return;
+    try {
+      await remove(id);
+      if (mounted && _attachmentErrors.containsKey(id)) {
+        setState(() => _attachmentErrors.remove(id));
+      }
+    } catch (error) {
+      if (!mounted) return;
+      final message = context.recoveryIssueFailureLabel(error);
+      if (_composer.attachments.any((attachment) => attachment.id == id)) {
+        setState(() => _attachmentErrors[id] = message);
+      } else {
+        showComposerNotice(message);
+      }
+    } finally {
+      _removing.remove(id);
+    }
   }
 
   Future<void> _addUrl() async {
@@ -295,16 +323,15 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
         progressKey: action.progressKey,
         onPressed: action.onPressed == null ? null : _primaryAction,
       ),
-      body: [
-        if (_composer.attachments.isNotEmpty)
-          AttachmentReferenceRail(
-            attachments: _composer.attachments,
-            enabled: _composer.onRemoveAttachment != null,
-            onRemove: (id) => _composer.onRemoveAttachment?.call(id),
-          ),
-        editor,
-        ..._composer.diagnostics,
-      ],
+      editor: editor,
+      attachments: _composer.attachments.isEmpty
+          ? null
+          : AttachmentReferenceRail(
+              attachments: _composer.attachments,
+              errors: _attachmentErrors,
+              enabled: _composer.onRemoveAttachment != null,
+              onRemove: (id) => unawaited(_removeAttachment(id)),
+            ),
     );
     final onDrop = _composer.onDropFiles;
     if (onDrop == null) return frame;

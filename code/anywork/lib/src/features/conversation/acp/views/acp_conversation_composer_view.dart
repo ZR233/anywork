@@ -3,11 +3,10 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/composer_action_button.dart';
 import '../../../../shared/conversation_composer.dart';
-import '../../../../shared/studio_chrome.dart';
+import '../../../../shared/composer_exceptions.dart';
 import '../state/acp_view_state.dart';
 import '../widgets/acp_slash_command_menu.dart';
 
@@ -28,6 +27,7 @@ class AcpConversationComposerView extends StatefulWidget {
     this.configurationBar,
     this.onPasteClipboard,
     this.compact = false,
+    this.connectionStatusPresented = false,
     this.dragging = false,
   });
 
@@ -38,7 +38,7 @@ class AcpConversationComposerView extends StatefulWidget {
   final VoidCallback? onCancelPreparation;
   final Future<void> Function() onPickLocalAttachments;
   final Future<void> Function(String url) onAddRemoteAttachment;
-  final ValueChanged<String> onRemoveAttachment;
+  final Future<void> Function(String) onRemoveAttachment;
   final Widget? configurationBar;
   final Future<void> Function(
     Future<void> Function() pasteText,
@@ -47,6 +47,7 @@ class AcpConversationComposerView extends StatefulWidget {
   )?
   onPasteClipboard;
   final bool compact;
+  final bool connectionStatusPresented;
   final bool dragging;
 
   @override
@@ -153,9 +154,11 @@ class _AcpConversationComposerViewState
         (action == AcpComposerPrimaryActionKind.send ||
             action == AcpComposerPrimaryActionKind.sendAndContinue);
     final blockerText = _blockerMessage(context, state.blocker);
-    final isErrorBlocker =
-        state.blocker?.kind == AcpComposerBlockerKind.configError ||
-        state.blocker?.kind == AcpComposerBlockerKind.disconnected;
+    final showBlocker = switch (state.blocker?.kind) {
+      AcpComposerBlockerKind.configError => true,
+      AcpComposerBlockerKind.disconnected => !widget.connectionStatusPresented,
+      _ => false,
+    };
     final pasteHandler = widget.onPasteClipboard;
 
     final slashQuery = state.availableCommands.isEmpty
@@ -238,20 +241,6 @@ class _AcpConversationComposerViewState
           AcpComposerPrimaryActionKind.continuing => null,
         },
       ),
-      diagnostics: [
-        if (blockerText != null && isErrorBlocker)
-          StudioInlineMessage(
-            icon: Icons.error_outline_rounded,
-            message: blockerText,
-            color: context.colors.error,
-          ),
-        if (state.draftError case final error?)
-          StudioInlineMessage(
-            icon: Icons.error_outline_rounded,
-            message: error,
-            color: context.colors.error,
-          ),
-      ],
     );
 
     // Keep Column mounted unconditionally so toggling the slash menu never
@@ -270,7 +259,18 @@ class _AcpConversationComposerViewState
           )
         else
           const SizedBox.shrink(),
-        composer,
+        ComposerInputSection(
+          composer: composer,
+          exceptions: [
+            if (showBlocker && blockerText != null)
+              ComposerException(
+                summary: blockerText,
+                detail: state.blocker?.detail == null ? null : blockerText,
+              ),
+            if (state.draftError case final error?)
+              ComposerException(summary: error, detail: error),
+          ],
+        ),
       ],
     );
   }

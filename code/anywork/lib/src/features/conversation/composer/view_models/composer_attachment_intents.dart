@@ -112,7 +112,11 @@ final class ComposerAttachmentIntents {
         if (!_enabled || !textPaste.isCurrent()) return;
         await _image(processed);
       case null:
-        await textPaste.invoke();
+        try {
+          await textPaste.invoke();
+        } catch (_) {
+          if (textPaste.isCurrent()) throw ComposerClipboardFailure.readFailed;
+        }
     }
   }
 

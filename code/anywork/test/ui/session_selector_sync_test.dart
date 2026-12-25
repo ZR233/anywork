@@ -524,49 +524,189 @@ void main() {
     expect(controller.selection, const TextSelection.collapsed(offset: 7));
   });
 
-  testStartPage('失败项操作呈现 owner 的真实资格错误，未知结果不提供重发', (tester) async {
+  testStartPage('剪贴板失败是一次性通知，不写入草稿或下一个输入页', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
     final target = ComposerTarget.start(workspaceId: workspaceId);
-    graph.client.drafts.startDraft.updateDraft(
-      workspaceId,
-      'new editable draft',
-    );
-    final stale = ComposerSubmission(
-      inputId: 'removed-input',
-      text: 'old input',
-      attachments: const [],
-      phase: ComposerSubmissionPhase.failed,
-    );
     final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    final notice = find.text(l10n.composerClipboardReadFailed);
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    await tester.pumpWidget(harness(Composer(target: target)));
+    await tester.pumpAndSettle();
+    await tester.enterText(input, '留下草稿');
+    await tester.pump();
+
+    Future<Completer<ClipboardAttachment?>> dispatchPaste() async {
+      final reader = clipboardReader;
+      final before = reader.calls;
+      final result = reader.result = Completer<ClipboardAttachment?>();
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      await _pasteShortcut(tester);
+      await pumpClientUntil(
+        tester,
+        () => reader.calls > before,
+        'focused composer dispatched the clipboard read',
+      );
+      expect(reader.calls, before + 1);
+      return result;
+    }
+
+    (await dispatchPaste()).completeError(StateError('Clipboard API failed'));
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    expect(find.byKey(StudioDriverKeys.composerError), findsNothing);
+    expect(
+      graph.client.drafts.attachments.state.newThread(workspaceId).failure,
+      isNull,
+    );
+    expect(tester.widget<TextField>(input).controller!.text, '留下草稿');
+
+    await tester.pump(const Duration(seconds: 2));
+    expect(notice, findsOneWidget);
+    (await dispatchPaste()).completeError(
+      StateError('Clipboard API failed again'),
+    );
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1100));
+    expect(notice, findsNothing, reason: '重复失败不排队也不延长已有通知');
+
+    final lateRead = await dispatchPaste();
+    await tester.pumpWidget(harness(const Text('New page')));
+    lateRead.completeError(StateError('Late failure from old input'));
+    await tester.pumpAndSettle();
+    expect(notice, findsNothing);
+
+    await tester.pumpWidget(harness(Composer(target: target)));
+    await tester.pumpAndSettle();
+    expect(notice, findsNothing);
+    expect(tester.widget<TextField>(input).controller!.text, '留下草稿');
+    expect(
+      graph.client.drafts.attachments.state.newThread(workspaceId).failure,
+      isNull,
+    );
+  });
+
+  testStartPage('详情打开后已移除的旧提交不能重试，未知结果没有操作', (tester) async {
+    transport.failPreparation = true;
+    final workspaceId = container
+        .read(selectionStoreProvider)
+        .selectedProjectId!;
+    final target = ComposerTarget.start(workspaceId: workspaceId);
+    final owner = graph.client.drafts.startDraft;
+    owner.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.worktree);
+    owner.updateDraft(workspaceId, 'old input');
+    expect(
+      await pumpClientFuture(
+        tester,
+        owner.submit(workspaceId),
+        'reject old input',
+      ),
+      isFalse,
+    );
+    final failed = owner.submissions.value[workspaceId]!.single;
+    final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    final details = find.byKey(const ValueKey('composer-exception-details'));
     await tester.pumpWidget(
-      harness(ComposerSubmissionControls(target: target, submission: stale)),
+      harness(ComposerSubmissionControls(target: target, submission: failed)),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.composerRetrySubmission));
-    await pumpClientUntil(
+    final retry = find.text(l10n.composerRetrySubmission);
+    expect(retry, findsNothing);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(retry, findsOneWidget);
+
+    // The timeline can stop owning this submission before the modal closes.
+    await pumpClientFuture(
       tester,
-      () => find.textContaining('not retryable').evaluate().isNotEmpty,
-      'owner rejects stale failed item',
+      owner.removeSubmission(workspaceId, failed.inputId),
+      'remove old frozen input while its details are open',
     );
-    expect(
-      graph.client.drafts.startDraft.state.forProject(workspaceId).text,
-      'new editable draft',
-      reason: '失败项动作不读取或清理当前编辑草稿',
-    );
+    await tester.pump();
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(transport.failedTexts, ['old input']);
+    expect(owner.state.forProject(workspaceId).text, 'old input');
+
     await tester.pumpWidget(
       harness(
         ComposerSubmissionControls(
           target: target,
-          submission: stale.withPhase(ComposerSubmissionPhase.unknownOutcome),
+          submission: failed.withPhase(
+            ComposerSubmissionPhase.unknownOutcome,
+            error: StateError('Reply was lost'),
+          ),
         ),
       ),
     );
     await tester.pump();
-    expect(find.text(l10n.composerRetrySubmission), findsNothing);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Reply was lost'), findsOneWidget);
+    expect(retry, findsNothing);
     expect(find.text(l10n.composerRemoveSubmission), findsNothing);
   });
+
+  for (final enter in [false, true]) {
+    testStartPage('明确失败后用${enter ? '回车' : '发送键'}提交编辑过的当前草稿', (tester) async {
+      transport.failPreparation = true;
+      final workspaceId = container
+          .read(selectionStoreProvider)
+          .selectedProjectId!;
+      final owner = graph.client.drafts.startDraft;
+      owner.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.worktree);
+      owner.updateDraft(workspaceId, 'old input');
+      expect(
+        await pumpClientFuture(
+          tester,
+          owner.submit(workspaceId),
+          'reject first attempt',
+        ),
+        isFalse,
+      );
+      final old = owner.submissions.value[workspaceId]!.single;
+      final input = find.byKey(StudioDriverKeys.composerInput);
+      await tester.pumpWidget(
+        harness(
+          SingleChildScrollView(
+            child: Composer(
+              target: ComposerTarget.start(workspaceId: workspaceId),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(input);
+      await tester.enterText(input, 'current edited input');
+      await tester.pump();
+      if (enter) {
+        await tester.testTextInput.receiveAction(TextInputAction.send);
+      } else {
+        final send = find.byKey(StudioDriverKeys.composerSubmit);
+        await tester.ensureVisible(send);
+        await tester.tap(send);
+      }
+      await pumpClientUntil(
+        tester,
+        () =>
+            !owner.state.locked &&
+            owner.submissions.value[workspaceId]
+                    ?.where(
+                      (item) => item.phase == ComposerSubmissionPhase.failed,
+                    )
+                    .length ==
+                2,
+        'edited attempt reaches the same transport and settles separately',
+      );
+      expect(transport.failedTexts, ['old input', 'current edited input']);
+      final attempts = owner.submissions.value[workspaceId]!;
+      expect(attempts.first, same(old));
+      expect(attempts.last.inputId, isNot(old.inputId));
+      expect(owner.state.forProject(workspaceId).text, 'current edited input');
+    });
+  }
 
   testStartPage('新建失败保留可复制正文，修改草稿后旧失败项不能重试', (tester) async {
     transport.failPreparation = true;
@@ -600,9 +740,9 @@ void main() {
       find.byKey(const ValueKey('preparation-use-local-directory')),
       findsNothing,
     );
-    expect(find.textContaining('worktree preparation failed'), findsWidgets);
-    expect(find.text(l10n.composerRetrySubmission), findsOneWidget);
-    expect(find.text(l10n.composerRemoveSubmission), findsOneWidget);
+    expect(find.textContaining('worktree preparation failed'), findsOneWidget);
+    expect(find.text(l10n.composerRetrySubmission), findsNothing);
+    expect(find.text(l10n.composerRemoveSubmission), findsNothing);
     expect(find.text(l10n.preparationRetainedBody), findsOneWidget);
     expect(
       tester
@@ -673,12 +813,22 @@ void main() {
     owner.updateDraft(workspaceId, 'new independent draft');
     owner.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.local);
     await tester.pump();
+    final details = find.byKey(const ValueKey('composer-exception-details'));
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(l10n.composerRetrySubmission));
     await tester.tap(find.text(l10n.composerRetrySubmission));
-    await pumpClientUntil(
-      tester,
-      () => find.textContaining('not retryable').evaluate().isNotEmpty,
-      'edited draft cannot be dispatched by the old retry gesture',
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('not retryable'),
+      ),
+      findsOneWidget,
     );
     expect(transport.failedWorkspaceModes, ['worktree']);
     expect(transport.failedTexts, [source]);
@@ -1281,7 +1431,7 @@ void main() {
     expect(find.byType(StartEnvironmentView), findsOneWidget);
   });
 
-  testStartPage('起始页Recovery诊断完整可滚动且附件错误不被遮蔽', (tester) async {
+  testStartPage('起始页阻塞在整个创建卡外，长诊断和独立错误可复制', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -1312,39 +1462,50 @@ void main() {
     await tester.pumpWidget(harness(const _SelectedComposerHost()));
     await tester.pumpAndSettle();
 
-    final blocker = tester.widget<Text>(
-      find.byKey(StudioDriverKeys.composerBlocker),
-    );
-    expect(blocker.data, contains('恢复问题 start-project-recovery'));
-    expect(blocker.data, contains('项目 $workspaceId'));
-    expect(blocker.data, contains('执行受阻，仍可读取安全的历史'));
-    expect(blocker.data, contains(detail));
-    expect(blocker.data, contains('可用恢复操作：当前无可用操作'));
-    expect(blocker.maxLines, isNull);
-    expect(blocker.overflow, isNull);
-
-    final reasons = find.byKey(const ValueKey('composer-reasons'));
-    expect(tester.getSize(reasons).height, lessThanOrEqualTo(84));
-    final scrollable = find.descendant(
-      of: reasons,
-      matching: find.byType(Scrollable),
-    );
-    final scrollPosition = tester.state<ScrollableState>(scrollable).position;
-    expect(scrollPosition.maxScrollExtent, greaterThan(0));
-    await tester.drag(scrollable, const Offset(0, -240));
-    await tester.pumpAndSettle();
-    expect(scrollPosition.pixels, greaterThan(0));
-
+    final blocker = find.byKey(StudioDriverKeys.composerBlocker);
+    final card = find.byKey(const ValueKey('start-creation-card'));
+    expect(tester.getRect(blocker).bottom, lessThan(tester.getRect(card).top));
+    expect(find.textContaining(detail), findsNothing);
     graph.client.drafts.attachments.reportNewThreadFailure(
       workspaceId,
-      StateError('Clipboard image could not be read during recovery'),
+      StateError('Attachment reference is unavailable'),
     );
     await tester.pump();
-    expect(find.byKey(StudioDriverKeys.composerError), findsOneWidget);
+    expect(find.byKey(StudioDriverKeys.composerError), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('composer-exception-details')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('恢复问题 start-project-recovery'), findsOneWidget);
+    expect(find.textContaining('项目 $workspaceId'), findsOneWidget);
+    expect(find.textContaining('执行受阻，仍可读取安全的历史'), findsWidgets);
+    expect(find.textContaining(detail), findsOneWidget);
+    expect(find.textContaining('可用恢复操作：当前无可用操作'), findsOneWidget);
     expect(
-      tester.widget<Text>(find.byKey(StudioDriverKeys.composerError)).data,
-      contains('Clipboard image could not be read during recovery'),
+      find.textContaining('Attachment reference is unavailable'),
+      findsOneWidget,
     );
+
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('composer-exception-copy')));
+    await tester.pump();
+    expect(copied, contains(detail));
+    expect(copied, contains('Attachment reference is unavailable'));
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
   });
 
   testStartPage(
@@ -1411,41 +1572,65 @@ void main() {
         isFalse,
         reason: '替换选区仍是编辑动作，不是提交',
       );
-      await tester.enterText(input, '最后一行');
-      await tester.pump();
+      const finalText = '最后一行';
+      final owner = graph.client.drafts.startDraft;
+      final workspaceId = graph.client.selection.state.selectedProjectId!;
+      await tester.enterText(input, finalText);
+      final send = find.byKey(StudioDriverKeys.composerSubmit);
+      // The preceding selection replacement leaves a whitespace-only draft.
+      // Wait for the new text to become sendable in the production editor,
+      // not just for the platform text update to reach its controller.
+      await pumpClientUntil(
+        tester,
+        () =>
+            owner.state.forProject(workspaceId).text == finalText &&
+            send.evaluate().isNotEmpty &&
+            tester.widget<IconButton>(send).onPressed != null,
+        'new nonempty draft is eligible to send',
+      );
 
       // The engine translates Enter into the field's text input action; sending
       // that action is the real Enter submission path shared with the button.
       // 模拟提交后仍可见的会话宿主：创建前没有选中会话，不会提前产生 feed。
       graph.timeline.updateReadDemand(chatDemand);
       graph.setConversationPageVisible(true);
-      await tester.testTextInput.receiveAction(TextInputAction.send);
-      await tester.pump();
-      expect(
-        container
-            .read(anyworkClientProvider)
-            .drafts
-            .startDraft
-            .state
-            .submitting,
-        isTrue,
-        reason:
-            'an unmodified Enter must share the send button submission path',
-      );
-      for (final key in [
-        const ValueKey('start-project-selector'),
-        StudioDriverKeys.sessionWorkspaceMode,
-        StudioDriverKeys.sessionSettings,
-      ]) {
-        final target = find.byKey(key);
-        final button = tester.widget<TextButton>(
-          tester.widget(target) is TextButton
-              ? target
-              : find.descendant(of: target, matching: find.byType(TextButton)),
+      await tester.showKeyboard(input);
+      expect(tester.testTextInput.hasAnyClients, isTrue);
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      expect(tester.widget<TextField>(input).controller, same(controller));
+
+      final startGate = transport.startGate = Completer<void>();
+      try {
+        await tester.testTextInput.receiveAction(TextInputAction.send);
+        await pumpClientUntil(
+          tester,
+          () => transport.gatedStarts.isNotEmpty,
+          'platform send reached the first-message transport',
         );
-        expect(button.onPressed, isNull, reason: '创建在途时冻结目标和外层配置');
+        expect(transport.gatedStarts, [finalText]);
+        await tester.pump();
+        expect(owner.state.submitting, isTrue);
+        for (final key in [
+          const ValueKey('start-project-selector'),
+          StudioDriverKeys.sessionWorkspaceMode,
+          StudioDriverKeys.sessionSettings,
+        ]) {
+          final target = find.byKey(key);
+          final button = tester.widget<TextButton>(
+            tester.widget(target) is TextButton
+                ? target
+                : find.descendant(
+                    of: target,
+                    matching: find.byType(TextButton),
+                  ),
+          );
+          expect(button.onPressed, isNull, reason: '创建在途时冻结目标和外层配置');
+        }
+        expect(tester.widget<TextField>(input).enabled, isFalse);
+      } finally {
+        startGate.complete();
+        transport.startGate = null;
       }
-      expect(tester.widget<TextField>(input).enabled, isFalse);
       await pumpClientFuture(
         tester,
         graph.client.drafts.startDraft.source.waitFor(
@@ -1948,6 +2133,8 @@ class _ComposerStartTransport extends TestDemoStudioTransport {
   _ComposerStartTransport() : super(lspActivityLoop: false);
 
   bool failPreparation = false;
+  Completer<void>? startGate;
+  final gatedStarts = <String>[];
   final failedWorkspaceModes = <String?>[];
   final failedTexts = <String>[];
 
@@ -1964,7 +2151,7 @@ class _ComposerStartTransport extends TestDemoStudioTransport {
     String? worktreeBaseRef,
   }) {
     if (!failPreparation) {
-      return super.startNewThread(
+      final stream = super.startNewThread(
         workspaceId,
         input,
         mode,
@@ -1975,6 +2162,11 @@ class _ComposerStartTransport extends TestDemoStudioTransport {
         workspaceMode: workspaceMode,
         worktreeBaseRef: worktreeBaseRef,
       );
+      if (startGate case final gate?) {
+        gatedStarts.add(input.text);
+        return Stream.fromFuture(gate.future).asyncExpand((_) => stream);
+      }
+      return stream;
     }
     failedWorkspaceModes.add(workspaceMode);
     failedTexts.add(input.text);

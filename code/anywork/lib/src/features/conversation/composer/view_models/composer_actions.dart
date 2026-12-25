@@ -7,7 +7,7 @@ abstract interface class ComposerActions {
   void cancelPreparation();
   void stop(String expectedExecutionId);
   void continueConversation();
-  void removeAttachment(String draftId);
+  Future<void> removeAttachment(String draftId);
   void addUrl(String url);
   void pickAttachments(bool Function() isCurrent);
   Future<void> dropAttachments(
@@ -20,8 +20,13 @@ abstract interface class ComposerActions {
 /// The official editor action and its UI lifetime must stay with the editor.
 /// The model may invoke it after determining that the clipboard has no attachment.
 final class ComposerTextPaste {
-  const ComposerTextPaste({required this.invoke, required this.isCurrent});
+  const ComposerTextPaste({
+    required this.invoke,
+    required this.isCurrent,
+    this.onFailure,
+  });
 
   final Future<void> Function() invoke;
   final bool Function() isCurrent;
+  final void Function(Object)? onFailure;
 }

@@ -47,7 +47,12 @@ abstract interface class StartSessionDraftOwner {
   );
   Future<void> removeAttachment(String workspaceId, String attachmentId);
   Future<void> discard();
-  Future<void> reopenRejectedStart();
+
+  /// Mutations initiated by the preparation UI require the same current
+  /// workspace and frozen first input. Stale requests leave drafts intact.
+  Future<void> abandonFirstInput(String workspaceId, String inputId);
+  Future<void> reopenRejectedStart(String workspaceId, String inputId);
+  Future<bool> recoverFirstInput(String workspaceId, String inputId);
   void setMode(String workspaceId, ThreadModeId mode);
   void setWorkspaceMode(String workspaceId, ThreadWorkspaceMode mode);
 

@@ -15,6 +15,7 @@ import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/mode_catalog_store.dart';
 import '../../../../presentation/providers/start_session_controller.dart';
 import '../../../../shared/composer_configuration_bar.dart';
+import '../../../../shared/composer_notice.dart';
 import '../../../status/session_selectors.dart';
 import '../../../shell/thread_preparation_card.dart';
 import '../../../settings/accounts/state/account_presentations.dart';
@@ -30,9 +31,14 @@ import 'package:anywork_client/acp_sessions.dart';
 /// Thin Riverpod connector binding [AcpStartComposerViewModel] to the pure
 /// [AcpStartComposerView] start-page creation card.
 class AcpStartComposerConnector extends ConsumerStatefulWidget {
-  const AcpStartComposerConnector({super.key, required this.workspaceId});
+  const AcpStartComposerConnector({
+    super.key,
+    required this.workspaceId,
+    this.environmentBar,
+  });
 
   final String workspaceId;
+  final Widget? environmentBar;
 
   @override
   ConsumerState<AcpStartComposerConnector> createState() =>
@@ -40,12 +46,25 @@ class AcpStartComposerConnector extends ConsumerStatefulWidget {
 }
 
 class _AcpStartComposerConnectorState
-    extends ConsumerState<AcpStartComposerConnector> {
+    extends ConsumerState<AcpStartComposerConnector>
+    with ComposerNotice<AcpStartComposerConnector> {
   int _attachmentGeneration = 0;
 
-  Future<void> _confirmAbandon(AcpStartComposerViewModel notifier) async {
+  @override
+  void didUpdateWidget(covariant AcpStartComposerConnector oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.workspaceId != widget.workspaceId) {
+      _attachmentGeneration++;
+      retireComposerNotice();
+    }
+  }
+
+  Future<void> _confirmAbandon(
+    AcpStartComposerViewModel notifier,
+    String expectedInputId,
+  ) async {
     if (await confirmAbandonFirstInput(context) && mounted) {
-      await notifier.abandonFirstInput();
+      await notifier.abandonFirstInput(expectedInputId);
     }
   }
 
@@ -91,10 +110,8 @@ class _AcpStartComposerConnectorState
     } catch (error) {
       if (isCurrent()) {
         ClipboardImageWork.markFailed('start:${widget.workspaceId}');
-        notifier.reportFailure(
-          error is ClipboardImageProcessingException
-              ? StateError(imageFailure)
-              : StateError(failure),
+        showComposerNotice(
+          error is ClipboardImageProcessingException ? imageFailure : failure,
         );
       }
     }
@@ -132,7 +149,10 @@ class _AcpStartComposerConnectorState
         final project = value.forProject(workspaceId);
         return (project.mode, project.acpAccountId, value.locked);
       }),
-      (_, _) => _attachmentGeneration++,
+      (previous, next) {
+        _attachmentGeneration++;
+        if (previous?.$2 != next.$2) retireComposerNotice();
+      },
     );
     ref.listen(
       accountsStateProvider.select(
@@ -182,6 +202,7 @@ class _AcpStartComposerConnectorState
     );
     return AcpStartComposerView(
       state: state,
+      environmentBar: widget.environmentBar,
       onPickLocal: (isCurrent) => notifier.pickLocalAttachments(
         () => ref.read(attachmentPathPickerProvider)(extensions: const []),
         selectedMode,
@@ -218,7 +239,7 @@ class _AcpStartComposerConnectorState
           ? () => unawaited(notifier.recoverFirstInput(state.retryInputId!))
           : null,
       onAbandonFirstInput: state.retryInputId != null
-          ? () => unawaited(_confirmAbandon(notifier))
+          ? () => unawaited(_confirmAbandon(notifier, state.retryInputId!))
           : null,
       onSignIn: state.authenticationRequired && state.accountId != null
           ? () => AccountDetailsRoute(
@@ -234,8 +255,7 @@ class _AcpStartComposerConnectorState
           }
         }),
       ),
-      onRemoveAttachment: (id) =>
-          unawaited(ref.read(provider.notifier).removeAttachment(id)),
+      onRemoveAttachment: notifier.removeAttachment,
     );
   }
 }

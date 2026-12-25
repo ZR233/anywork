@@ -1865,6 +1865,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusPlannerModel => 'Main agent model';
 
   @override
+  String get composerRefreshEditor => 'Refresh editor';
+
+  @override
+  String get composerRecoverWorkspace => 'Check workspace again';
+
+  @override
   String get statusModelRouteUnavailable =>
       'Current model unavailable; show reason';
 

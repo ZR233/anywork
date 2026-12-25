@@ -116,7 +116,7 @@ Widget acpConversationComposerPreview() => _acpPreviewShell(
     onInterrupt: () {},
     onPickLocalAttachments: () async {},
     onAddRemoteAttachment: (_) async {},
-    onRemoveAttachment: (_) {},
+    onRemoveAttachment: (_) async {},
     configurationBar: _acpConfigurationBar(enabled: true),
   ),
 );
@@ -143,7 +143,7 @@ Widget acpConversationComposerLockedPreview() => _acpPreviewShell(
     onInterrupt: () {},
     onPickLocalAttachments: () async {},
     onAddRemoteAttachment: (_) async {},
-    onRemoveAttachment: (_) {},
+    onRemoveAttachment: (_) async {},
     configurationBar: _acpConfigurationBar(enabled: false),
   ),
 );

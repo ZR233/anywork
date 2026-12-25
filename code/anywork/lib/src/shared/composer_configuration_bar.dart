@@ -82,6 +82,9 @@ class ComposerConfigurationBar extends StatelessWidget {
                 child: StudioMenuButton.icon(
                   buttonKey: moreKey,
                   tooltip: moreTooltip,
+                  // Keep Material's overlay width constraint on the menu
+                  // entries, even when their labels have a large intrinsic width.
+                  crossAxisUnconstrained: false,
                   buttonStyle: IconButton.styleFrom(padding: EdgeInsets.zero),
                   menuChildren: [for (final item in hidden) item.menuItem],
                   icon: const Icon(Icons.more_horiz, size: 18),

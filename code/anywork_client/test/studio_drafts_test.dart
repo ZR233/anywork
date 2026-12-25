@@ -4103,6 +4103,87 @@ void main() {
     expect(await submitB, isTrue);
   });
 
+  test('late first-input actions cannot affect either draft after switching projects', () async {
+    const projectB = StudioProject(
+      id: 'project-b',
+      name: 'Project B',
+      path: '/project-b',
+    );
+    final transport = _MultiWorkspaceDraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    client.project.applyProjectDirectory(
+      ProjectDirectoryState(values: const [_project, projectB], revision: 2),
+    );
+    final owner = client.drafts.startDraft;
+
+    Future<String> freezeRejectedInput(
+      StudioProject project,
+      String text,
+    ) async {
+      await owner.open(project.id);
+      owner.updateDraft(project.id, text);
+      final submission = owner.submit(project.id);
+      final started = await transport.enteredFor(project.id).future;
+      final inputId = started.input.inputId;
+      transport.rejectFrozenStart(project.id, inputId);
+      expect(await submission, isFalse);
+      expect(owner.state.frozen, isTrue);
+      expect(owner.state.preparations[project.id]?.canReopen, isTrue);
+      return inputId;
+    }
+
+    final inputA = await freezeRejectedInput(_project, 'frozen input for A');
+    final inputB = await freezeRejectedInput(projectB, 'frozen input for B');
+    final draftA = transport.storedDraftFor(_project.id)!;
+    final draftB = transport.storedDraftFor(projectB.id)!;
+    expect(owner.state.preparations[_project.id]?.inputId, inputA);
+
+    // A's old dialog has both a real preparation and the input it displayed,
+    // while the active frozen/submitting projection now belongs to B.
+    for (final (workspaceId, inputId) in [
+      (_project.id, inputA),
+      (projectB.id, inputA),
+    ]) {
+      expect(await owner.recoverFirstInput(workspaceId, inputId), isFalse);
+      await owner.reopenRejectedStart(workspaceId, inputId);
+      await owner.abandonFirstInput(workspaceId, inputId);
+    }
+    expect(transport.reopenedInputs, isEmpty);
+    expect(transport.storedDraftFor(_project.id), same(draftA));
+    expect(transport.storedDraftFor(projectB.id), same(draftB));
+    expect(owner.state.preparations[projectB.id]?.inputId, inputB);
+    expect(
+      owner.submissions.value[projectB.id]!.single.text,
+      'frozen input for B',
+    );
+    expect(owner.state.frozen, isTrue);
+    expect(owner.state.project.text, 'frozen input for B');
+
+    // With A active again, reopening the matching rejected input allows edits
+    // without discarding it. Replaying its old abandonment cannot delete those edits.
+    await owner.open(_project.id);
+    await owner.reopenRejectedStart(_project.id, inputA);
+    expect(transport.reopenedInputs, [inputA]);
+    expect(owner.state.frozen, isFalse);
+    expect(owner.state.project.text, 'frozen input for A');
+    expect(owner.state.preparations[_project.id], isNull);
+    expect(owner.submissions.value[_project.id], isNull);
+    owner.updateDraft(_project.id, 'edited draft for A');
+    await owner.abandonFirstInput(_project.id, inputA);
+    expect(owner.state.project.text, 'edited draft for A');
+
+    // The matching confirmation on B really discards B and only B.
+    await owner.open(projectB.id);
+    await owner.abandonFirstInput(projectB.id, inputB);
+    expect(transport.storedDraftFor(projectB.id), isNull);
+    expect(owner.state.preparations[projectB.id], isNull);
+    expect(owner.submissions.value[projectB.id], isNull);
+    expect(owner.state.project.text, isEmpty);
+    await owner.open(_project.id);
+    expect(owner.state.project.text, 'edited draft for A');
+  });
+
   test('rapid workspace switching and stale ACP config callbacks never overwrite another workspace', () async {
     final transport = _MultiWorkspaceDraftTransport();
     final client = await _client(
@@ -4447,6 +4528,41 @@ final class _MultiWorkspaceDraftTransport extends _DraftTransport {
     final stream = _streams[workspaceId]!;
     stream.add(NewThreadStartSucceeded(result));
     unawaited(stream.close());
+  }
+
+  final reopenedInputs = <String>[];
+
+  void rejectFrozenStart(String workspaceId, String inputId) {
+    const error = StudioFailure(
+      code: StudioFailureCode.invalidArgument,
+      message: 'Backend rejected the first input',
+      retryable: false,
+      correlationId: 'frozen-first-input',
+    );
+    // The start stream failed, but the authoritative read confirms rejection
+    // while the saved draft still exists and may be reopened by its request.
+    statuses[inputId] = const SessionDraftBackendRejected(error);
+    final stream = _streams[workspaceId]!;
+    stream.add(const NewThreadStartFailed(error));
+    unawaited(stream.close());
+  }
+
+  @override
+  Future<SavedSessionDraft> reopenSessionDraft(
+    SessionDraftStartRequest request,
+  ) async {
+    reopenedInputs.add(request.operationId);
+    final draft = storedDraftFor(request.workspaceId);
+    if (draft == null ||
+        draft.threadId != request.threadId ||
+        statuses[request.operationId] is! SessionDraftBackendRejected) {
+      throw StateError('No matching rejected first input');
+    }
+    return saveSessionDraft(
+      request.threadId,
+      request.expectedRevision,
+      draft.edit,
+    );
   }
 
   Completer<DraftAcpCacheState> deferAcpConfig(String accountId) {

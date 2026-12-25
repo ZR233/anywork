@@ -308,6 +308,7 @@ class ModelRoleSelector extends StatelessWidget {
     this.inMenu = false,
     this.pending = false,
     this.available = true,
+    this.routeBlockerPresented = false,
     this.unavailableReason,
     this.blockedReason,
     this.onExplain,
@@ -327,6 +328,9 @@ class ModelRoleSelector extends StatelessWidget {
   /// enabled while pending so the coordinator can supersede an older intent.
   final bool pending;
   final bool available;
+
+  /// The owning surface already presents this unavailable route as a blocker.
+  final bool routeBlockerPresented;
   final String? unavailableReason;
   final String? blockedReason;
   final ValueChanged<String>? onExplain;
@@ -340,7 +344,10 @@ class ModelRoleSelector extends StatelessWidget {
     final options = modelOptions(accounts);
     final current = modelForRoute(accounts, accountId, modelId);
     final filterMessage = modelTextFilterMessage(context, current?.descriptor);
-    final warning = !available || current == null || filterMessage != null;
+    final warningPresentedElsewhere = !available && routeBlockerPresented;
+    final showWarning =
+        (!available || current == null || filterMessage != null) &&
+        !warningPresentedElsewhere;
     // 禁用必须先给出原因：未就绪/提交进行中优先，其次才是空模型目录的筛选说明，
     // 否则点击会被静默吞掉。
     final selectionBlockedReason =
@@ -348,7 +355,7 @@ class ModelRoleSelector extends StatelessWidget {
         (!enabled ? context.l10n.statusSelectorsNotReady : null) ??
         (options.isEmpty ? context.l10n.modelTextFilterEmpty : null);
     return (
-      warning: warning,
+      warning: showWarning,
       filterMessage: filterMessage,
       selector: ModelRouteSelector(
         inMenu: inMenu,
@@ -360,7 +367,9 @@ class ModelRoleSelector extends StatelessWidget {
         tooltip:
             selectionBlockedReason ??
             filterMessage ??
-            context.l10n.statusPlannerModel,
+            (warningPresentedElsewhere
+                ? _routeExplanation(context)
+                : context.l10n.statusPlannerModel),
         unresolvedLabel: filterMessage,
         labelMaxWidth: 140,
         // Pending is an optimistic projection, not a lock. The controller
@@ -379,6 +388,11 @@ class ModelRoleSelector extends StatelessWidget {
     );
   }
 
+  String _routeExplanation(BuildContext context) =>
+      unavailableReason?.isNotEmpty == true
+      ? context.l10n.statusModelRouteUnavailableDetail(unavailableReason!)
+      : context.l10n.statusModelRouteUnavailableFallback;
+
   double measureInlineWidth(BuildContext context) {
     final presentation = _presentation(context);
     return presentation.selector.measureInlineWidth(context) +
@@ -389,6 +403,7 @@ class ModelRoleSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final presentation = _presentation(context);
+    if (inMenu) return presentation.selector;
     final filterMessage = presentation.filterMessage;
     void explain(String message) =>
         _explainSelection(context, onExplain, message);
@@ -404,14 +419,8 @@ class ModelRoleSelector extends StatelessWidget {
               padding: EdgeInsets.zero,
               tooltip:
                   filterMessage ?? context.l10n.statusModelRouteUnavailable,
-              onPressed: () => explain(
-                filterMessage ??
-                    (unavailableReason?.isNotEmpty == true
-                        ? context.l10n.statusModelRouteUnavailableDetail(
-                            unavailableReason!,
-                          )
-                        : context.l10n.statusModelRouteUnavailableFallback),
-              ),
+              onPressed: () =>
+                  explain(filterMessage ?? _routeExplanation(context)),
               icon: Icon(
                 Icons.warning_amber_outlined,
                 size: 15,

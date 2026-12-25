@@ -13,6 +13,7 @@ import '../../../../platform/dropped_file.dart';
 import '../../../../platform/file_picking.dart';
 import '../../../../presentation/providers/mode_catalog_store.dart';
 import '../../../../shared/composer_configuration_bar.dart';
+import '../../../../shared/composer_notice.dart';
 import '../../../status/session_selectors.dart';
 import '../view_models/acp_composer_view_model.dart';
 import '../view_models/acp_session_view_model.dart';
@@ -26,17 +27,20 @@ class AcpComposerConnector extends ConsumerStatefulWidget {
     super.key,
     required this.threadId,
     this.compact = false,
+    this.hasStatusBar = false,
   });
 
   final String threadId;
   final bool compact;
+  final bool hasStatusBar;
 
   @override
   ConsumerState<AcpComposerConnector> createState() =>
       _AcpComposerConnectorState();
 }
 
-class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
+class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector>
+    with ComposerNotice<AcpComposerConnector> {
   bool _dragging = false;
   int _targetGeneration = 0;
 
@@ -46,6 +50,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
     if (oldWidget.threadId != widget.threadId) {
       _dragging = false;
       _targetGeneration++;
+      retireComposerNotice();
     }
   }
 
@@ -122,13 +127,12 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
           await pasteText();
       }
     } catch (error) {
-      // Clipboard plugin failures fall back to a user-visible draft diagnostic.
       if (!isCurrent()) return;
       ClipboardImageWork.markFailed('thread:$originThreadId');
-      notifier.reportFailure(
+      showComposerNotice(
         error is ClipboardImageProcessingException
-            ? StateError(l10n.composerClipboardImageProcessingFailed)
-            : StateError(l10n.composerClipboardReadFailed),
+            ? l10n.composerClipboardImageProcessingFailed
+            : l10n.composerClipboardReadFailed,
       );
     }
   }
@@ -202,6 +206,8 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
       },
       child: AcpConversationComposerView(
         state: state,
+        connectionStatusPresented:
+            widget.hasStatusBar && session?.disconnected == true,
         compact: widget.compact,
         dragging: _dragging && state.canAttach,
         configurationBar: AcpConfigurationConnector(
@@ -220,8 +226,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
         onCancelPreparation: () => unawaited(notifier.cancelPreparation()),
         onPickLocalAttachments: () => _pickLocalAttachments(threadId),
         onAddRemoteAttachment: notifier.addRemoteAttachment,
-        onRemoveAttachment: (draftId) =>
-            unawaited(notifier.removeAttachment(draftId)),
+        onRemoveAttachment: notifier.removeAttachment,
         onPasteClipboard: (defaultPaste, supportsImages, isCurrent) =>
             _handleClipboardPaste(
               threadId,

@@ -134,7 +134,25 @@ abstract class ComposerDockViewState with _$ComposerDockViewState {
   }
 
   bool get hasActiveWorkflow => workflow?.isActive ?? false;
-  bool get modelUnavailable => displayRoute?.available == false;
+  ComposerModelBlocker? get modelBlocker {
+    // The toolbar may optimistically show the choice in flight, but it cannot
+    // clear a send blocker before the session observes an effective route.
+    final canonical = modelRoute;
+    final display = displayRoute;
+    final canonicalUnavailable =
+        canonical?.available == false || (hasSnapshot && canonical == null);
+    if (!canonicalUnavailable && display?.available != false) return null;
+    final unavailableAccountId = canonicalUnavailable
+        ? canonical?.accountId
+        : display?.accountId;
+    return ComposerModelBlocker(
+      accountDisabled: accounts.any(
+        (account) => account.id == unavailableAccountId && !account.enabled,
+      ),
+    );
+  }
+
+  bool get modelUnavailable => modelBlocker != null;
   bool get continuationPending =>
       continuation != null &&
       continueCommand?.target.label == continuation!.id &&
@@ -168,15 +186,7 @@ abstract class ComposerDockViewState with _$ComposerDockViewState {
       );
     }
     if (recoveryIssue case final issue?) return ComposerRecoveryBlocker(issue);
-    if (modelUnavailable) {
-      final accountId = displayRoute?.accountId;
-      return ComposerModelBlocker(
-        accountDisabled: accounts.any(
-          (account) => account.id == accountId && !account.enabled,
-        ),
-      );
-    }
-    return null;
+    return modelBlocker;
   }
 
   ModelRouteDisplay? get displayRoute =>

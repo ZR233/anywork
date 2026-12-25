@@ -1,11 +1,14 @@
 import 'dart:async';
-import 'dart:ui' show Tristate;
+import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/composer/state/composer_input_state.dart';
 import 'package:anywork/src/features/conversation/composer/state/composer_view_state.dart';
 import 'package:anywork/src/features/conversation/composer/view_models/composer_actions.dart';
 import 'package:anywork/src/features/conversation/composer/views/prompt_composer_view.dart';
+import 'package:anywork/src/features/conversation/composer/views/prompt_composer_exceptions.dart';
+import 'package:anywork/src/shared/composer_exceptions.dart';
+import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/features/conversation/composer/views/composer_support_views.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/platform/dropped_file.dart';
@@ -39,6 +42,60 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('异常整行有无障碍动作，Tab 与 Enter 打开详情并可刷新编辑器', (tester) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final key = GlobalKey<_EditorHostState>();
+      var refreshed = 0;
+      await tester.pumpWidget(
+        _app(_EditorHost(key: key, onRefresh: () => refreshed++), textScale: 2),
+      );
+      key.currentState!.show(
+        const ComposerInputState(
+          composer: ComposerThreadState.idle(draft: 'Retained draft'),
+          enabled: false,
+          nowMs: 0,
+        ),
+      );
+      await tester.pump();
+      final details = find.byKey(ComposerExceptionStrip.detailsKey);
+      final l10n = tester.element(details).l10n;
+      final refresh = find.widgetWithText(
+        TextButton,
+        l10n.composerRefreshEditor,
+      );
+      expect(refresh, findsNothing);
+      expect(
+        find.semantics.byPredicate((node) {
+          final data = node.getSemanticsData();
+          return data.label == l10n.statusSelectorsNotReady &&
+              data.hint == l10n.settingsOpenDetails &&
+              data.flagsCollection.isButton &&
+              data.hasAction(SemanticsAction.tap);
+        }),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(refresh, findsOneWidget);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(refreshed, 1);
+      expect(key.currentState!.submits, 0);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(StudioDriverKeys.composerInput))
+            .controller!
+            .text,
+        'Retained draft',
+      );
+    } finally {
+      semantics.dispose();
+    }
+  });
 
   for (final width in [320.0, 800.0]) {
     testWidgets('宽度 $width 主操作原位切换且不重复文字，语义和大字保留', (tester) async {
@@ -532,7 +589,8 @@ Widget _app(Widget child, {double textScale = 1}) => MaterialApp(
 );
 
 class _EditorHost extends StatefulWidget {
-  const _EditorHost({super.key});
+  const _EditorHost({this.onRefresh, super.key});
+  final VoidCallback? onRefresh;
   @override
   State<_EditorHost> createState() => _EditorHostState();
 }
@@ -551,6 +609,7 @@ class _EditorHostState extends State<_EditorHost> implements ComposerActions {
     targetKey: 'editor-test',
     actions: this,
     selectorBar: const Text('route'),
+    diagnostics: PromptComposerDiagnostics(onRecoverEditor: widget.onRefresh),
     state:
         projection ??
         ComposerInputState(
@@ -575,7 +634,7 @@ class _EditorHostState extends State<_EditorHost> implements ComposerActions {
   @override
   void addUrl(String url) {}
   @override
-  void removeAttachment(String draftId) {}
+  Future<void> removeAttachment(String draftId) async {}
   @override
   void pickAttachments(bool Function() isCurrent) {}
   @override

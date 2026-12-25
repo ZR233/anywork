@@ -236,7 +236,7 @@ Widget acpUxStickyPlanAndSlashPreview() => _shell(
         onInterrupt: () {},
         onPickLocalAttachments: () async {},
         onAddRemoteAttachment: (_) async {},
-        onRemoveAttachment: (_) {},
+        onRemoveAttachment: (_) async {},
       ),
     ),
     statusBar: const AcpStatusBarView(
@@ -474,7 +474,7 @@ Widget _conversationWithFoldAndPermission({required bool narrow}) {
         onInterrupt: () {},
         onPickLocalAttachments: () async {},
         onAddRemoteAttachment: (_) async {},
-        onRemoveAttachment: (_) {},
+        onRemoveAttachment: (_) async {},
       ),
     ),
     statusBar: const AcpStatusBarView(

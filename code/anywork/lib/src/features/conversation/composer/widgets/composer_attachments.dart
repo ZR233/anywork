@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/draft_attachment_image.dart';
+import '../../../../shared/composer_exceptions.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_display.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
@@ -60,11 +61,13 @@ class AttachmentReferenceRail extends StatefulWidget {
     required this.attachments,
     required this.enabled,
     required this.onRemove,
+    this.errors = const {},
     super.key,
   });
 
   final List<AttachmentRef> attachments;
   final bool enabled;
+  final Map<String, String> errors;
   final ValueChanged<String> onRemove;
 
   @override
@@ -112,6 +115,15 @@ class _AttachmentReferenceRailState extends State<AttachmentReferenceRail> {
     for (final attachment in widget.attachments) {
       final key = StudioDriverKeys.attachmentDraft(attachment.id);
       final removeKey = StudioDriverKeys.attachmentRemove(attachment.id);
+      final error = widget.errors[attachment.id];
+      void showError() {
+        if (error != null) {
+          ComposerExceptionStrip.showDetails(context, [
+            ComposerException(summary: attachment.filename, detail: error),
+          ]);
+        }
+      }
+
       final removeTooltip = context.l10n.composerAttachmentRemoveTooltip;
       final onPressed = widget.enabled
           ? () => widget.onRemove(attachment.id)
@@ -139,6 +151,21 @@ class _AttachmentReferenceRailState extends State<AttachmentReferenceRail> {
                   closeKey: StudioDriverKeys.timelineImageClose,
                 ),
               ),
+              if (error != null)
+                PositionedDirectional(
+                  bottom: 2,
+                  start: 2,
+                  child: IconButton.filled(
+                    tooltip: context.l10n.settingsOpenDetails,
+                    onPressed: showError,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(24),
+                      maximumSize: const Size.square(24),
+                      padding: EdgeInsets.zero,
+                    ),
+                    icon: const Icon(Icons.error_outline, size: 16),
+                  ),
+                ),
               PositionedDirectional(
                 top: 2,
                 end: 2,
@@ -166,6 +193,8 @@ class _AttachmentReferenceRailState extends State<AttachmentReferenceRail> {
         AttachmentFilePill(
           key: key,
           filename: attachment.filename,
+          status: error,
+          onTap: error == null ? null : showError,
           byteSize: attachment.modality == AttachmentModalityView.image
               ? null
               : attachment.byteSize,

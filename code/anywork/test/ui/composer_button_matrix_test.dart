@@ -10,6 +10,12 @@ import 'package:anywork/src/features/conversation/composer/composer.dart';
 import 'package:anywork/src/features/conversation/interactions/connectors/plan_confirmation_connector.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/composer_input_frame.dart';
+import 'package:anywork/src/shared/composer_configuration_bar.dart';
+import 'package:anywork/src/shared/model_route_selector.dart';
+import 'package:anywork/src/features/conversation/timeline/live_status/live_status_state.dart';
+import 'package:anywork/src/features/conversation/timeline/live_status/live_status_surface_view.dart';
+import 'package:anywork/src/features/conversation/timeline/live_status/live_status_view_model.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -33,11 +39,39 @@ final _continuation = ContinuationView(
 final class _ScriptedTransport extends RecordingDemoTransport {
   ThreadStatusView? directoryStatus;
   PendingInteraction? restoredPlan;
+  bool initialRouteUnavailable = false;
+  int? _blockedRouteRevision;
+  int recoveryChecks = 0;
+
+  @override
+  Future<void> retryRecovery() {
+    recoveryChecks++;
+    return super.retryRecovery();
+  }
 
   @override
   SessionMetaSnapshot testMapSessionMeta(SessionMetaSnapshot snapshot) {
     final plan = restoredPlan;
-    if (plan == null) return snapshot;
+    if (plan == null) {
+      final route = snapshot.modelRoute;
+      if (initialRouteUnavailable && route != null) {
+        _blockedRouteRevision ??= route.revision;
+        if (route.revision == _blockedRouteRevision) {
+          return sessionMetaFixture(
+            snapshot,
+            modelRoute: ThreadModelRouteView(
+              accountId: route.accountId,
+              modelId: route.modelId,
+              effort: route.effort,
+              revision: route.revision,
+              available: false,
+              unavailableReason: 'Initial route unavailable',
+            ),
+          );
+        }
+      }
+      return snapshot;
+    }
     return sessionMetaFixture(
       snapshot,
       status: ThreadStatusView.closed,
@@ -66,7 +100,35 @@ final class _ScriptedTransport extends RecordingDemoTransport {
   Object? continueError;
   int submitCalls = 0;
   Completer<void>? submitGate;
+  Object? submitError;
+  Completer<void>? routeGate;
+  int routeCommands = 0;
+
+  @override
+  Future<ThreadModelRouteCommandReply> setThreadModelRoute({
+    required OperationId operationId,
+    required String threadId,
+    required int expectedModelRouteRevision,
+    required String accountId,
+    required String modelId,
+    String? effort,
+    String? serviceTier,
+  }) async {
+    routeCommands++;
+    if (routeGate case final gate?) await gate.future;
+    return super.setThreadModelRoute(
+      operationId: operationId,
+      threadId: threadId,
+      expectedModelRouteRevision: expectedModelRouteRevision,
+      accountId: accountId,
+      modelId: modelId,
+      effort: effort,
+      serviceTier: serviceTier,
+    );
+  }
+
   final submittedInputs = <StudioPromptInput>[];
+  final submittedRouteRevisions = <int>[];
   final cancelledOperationIds = <String>[];
 
   @override
@@ -86,6 +148,8 @@ final class _ScriptedTransport extends RecordingDemoTransport {
   }) async {
     submitCalls++;
     submittedInputs.add(input);
+    submittedRouteRevisions.add(expectedModelRouteRevision);
+    if (submitError case final error?) throw error;
     final gate = submitGate;
     if (gate != null) {
       await gate.future;
@@ -233,10 +297,12 @@ Future<_Composer> _composer(
   WidgetTester tester, {
   ThreadStatusView? directoryStatus,
   PendingInteraction? restoredPlan,
+  bool initialRouteUnavailable = false,
 }) async {
   final transport = _ScriptedTransport()
     ..directoryStatus = directoryStatus
-    ..restoredPlan = restoredPlan;
+    ..restoredPlan = restoredPlan
+    ..initialRouteUnavailable = initialRouteUnavailable;
   final graph = testAppGraph(
     transport: transport,
     clientId: 'composer-matrix',
@@ -306,11 +372,25 @@ Future<void> _pumpSized(
   required String threadId,
   required double width,
   required double height,
+  LiveStatusState? live,
+  ComposerSubmission? failedSubmission,
+  double textScale = 1,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [appGraphProvider.overrideWithValue(composer.graph)],
+      overrides: [
+        appGraphProvider.overrideWithValue(composer.graph),
+        if (live != null)
+          liveStatusViewModelProvider(
+            threadId,
+          ).overrideWithValue(LiveStatusView(threadId: threadId, state: live)),
+      ],
       child: MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
         theme: pureStudioTheme(),
         locale: const Locale('en'),
         localizationsDelegates: [
@@ -322,13 +402,59 @@ Future<void> _pumpSized(
           body: SizedBox(
             width: width,
             height: height,
-            child: Composer(target: ComposerTarget.thread(threadId: threadId)),
+            child: live == null && failedSubmission == null
+                ? Composer(target: ComposerTarget.thread(threadId: threadId))
+                : Column(
+                    children: [
+                      if (live != null)
+                        Flexible(child: LiveStatusSurfaceView(state: live)),
+                      if (failedSubmission != null)
+                        ComposerSubmissionControls(
+                          target: ComposerTarget.thread(threadId: threadId),
+                          submission: failedSubmission,
+                        ),
+                      Composer(
+                        target: ComposerTarget.thread(threadId: threadId),
+                        hasLiveStatusBar: live != null,
+                      ),
+                    ],
+                  ),
           ),
         ),
       ),
     ),
   );
   await tester.pump();
+}
+
+final _detailsButton = find.byKey(const ValueKey('composer-exception-details'));
+
+Finder _detailsText(String text) => find.descendant(
+  of: find.byType(AlertDialog),
+  matching: find.textContaining(text),
+);
+
+Future<void> _openDetails(WidgetTester tester) async {
+  await tester.ensureVisible(_detailsButton);
+  await tester.tap(_detailsButton);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _closeDetails(WidgetTester tester) async {
+  final dialog = find.byType(AlertDialog);
+  final route = ModalRoute.of(tester.element(dialog))!;
+  final close = find.descendant(
+    of: dialog,
+    matching: find.widgetWithText(TextButton, 'Close'),
+  );
+  await tester.ensureVisible(close);
+  expect(close.hitTestable(), findsOneWidget);
+  var overlayRemoved = false;
+  unawaited(route.completed.then<void>((_) => overlayRemoved = true));
+  await tester.tap(close);
+  await tester.pumpAndSettle();
+  expect(overlayRemoved, isTrue, reason: '等待详情路由及其遮罩离场');
+  expect(dialog, findsNothing);
 }
 
 /// 关闭顺序与生产一致：先卸载 Widget，再收束 Client 的观察与定时器。
@@ -489,6 +615,19 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.byKey(const ValueKey('model-route-warning')), findsNothing);
+    final modelTrigger = find.byKey(StudioDriverKeys.model);
+    expect(modelTrigger, findsOneWidget);
+    expect(
+      find.byTooltip('Current model unavailable: route unavailable'),
+      findsOneWidget,
+      reason: '没有重复图标，选择器仍提供不可用原因',
+    );
+    final modelButton = find.descendant(
+      of: modelTrigger,
+      matching: find.byType(TextButton),
+    );
+    expect(tester.widget<TextButton>(modelButton).onPressed, isNotNull);
     expect(
       find.byKey(const ValueKey('composer-submit-disabled')),
       findsOneWidget,
@@ -666,6 +805,197 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(composer.transport.submitCalls, 1, reason: '组词确认后 Enter 仍与主按钮一致');
+    await _close(tester, composer);
+  });
+
+  testWidgets('从详情明确重试旧提交，只发送冻结内容且不改当前草稿', (tester) async {
+    final composer = await _composer(tester);
+    final owner = composer.graph.client.drafts.composer(_threadId);
+    composer.transport.submitError = const StudioFailure(
+      code: StudioFailureCode.invalidArgument,
+      message: 'Rejected first attempt',
+      retryable: true,
+      correlationId: 'frozen-input-rejected',
+    );
+    await _pump(tester, composer);
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    await tester.enterText(input, 'frozen payload');
+    await tester.pump();
+    await tester.tap(find.byKey(StudioDriverKeys.composerSubmit));
+    await pumpClientUntil(
+      tester,
+      () =>
+          owner.submissions.value.singleOrNull?.phase ==
+          ComposerSubmissionPhase.failed,
+      'first submission definitely rejected',
+    );
+    final failed = owner.submissions.value.single;
+    await _pumpSized(
+      tester,
+      composer,
+      width: 720,
+      height: 400,
+      threadId: _threadId,
+      failedSubmission: failed,
+    );
+    await tester.enterText(input, 'new independent draft');
+    await tester.pump();
+    composer.transport
+      ..submitError = null
+      ..submitGate = (Completer<void>()..complete());
+    final retry = find.widgetWithText(TextButton, 'Retry');
+    expect(retry, findsNothing);
+    await _openDetails(tester);
+    expect(_detailsText('Rejected first attempt'), findsOneWidget);
+    await tester.tap(retry);
+    await pumpClientUntil(
+      tester,
+      () => owner.submissions.value.any(
+        (item) => item.phase == ComposerSubmissionPhase.accepted,
+      ),
+      'explicit retry accepted',
+    );
+    final sent = composer.transport.submittedInputs;
+    expect(sent.map((input) => input.text), [
+      'frozen payload',
+      'frozen payload',
+    ]);
+    expect(sent.last.inputId, isNot(sent.first.inputId));
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      'new independent draft',
+    );
+    await _close(tester, composer);
+  });
+
+  testWidgets('窄窗仅从折叠工具栏换模型；生效后发送最新草稿', (tester) async {
+    final composer = await _composer(tester, initialRouteUnavailable: true);
+    final oldRoute = composer.workspace.modelRoute!;
+    expect(oldRoute.available, isFalse);
+    const viewport = Size(216, 800);
+    tester.view.physicalSize = viewport;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await _pumpSized(
+      tester,
+      composer,
+      threadId: _threadId,
+      width: 216,
+      height: 400,
+      textScale: 2,
+    );
+
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    await tester.enterText(input, 'draft while the model is blocked');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
+    expect(composer.transport.submittedInputs, isEmpty);
+    expect(find.byKey(StudioDriverKeys.composerSubmit), findsNothing);
+
+    // The diagnostic is only a reason, not a second model switcher.
+    await _openDetails(tester);
+    expect(_detailsText('Initial route unavailable'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(ModelRouteSelector),
+      ),
+      findsNothing,
+    );
+    await _closeDetails(tester);
+    final model = find.byKey(StudioDriverKeys.model);
+    expect(model, findsNothing);
+    final more = find.byKey(ComposerConfigurationBar.moreKey);
+    await tester.ensureVisible(more);
+    expect(more.hitTestable(), findsOneWidget);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    final picker = tester.widget<ModelRouteSelector>(
+      find.byType(ModelRouteSelector),
+    );
+    expect(picker.inMenu, isTrue);
+    final next = picker.options.firstWhere(
+      (option) =>
+          (option.accountId, option.modelId) !=
+          (oldRoute.accountId, oldRoute.modelId),
+    );
+    await tester.ensureVisible(model);
+    final modelRect = tester.getRect(model);
+    expect(modelRect.left, greaterThanOrEqualTo(0));
+    expect(modelRect.right, lessThanOrEqualTo(viewport.width));
+    expect(model.hitTestable(), findsOneWidget);
+    await tester.tap(model);
+    await tester.pumpAndSettle();
+    final choice = find.byKey(
+      StudioDriverKeys.modelOption(next.accountId, next.modelId),
+    );
+    await tester.ensureVisible(choice);
+    final choiceRect = tester.getRect(choice);
+    expect(choiceRect.left, greaterThanOrEqualTo(0));
+    expect(choiceRect.right, lessThanOrEqualTo(viewport.width));
+    expect(choice.hitTestable(), findsOneWidget);
+    final gate = composer.transport.routeGate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    await tester.tap(choice);
+    await pumpClientUntil(
+      tester,
+      () => composer.transport.routeCommands == 1,
+      'dispatch the model change from the submenu',
+    );
+    await tester.pump();
+    await tester.showKeyboard(input);
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
+    expect(find.byKey(StudioDriverKeys.composerSubmit), findsNothing);
+    expect(composer.transport.submittedInputs, isEmpty);
+    gate.complete();
+    await pumpClientUntil(
+      tester,
+      () =>
+          composer.owner.state.modelRoute?.available == true &&
+          composer.owner.state.modelRoute?.modelId == next.modelId &&
+          composer.owner.state.modelRoute?.accountId == next.accountId &&
+          find.byKey(StudioDriverKeys.composerSubmit).evaluate().isNotEmpty,
+      'approved route comes back through the real command and session observation',
+    );
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      'draft while the model is blocked',
+    );
+    final newRoute = composer.owner.state.modelRoute!;
+    expect(
+      (newRoute.accountId, newRoute.modelId),
+      (next.accountId, next.modelId),
+    );
+    expect(newRoute.revision, greaterThan(oldRoute.revision));
+    composer.transport.submitGate = Completer<void>()..complete();
+    await tester.enterText(input, 'latest text on the chosen model');
+    await tester.pump();
+    final send = find.byKey(StudioDriverKeys.composerSubmit);
+    expect(send.hitTestable(), findsOneWidget);
+    await tester.tap(send);
+    await pumpClientUntil(
+      tester,
+      () => composer.graph.client.drafts
+          .composer(_threadId)
+          .submissions
+          .value
+          .any(
+            (submission) =>
+                submission.phase == ComposerSubmissionPhase.accepted,
+          ),
+      'current draft was accepted by the submit transport',
+    );
+    expect(
+      composer.transport.submittedInputs.single.text,
+      'latest text on the chosen model',
+    );
+    expect(composer.transport.submittedRouteRevisions, [newRoute.revision]);
+    expect(tester.takeException(), isNull);
     await _close(tester, composer);
   });
 
@@ -1014,8 +1344,7 @@ void main() {
     );
     expect(
       find.text('The session is still executing or settling.'),
-      findsOneWidget,
-      reason: '历史失败原因不被当前阻塞吞掉',
+      findsNothing,
     );
     expect(
       tester
@@ -1024,6 +1353,12 @@ void main() {
       isNull,
       reason: 'canonical 阻塞仍决定准入',
     );
+    await _openDetails(tester);
+    expect(
+      _detailsText('The session is still executing or settling.'),
+      findsOneWidget,
+    );
+    await _closeDetails(tester);
     await _close(tester, composer);
   });
 
@@ -1157,7 +1492,7 @@ void main() {
     await _close(tester, composer);
   });
 
-  testWidgets('canonical 阻塞、历史失败与中断原因三条原因同时可见', (tester) async {
+  testWidgets('canonical 阻塞、历史失败与中断原因按优先级展示与展开', (tester) async {
     final composer = await _composer(tester);
     await _pump(tester, composer);
     await composer.publish(execution: null, continuation: _continuation);
@@ -1199,20 +1534,10 @@ void main() {
       findsOneWidget,
       reason: 'canonical 阻塞可见',
     );
-    expect(
-      find.byKey(const ValueKey('composer-failure')),
-      findsOneWidget,
-      reason: '历史失败不被 canonical 阻塞吞掉',
-    );
+    expect(find.byKey(const ValueKey('composer-failure')), findsNothing);
     expect(
       find.byKey(const ValueKey('composer-continuation-reason')),
-      findsOneWidget,
-      reason: '中断原因不被另两条吞掉',
-    );
-    expect(find.text('Stopped by the user'), findsOneWidget);
-    expect(
-      find.text('The session is still executing or settling.'),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.text(
@@ -1227,6 +1552,13 @@ void main() {
       isNull,
       reason: '准入仍只由 canonical 阻塞决定',
     );
+    await _openDetails(tester);
+    expect(_detailsText('Stopped by the user'), findsOneWidget);
+    expect(
+      _detailsText('The session is still executing or settling.'),
+      findsOneWidget,
+    );
+    await _closeDetails(tester);
     await _close(tester, composer);
   });
 
@@ -1745,7 +2077,7 @@ void main() {
     await _close(tester, composer);
   });
 
-  testWidgets('root Recovery诊断完整滚动展示且不遮挡后续异类错误', (tester) async {
+  testWidgets('Recovery 诊断在卡外，独立失败保留于详情', (tester) async {
     final composer = await _composer(tester);
     final workspaceId = composer.workspace.thread.workspaceId;
     final current = composer.graph.client.recoverySnapshot;
@@ -1769,68 +2101,134 @@ void main() {
     owner.reportFailure(issue.blockedFailure());
     await _pump(tester, composer);
 
-    final blockerFinder = find.byKey(StudioDriverKeys.composerBlocker);
-    final blocker = tester.widget<Text>(blockerFinder);
-    expect(blocker.data, contains(issue.id));
-    expect(blocker.data, contains(issue.detail));
-    expect(blocker.data, contains('Available recovery actions: Retry'));
-    expect(blocker.maxLines, isNull);
-    expect(blocker.overflow, isNull);
-    expect(find.byKey(StudioDriverKeys.composerError), findsNothing);
-    final reasons = find.byKey(const ValueKey('composer-reasons'));
-    expect(tester.getSize(reasons).height, lessThanOrEqualTo(84));
-    final scrollable = find.descendant(
-      of: reasons,
-      matching: find.byType(Scrollable),
+    final blocker = find.byKey(StudioDriverKeys.composerBlocker);
+    expect(blocker, findsOneWidget);
+    expect(find.textContaining(issue.detail), findsNothing);
+    expect(
+      tester.getRect(blocker).bottom,
+      lessThan(tester.getRect(find.byType(ComposerInputFrame)).top),
     );
-    final scrollPosition = tester.state<ScrollableState>(scrollable).position;
-    expect(scrollPosition.maxScrollExtent, greaterThan(0));
-    await tester.drag(scrollable, const Offset(0, -240));
-    await tester.pumpAndSettle();
-    expect(scrollPosition.pixels, greaterThan(0));
 
     owner.reportFailure(StateError('Attachment preview failed after recovery'));
     await tester.pump();
-    expect(find.byKey(StudioDriverKeys.composerError), findsOneWidget);
+    expect(find.textContaining('Attachment preview failed'), findsNothing);
+    await _openDetails(tester);
+    expect(_detailsText(issue.id), findsOneWidget);
+    expect(_detailsText(issue.detail), findsOneWidget);
+    expect(_detailsText('Available recovery actions: Retry'), findsOneWidget);
     expect(
-      tester.widget<Text>(find.byKey(StudioDriverKeys.composerError)).data,
-      contains('Attachment preview failed after recovery'),
-      reason: 'An unrelated new diagnostic remains visible beside the blocker',
+      _detailsText('Attachment preview failed after recovery'),
+      findsOneWidget,
     );
-    owner.reportFailure(
-      const StudioFailure(
-        code: StudioFailureCode.permissionDenied,
-        message: 'Unstructured permission diagnostic',
-        retryable: false,
-        correlationId: 'unstructured-permission',
-      ),
-    );
-    await tester.pump();
-    expect(find.byKey(StudioDriverKeys.composerError), findsOneWidget);
-    expect(
-      tester.widget<Text>(find.byKey(StudioDriverKeys.composerError)).data,
-      contains('Unstructured permission diagnostic'),
-      reason: 'An untyped permission failure is not converted to Recovery UI',
-    );
-    owner.reportFailure(
-      const StudioFailure(
-        code: StudioFailureCode.permissionDenied,
-        message: 'original diagnostic must remain',
-        retryable: false,
-        correlationId: 'incomplete-recovery-owner',
-        detailsJson:
-            '{"kind":"recovery","issueId":"incomplete","scope":"thread",'
+    await _closeDetails(tester);
+
+    for (final (message, metadata) in [
+      ('Unstructured permission diagnostic', null),
+      (
+        'original diagnostic must remain',
+        '{"kind":"recovery","issueId":"incomplete","scope":"thread",'
             '"category":"repository","impact":"executionBlocked",'
             '"detail":"partial diagnostic","availableActions":[]}',
       ),
+    ]) {
+      owner.reportFailure(
+        StudioFailure(
+          code: StudioFailureCode.permissionDenied,
+          message: message,
+          retryable: false,
+          correlationId: 'raw-permission',
+          detailsJson: metadata,
+        ),
+      );
+      await tester.pump();
+      await _openDetails(tester);
+      expect(_detailsText(message), findsOneWidget);
+      await _closeDetails(tester);
+    }
+    await _close(tester, composer);
+  });
+
+  testWidgets('工作区详情只检查当前目标，不会顺带发送草稿', (tester) async {
+    final composer = await _composer(tester);
+    // The recovery issue is the only send blocker in this scenario.
+    await composer.publish(execution: null, continuation: null);
+    expect(composer.owner.state.modelRoute?.available, isTrue);
+    expect(composer.workspace.storage?.blocksContinuation ?? false, isFalse);
+    await _pump(tester, composer);
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    final submit = find.byKey(StudioDriverKeys.composerSubmit);
+    final blocker = find.byKey(StudioDriverKeys.composerBlocker);
+    await tester.enterText(input, 'Keep this draft');
+    await pumpClientUntil(
+      tester,
+      () => submit.evaluate().isNotEmpty,
+      'draft can send before the only blocker is installed',
     );
-    await tester.pump();
-    expect(find.byKey(StudioDriverKeys.composerError), findsOneWidget);
-    expect(
-      tester.widget<Text>(find.byKey(StudioDriverKeys.composerError)).data,
-      contains('original diagnostic must remain'),
-      reason: 'Incomplete owner details do not replace the original message',
+    final issue = StudioRecoveryIssue(
+      id: 'workspace-check',
+      scope: RecoveryIssueScope.thread,
+      category: RecoveryIssueCategory.repository,
+      impact: RecoveryIssueImpact.executionBlocked,
+      availableActions: const [RecoveryIssueAction.retry],
+      workspaceId: composer.workspace.thread.workspaceId,
+      threadId: _threadId,
+      detail: 'The worktree needs checking',
     );
+    Future<void> publishIssue(StudioRecoveryIssue next) async {
+      final revision =
+          (composer.graph.client.recoverySnapshot?.revision ?? 0) + 1;
+      composer.transport.emitRecovery(
+        RecoveryStateSnapshot(revision: revision, values: [next]),
+      );
+      await pumpClientUntil(
+        tester,
+        () => composer.graph.client.recoverySnapshot?.revision == revision,
+        'workspace recovery fact observed',
+      );
+      await tester.pump();
+    }
+
+    await publishIssue(issue);
+    await pumpClientUntil(
+      tester,
+      () => blocker.evaluate().isNotEmpty && submit.evaluate().isEmpty,
+      'composer observes the workspace blocker',
+    );
+    final recover = find.widgetWithText(TextButton, 'Check workspace again');
+    expect(recover, findsNothing);
+    await _openDetails(tester);
+    expect(recover, findsOneWidget);
+    await publishIssue(
+      StudioRecoveryIssue(
+        id: issue.id,
+        scope: issue.scope,
+        category: issue.category,
+        impact: issue.impact,
+        availableActions: issue.availableActions,
+        workspaceId: issue.workspaceId,
+        threadId: issue.threadId,
+        detail: 'The recovery issue changed while details were open',
+      ),
+    );
+    await tester.tap(recover);
+    await tester.pumpAndSettle();
+    expect(composer.transport.recoveryChecks, 0);
+    expect(composer.transport.submittedInputs, isEmpty);
+
+    await _openDetails(tester);
+    await tester.tap(recover);
+    await pumpClientUntil(
+      tester,
+      () =>
+          composer.graph.client.recoverySnapshot?.values.isEmpty == true &&
+          blocker.evaluate().isEmpty &&
+          submit.evaluate().isNotEmpty,
+      'composer projects the cleared recovery state and enables send',
+    );
+    expect(composer.transport.recoveryChecks, 1);
+    expect(composer.transport.submittedInputs, isEmpty);
+    expect(tester.widget<TextField>(input).controller!.text, 'Keep this draft');
+    expect(submit, findsOneWidget);
     await _close(tester, composer);
   });
 
@@ -1887,11 +2285,11 @@ void main() {
     await tester.tap(find.byKey(StudioDriverKeys.composerContinue));
     await tester.pump();
     await tester.pump();
-    expect(
-      find.text(neutralLabel),
-      findsNWidgets(2),
-      reason: '普通失败同文案各自保留，不触发 Recovery 去重',
-    );
+    expect(find.text(neutralLabel), findsOneWidget);
+    await _openDetails(tester);
+    expect(_detailsText('plain-stop'), findsOneWidget);
+    expect(_detailsText('plain-continue'), findsOneWidget);
+    await _closeDetails(tester);
 
     // continue 失败、canonical 阻塞与草稿失败随后携带同一完整 issue。
     composer.transport.continueError = issue.blockedFailure();
@@ -1911,16 +2309,14 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
+    expect(find.byKey(StudioDriverKeys.composerError), findsNothing);
+    await _openDetails(tester);
     expect(
-      find.textContaining('shared-recovery-diagnostic'),
+      _detailsText('shared-recovery-diagnostic'),
       findsOneWidget,
-      reason: 'canonical/continue/draft 的同一 Recovery 事实只渲一次',
+      reason: 'canonical、continue、draft 的同一 Recovery 事实只渲一次',
     );
-    expect(
-      find.byKey(StudioDriverKeys.composerError),
-      findsNothing,
-      reason: 'Recovery 拒绝的草稿失败不重复渲染原始 SDK 文本',
-    );
+    await _closeDetails(tester);
 
     // stop 失败也换成同一 issue：仍只有一行。
     await composer.publish(execution: _running, continuation: null);
@@ -1929,7 +2325,9 @@ void main() {
     await tester.tap(find.byKey(StudioDriverKeys.composerStop));
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('shared-recovery-diagnostic'), findsOneWidget);
+    await _openDetails(tester);
+    expect(_detailsText('shared-recovery-diagnostic'), findsOneWidget);
+    await _closeDetails(tester);
 
     // 同 ID 不同 category/detail/actions：独特诊断不被 id 去重。
     composer.transport.emitRecovery(
@@ -1940,15 +2338,86 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
+    await _openDetails(tester);
     expect(
-      find.textContaining('shared-recovery-diagnostic'),
+      _detailsText('shared-recovery-diagnostic'),
       findsNWidgets(2),
       reason: '同 ID 但完整语义不同的诊断都保留',
     );
-    expect(find.textContaining(issue.detail), findsOneWidget);
-    expect(find.textContaining(distinctIssue.detail), findsOneWidget);
+    expect(_detailsText(issue.detail), findsOneWidget);
+    expect(_detailsText(distinctIssue.detail), findsOneWidget);
+    await _closeDetails(tester);
     await _close(tester, composer);
   });
+
+  const blockedStorage = ThreadStorageStateView(
+    fault: ThreadHistoryFault.writeFailed,
+    resumeRequired: true,
+    lastError: 'Writer could not save these events',
+  );
+  for (final (name, live, covered) in [
+    (
+      'storage',
+      const LiveStatusStorageBlockedState(
+        severity: LiveStorageSeverity.fault,
+        detail: 'Writer could not save these events',
+        storage: blockedStorage,
+      ),
+      true,
+    ),
+    ('hidden', const LiveStatusHidden(), false),
+    (
+      'streaming',
+      const LiveStatusStreamingState(
+        attemptId: 'attempt',
+        itemId: 'streamed-reply',
+        text: 'Answer still streaming',
+      ),
+      false,
+    ),
+  ]) {
+    testWidgets('Live status $name only owns the exact blocker it renders', (
+      tester,
+    ) async {
+      final composer = await _composer(tester);
+      await composer.transport.publishWorkspace(
+        composer.workspace.copyWith(storage: blockedStorage),
+      );
+      await _pumpSized(
+        tester,
+        composer,
+        threadId: _threadId,
+        width: 760,
+        height: 500,
+        live: live,
+      );
+      await tester.pump();
+      expect(
+        find.byKey(StudioDriverKeys.composerBlocker),
+        covered ? findsNothing : findsOneWidget,
+      );
+      if (covered) {
+        expect(find.text(blockedStorage.lastError!), findsOneWidget);
+      }
+      if (live is LiveStatusStreamingState) {
+        expect(
+          find.byKey(const ValueKey(('live-streaming', 'streamed-reply'))),
+          findsOneWidget,
+        );
+      }
+      await tester.enterText(
+        find.byKey(StudioDriverKeys.composerInput),
+        'Draft stays blocked',
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('composer-submit-disabled')),
+        findsOneWidget,
+      );
+      expect(composer.transport.submitCalls, 0);
+      await _close(tester, composer);
+    });
+  }
 
   testWidgets('受限尺寸下三类原因同时存在不溢出且可读', (tester) async {
     tester.view.physicalSize = const Size(320, 480);
@@ -1961,6 +2430,7 @@ void main() {
       threadId: _threadId,
       width: 320,
       height: 480,
+      textScale: 1.6,
     );
     // 先制造中断原因与 typed 失败。
     await composer.publish(execution: null, continuation: _continuation);
@@ -1975,6 +2445,15 @@ void main() {
     await tester.tap(find.byKey(StudioDriverKeys.composerContinue));
     await tester.pump();
     await tester.pump();
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    await tester.enterText(input, 'Draft for narrow layout');
+    await tester.pump();
+    final field = tester.widget<TextField>(input);
+    final controller = field.controller!;
+    final focus = field.focusNode!;
+    const selection = TextSelection.collapsed(offset: 5);
+    controller.selection = selection;
+
     // 再叠加 canonical 阻塞。
     final route = composer.workspace.modelRoute!;
     await composer.publish(
@@ -1993,44 +2472,33 @@ void main() {
       findsOneWidget,
       reason: '受限尺寸下 canonical 阻塞仍可读',
     );
-    expect(find.byKey(const ValueKey('composer-failure')), findsOneWidget);
+    expect(tester.widget<TextField>(input).focusNode, same(focus));
+    expect(tester.widget<TextField>(input).controller, same(controller));
+    expect(focus.hasFocus, isTrue);
+    expect(controller.selection, selection);
+    expect(controller.text, 'Draft for narrow layout');
     expect(
-      find.byKey(const ValueKey('composer-continuation-reason')),
+      tester.getRect(find.byKey(StudioDriverKeys.composerBlocker)).bottom,
+      lessThan(tester.getRect(find.byType(ComposerInputFrame)).top),
+    );
+    expect(find.byKey(const ValueKey('composer-failure')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('composer-submit-disabled')),
       findsOneWidget,
     );
-    expect(
-      tester.getSize(find.byKey(const ValueKey('composer-reasons'))).height,
-      lessThanOrEqualTo(84),
-      reason: '原因区受高度约束，长文案改在区内滚动',
-    );
-    expect(
-      tester.takeException(),
-      isNull,
-      reason: '320 宽下选择器及原因区都服从真实可用宽度，不忽略布局错误',
-    );
+    expect(tester.takeException(), isNull);
 
-    // 视口调整后仍保留三类原因，且不产生新的布局错误。
-    await _pumpSized(
-      tester,
-      composer,
-      threadId: _threadId,
-      width: 420,
-      height: 360,
-    );
-    expect(
-      find.byKey(const ValueKey('composer-reasons')),
-      findsOneWidget,
-      reason: '三种原因仍在',
-    );
-    expect(
-      tester.getSize(find.byKey(const ValueKey('composer-reasons'))).height,
-      lessThanOrEqualTo(84),
-    );
-    expect(
-      tester.takeException(),
-      isNull,
-      reason: '受限尺寸下原因区受高度约束并可滚动，不产生 RenderFlex 溢出',
-    );
+    await _openDetails(tester);
+    expect(_detailsText('route unavailable'), findsOneWidget);
+    expect(_detailsText('raw continue busy'), findsOneWidget);
+    expect(_detailsText('Stopped by the user'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _closeDetails(tester);
+    await composer.publish(modelRoute: route);
+    await tester.pump();
+    expect(find.byKey(StudioDriverKeys.composerBlocker), findsNothing);
+    expect(tester.widget<TextField>(input).controller, same(controller));
+    expect(controller.text, 'Draft for narrow layout');
     await _close(tester, composer);
   });
 }

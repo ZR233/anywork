@@ -102,19 +102,23 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
       .cancelSubmission(workspaceId);
 
   Future<void> recoverFirstInput(String inputId) async {
+    if (!ref.mounted) return;
     await ref
         .read(anyworkClientProvider)
         .drafts
         .startDraft
-        .retrySubmission(workspaceId, inputId);
+        .recoverFirstInput(workspaceId, inputId);
   }
 
-  Future<void> abandonFirstInput() async {
+  Future<void> abandonFirstInput(String inputId) async {
+    if (!ref.mounted) return;
     final client = ref.read(anyworkClientProvider);
     try {
-      await client.drafts.startDraft.discard();
+      await client.drafts.startDraft.abandonFirstInput(workspaceId, inputId);
     } catch (error) {
-      client.drafts.attachments.reportNewThreadFailure(workspaceId, error);
+      if (ref.mounted) {
+        client.drafts.attachments.reportNewThreadFailure(workspaceId, error);
+      }
     }
   }
 
