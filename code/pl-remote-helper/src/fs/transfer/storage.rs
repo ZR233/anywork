@@ -132,13 +132,21 @@ impl Directory {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
+            use std::path::Prefix;
             let mut current = PathBuf::new();
             let mut handles = Vec::new();
             for component in path.components() {
                 match component {
-                    Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                        current.push(component)
+                    Component::Prefix(prefix) => {
+                        current.push(component);
+                        // A verbatim disk prefix can report has_root() before its separator.
+                        // Wait for RootDir; UNC share prefixes already name complete roots.
+                        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                            continue;
+                        }
                     }
+                    Component::RootDir => current.push(component),
+                    Component::Normal(_) if !handles.is_empty() => current.push(component),
                     _ => return Err(invalid("non-normal directory component")),
                 }
                 if !current.has_root() {
