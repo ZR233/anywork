@@ -2846,6 +2846,7 @@
   "acpStatusConnecting": "正在连接",
   "acpStatusReady": "已就绪",
   "acpStatusRunning": "正在运行",
+  "acpStatusWaitingForWake": "等待唤醒",
   "acpStatusStopping": "正在中断",
   "acpStatusDisconnected": "连接已断开",
   "acpStatusObservationEnded": "观察已结束",

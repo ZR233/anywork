@@ -154,6 +154,14 @@ class AcpConnectionStatusView extends StatelessWidget {
         context.colors.primary,
         l10n.acpStatusRunning,
       ),
+      AcpSessionStatusPhase.waitingInteraction => (
+        StudioTone.warning.indicator(context),
+        l10n.timelineToolStateWaitingInteraction,
+      ),
+      AcpSessionStatusPhase.parked => (
+        StudioTone.active.indicator(context),
+        l10n.acpStatusWaitingForWake,
+      ),
       AcpSessionStatusPhase.stopping => (
         context.colors.onSurfaceVariant,
         l10n.acpStatusStopping,
@@ -436,8 +444,8 @@ class AcpSessionDetailView extends StatelessWidget {
       children: [
         _DetailHeaderRow(
           title: l10n.acpSessionDetailTitle,
-          badgeLabel: _phaseLabel(l10n, state.phase),
-          badgeTone: _phaseTone(state.phase),
+          badgeLabel: _phaseLabel(l10n, state.phase, state.lastStopReason),
+          badgeTone: _phaseTone(state.phase, state.lastStopReason),
         ),
         if (sessionRows.isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -577,13 +585,20 @@ String? _secondaryIdentityLabel(AcpSessionDetailViewState state) {
   return server;
 }
 
-StudioTone _phaseTone(AcpSessionStatusPhase phase) {
+StudioTone _phaseTone(AcpSessionStatusPhase phase, AcpStopReasonKind? reason) {
   return switch (phase) {
     AcpSessionStatusPhase.connecting ||
+    AcpSessionStatusPhase.waitingInteraction ||
     AcpSessionStatusPhase.stopping => StudioTone.warning,
+    AcpSessionStatusPhase.completed
+        when reason == AcpStopReasonKind.cancelled =>
+      StudioTone.neutral,
+    AcpSessionStatusPhase.completed when reason == AcpStopReasonKind.other =>
+      StudioTone.error,
     AcpSessionStatusPhase.ready ||
     AcpSessionStatusPhase.completed => StudioTone.success,
-    AcpSessionStatusPhase.running => StudioTone.active,
+    AcpSessionStatusPhase.running ||
+    AcpSessionStatusPhase.parked => StudioTone.active,
     AcpSessionStatusPhase.disconnected => StudioTone.error,
     AcpSessionStatusPhase.ended => StudioTone.neutral,
   };
@@ -695,13 +710,27 @@ String _formatLocalTime(DateTime timestamp) {
   return '$hh:$mm:$ss';
 }
 
-String _phaseLabel(AppLocalizations l10n, AcpSessionStatusPhase phase) {
+String _phaseLabel(
+  AppLocalizations l10n,
+  AcpSessionStatusPhase phase,
+  AcpStopReasonKind? reason,
+) {
   return switch (phase) {
     AcpSessionStatusPhase.connecting => l10n.acpStatusConnecting,
     AcpSessionStatusPhase.ready => l10n.acpStatusReady,
     AcpSessionStatusPhase.running => l10n.acpStatusRunning,
+    AcpSessionStatusPhase.waitingInteraction =>
+      l10n.timelineToolStateWaitingInteraction,
+    AcpSessionStatusPhase.parked => l10n.acpStatusWaitingForWake,
     AcpSessionStatusPhase.stopping => l10n.acpStatusStopping,
-    AcpSessionStatusPhase.completed => l10n.acpStopReasonEndTurn,
+    AcpSessionStatusPhase.completed
+        when reason == AcpStopReasonKind.cancelled =>
+      l10n.timelineTurnStopped,
+    AcpSessionStatusPhase.completed when reason == AcpStopReasonKind.other =>
+      l10n.timelineTurnFailed,
+    AcpSessionStatusPhase.completed => l10n.acpStatusCompleted(
+      _stopReasonText(l10n, reason, null),
+    ),
     AcpSessionStatusPhase.disconnected => l10n.acpStatusDisconnected,
     AcpSessionStatusPhase.ended => l10n.acpStatusObservationEnded,
   };

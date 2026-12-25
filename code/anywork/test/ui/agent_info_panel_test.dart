@@ -211,14 +211,11 @@ void main() {
         instance: BigInt.from(11),
       );
       final run = AcpRunIdView(instance: BigInt.from(77), sequence: BigInt.two);
-      final completed = AcpCompletedRunView(
-        run: run,
-        completionSequence: BigInt.two,
-        result: const AcpSuccessView(
-          AcpPromptResponseView(stopReason: AcpStopReasonView.endTurn),
-        ),
-        summary: '',
-        truncated: false,
+      final parked = (
+        kind: AcpSessionActivityKind.parked,
+        promptRun: null,
+        parkedRun: run,
+        detail: null,
       );
       final oldGenerationTarget = AcpSessionTargetView(
         sessionId: 'session',
@@ -233,49 +230,26 @@ void main() {
 
       expect(
         acpAgentInfoStopOperation(
-          snapshot: _acp(connectionStatus: 'ready'),
+          snapshot: _acp(activity: parked),
           target: oldGenerationTarget,
           observedTarget: target,
-          activeRun: run,
-          completedRun: null,
           interrupt: interrupt,
         ),
         isNull,
       );
       expect(
         acpAgentInfoStopOperation(
-          snapshot: _acp(connectionStatus: 'parked'),
+          snapshot: _acp(),
           target: target,
           observedTarget: target,
-          activeRun: AcpRunIdView(
-            instance: BigInt.from(77),
-            sequence: BigInt.from(3),
-          ),
-          completedRun: null,
-          interrupt: interrupt,
-        ),
-        isNull,
-      );
-      expect(
-        acpAgentInfoStopOperation(
-          snapshot: _acp(connectionStatus: 'parked'),
-          target: target,
-          observedTarget: target,
-          activeRun: AcpRunIdView(
-            instance: BigInt.from(19),
-            sequence: BigInt.one,
-          ),
-          completedRun: null,
           interrupt: interrupt,
         ),
         isNull,
       );
       final stop = acpAgentInfoStopOperation(
-        snapshot: _acp(connectionStatus: 'parked'),
+        snapshot: _acp(activity: parked),
         target: target,
         observedTarget: target,
-        activeRun: null,
-        completedRun: completed,
         interrupt: interrupt,
       );
       expect(stop, isNotNull);
@@ -290,7 +264,14 @@ void main() {
   ) async {
     _window(tester);
     final l10n = lookupAppLocalizations(const Locale('en'));
-    final snapshot = _acp(connectionStatus: 'parked');
+    final snapshot = _acp(
+      activity: (
+        kind: AcpSessionActivityKind.parked,
+        promptRun: null,
+        parkedRun: AcpRunIdView(instance: BigInt.one, sequence: BigInt.one),
+        detail: null,
+      ),
+    );
     var calls = 0;
     final reply = Completer<void>();
     var stopping = false;
@@ -1573,6 +1554,7 @@ final _options = List.generate(
 AcpAgentInfoSnapshot _acp({
   bool cold = false,
   String? connectionStatus,
+  AcpSessionActivityView activity = acpIdleActivity,
   AcpHostInstructionsDelivery delivery =
       AcpHostInstructionsDelivery.systemPromptAppend,
   List<AcpConfigOptionDetail>? options,
@@ -1587,6 +1569,14 @@ AcpAgentInfoSnapshot _acp({
   accountId: 'acp-account',
   accountDisplayName: 'ACP fixture',
   connectionStatus: connectionStatus ?? (cold ? 'cold' : 'ready'),
+  activity: lastStopReason == null
+      ? activity
+      : (
+          kind: AcpSessionActivityKind.completed,
+          promptRun: null,
+          parkedRun: null,
+          detail: lastStopReason,
+        ),
   isLive: !cold,
   configOptions: options,
   hostMode: hostMode,

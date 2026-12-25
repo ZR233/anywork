@@ -122,6 +122,7 @@ void main() {
       'id': id,
       'status': 'succeeded',
       'reason': 'conditionMet',
+      'hasOriginalResult': true,
       'eventCount': 1,
       'settledTargetCount': 1,
       'programEvents': [
@@ -152,6 +153,33 @@ void main() {
       ),
       throwsStateError,
     );
+  });
+
+  test('park evidence requires a boolean original result flag', () {
+    final data = <String, dynamic>{
+      'id': null,
+      'status': null,
+      'reason': 'parked',
+      'eventCount': 0,
+      'settledTargetCount': 0,
+      'programEvents': [],
+    };
+    final record = rec('wait', 'anywork_wait', {
+      'mode': 'park',
+      'until': 'all',
+      'taskTargetCount': 1,
+      'runTargetCount': null,
+      'timeoutMs': null,
+      'hasCursor': true,
+    }, data)..['version'] = 4;
+    AgyHostRecord parse() => AgyHostRecord.parse(record, gui, 'studio.log', 1);
+    expect(parse, throwsStateError);
+    for (final invalid in [null, 'false', 0]) {
+      data['hasOriginalResult'] = invalid;
+      expect(parse, throwsStateError);
+    }
+    data['hasOriginalResult'] = false;
+    expect(parse().data, data);
   });
 
   test('original root counter includes its own query and detects lost or foreign returns', () {

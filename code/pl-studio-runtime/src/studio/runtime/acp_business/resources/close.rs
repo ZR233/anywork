@@ -438,7 +438,7 @@ impl AcpResources {
         }
     }
 
-    async fn finish_close(&self, publish: watch::Sender<Option<AcpCloseOutcome>>) {
+    async fn finish_close(self: &Arc<Self>, publish: watch::Sender<Option<AcpCloseOutcome>>) {
         let (outcome, completed_lease, pending_account) = {
             let mut owned = self.owned.lock().await;
             let mut machine = self.lock_close();
@@ -585,7 +585,7 @@ impl AcpResources {
         .await
     }
 
-    async fn run_close(&self) {
+    async fn run_close(self: &Arc<Self>) {
         tokio::join!(
             self.close_driver_and_projections(),
             self.close_host_and_workspace(),
@@ -645,7 +645,7 @@ impl AcpResources {
         *self.host_mcp.lock() = host;
     }
 
-    async fn close_driver_and_projections(&self) {
+    async fn close_driver_and_projections(self: &Arc<Self>) {
         let (inactive, driver, measurement, activity, title, report, association_pending) = {
             // The successful-open tail can still publish its remote identity and the
             // measurement worker can still settle its pre-cancellation queue.

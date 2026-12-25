@@ -7378,6 +7378,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpStatusRunning => 'Running';
 
   @override
+  String get acpStatusWaitingForWake => 'Waiting to resume';
+
+  @override
   String get acpStatusStopping => 'Stopping';
 
   @override

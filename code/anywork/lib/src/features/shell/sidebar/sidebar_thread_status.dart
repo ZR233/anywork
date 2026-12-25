@@ -9,14 +9,22 @@ part of 'studio_sidebar.dart';
 /// 减少动画偏好下活动圈改以静态弧呈现，但 [Semantics] 与 [Tooltip] 仍
 /// 说明该会话正在工作，不伪装成空闲。
 class _ThreadStatusBadge extends StatelessWidget {
-  const _ThreadStatusBadge({required this.status});
+  const _ThreadStatusBadge({required this.status, this.parked = false});
 
   final ThreadStatusView status;
+  final bool parked;
 
   @override
   Widget build(BuildContext context) {
-    final label = context.threadStatusLabel(status);
+    final label = parked
+        ? context.l10n.acpStatusWaitingForWake
+        : context.threadStatusLabel(status);
     final Widget indicator = switch (status) {
+      ThreadStatusView.running when parked => Icon(
+        Icons.hourglass_empty,
+        size: 16,
+        color: context.statusColors.activeIndicator,
+      ),
       ThreadStatusView.queued ||
       ThreadStatusView.running ||
       ThreadStatusView.cancelling ||

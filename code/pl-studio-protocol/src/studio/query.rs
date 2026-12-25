@@ -213,7 +213,7 @@ pub fn projected_directory_status(
     use crate::{AcpDirectoryActivity, ThreadStatus};
     native.or_else(|| {
         acp.map(|activity| match activity {
-            AcpDirectoryActivity::Running => ThreadStatus::Running,
+            AcpDirectoryActivity::Running | AcpDirectoryActivity::Parked => ThreadStatus::Running,
             AcpDirectoryActivity::WaitingInteraction => ThreadStatus::WaitingInteraction,
             AcpDirectoryActivity::Cancelling => ThreadStatus::Cancelling,
         })

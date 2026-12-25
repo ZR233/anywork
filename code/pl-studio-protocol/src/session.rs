@@ -35,7 +35,7 @@ pub struct SessionDirectoryRow {
     /// 成员定义 ID：root 为内置根定义，child 为冻结 Profile ID。
     pub role: String,
     pub backend: AgentBackend,
-    /// Transient activity of the published ACP instance, available through single-row observation.
+    /// Transient activity of the published ACP instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_activity: Option<AcpDirectoryActivity>,
     pub created_at: i64,
@@ -64,6 +64,7 @@ pub enum AgentBackend {
 pub enum AcpDirectoryActivity {
     Running,
     WaitingInteraction,
+    Parked,
     Cancelling,
 }
 

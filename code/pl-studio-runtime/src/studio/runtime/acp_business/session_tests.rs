@@ -3593,6 +3593,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                 | AcpSessionEvent::EntryPage { .. }
                 | AcpSessionEvent::TextPerformance { .. }
                 | AcpSessionEvent::WorkflowStateUpdated { .. }
+                | AcpSessionEvent::ActivityUpdated { .. }
                 | AcpSessionEvent::ActiveSkillsUpdated { .. }
                 | AcpSessionEvent::Update { .. } => {}
                 other => anyhow::bail!("permission path lost after replay: {other:?}"),
@@ -4590,6 +4591,155 @@ pub(super) fn restore_acp_plan_file(path: &std::path::Path, saved: &std::path::P
         }
         std::fs::rename(saved, path)?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn parked_acp_work_updates_an_unopened_row_and_reattaches_with_exact_stop() -> Result<()> {
+    use super::resources::continuation::{
+        ContinuationContext, ContinuationDelivery, ContinuationFuture, ContinuationReadiness,
+        ContinuationReadinessSource, ParkRegistration,
+    };
+    use crate::AcpDirectoryActivity::{Parked, Running};
+    use pl_acp::session::{RunId, schema};
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    struct Pending(watch::Sender<u64>);
+    impl ContinuationReadinessSource for Pending {
+        fn check(&self) -> ContinuationFuture<ContinuationReadiness> {
+            Box::pin(async { Ok(ContinuationReadiness::Pending) })
+        }
+
+        fn changes(&self) -> watch::Receiver<u64> {
+            self.0.subscribe()
+        }
+    }
+    impl ContinuationDelivery for Pending {
+        fn content(&self, _: ContinuationContext) -> ContinuationFuture<schema::ContentBlock> {
+            panic!("a pending park must not be dispatched");
+        }
+    }
+
+    let fixture = Fixture::new("prompt-hold").await?;
+    let runtime = &fixture.runtime;
+    let release = fixture.home.path().join("release");
+    let result = timeout(Duration::from_secs(20), async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target.clone();
+        drop(open.observation.take());
+        let row = runtime.observe_thread(target.thread_id.clone())?;
+        let next_row = || async {
+            Ok::<_, anyhow::Error>(
+                row.next()
+                    .await?
+                    .context("directory observation ended")?
+                    .row
+                    .context("published ACP row")?
+                    .acp_activity,
+            )
+        };
+        assert_eq!(next_row().await?, None);
+        let run = runtime
+            .acp()
+            .prompt_session(
+                target.clone(),
+                vec![schema::ContentBlock::Text(schema::TextContent::new(
+                    "Hold and park",
+                ))],
+            )
+            .await?;
+        assert_eq!(next_row().await?, Some(Running));
+        let session_owner = runtime
+            .session_commands
+            .domain
+            .table()
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("session owner")?;
+        let resources = session_owner
+            .resident_acp(&target.thread_id)?
+            .context("ACP resources")?;
+        let pending = Arc::new(Pending(watch::channel(0).0));
+        resources
+            .register_park(ParkRegistration {
+                park_id: "hold".into(),
+                condition: "all".into(),
+                targets: vec!["task:park-test".into()],
+                origin: RunId {
+                    instance: run.instance,
+                    sequence: run.sequence,
+                },
+                generation: resources.generation.clone(),
+                readiness: pending.clone(),
+                delivery: pending,
+            })
+            .await?;
+        assert_eq!(
+            runtime
+                .acp()
+                .session_snapshot(target.clone())
+                .await?
+                .activity,
+            AcpSessionActivity::Running { run },
+        );
+        tokio::fs::write(&release, b"release").await?;
+        // An intermediate empty row would falsely end the logical work.
+        assert_eq!(next_row().await?, Some(Parked));
+        let info = runtime.acp().read_agent_info(target.clone()).await?;
+        assert_eq!(info.connection_status, "ready");
+        assert_eq!(info.activity, AcpSessionActivity::Parked { run });
+        let mut reattached = runtime
+            .acp()
+            .open_session(OpenAcpSessionRequest {
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                workspace_id: fixture.workspace.id.clone(),
+                thread_id: Some(target.thread_id.clone()),
+                intent: AcpOpenIntent::Recover {
+                    session_id: "remote-one".into(),
+                },
+            })
+            .await?;
+        assert_eq!(reattached.activity, AcpSessionActivity::Parked { run });
+        assert_eq!(reattached.active_run, None);
+        Fixture::ready(&mut reattached).await?;
+        let wrong = AcpRunId {
+            sequence: run.sequence + 1,
+            ..run
+        };
+        assert!(
+            runtime
+                .acp()
+                .interrupt_session(target.clone(), wrong)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            runtime
+                .acp()
+                .session_snapshot(target.clone())
+                .await?
+                .activity,
+            AcpSessionActivity::Parked { run }
+        );
+        runtime.acp().interrupt_session(target.clone(), run).await?;
+        assert_eq!(
+            runtime.acp().session_snapshot(target).await?.activity,
+            AcpSessionActivity::Cancelled
+        );
+        if next_row().await? == Some(crate::AcpDirectoryActivity::Cancelling) {
+            assert_eq!(next_row().await?, None);
+        }
+        row.close().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    tokio::fs::write(release, b"release").await?;
+    let shutdown = runtime.shutdown_runtime().await;
+    result??;
+    shutdown?;
     Ok(())
 }
 

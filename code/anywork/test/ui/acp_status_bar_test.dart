@@ -127,6 +127,57 @@ CostSummary _cost(String actual, {bool partial = false}) => CostSummary(
 
 void main() {
   testWidgets(
+    'a physical completion does not replace waiting or resumed status',
+    (tester) async {
+      final h = await AcpComponentHarness.create();
+      addTearDown(() => h.close(tester));
+      await tester.pumpWidget(
+        h.scope(const AcpStatusBarConnector(threadId: 'thread')),
+      );
+      await tester.pumpAndSettle();
+      final origin = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
+      final next = AcpRunIdView(instance: BigInt.one, sequence: BigInt.two);
+      h.emit(
+        AcpActivityUpdatedEventView((
+          kind: AcpSessionActivityKind.parked,
+          promptRun: null,
+          parkedRun: origin,
+          detail: null,
+        )),
+      );
+      final completion = AcpCompletedEventView(
+        AcpCompletedRunView(
+          run: origin,
+          completionSequence: BigInt.one,
+          result: const AcpSuccessView(
+            AcpPromptResponseView(stopReason: AcpStopReasonView.endTurn),
+          ),
+          summary: '',
+          truncated: false,
+        ),
+      );
+      h.emit(completion);
+      await tester.pumpAndSettle();
+      expect(h.owner.state.lastCompleted?.run, origin);
+      expect(find.text('等待唤醒'), findsOneWidget);
+      expect(find.text('正在运行'), findsNothing);
+
+      h.emit(
+        AcpActivityUpdatedEventView((
+          kind: AcpSessionActivityKind.running,
+          promptRun: next,
+          parkedRun: null,
+          detail: null,
+        )),
+      );
+      h.emit(completion);
+      await tester.pumpAndSettle();
+      expect(find.text('正在运行'), findsOneWidget);
+      expect(find.text('等待唤醒'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'unknown context ring shows neutral fallback and avoids u64 overflow',
     (tester) async {
       final h = await AcpComponentHarness.create();
@@ -394,6 +445,16 @@ void main() {
     h.port.run = run;
     await h.owner.send(const [AcpTextContentView(text: 'question')]);
     await tester.pumpAndSettle();
+    expectChanges([0, 0, 0, 0, 0]);
+    h.emit(
+      AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.running,
+        promptRun: run,
+        parkedRun: null,
+        detail: null,
+      )),
+    );
+    await tester.pumpAndSettle();
     expectChanges([1, 0, 0, 0, 0]);
     // Text performance is no longer a speed source: only the agent's
     // statistics snapshot moves the readout.
@@ -460,6 +521,16 @@ void main() {
           truncated: false,
         ),
       ),
+    );
+    await tester.pumpAndSettle();
+    expectChanges([0, 0, 0, 0, 0]);
+    h.emit(
+      const AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.completed,
+        promptRun: null,
+        parkedRun: null,
+        detail: 'max_tokens',
+      )),
     );
     await tester.pumpAndSettle();
     // Completing without a textPerformance override retains last valid speed.

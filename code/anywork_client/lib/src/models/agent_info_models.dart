@@ -1,4 +1,5 @@
-import '../acp_sessions/domain/acp_business_models.dart' show AcpServerInfoView;
+import '../acp_sessions/domain/acp_business_models.dart'
+    show AcpServerInfoView, AcpSessionActivityView, acpIdleActivity;
 import 'runtime_models.dart' show ActiveSkill, ThreadModelRouteView;
 
 final class NativeAgentInfoSnapshot {
@@ -163,6 +164,7 @@ final class AcpAgentInfoSnapshot {
     this.peerSessionId,
     required this.connectionStatus,
     required this.isLive,
+    this.activity = acpIdleActivity,
     this.serverInfo,
     this.capabilities,
     this.reportedModel,
@@ -196,6 +198,7 @@ final class AcpAgentInfoSnapshot {
   final String? peerSessionId;
   final String connectionStatus;
   final bool isLive;
+  final AcpSessionActivityView activity;
   final AcpServerInfoView? serverInfo;
   final AcpCapabilitiesSummary? capabilities;
   final AcpReportedConfigValue? reportedModel;

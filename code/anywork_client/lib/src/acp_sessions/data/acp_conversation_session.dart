@@ -141,6 +141,7 @@ final class AcpConversationState {
     this.openPending = true,
     this.configPending = false,
     this.sendPending = false,
+    this.activity = acpIdleActivity,
     this.activeRun,
     this.stoppingRun,
     this.lastCompleted,
@@ -187,6 +188,7 @@ final class AcpConversationState {
   final bool openPending;
   final bool configPending;
   final bool sendPending;
+  final AcpSessionActivityView activity;
   final AcpRunIdView? activeRun;
   final AcpRunIdView? stoppingRun;
   final AcpCompletedRunView? lastCompleted;
@@ -301,6 +303,7 @@ final class AcpConversationSession {
   bool _configPending = false;
   _AcpPendingSend? _pendingSend;
   bool get _sendPending => _pendingSend != null;
+  AcpSessionActivityView _activity = acpIdleActivity;
   AcpRunIdView? _activeRun;
   AcpRunIdView? _stoppingRun;
   // The ordered stream may still be delivering a host prompt's updates after
@@ -361,6 +364,7 @@ final class AcpConversationSession {
     openPending: _openPending,
     configPending: _configPending,
     sendPending: _sendPending,
+    activity: _activity,
     activeRun: _activeRun,
     stoppingRun: _stoppingRun,
     lastCompleted: _lastCompleted,
@@ -434,6 +438,7 @@ final class AcpConversationSession {
           case AcpAcceptedFrameView(
             :final target,
             :final hasObservation,
+            :final activity,
             :final historyIncomplete,
             :final activeRun,
             :final stoppingRun,
@@ -444,6 +449,7 @@ final class AcpConversationSession {
             if (_target != null) throw StateError('Duplicate ACP Accepted');
             _target = target;
             _hasObservation = hasObservation;
+            _activity = activity;
             _activeRun = activeRun;
             _stoppingRun = stoppingRun;
             final sameInstance = target == _previousTarget;
@@ -610,6 +616,8 @@ final class AcpConversationSession {
             (_activeRun != null && _activeRun != _stoppingRun)) {
           _permissions = List.unmodifiable([..._permissions, event]);
         }
+      case AcpActivityUpdatedEventView(:final activity):
+        _activity = activity;
       case AcpHostPromptStartedEventView(:final run):
         _observedHostRun = run;
         if (_canActivateRun(run)) _activeRun = run;
@@ -1022,7 +1030,9 @@ final class AcpConversationSession {
       operationId: operationId,
       text: text,
       attachments: attachments,
-      expectedActiveRun: _activeRun ?? _stoppingRun,
+      expectedActiveRun: _activity.parkedRun != null
+          ? _activity.promptRun
+          : _activity.promptRun ?? _activeRun ?? _stoppingRun,
     );
     final operation = _ComposerPresentation(request);
     // Both ownership and the shared completion exist before publication can reenter.
@@ -1120,7 +1130,8 @@ final class AcpConversationSession {
     if (_configPending ||
         _configError != null ||
         _sendPending ||
-        _activeRun != null) {
+        _activity.promptRun != null ||
+        (_activeRun != null && _activity.parkedRun == null)) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.busy,
         message: 'Resolve pending configuration or the current prompt first',
@@ -1376,7 +1387,7 @@ final class AcpConversationSession {
   }
 
   Future<void> interrupt() async {
-    final run = _activeRun ?? _stoppingRun;
+    final run = _activity.promptRun ?? _activity.parkedRun;
     if (run == null) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.notReady,

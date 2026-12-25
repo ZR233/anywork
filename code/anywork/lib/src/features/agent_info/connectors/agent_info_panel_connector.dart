@@ -27,31 +27,17 @@ import '../widgets/agent_statistics_history_dialog.dart';
 
 typedef AgentInfoStopAction = Future<void> Function();
 
-AcpRunIdView? _normalCompletedRun(AcpCompletedRunView? completed) {
-  if (completed == null || completed.localStop != null) return null;
-  if (completed.result case AcpSuccessView<AcpPromptResponseView>(:final value)
-      when value.stopReason == AcpStopReasonView.endTurn) {
-    return completed.run;
-  }
-  return null;
-}
-
 AgentInfoStopAction? acpAgentInfoStopOperation({
   required AcpAgentInfoSnapshot snapshot,
   required AcpSessionTargetView target,
   required AcpSessionTargetView observedTarget,
-  required AcpRunIdView? activeRun,
-  required AcpCompletedRunView? completedRun,
   required Future<void> Function(AcpInterruptRequestView request) interrupt,
 }) {
-  if (activeRun != null) return null;
-  final run = _normalCompletedRun(completedRun);
-  final sequence = snapshot.latestTurnHostState?.runSequence;
+  final run = snapshot.activity.stoppableRun;
   if (target != observedTarget ||
-      snapshot.connectionStatus != 'parked' ||
-      run == null ||
-      sequence == null ||
-      BigInt.from(sequence) != run.sequence) {
+      target.instance == BigInt.zero ||
+      snapshot.connectionStatus != 'ready' ||
+      run == null) {
     return null;
   }
   return () => interrupt(AcpInterruptRequestView(target: target, run: run));
@@ -133,8 +119,6 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
         snapshot: snapshot,
         target: target,
         observedTarget: metadata.target ?? target,
-        activeRun: metadata.activeRun,
-        completedRun: metadata.completedRun,
         interrupt: client.acpSessions.interrupt,
       ),
       costDetails: _AgentCostDetails(threadId: threadId),

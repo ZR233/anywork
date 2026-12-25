@@ -542,10 +542,75 @@ b.BridgeAcpHostInteractionAnswer acpHostInteractionAnswerToFrb(
     const b.BridgeAcpHostInteractionAnswer.cancel(),
 };
 
+AcpSessionActivityView acpActivityFromFrb(b.BridgeAcpSessionActivity v) {
+  final (kind, promptRun, parkedRun, detail) = switch (v) {
+    b.BridgeAcpSessionActivity_Idle() => (
+      AcpSessionActivityKind.idle,
+      null,
+      null,
+      null,
+    ),
+    b.BridgeAcpSessionActivity_Running(:final run) => (
+      AcpSessionActivityKind.running,
+      run,
+      null,
+      null,
+    ),
+    b.BridgeAcpSessionActivity_WaitingInteraction(
+      :final promptRun,
+      :final parkedRun,
+    ) =>
+      (AcpSessionActivityKind.waitingInteraction, promptRun, parkedRun, null),
+    b.BridgeAcpSessionActivity_Parked(:final run) => (
+      AcpSessionActivityKind.parked,
+      null,
+      run,
+      null,
+    ),
+    b.BridgeAcpSessionActivity_Waking() => (
+      AcpSessionActivityKind.parked,
+      null,
+      null,
+      null,
+    ),
+    b.BridgeAcpSessionActivity_Stopping(:final run) => (
+      AcpSessionActivityKind.stopping,
+      run,
+      null,
+      null,
+    ),
+    b.BridgeAcpSessionActivity_Completed(:final stopReason) => (
+      AcpSessionActivityKind.completed,
+      null,
+      null,
+      stopReason,
+    ),
+    b.BridgeAcpSessionActivity_Cancelled() => (
+      AcpSessionActivityKind.cancelled,
+      null,
+      null,
+      null,
+    ),
+    b.BridgeAcpSessionActivity_Failed(:final message) => (
+      AcpSessionActivityKind.failed,
+      null,
+      null,
+      message,
+    ),
+  };
+  return (
+    kind: kind,
+    promptRun: promptRun == null ? null : acpRunFromFrb(promptRun),
+    parkedRun: parkedRun == null ? null : acpRunFromFrb(parkedRun),
+    detail: detail,
+  );
+}
+
 AcpBusinessSnapshotView acpSnapshotFromFrb(
   b.BridgeAcpBusinessSnapshot v,
 ) => AcpBusinessSnapshotView(
   target: acpTargetFromFrb(v.target),
+  activity: acpActivityFromFrb(v.activity),
   acpSessionId: v.acpSessionId == null
       ? null
       : AcpRemoteSessionId(v.acpSessionId!.value),
@@ -592,6 +657,7 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
   b.BridgeAcpSessionFrame_Accepted(
     :final target,
     :final hasObservation,
+    :final activity,
     :final historyIncomplete,
     :final activeRun,
     :final stoppingRun,
@@ -602,6 +668,7 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
     AcpAcceptedFrameView(
       target: acpTargetFromFrb(target),
       hasObservation: hasObservation,
+      activity: acpActivityFromFrb(activity),
       historyIncomplete: historyIncomplete,
       activeRun: activeRun == null ? null : acpRunFromFrb(activeRun),
       stoppingRun: stoppingRun == null ? null : acpRunFromFrb(stoppingRun),
@@ -621,6 +688,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
   ),
   b.BridgeAcpSessionFrame_Event(:final event) => AcpEventFrameView(
     switch (event) {
+      b.BridgeAcpSessionEvent_ActivityUpdated(:final activity) =>
+        AcpActivityUpdatedEventView(acpActivityFromFrb(activity)),
       b.BridgeAcpSessionEvent_Initialized(
         :final capabilities,
         :final serverInfo,

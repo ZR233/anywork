@@ -302,7 +302,7 @@ mod tests {
 
     #[tokio::test]
     async fn acp_activity_wakes_only_its_row_and_rejects_the_retired_instance() -> Result<()> {
-        use crate::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
+        use crate::AcpDirectoryActivity::{Cancelling, Parked, Running, WaitingInteraction};
 
         let (_temp, events) = fixture().await?;
         let mut cold = row("a", 3);
@@ -338,9 +338,10 @@ mod tests {
         expected.acp_activity = Some(Running);
         assert_eq!(frame.row, Some(expected.clone()));
         let current = events
-            .attach_acp_activity(&member, 2)
+            .attach_acp_activity_with(&member, 2, Some(Parked))
             .context("new instance")?;
-        assert_eq!(a.next().await?.unwrap().row, Some(cold.clone()));
+        expected.acp_activity = Some(Parked);
+        assert_eq!(a.next().await?.unwrap().row, Some(expected.clone()));
         old.update(Some(Cancelling));
         current.update(Some(WaitingInteraction));
         let new_frame = a.next().await?.unwrap();
@@ -350,6 +351,7 @@ mod tests {
         drop(old);
         drop(current);
         assert_eq!(a.next().await?.unwrap().row, Some(cold));
+        assert!(events.attach_acp_activity(&member, 1).is_none());
         assert!(futures::poll!(next_structure.as_mut()).is_pending());
         let fresh = observe(&events, 1)?;
         let fresh = fresh.next().await?.unwrap();

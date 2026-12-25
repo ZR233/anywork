@@ -49,7 +49,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -471483714;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1950956928;
 
 // Section: executor
 
@@ -2319,6 +2319,41 @@ fn wire__crate__api__studio__types__chatgpt_auth__bridge_account_authentication_
                          let output_ok = Ok::<_, ()>(crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationMethod::default())?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
+}
+fn wire__crate__api__studio__types__acp_business__bridge_acp_session_activity_default_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "bridge_acp_session_activity_default",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(
+                        crate::api::studio::types::acp_business::BridgeAcpSessionActivity::default(
+                        ),
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
 }
 fn wire__crate__api__studio__statistics__types__agent__bridge_admission_gap_scope_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
@@ -11017,6 +11052,10 @@ impl SseDecode for crate::api::studio::types::agent_info::BridgeAcpAgentInfoSnap
         let mut var_peerSessionId = <Option<String>>::sse_decode(deserializer);
         let mut var_connectionStatus = <String>::sse_decode(deserializer);
         let mut var_isLive = <bool>::sse_decode(deserializer);
+        let mut var_activity =
+            <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_decode(
+                deserializer,
+            );
         let mut var_serverInfo = <Option<
             crate::api::studio::types::acp_business::BridgeAcpServerInfoSnapshot,
         >>::sse_decode(deserializer);
@@ -11069,6 +11108,7 @@ impl SseDecode for crate::api::studio::types::agent_info::BridgeAcpAgentInfoSnap
             peer_session_id: var_peerSessionId,
             connection_status: var_connectionStatus,
             is_live: var_isLive,
+            activity: var_activity,
             server_info: var_serverInfo,
             capabilities: var_capabilities,
             reported_model: var_reportedModel,
@@ -11588,6 +11628,10 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
             <crate::api::studio::types::acp_business::BridgeAcpSessionTarget>::sse_decode(
                 deserializer,
             );
+        let mut var_activity =
+            <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_decode(
+                deserializer,
+            );
         let mut var_acpSessionId = <Option<
             crate::api::studio::types::acp_business::BridgeAcpRemoteSessionId,
         >>::sse_decode(deserializer);
@@ -11626,6 +11670,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
         let mut var_activeSkills = <Vec<(String, String)>>::sse_decode(deserializer);
         return crate::api::studio::types::acp_business::BridgeAcpBusinessSnapshot {
             target: var_target,
+            activity: var_activity,
             acp_session_id: var_acpSessionId,
             ready: var_ready,
             closing: var_closing,
@@ -12321,7 +12366,8 @@ impl SseDecode for crate::api::studio::types::session_directory::BridgeAcpDirect
         return match inner {
             0 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Running,
 1 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::WaitingInteraction,
-2 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Cancelling,
+2 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Parked,
+3 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Cancelling,
             _ => unreachable!("Invalid variant for BridgeAcpDirectoryActivity: {}", inner),
         };
     }
@@ -13919,19 +13965,89 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpServerInfoS
     }
 }
 
+impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionActivity {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Idle;
+            }
+            1 => {
+                let mut var_run =
+                    <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_decode(
+                        deserializer,
+                    );
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Running{run: var_run};
+            }
+            2 => {
+                let mut var_promptRun = <Option<
+                    crate::api::studio::types::acp_business::BridgeAcpRunId,
+                >>::sse_decode(deserializer);
+                let mut var_parkedRun = <Option<
+                    crate::api::studio::types::acp_business::BridgeAcpRunId,
+                >>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::WaitingInteraction{prompt_run: var_promptRun, parked_run: var_parkedRun};
+            }
+            3 => {
+                let mut var_run =
+                    <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_decode(
+                        deserializer,
+                    );
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Parked {
+                    run: var_run,
+                };
+            }
+            4 => {
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Waking;
+            }
+            5 => {
+                let mut var_run =
+                    <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_decode(
+                        deserializer,
+                    );
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Stopping{run: var_run};
+            }
+            6 => {
+                let mut var_stopReason = <String>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Completed{stop_reason: var_stopReason};
+            }
+            7 => {
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Cancelled;
+            }
+            8 => {
+                let mut var_message = <String>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Failed {
+                    message: var_message,
+                };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
 impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
+                let mut var_activity =
+                    <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_decode(
+                        deserializer,
+                    );
+                return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActivityUpdated{activity: var_activity};
+            }
+            1 => {
                 let mut var_capabilities = <crate::api::studio::types::acp_business::BridgeAcpAgentCapabilities>::sse_decode(deserializer);
                 let mut var_serverInfo = <Option<
                     crate::api::studio::types::acp_business::BridgeAcpServerInfoSnapshot,
                 >>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Initialized{capabilities: var_capabilities, server_info: var_serverInfo};
             }
-            1 => {
+            2 => {
                 let mut var_update = <crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>::sse_decode(deserializer);
                 let mut var_textPerformance = <Option<
                     crate::api::studio::types::acp_business::BridgeAcpTextPerformance,
@@ -13945,7 +14061,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     text_performance_run: var_textPerformanceRun,
                 };
             }
-            2 => {
+            3 => {
                 let mut var_changes = <Vec<
                     crate::api::studio::types::acp_business::BridgeAcpEntryChange,
                 >>::sse_decode(deserializer);
@@ -13953,7 +14069,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     changes: var_changes,
                 };
             }
-            3 => {
+            4 => {
                 let mut var_performance =
                     <crate::api::studio::types::acp_business::BridgeAcpTextPerformance>::sse_decode(
                         deserializer,
@@ -13964,13 +14080,13 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     );
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::TextPerformance{performance: var_performance, run: var_run};
             }
-            4 => {
+            5 => {
                 let mut var_response = <crate::api::studio::types::acp_business::BridgeAcpNewSessionResponse>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready {
                     response: var_response,
                 };
             }
-            5 => {
+            6 => {
                 let mut var_failure =
                     <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_decode(
                         deserializer,
@@ -13979,7 +14095,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     failure: var_failure,
                 };
             }
-            6 => {
+            7 => {
                 let mut var_id =
                     <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_decode(
                         deserializer,
@@ -13988,7 +14104,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 let mut var_canRememberForSession = <bool>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id: var_id, request: var_request, can_remember_for_session: var_canRememberForSession};
             }
-            7 => {
+            8 => {
                 let mut var_configOptions = <Vec<
                     crate::api::studio::types::acp_business::BridgeAcpConfigOption,
                 >>::sse_decode(deserializer);
@@ -14000,7 +14116,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 >>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options: var_configOptions, meta: var_meta};
             }
-            8 => {
+            9 => {
                 let mut var_modeId =
                     <crate::api::studio::types::acp_business::BridgeAcpModeId>::sse_decode(
                         deserializer,
@@ -14009,7 +14125,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     mode_id: var_modeId,
                 };
             }
-            9 => {
+            10 => {
                 let mut var_completed =
                     <crate::api::studio::types::acp_business::BridgeAcpCompletedRun>::sse_decode(
                         deserializer,
@@ -14018,23 +14134,23 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     completed: var_completed,
                 };
             }
-            10 => {
+            11 => {
                 let mut var_state = <Box<
                     crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot,
                 >>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state: var_state};
             }
-            11 => {
+            12 => {
                 let mut var_calls = <Vec<
                     crate::api::studio::types::acp_business::notification::BridgeAcpToolCall,
                 >>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls: var_calls};
             }
-            12 => {
+            13 => {
                 let mut var_activeSkills = <Vec<(String, String)>>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills: var_activeSkills};
             }
-            13 => {
+            14 => {
                 let mut var_gap =
                     <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_decode(
                         deserializer,
@@ -14043,14 +14159,14 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     gap: var_gap,
                 };
             }
-            14 => {
+            15 => {
                 let mut var_run =
                     <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_decode(
                         deserializer,
                     );
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run: var_run};
             }
-            15 => {
+            16 => {
                 let mut var_run =
                     <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_decode(
                         deserializer,
@@ -14076,6 +14192,10 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                         deserializer,
                     );
                 let mut var_hasObservation = <bool>::sse_decode(deserializer);
+                let mut var_activity =
+                    <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_decode(
+                        deserializer,
+                    );
                 let mut var_historyIncomplete = <bool>::sse_decode(deserializer);
                 let mut var_activeRun = <Option<
                     crate::api::studio::types::acp_business::BridgeAcpRunId,
@@ -14093,6 +14213,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                 return crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                     target: var_target,
                     has_observation: var_hasObservation,
+                    activity: var_activity,
                     history_incomplete: var_historyIncomplete,
                     active_run: var_activeRun,
                     stopping_run: var_stoppingRun,
@@ -32892,189 +33013,190 @@ fn pde_ffi_dispatcher_primary_impl(
 59 => wire__crate__api__studio__handlers__lifecycle__begin_runtime_exit_impl(port, ptr, rust_vec_len, data_len),
 60 => wire__crate__api__studio__types__chatgpt_auth__bridge_account_authentication_intent_default_impl(port, ptr, rust_vec_len, data_len),
 61 => wire__crate__api__studio__types__chatgpt_auth__bridge_account_authentication_method_default_impl(port, ptr, rust_vec_len, data_len),
-62 => wire__crate__api__studio__statistics__types__agent__bridge_admission_gap_scope_default_impl(port, ptr, rust_vec_len, data_len),
-63 => wire__crate__api__studio__types__thread_stream__bridge_cache_usage_summary_default_impl(port, ptr, rust_vec_len, data_len),
-64 => wire__crate__api__studio__types__runtime__bridge_close_failed_agent_default_impl(port, ptr, rust_vec_len, data_len),
-65 => wire__crate__api__studio__types__runtime__bridge_closed_agent_default_impl(port, ptr, rust_vec_len, data_len),
-66 => wire__crate__api__studio__types__runtime__bridge_closing_agent_default_impl(port, ptr, rust_vec_len, data_len),
-67 => wire__crate__api__studio__types__cost__bridge_cost_completeness_default_impl(port, ptr, rust_vec_len, data_len),
-68 => wire__crate__api__studio__types__cost__bridge_cost_coverage_default_impl(port, ptr, rust_vec_len, data_len),
-69 => wire__crate__api__studio__types__cost__bridge_cost_record_coverage_default_impl(port, ptr, rust_vec_len, data_len),
-70 => wire__crate__api__studio__types__cost__bridge_cost_summary_default_impl(port, ptr, rust_vec_len, data_len),
-71 => wire__crate__api__studio__types__cost__bridge_cost_totals_default_impl(port, ptr, rust_vec_len, data_len),
-72 => wire__crate__api__studio__types__settings__bridge_general_settings_dto_default_impl(port, ptr, rust_vec_len, data_len),
-73 => wire__crate__api__studio__types__runtime__bridge_idle_agent_default_impl(port, ptr, rust_vec_len, data_len),
-74 => wire__crate__api__studio__statistics__types__agent__bridge_native_cache_usage_default_impl(port, ptr, rust_vec_len, data_len),
-75 => wire__crate__api__studio__statistics__types__agent__bridge_outcome_counts_default_impl(port, ptr, rust_vec_len, data_len),
-76 => wire__crate__api__studio__types__session_directory__bridge_session_directory_row_is_root_row_impl(port, ptr, rust_vec_len, data_len),
-77 => wire__crate__api__studio__statistics__types__agent__bridge_statistics_health_default_impl(port, ptr, rust_vec_len, data_len),
-78 => wire__crate__api__studio__types__thread_activity__bridge_thread_activity_tools_default_impl(port, ptr, rust_vec_len, data_len),
-79 => wire__crate__api__studio__types__mode_editor__bridge_thread_mode_editor_layout_default_impl(port, ptr, rust_vec_len, data_len),
-80 => wire__crate__api__studio__types__settings__bridge_ui_language_default_impl(port, ptr, rust_vec_len, data_len),
-81 => wire__crate__api__studio__handlers__ssh__browse_remote_directories_impl(port, ptr, rust_vec_len, data_len),
-82 => wire__crate__api__studio__handlers__acp__cancel_acp_auth_impl(port, ptr, rust_vec_len, data_len),
-83 => wire__crate__api__studio__handlers__acp_install__cancel_acp_install_impl(port, ptr, rust_vec_len, data_len),
-84 => wire__crate__api__studio__handlers__acp_detection__cancel_acp_local_detection_impl(port, ptr, rust_vec_len, data_len),
-85 => wire__crate__api__studio__handlers__bots__cancel_bot_registration_impl(port, ptr, rust_vec_len, data_len),
-86 => wire__crate__api__studio__accounts__chatgpt__cancel_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
-87 => wire__crate__api__studio__handlers__attachment__cancel_composer_operation_impl(port, ptr, rust_vec_len, data_len),
-88 => wire__crate__api__studio__handlers__updater__cancel_current_update_preparation_impl(port, ptr, rust_vec_len, data_len),
-89 => wire__crate__api__studio__accounts__commands__check_account_usage_impl(port, ptr, rust_vec_len, data_len),
-90 => wire__crate__api__studio__handlers__acp_install__check_acp_install_update_impl(port, ptr, rust_vec_len, data_len),
-91 => wire__crate__api__studio__handlers__updater__check_studio_update_impl(port, ptr, rust_vec_len, data_len),
-92 => wire__crate__api__studio__handlers__agent_profiles__cleanup_preserved_worktree_impl(port, ptr, rust_vec_len, data_len),
-93 => wire__crate__api__studio__handlers__acp_business__close_acp_session_impl(port, ptr, rust_vec_len, data_len),
-94 => wire__crate__api__studio__handlers__ssh__close_remote_directory_impl(port, ptr, rust_vec_len, data_len),
-95 => wire__crate__api__studio__handlers__thread__compact_thread_impl(port, ptr, rust_vec_len, data_len),
-96 => wire__crate__api__studio__handlers__acp_business__configure_acp_session_impl(port, ptr, rust_vec_len, data_len),
-97 => wire__crate__api__studio__handlers__acp__continue_acp_auth_impl(port, ptr, rust_vec_len, data_len),
-98 => wire__crate__api__studio__handlers__prompt__continue_thread_impl(port, ptr, rust_vec_len, data_len),
-99 => wire__crate__api__studio__handlers__settings__create_account_impl(port, ptr, rust_vec_len, data_len),
-100 => wire__crate__api__studio__handlers__external_state__create_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-101 => wire__crate__api__studio__handlers__thread__create_thread_worktree_branch_impl(port, ptr, rust_vec_len, data_len),
-102 => wire__crate__api__studio__handlers__bots__delete_bot_impl(port, ptr, rust_vec_len, data_len),
-103 => wire__crate__api__studio__handlers__external_state__delete_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-104 => wire__crate__api__studio__handlers__ssh__delete_ssh_server_impl(port, ptr, rust_vec_len, data_len),
-105 => wire__crate__api__studio__handlers__thread__delete_thread_impl(port, ptr, rust_vec_len, data_len),
-106 => wire__crate__api__studio__handlers__mode_editor__delete_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
-107 => wire__crate__api__studio__handlers__file_download__desktop_file_impl(port, ptr, rust_vec_len, data_len),
-108 => wire__crate__api__studio__handlers__file_download__desktop_mount_enabled_impl(port, ptr, rust_vec_len, data_len),
-109 => wire__crate__api__studio__handlers__external_state__detect_computer_use_impl(port, ptr, rust_vec_len, data_len),
-110 => wire__crate__api__studio__accounts__chatgpt__discard_chatgpt_pending_registration_impl(port, ptr, rust_vec_len, data_len),
-111 => wire__crate__api__studio__handlers__skills__discover_skills_impl(port, ptr, rust_vec_len, data_len),
-112 => wire__crate__api__studio__handlers__lifecycle__finish_shutdown_diagnostics_impl(port, ptr, rust_vec_len, data_len),
-113 => wire__crate__api__studio__handlers__delegation__get_delegation_model_impl(port, ptr, rust_vec_len, data_len),
-114 => wire__crate__api__studio__handlers__thread__get_thread_workflow_graph_impl(port, ptr, rust_vec_len, data_len),
-115 => wire__crate__api__studio__handlers__thread__get_thread_worktree_status_impl(port, ptr, rust_vec_len, data_len),
-116 => wire__crate__api__studio__handlers__lifecycle__init_app_impl(port, ptr, rust_vec_len, data_len),
-117 => wire__crate__api__studio__handlers__acp_business__interrupt_acp_session_impl(port, ptr, rust_vec_len, data_len),
-118 => wire__crate__api__studio__handlers__acp_business__list_acp_sessions_impl(port, ptr, rust_vec_len, data_len),
-119 => wire__crate__api__studio__handlers__bots__list_bot_conversations_impl(port, ptr, rust_vec_len, data_len),
-120 => wire__crate__api__studio__handlers__ssh__list_ssh_servers_impl(port, ptr, rust_vec_len, data_len),
-121 => wire__crate__api__studio__handlers__attachment__list_thread_attachment_records_impl(port, ptr, rust_vec_len, data_len),
-122 => wire__crate__api__studio__handlers__thread__list_workspace_branches_impl(port, ptr, rust_vec_len, data_len),
-123 => wire__crate__api__studio__handlers__settings__load_account_catalog_impl(port, ptr, rust_vec_len, data_len),
-124 => wire__crate__api__studio__handlers__acp__load_acp_account_catalog_impl(port, ptr, rust_vec_len, data_len),
-125 => wire__crate__api__studio__handlers__external_state__mcp_document_draft_impl(port, ptr, rust_vec_len, data_len),
-126 => wire__crate__api__studio__accounts__feed__open_account_observation_impl(port, ptr, rust_vec_len, data_len),
-127 => wire__crate__api__studio__handlers__acp_business__open_acp_session_impl(port, ptr, rust_vec_len, data_len),
-128 => wire__crate__api__studio__handlers__timeline__open_conversation_feed_impl(port, ptr, rust_vec_len, data_len),
-129 => wire__crate__api__studio__observation__open_observation_impl(port, ptr, rust_vec_len, data_len),
-130 => wire__crate__api__studio__handlers__lifecycle__open_project_impl(port, ptr, rust_vec_len, data_len),
-131 => wire__crate__api__studio__handlers__ssh__open_remote_project_impl(port, ptr, rust_vec_len, data_len),
-132 => wire__crate__api__studio__statistics__feed__open_statistics_feed_impl(port, ptr, rust_vec_len, data_len),
-133 => wire__crate__api__studio__directory__feed__open_thread_observation_impl(port, ptr, rust_vec_len, data_len),
-134 => wire__crate__api__studio__directory__feed__open_threads_observation_impl(port, ptr, rust_vec_len, data_len),
-135 => wire__crate__api__studio__accounts__commands__patch_account_impl(port, ptr, rust_vec_len, data_len),
-136 => wire__crate__api__studio__handlers__acp_business__prepare_acp_composer_impl(port, ptr, rust_vec_len, data_len),
-137 => wire__crate__api__studio__handlers__lifecycle__prepare_standalone_workspace_impl(port, ptr, rust_vec_len, data_len),
-138 => wire__crate__api__studio__handlers__lifecycle__prepare_startup_attempt_impl(port, ptr, rust_vec_len, data_len),
-139 => wire__crate__api__studio__handlers__updater__prepare_studio_update_impl(port, ptr, rust_vec_len, data_len),
-140 => wire__crate__api__studio__handlers__mode_editor__preview_thread_mode_workflow_impl(port, ptr, rust_vec_len, data_len),
-141 => wire__crate__api__studio__handlers__external_state__probe_lsp_server_impl(port, ptr, rust_vec_len, data_len),
-142 => wire__crate__api__studio__handlers__acp_business__prompt_acp_session_impl(port, ptr, rust_vec_len, data_len),
-143 => wire__crate__api__studio__statistics__agent__query_agent_cost_impl(port, ptr, rust_vec_len, data_len),
-144 => wire__crate__api__studio__statistics__agent__query_agent_statistics_impl(port, ptr, rust_vec_len, data_len),
-145 => wire__crate__api__studio__statistics__agent__query_agent_statistics_history_impl(port, ptr, rust_vec_len, data_len),
-146 => wire__crate__api__studio__statistics__costs__query_usage_costs_impl(port, ptr, rust_vec_len, data_len),
-147 => wire__crate__api__studio__accounts__feed__read_account_domain_impl(port, ptr, rust_vec_len, data_len),
-148 => wire__crate__api__studio__handlers__acp_business__read_acp_composer_receipt_impl(port, ptr, rust_vec_len, data_len),
-149 => wire__crate__api__studio__handlers__attachment__read_acp_file_display_impl(port, ptr, rust_vec_len, data_len),
-150 => wire__crate__api__studio__handlers__bots__read_bot_messages_impl(port, ptr, rust_vec_len, data_len),
-151 => wire__crate__api__studio__handlers__prompt__read_child_interactions_impl(port, ptr, rust_vec_len, data_len),
-152 => wire__crate__api__studio__handlers__prompt__read_continuation_operation_impl(port, ptr, rust_vec_len, data_len),
-153 => wire__crate__api__studio__handlers__external_state__read_lsp_state_impl(port, ptr, rust_vec_len, data_len),
-154 => wire__crate__api__studio__handlers__external_state__read_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
-155 => wire__crate__api__studio__handlers__external_state__read_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-156 => wire__crate__api__studio__handlers__persistence__read_persistence_queue_impl(port, ptr, rust_vec_len, data_len),
-157 => wire__crate__api__studio__handlers__timeline__read_resource_window_impl(port, ptr, rust_vec_len, data_len),
-158 => wire__crate__api__studio__handlers__timeline__read_session_meta_snapshot_impl(port, ptr, rust_vec_len, data_len),
-159 => wire__crate__api__studio__handlers__settings__read_settings_state_impl(port, ptr, rust_vec_len, data_len),
-160 => wire__crate__api__studio__handlers__skills__read_skills_state_impl(port, ptr, rust_vec_len, data_len),
-161 => wire__crate__api__studio__handlers__snapshot__read_studio_state_impl(port, ptr, rust_vec_len, data_len),
-162 => wire__crate__api__studio__handlers__attachment__read_thread_attachment_impl(port, ptr, rust_vec_len, data_len),
-163 => wire__crate__api__studio__handlers__external_state__read_thread_lsp_state_impl(port, ptr, rust_vec_len, data_len),
-164 => wire__crate__api__studio__handlers__mode_editor__read_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
-165 => wire__crate__api__studio__handlers__ssh__reconnect_ssh_server_impl(port, ptr, rust_vec_len, data_len),
-166 => wire__crate__api__studio__handlers__external_state__reconnect_thread_mcp_impl(port, ptr, rust_vec_len, data_len),
-167 => wire__crate__api__studio__handlers__thread__recreate_thread_worktree_impl(port, ptr, rust_vec_len, data_len),
-168 => wire__crate__api__studio__handlers__external_state__reload_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
-169 => wire__crate__api__studio__handlers__mode_editor__reload_thread_mode_definitions_impl(port, ptr, rust_vec_len, data_len),
-170 => wire__crate__api__studio__handlers__settings__remove_account_impl(port, ptr, rust_vec_len, data_len),
-171 => wire__crate__api__studio__handlers__settings__remove_account_model_impl(port, ptr, rust_vec_len, data_len),
-172 => wire__crate__api__studio__handlers__acp__remove_acp_account_impl(port, ptr, rust_vec_len, data_len),
-173 => wire__crate__api__studio__handlers__lifecycle__rename_project_impl(port, ptr, rust_vec_len, data_len),
-174 => wire__crate__api__studio__handlers__thread__rename_thread_impl(port, ptr, rust_vec_len, data_len),
-175 => wire__crate__api__studio__handlers__acp_business__replace_acp_session_impl(port, ptr, rust_vec_len, data_len),
-176 => wire__crate__api__studio__handlers__external_state__reset_lsp_impl(port, ptr, rust_vec_len, data_len),
-177 => wire__crate__api__studio__handlers__external_state__reset_thread_lsp_server_impl(port, ptr, rust_vec_len, data_len),
-178 => wire__crate__api__studio__handlers__prompt__respond_interaction_impl(port, ptr, rust_vec_len, data_len),
-179 => wire__crate__api__studio__handlers__thread__restore_thread_impl(port, ptr, rust_vec_len, data_len),
-180 => wire__crate__api__studio__handlers__persistence__resume_thread_history_impl(port, ptr, rust_vec_len, data_len),
-181 => wire__crate__api__studio__handlers__bots__retry_bot_connection_impl(port, ptr, rust_vec_len, data_len),
-182 => wire__crate__api__studio__handlers__persistence__retry_persistence_impl(port, ptr, rust_vec_len, data_len),
-183 => wire__crate__api__studio__handlers__lifecycle__retry_recovery_impl(port, ptr, rust_vec_len, data_len),
-184 => wire__crate__api__studio__handlers__persistence__retry_thread_history_impl(port, ptr, rust_vec_len, data_len),
-185 => wire__crate__api__studio__handlers__thread__retry_worktree_migration_impl(port, ptr, rust_vec_len, data_len),
-186 => wire__crate__api__studio__handlers__acp__save_acp_account_impl(port, ptr, rust_vec_len, data_len),
-187 => wire__crate__api__studio__handlers__bots__save_bot_impl(port, ptr, rust_vec_len, data_len),
-188 => wire__crate__api__studio__handlers__settings__save_runtime_permission_mode_impl(port, ptr, rust_vec_len, data_len),
-189 => wire__crate__api__studio__handlers__ssh__save_ssh_server_impl(port, ptr, rust_vec_len, data_len),
-190 => wire__crate__api__studio__handlers__mode_editor__save_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
-191 => wire__crate__api__studio__handlers__agent_profiles__save_user_agent_profile_impl(port, ptr, rust_vec_len, data_len),
-192 => wire__crate__api__studio__handlers__skills__search_skills_impl(port, ptr, rust_vec_len, data_len),
-193 => wire__crate__api__studio__handlers__bots__send_bot_message_impl(port, ptr, rust_vec_len, data_len),
-194 => wire__crate__api__studio__handlers__settings__set_account_billing_policy_impl(port, ptr, rust_vec_len, data_len),
-195 => wire__crate__api__studio__accounts__commands__set_account_model_auto_compact_impl(port, ptr, rust_vec_len, data_len),
-196 => wire__crate__api__studio__accounts__commands__set_account_model_connection_impl(port, ptr, rust_vec_len, data_len),
-197 => wire__crate__api__studio__handlers__settings__set_account_model_enabled_impl(port, ptr, rust_vec_len, data_len),
-198 => wire__crate__api__studio__handlers__acp_business__set_acp_session_mode_impl(port, ptr, rust_vec_len, data_len),
-199 => wire__crate__api__studio__handlers__acp_business__set_acp_thread_mode_impl(port, ptr, rust_vec_len, data_len),
-200 => wire__crate__api__studio__handlers__bots__set_bot_enabled_impl(port, ptr, rust_vec_len, data_len),
-201 => wire__crate__api__studio__handlers__bots__set_bot_trusted_chat_impl(port, ptr, rust_vec_len, data_len),
-202 => wire__crate__api__studio__handlers__bots__set_bot_trusted_user_impl(port, ptr, rust_vec_len, data_len),
-203 => wire__crate__api__studio__handlers__settings__set_default_account_impl(port, ptr, rust_vec_len, data_len),
-204 => wire__crate__api__studio__handlers__file_download__set_desktop_mount_enabled_impl(port, ptr, rust_vec_len, data_len),
-205 => wire__crate__api__studio__handlers__agent_profiles__set_system_agent_enabled_impl(port, ptr, rust_vec_len, data_len),
-206 => wire__crate__api__studio__handlers__thread__set_thread_mode_impl(port, ptr, rust_vec_len, data_len),
-207 => wire__crate__api__studio__handlers__thread__set_thread_model_route_impl(port, ptr, rust_vec_len, data_len),
-208 => wire__crate__api__studio__handlers__lifecycle__shutdown_runtime_impl(port, ptr, rust_vec_len, data_len),
-209 => wire__crate__api__studio__accounts__chatgpt__sign_out_chatgpt_impl(port, ptr, rust_vec_len, data_len),
-210 => wire__crate__api__studio__handlers__acp__start_acp_auth_impl(port, ptr, rust_vec_len, data_len),
-211 => wire__crate__api__studio__handlers__acp_install__start_acp_install_impl(port, ptr, rust_vec_len, data_len),
-212 => wire__crate__api__studio__handlers__acp_detection__start_acp_local_detection_impl(port, ptr, rust_vec_len, data_len),
-213 => wire__crate__api__studio__handlers__bots__start_bot_registration_impl(port, ptr, rust_vec_len, data_len),
-214 => wire__crate__api__studio__accounts__chatgpt__start_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
-215 => wire__crate__api__studio__handlers__file_download__start_file_download_impl(port, ptr, rust_vec_len, data_len),
-216 => wire__crate__api__studio__handlers__thread__start_new_thread_impl(port, ptr, rust_vec_len, data_len),
-217 => wire__crate__api__studio__handlers__updater__start_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
-218 => wire__crate__api__studio__handlers__lifecycle__start_studio_runtime_impl(port, ptr, rust_vec_len, data_len),
-219 => wire__crate__api__studio__handlers__updater__stop_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
-220 => wire__crate__api__studio__handlers__prompt__stop_thread_impl(port, ptr, rust_vec_len, data_len),
-221 => wire__crate__api__studio__session_draft__studio_add_session_draft_attachments_impl(port, ptr, rust_vec_len, data_len),
-222 => wire__crate__api__studio__session_draft__studio_cancel_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
-223 => wire__crate__api__studio__session_draft__studio_discard_session_draft_impl(port, ptr, rust_vec_len, data_len),
-224 => wire__crate__api__studio__session_draft__studio_discard_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
-225 => wire__crate__api__studio__session_draft__studio_open_session_draft_impl(port, ptr, rust_vec_len, data_len),
-226 => wire__crate__api__studio__handlers__agent_info__studio_read_acp_agent_info_impl(port, ptr, rust_vec_len, data_len),
-227 => wire__crate__api__studio__session_draft__studio_read_acp_draft_configuration_impl(port, ptr, rust_vec_len, data_len),
-228 => wire__crate__api__studio__session_draft__studio_read_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
-229 => wire__crate__api__studio__session_draft__studio_read_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
-230 => wire__crate__api__studio__session_draft__studio_read_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
-231 => wire__crate__api__studio__handlers__agent_info__studio_read_thread_agent_info_impl(port, ptr, rust_vec_len, data_len),
-232 => wire__crate__api__studio__session_draft__studio_remove_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
-233 => wire__crate__api__studio__session_draft__studio_reopen_session_draft_impl(port, ptr, rust_vec_len, data_len),
-234 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
-235 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
-236 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
-237 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
-238 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
-239 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
-240 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
-241 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
-242 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
-243 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-244 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+62 => wire__crate__api__studio__types__acp_business__bridge_acp_session_activity_default_impl(port, ptr, rust_vec_len, data_len),
+63 => wire__crate__api__studio__statistics__types__agent__bridge_admission_gap_scope_default_impl(port, ptr, rust_vec_len, data_len),
+64 => wire__crate__api__studio__types__thread_stream__bridge_cache_usage_summary_default_impl(port, ptr, rust_vec_len, data_len),
+65 => wire__crate__api__studio__types__runtime__bridge_close_failed_agent_default_impl(port, ptr, rust_vec_len, data_len),
+66 => wire__crate__api__studio__types__runtime__bridge_closed_agent_default_impl(port, ptr, rust_vec_len, data_len),
+67 => wire__crate__api__studio__types__runtime__bridge_closing_agent_default_impl(port, ptr, rust_vec_len, data_len),
+68 => wire__crate__api__studio__types__cost__bridge_cost_completeness_default_impl(port, ptr, rust_vec_len, data_len),
+69 => wire__crate__api__studio__types__cost__bridge_cost_coverage_default_impl(port, ptr, rust_vec_len, data_len),
+70 => wire__crate__api__studio__types__cost__bridge_cost_record_coverage_default_impl(port, ptr, rust_vec_len, data_len),
+71 => wire__crate__api__studio__types__cost__bridge_cost_summary_default_impl(port, ptr, rust_vec_len, data_len),
+72 => wire__crate__api__studio__types__cost__bridge_cost_totals_default_impl(port, ptr, rust_vec_len, data_len),
+73 => wire__crate__api__studio__types__settings__bridge_general_settings_dto_default_impl(port, ptr, rust_vec_len, data_len),
+74 => wire__crate__api__studio__types__runtime__bridge_idle_agent_default_impl(port, ptr, rust_vec_len, data_len),
+75 => wire__crate__api__studio__statistics__types__agent__bridge_native_cache_usage_default_impl(port, ptr, rust_vec_len, data_len),
+76 => wire__crate__api__studio__statistics__types__agent__bridge_outcome_counts_default_impl(port, ptr, rust_vec_len, data_len),
+77 => wire__crate__api__studio__types__session_directory__bridge_session_directory_row_is_root_row_impl(port, ptr, rust_vec_len, data_len),
+78 => wire__crate__api__studio__statistics__types__agent__bridge_statistics_health_default_impl(port, ptr, rust_vec_len, data_len),
+79 => wire__crate__api__studio__types__thread_activity__bridge_thread_activity_tools_default_impl(port, ptr, rust_vec_len, data_len),
+80 => wire__crate__api__studio__types__mode_editor__bridge_thread_mode_editor_layout_default_impl(port, ptr, rust_vec_len, data_len),
+81 => wire__crate__api__studio__types__settings__bridge_ui_language_default_impl(port, ptr, rust_vec_len, data_len),
+82 => wire__crate__api__studio__handlers__ssh__browse_remote_directories_impl(port, ptr, rust_vec_len, data_len),
+83 => wire__crate__api__studio__handlers__acp__cancel_acp_auth_impl(port, ptr, rust_vec_len, data_len),
+84 => wire__crate__api__studio__handlers__acp_install__cancel_acp_install_impl(port, ptr, rust_vec_len, data_len),
+85 => wire__crate__api__studio__handlers__acp_detection__cancel_acp_local_detection_impl(port, ptr, rust_vec_len, data_len),
+86 => wire__crate__api__studio__handlers__bots__cancel_bot_registration_impl(port, ptr, rust_vec_len, data_len),
+87 => wire__crate__api__studio__accounts__chatgpt__cancel_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
+88 => wire__crate__api__studio__handlers__attachment__cancel_composer_operation_impl(port, ptr, rust_vec_len, data_len),
+89 => wire__crate__api__studio__handlers__updater__cancel_current_update_preparation_impl(port, ptr, rust_vec_len, data_len),
+90 => wire__crate__api__studio__accounts__commands__check_account_usage_impl(port, ptr, rust_vec_len, data_len),
+91 => wire__crate__api__studio__handlers__acp_install__check_acp_install_update_impl(port, ptr, rust_vec_len, data_len),
+92 => wire__crate__api__studio__handlers__updater__check_studio_update_impl(port, ptr, rust_vec_len, data_len),
+93 => wire__crate__api__studio__handlers__agent_profiles__cleanup_preserved_worktree_impl(port, ptr, rust_vec_len, data_len),
+94 => wire__crate__api__studio__handlers__acp_business__close_acp_session_impl(port, ptr, rust_vec_len, data_len),
+95 => wire__crate__api__studio__handlers__ssh__close_remote_directory_impl(port, ptr, rust_vec_len, data_len),
+96 => wire__crate__api__studio__handlers__thread__compact_thread_impl(port, ptr, rust_vec_len, data_len),
+97 => wire__crate__api__studio__handlers__acp_business__configure_acp_session_impl(port, ptr, rust_vec_len, data_len),
+98 => wire__crate__api__studio__handlers__acp__continue_acp_auth_impl(port, ptr, rust_vec_len, data_len),
+99 => wire__crate__api__studio__handlers__prompt__continue_thread_impl(port, ptr, rust_vec_len, data_len),
+100 => wire__crate__api__studio__handlers__settings__create_account_impl(port, ptr, rust_vec_len, data_len),
+101 => wire__crate__api__studio__handlers__external_state__create_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+102 => wire__crate__api__studio__handlers__thread__create_thread_worktree_branch_impl(port, ptr, rust_vec_len, data_len),
+103 => wire__crate__api__studio__handlers__bots__delete_bot_impl(port, ptr, rust_vec_len, data_len),
+104 => wire__crate__api__studio__handlers__external_state__delete_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+105 => wire__crate__api__studio__handlers__ssh__delete_ssh_server_impl(port, ptr, rust_vec_len, data_len),
+106 => wire__crate__api__studio__handlers__thread__delete_thread_impl(port, ptr, rust_vec_len, data_len),
+107 => wire__crate__api__studio__handlers__mode_editor__delete_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+108 => wire__crate__api__studio__handlers__file_download__desktop_file_impl(port, ptr, rust_vec_len, data_len),
+109 => wire__crate__api__studio__handlers__file_download__desktop_mount_enabled_impl(port, ptr, rust_vec_len, data_len),
+110 => wire__crate__api__studio__handlers__external_state__detect_computer_use_impl(port, ptr, rust_vec_len, data_len),
+111 => wire__crate__api__studio__accounts__chatgpt__discard_chatgpt_pending_registration_impl(port, ptr, rust_vec_len, data_len),
+112 => wire__crate__api__studio__handlers__skills__discover_skills_impl(port, ptr, rust_vec_len, data_len),
+113 => wire__crate__api__studio__handlers__lifecycle__finish_shutdown_diagnostics_impl(port, ptr, rust_vec_len, data_len),
+114 => wire__crate__api__studio__handlers__delegation__get_delegation_model_impl(port, ptr, rust_vec_len, data_len),
+115 => wire__crate__api__studio__handlers__thread__get_thread_workflow_graph_impl(port, ptr, rust_vec_len, data_len),
+116 => wire__crate__api__studio__handlers__thread__get_thread_worktree_status_impl(port, ptr, rust_vec_len, data_len),
+117 => wire__crate__api__studio__handlers__lifecycle__init_app_impl(port, ptr, rust_vec_len, data_len),
+118 => wire__crate__api__studio__handlers__acp_business__interrupt_acp_session_impl(port, ptr, rust_vec_len, data_len),
+119 => wire__crate__api__studio__handlers__acp_business__list_acp_sessions_impl(port, ptr, rust_vec_len, data_len),
+120 => wire__crate__api__studio__handlers__bots__list_bot_conversations_impl(port, ptr, rust_vec_len, data_len),
+121 => wire__crate__api__studio__handlers__ssh__list_ssh_servers_impl(port, ptr, rust_vec_len, data_len),
+122 => wire__crate__api__studio__handlers__attachment__list_thread_attachment_records_impl(port, ptr, rust_vec_len, data_len),
+123 => wire__crate__api__studio__handlers__thread__list_workspace_branches_impl(port, ptr, rust_vec_len, data_len),
+124 => wire__crate__api__studio__handlers__settings__load_account_catalog_impl(port, ptr, rust_vec_len, data_len),
+125 => wire__crate__api__studio__handlers__acp__load_acp_account_catalog_impl(port, ptr, rust_vec_len, data_len),
+126 => wire__crate__api__studio__handlers__external_state__mcp_document_draft_impl(port, ptr, rust_vec_len, data_len),
+127 => wire__crate__api__studio__accounts__feed__open_account_observation_impl(port, ptr, rust_vec_len, data_len),
+128 => wire__crate__api__studio__handlers__acp_business__open_acp_session_impl(port, ptr, rust_vec_len, data_len),
+129 => wire__crate__api__studio__handlers__timeline__open_conversation_feed_impl(port, ptr, rust_vec_len, data_len),
+130 => wire__crate__api__studio__observation__open_observation_impl(port, ptr, rust_vec_len, data_len),
+131 => wire__crate__api__studio__handlers__lifecycle__open_project_impl(port, ptr, rust_vec_len, data_len),
+132 => wire__crate__api__studio__handlers__ssh__open_remote_project_impl(port, ptr, rust_vec_len, data_len),
+133 => wire__crate__api__studio__statistics__feed__open_statistics_feed_impl(port, ptr, rust_vec_len, data_len),
+134 => wire__crate__api__studio__directory__feed__open_thread_observation_impl(port, ptr, rust_vec_len, data_len),
+135 => wire__crate__api__studio__directory__feed__open_threads_observation_impl(port, ptr, rust_vec_len, data_len),
+136 => wire__crate__api__studio__accounts__commands__patch_account_impl(port, ptr, rust_vec_len, data_len),
+137 => wire__crate__api__studio__handlers__acp_business__prepare_acp_composer_impl(port, ptr, rust_vec_len, data_len),
+138 => wire__crate__api__studio__handlers__lifecycle__prepare_standalone_workspace_impl(port, ptr, rust_vec_len, data_len),
+139 => wire__crate__api__studio__handlers__lifecycle__prepare_startup_attempt_impl(port, ptr, rust_vec_len, data_len),
+140 => wire__crate__api__studio__handlers__updater__prepare_studio_update_impl(port, ptr, rust_vec_len, data_len),
+141 => wire__crate__api__studio__handlers__mode_editor__preview_thread_mode_workflow_impl(port, ptr, rust_vec_len, data_len),
+142 => wire__crate__api__studio__handlers__external_state__probe_lsp_server_impl(port, ptr, rust_vec_len, data_len),
+143 => wire__crate__api__studio__handlers__acp_business__prompt_acp_session_impl(port, ptr, rust_vec_len, data_len),
+144 => wire__crate__api__studio__statistics__agent__query_agent_cost_impl(port, ptr, rust_vec_len, data_len),
+145 => wire__crate__api__studio__statistics__agent__query_agent_statistics_impl(port, ptr, rust_vec_len, data_len),
+146 => wire__crate__api__studio__statistics__agent__query_agent_statistics_history_impl(port, ptr, rust_vec_len, data_len),
+147 => wire__crate__api__studio__statistics__costs__query_usage_costs_impl(port, ptr, rust_vec_len, data_len),
+148 => wire__crate__api__studio__accounts__feed__read_account_domain_impl(port, ptr, rust_vec_len, data_len),
+149 => wire__crate__api__studio__handlers__acp_business__read_acp_composer_receipt_impl(port, ptr, rust_vec_len, data_len),
+150 => wire__crate__api__studio__handlers__attachment__read_acp_file_display_impl(port, ptr, rust_vec_len, data_len),
+151 => wire__crate__api__studio__handlers__bots__read_bot_messages_impl(port, ptr, rust_vec_len, data_len),
+152 => wire__crate__api__studio__handlers__prompt__read_child_interactions_impl(port, ptr, rust_vec_len, data_len),
+153 => wire__crate__api__studio__handlers__prompt__read_continuation_operation_impl(port, ptr, rust_vec_len, data_len),
+154 => wire__crate__api__studio__handlers__external_state__read_lsp_state_impl(port, ptr, rust_vec_len, data_len),
+155 => wire__crate__api__studio__handlers__external_state__read_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
+156 => wire__crate__api__studio__handlers__external_state__read_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+157 => wire__crate__api__studio__handlers__persistence__read_persistence_queue_impl(port, ptr, rust_vec_len, data_len),
+158 => wire__crate__api__studio__handlers__timeline__read_resource_window_impl(port, ptr, rust_vec_len, data_len),
+159 => wire__crate__api__studio__handlers__timeline__read_session_meta_snapshot_impl(port, ptr, rust_vec_len, data_len),
+160 => wire__crate__api__studio__handlers__settings__read_settings_state_impl(port, ptr, rust_vec_len, data_len),
+161 => wire__crate__api__studio__handlers__skills__read_skills_state_impl(port, ptr, rust_vec_len, data_len),
+162 => wire__crate__api__studio__handlers__snapshot__read_studio_state_impl(port, ptr, rust_vec_len, data_len),
+163 => wire__crate__api__studio__handlers__attachment__read_thread_attachment_impl(port, ptr, rust_vec_len, data_len),
+164 => wire__crate__api__studio__handlers__external_state__read_thread_lsp_state_impl(port, ptr, rust_vec_len, data_len),
+165 => wire__crate__api__studio__handlers__mode_editor__read_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+166 => wire__crate__api__studio__handlers__ssh__reconnect_ssh_server_impl(port, ptr, rust_vec_len, data_len),
+167 => wire__crate__api__studio__handlers__external_state__reconnect_thread_mcp_impl(port, ptr, rust_vec_len, data_len),
+168 => wire__crate__api__studio__handlers__thread__recreate_thread_worktree_impl(port, ptr, rust_vec_len, data_len),
+169 => wire__crate__api__studio__handlers__external_state__reload_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
+170 => wire__crate__api__studio__handlers__mode_editor__reload_thread_mode_definitions_impl(port, ptr, rust_vec_len, data_len),
+171 => wire__crate__api__studio__handlers__settings__remove_account_impl(port, ptr, rust_vec_len, data_len),
+172 => wire__crate__api__studio__handlers__settings__remove_account_model_impl(port, ptr, rust_vec_len, data_len),
+173 => wire__crate__api__studio__handlers__acp__remove_acp_account_impl(port, ptr, rust_vec_len, data_len),
+174 => wire__crate__api__studio__handlers__lifecycle__rename_project_impl(port, ptr, rust_vec_len, data_len),
+175 => wire__crate__api__studio__handlers__thread__rename_thread_impl(port, ptr, rust_vec_len, data_len),
+176 => wire__crate__api__studio__handlers__acp_business__replace_acp_session_impl(port, ptr, rust_vec_len, data_len),
+177 => wire__crate__api__studio__handlers__external_state__reset_lsp_impl(port, ptr, rust_vec_len, data_len),
+178 => wire__crate__api__studio__handlers__external_state__reset_thread_lsp_server_impl(port, ptr, rust_vec_len, data_len),
+179 => wire__crate__api__studio__handlers__prompt__respond_interaction_impl(port, ptr, rust_vec_len, data_len),
+180 => wire__crate__api__studio__handlers__thread__restore_thread_impl(port, ptr, rust_vec_len, data_len),
+181 => wire__crate__api__studio__handlers__persistence__resume_thread_history_impl(port, ptr, rust_vec_len, data_len),
+182 => wire__crate__api__studio__handlers__bots__retry_bot_connection_impl(port, ptr, rust_vec_len, data_len),
+183 => wire__crate__api__studio__handlers__persistence__retry_persistence_impl(port, ptr, rust_vec_len, data_len),
+184 => wire__crate__api__studio__handlers__lifecycle__retry_recovery_impl(port, ptr, rust_vec_len, data_len),
+185 => wire__crate__api__studio__handlers__persistence__retry_thread_history_impl(port, ptr, rust_vec_len, data_len),
+186 => wire__crate__api__studio__handlers__thread__retry_worktree_migration_impl(port, ptr, rust_vec_len, data_len),
+187 => wire__crate__api__studio__handlers__acp__save_acp_account_impl(port, ptr, rust_vec_len, data_len),
+188 => wire__crate__api__studio__handlers__bots__save_bot_impl(port, ptr, rust_vec_len, data_len),
+189 => wire__crate__api__studio__handlers__settings__save_runtime_permission_mode_impl(port, ptr, rust_vec_len, data_len),
+190 => wire__crate__api__studio__handlers__ssh__save_ssh_server_impl(port, ptr, rust_vec_len, data_len),
+191 => wire__crate__api__studio__handlers__mode_editor__save_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+192 => wire__crate__api__studio__handlers__agent_profiles__save_user_agent_profile_impl(port, ptr, rust_vec_len, data_len),
+193 => wire__crate__api__studio__handlers__skills__search_skills_impl(port, ptr, rust_vec_len, data_len),
+194 => wire__crate__api__studio__handlers__bots__send_bot_message_impl(port, ptr, rust_vec_len, data_len),
+195 => wire__crate__api__studio__handlers__settings__set_account_billing_policy_impl(port, ptr, rust_vec_len, data_len),
+196 => wire__crate__api__studio__accounts__commands__set_account_model_auto_compact_impl(port, ptr, rust_vec_len, data_len),
+197 => wire__crate__api__studio__accounts__commands__set_account_model_connection_impl(port, ptr, rust_vec_len, data_len),
+198 => wire__crate__api__studio__handlers__settings__set_account_model_enabled_impl(port, ptr, rust_vec_len, data_len),
+199 => wire__crate__api__studio__handlers__acp_business__set_acp_session_mode_impl(port, ptr, rust_vec_len, data_len),
+200 => wire__crate__api__studio__handlers__acp_business__set_acp_thread_mode_impl(port, ptr, rust_vec_len, data_len),
+201 => wire__crate__api__studio__handlers__bots__set_bot_enabled_impl(port, ptr, rust_vec_len, data_len),
+202 => wire__crate__api__studio__handlers__bots__set_bot_trusted_chat_impl(port, ptr, rust_vec_len, data_len),
+203 => wire__crate__api__studio__handlers__bots__set_bot_trusted_user_impl(port, ptr, rust_vec_len, data_len),
+204 => wire__crate__api__studio__handlers__settings__set_default_account_impl(port, ptr, rust_vec_len, data_len),
+205 => wire__crate__api__studio__handlers__file_download__set_desktop_mount_enabled_impl(port, ptr, rust_vec_len, data_len),
+206 => wire__crate__api__studio__handlers__agent_profiles__set_system_agent_enabled_impl(port, ptr, rust_vec_len, data_len),
+207 => wire__crate__api__studio__handlers__thread__set_thread_mode_impl(port, ptr, rust_vec_len, data_len),
+208 => wire__crate__api__studio__handlers__thread__set_thread_model_route_impl(port, ptr, rust_vec_len, data_len),
+209 => wire__crate__api__studio__handlers__lifecycle__shutdown_runtime_impl(port, ptr, rust_vec_len, data_len),
+210 => wire__crate__api__studio__accounts__chatgpt__sign_out_chatgpt_impl(port, ptr, rust_vec_len, data_len),
+211 => wire__crate__api__studio__handlers__acp__start_acp_auth_impl(port, ptr, rust_vec_len, data_len),
+212 => wire__crate__api__studio__handlers__acp_install__start_acp_install_impl(port, ptr, rust_vec_len, data_len),
+213 => wire__crate__api__studio__handlers__acp_detection__start_acp_local_detection_impl(port, ptr, rust_vec_len, data_len),
+214 => wire__crate__api__studio__handlers__bots__start_bot_registration_impl(port, ptr, rust_vec_len, data_len),
+215 => wire__crate__api__studio__accounts__chatgpt__start_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
+216 => wire__crate__api__studio__handlers__file_download__start_file_download_impl(port, ptr, rust_vec_len, data_len),
+217 => wire__crate__api__studio__handlers__thread__start_new_thread_impl(port, ptr, rust_vec_len, data_len),
+218 => wire__crate__api__studio__handlers__updater__start_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
+219 => wire__crate__api__studio__handlers__lifecycle__start_studio_runtime_impl(port, ptr, rust_vec_len, data_len),
+220 => wire__crate__api__studio__handlers__updater__stop_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
+221 => wire__crate__api__studio__handlers__prompt__stop_thread_impl(port, ptr, rust_vec_len, data_len),
+222 => wire__crate__api__studio__session_draft__studio_add_session_draft_attachments_impl(port, ptr, rust_vec_len, data_len),
+223 => wire__crate__api__studio__session_draft__studio_cancel_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
+224 => wire__crate__api__studio__session_draft__studio_discard_session_draft_impl(port, ptr, rust_vec_len, data_len),
+225 => wire__crate__api__studio__session_draft__studio_discard_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
+226 => wire__crate__api__studio__session_draft__studio_open_session_draft_impl(port, ptr, rust_vec_len, data_len),
+227 => wire__crate__api__studio__handlers__agent_info__studio_read_acp_agent_info_impl(port, ptr, rust_vec_len, data_len),
+228 => wire__crate__api__studio__session_draft__studio_read_acp_draft_configuration_impl(port, ptr, rust_vec_len, data_len),
+229 => wire__crate__api__studio__session_draft__studio_read_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
+230 => wire__crate__api__studio__session_draft__studio_read_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
+231 => wire__crate__api__studio__session_draft__studio_read_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
+232 => wire__crate__api__studio__handlers__agent_info__studio_read_thread_agent_info_impl(port, ptr, rust_vec_len, data_len),
+233 => wire__crate__api__studio__session_draft__studio_remove_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
+234 => wire__crate__api__studio__session_draft__studio_reopen_session_draft_impl(port, ptr, rust_vec_len, data_len),
+235 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
+236 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
+237 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
+238 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
+239 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
+240 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
+241 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
+242 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
+243 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
+244 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+245 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -34551,6 +34673,7 @@ impl flutter_rust_bridge::IntoDart
             self.peer_session_id.into_into_dart().into_dart(),
             self.connection_status.into_into_dart().into_dart(),
             self.is_live.into_into_dart().into_dart(),
+            self.activity.into_into_dart().into_dart(),
             self.server_info.into_into_dart().into_dart(),
             self.capabilities.into_into_dart().into_dart(),
             self.reported_model.into_into_dart().into_dart(),
@@ -35197,6 +35320,7 @@ impl flutter_rust_bridge::IntoDart
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.target.into_into_dart().into_dart(),
+            self.activity.into_into_dart().into_dart(),
             self.acp_session_id.into_into_dart().into_dart(),
             self.ready.into_into_dart().into_dart(),
             self.closing.into_into_dart().into_dart(),
@@ -35998,7 +36122,8 @@ impl flutter_rust_bridge::IntoDart
         match self {
             Self::Running => 0.into_dart(),
             Self::WaitingInteraction => 1.into_dart(),
-            Self::Cancelling => 2.into_dart(),
+            Self::Parked => 2.into_dart(),
+            Self::Cancelling => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -38120,47 +38245,86 @@ impl
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::acp_business::BridgeAcpSessionActivity
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Idle => { [0.into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Running{run} => { [1.into_dart(),
+run.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::WaitingInteraction{prompt_run,parked_run} => { [2.into_dart(),
+prompt_run.into_into_dart().into_dart(),
+parked_run.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Parked{run} => { [3.into_dart(),
+run.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Waking => { [4.into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Stopping{run} => { [5.into_dart(),
+run.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Completed{stop_reason} => { [6.into_dart(),
+stop_reason.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Cancelled => { [7.into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Failed{message} => { [8.into_dart(),
+message.into_into_dart().into_dart()].into_dart() }
+ _ => { unimplemented!(""); }}
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::acp_business::BridgeAcpSessionActivity
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::acp_business::BridgeAcpSessionActivity,
+    > for crate::api::studio::types::acp_business::BridgeAcpSessionActivity
+{
+    fn into_into_dart(self) -> crate::api::studio::types::acp_business::BridgeAcpSessionActivity {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
     for crate::api::studio::types::acp_business::BridgeAcpSessionEvent
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        match self {crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Initialized{capabilities,server_info} => { [0.into_dart(),
+        match self {crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActivityUpdated{activity} => { [0.into_dart(),
+activity.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Initialized{capabilities,server_info} => { [1.into_dart(),
 capabilities.into_into_dart().into_dart(),
 server_info.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Update{update,text_performance,text_performance_run} => { [1.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Update{update,text_performance,text_performance_run} => { [2.into_dart(),
 update.into_into_dart().into_dart(),
 text_performance.into_into_dart().into_dart(),
 text_performance_run.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::EntryPage{changes} => { [2.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::EntryPage{changes} => { [3.into_dart(),
 changes.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::TextPerformance{performance,run} => { [3.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::TextPerformance{performance,run} => { [4.into_dart(),
 performance.into_into_dart().into_dart(),
 run.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { [4.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { [5.into_dart(),
 response.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { [5.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { [6.into_dart(),
 failure.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request,can_remember_for_session} => { [6.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request,can_remember_for_session} => { [7.into_dart(),
 id.into_into_dart().into_dart(),
 request.into_into_dart().into_dart(),
 can_remember_for_session.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { [7.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { [8.into_dart(),
 config_options.into_into_dart().into_dart(),
 meta.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { [8.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { [9.into_dart(),
 mode_id.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { [9.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { [10.into_dart(),
 completed.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { [10.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { [11.into_dart(),
 state.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls} => { [11.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls} => { [12.into_dart(),
 calls.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { [12.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { [13.into_dart(),
 active_skills.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [13.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [14.into_dart(),
 gap.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { [14.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { [15.into_dart(),
 run.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::RunStopping{run,stopping} => { [15.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::RunStopping{run,stopping} => { [16.into_dart(),
 run.into_into_dart().into_dart(),
 stopping.into_into_dart().into_dart()].into_dart() }
  _ => { unimplemented!(""); }}
@@ -38188,6 +38352,7 @@ impl flutter_rust_bridge::IntoDart
             crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                 target,
                 has_observation,
+                activity,
                 history_incomplete,
                 active_run,
                 stopping_run,
@@ -38198,6 +38363,7 @@ impl flutter_rust_bridge::IntoDart
                 0.into_dart(),
                 target.into_into_dart().into_dart(),
                 has_observation.into_into_dart().into_dart(),
+                activity.into_into_dart().into_dart(),
                 history_incomplete.into_into_dart().into_dart(),
                 active_run.into_into_dart().into_dart(),
                 stopping_run.into_into_dart().into_dart(),
@@ -56788,6 +56954,10 @@ impl SseEncode for crate::api::studio::types::agent_info::BridgeAcpAgentInfoSnap
         <Option<String>>::sse_encode(self.peer_session_id, serializer);
         <String>::sse_encode(self.connection_status, serializer);
         <bool>::sse_encode(self.is_live, serializer);
+        <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_encode(
+            self.activity,
+            serializer,
+        );
         <Option<crate::api::studio::types::acp_business::BridgeAcpServerInfoSnapshot>>::sse_encode(
             self.server_info,
             serializer,
@@ -57258,6 +57428,10 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::studio::types::acp_business::BridgeAcpSessionTarget>::sse_encode(
             self.target,
+            serializer,
+        );
+        <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_encode(
+            self.activity,
             serializer,
         );
         <Option<crate::api::studio::types::acp_business::BridgeAcpRemoteSessionId>>::sse_encode(
@@ -57760,7 +57934,8 @@ impl SseEncode for crate::api::studio::types::session_directory::BridgeAcpDirect
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(match self {crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Running => { 0 }
 crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::WaitingInteraction => { 1 }
-crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Cancelling => { 2 }
+crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Parked => { 2 }
+crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Cancelling => { 3 }
  _ => { unimplemented!(""); }}, serializer);
     }
 }
@@ -59024,47 +59199,72 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpServerInfoS
     }
 }
 
+impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionActivity {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Idle => { <i32>::sse_encode(0, serializer);  }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Running{run} => { <i32>::sse_encode(1, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::WaitingInteraction{prompt_run,parked_run} => { <i32>::sse_encode(2, serializer); <Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_encode(prompt_run, serializer);
+<Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_encode(parked_run, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Parked{run} => { <i32>::sse_encode(3, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Waking => { <i32>::sse_encode(4, serializer);  }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Stopping{run} => { <i32>::sse_encode(5, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Completed{stop_reason} => { <i32>::sse_encode(6, serializer); <String>::sse_encode(stop_reason, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Cancelled => { <i32>::sse_encode(7, serializer);  }
+crate::api::studio::types::acp_business::BridgeAcpSessionActivity::Failed{message} => { <i32>::sse_encode(8, serializer); <String>::sse_encode(message, serializer);
+ }
+ _ => { unimplemented!(""); }}
+    }
+}
+
 impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        match self {crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Initialized{capabilities,server_info} => { <i32>::sse_encode(0, serializer); <crate::api::studio::types::acp_business::BridgeAcpAgentCapabilities>::sse_encode(capabilities, serializer);
+        match self {crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActivityUpdated{activity} => { <i32>::sse_encode(0, serializer); <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_encode(activity, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Initialized{capabilities,server_info} => { <i32>::sse_encode(1, serializer); <crate::api::studio::types::acp_business::BridgeAcpAgentCapabilities>::sse_encode(capabilities, serializer);
 <Option<crate::api::studio::types::acp_business::BridgeAcpServerInfoSnapshot>>::sse_encode(server_info, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Update{update,text_performance,text_performance_run} => { <i32>::sse_encode(1, serializer); <crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>::sse_encode(update, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Update{update,text_performance,text_performance_run} => { <i32>::sse_encode(2, serializer); <crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>::sse_encode(update, serializer);
 <Option<crate::api::studio::types::acp_business::BridgeAcpTextPerformance>>::sse_encode(text_performance, serializer);
 <Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_encode(text_performance_run, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::EntryPage{changes} => { <i32>::sse_encode(2, serializer); <Vec<crate::api::studio::types::acp_business::BridgeAcpEntryChange>>::sse_encode(changes, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::EntryPage{changes} => { <i32>::sse_encode(3, serializer); <Vec<crate::api::studio::types::acp_business::BridgeAcpEntryChange>>::sse_encode(changes, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::TextPerformance{performance,run} => { <i32>::sse_encode(3, serializer); <crate::api::studio::types::acp_business::BridgeAcpTextPerformance>::sse_encode(performance, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::TextPerformance{performance,run} => { <i32>::sse_encode(4, serializer); <crate::api::studio::types::acp_business::BridgeAcpTextPerformance>::sse_encode(performance, serializer);
 <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { <i32>::sse_encode(4, serializer); <crate::api::studio::types::acp_business::BridgeAcpNewSessionResponse>::sse_encode(response, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { <i32>::sse_encode(5, serializer); <crate::api::studio::types::acp_business::BridgeAcpNewSessionResponse>::sse_encode(response, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { <i32>::sse_encode(5, serializer); <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_encode(failure, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { <i32>::sse_encode(6, serializer); <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_encode(failure, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request,can_remember_for_session} => { <i32>::sse_encode(6, serializer); <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_encode(id, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request,can_remember_for_session} => { <i32>::sse_encode(7, serializer); <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_encode(id, serializer);
 <crate::api::studio::types::acp_business::notification::BridgeAcpPermissionRequest>::sse_encode(request, serializer);
 <bool>::sse_encode(can_remember_for_session, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { <i32>::sse_encode(7, serializer); <Vec<crate::api::studio::types::acp_business::BridgeAcpConfigOption>>::sse_encode(config_options, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { <i32>::sse_encode(8, serializer); <Vec<crate::api::studio::types::acp_business::BridgeAcpConfigOption>>::sse_encode(config_options, serializer);
 <Option<std::collections::HashMap<String, crate::api::studio::types::acp_business::BridgeAcpJsonValue>>>::sse_encode(meta, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { <i32>::sse_encode(8, serializer); <crate::api::studio::types::acp_business::BridgeAcpModeId>::sse_encode(mode_id, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { <i32>::sse_encode(9, serializer); <crate::api::studio::types::acp_business::BridgeAcpModeId>::sse_encode(mode_id, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { <i32>::sse_encode(9, serializer); <crate::api::studio::types::acp_business::BridgeAcpCompletedRun>::sse_encode(completed, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { <i32>::sse_encode(10, serializer); <crate::api::studio::types::acp_business::BridgeAcpCompletedRun>::sse_encode(completed, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { <i32>::sse_encode(10, serializer); <Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(state, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { <i32>::sse_encode(11, serializer); <Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(state, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls} => { <i32>::sse_encode(11, serializer); <Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>>::sse_encode(calls, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls} => { <i32>::sse_encode(12, serializer); <Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>>::sse_encode(calls, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(12, serializer); <Vec<(String,String,)>>::sse_encode(active_skills, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(13, serializer); <Vec<(String,String,)>>::sse_encode(active_skills, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(13, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(14, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { <i32>::sse_encode(14, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { <i32>::sse_encode(15, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::RunStopping{run,stopping} => { <i32>::sse_encode(15, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::RunStopping{run,stopping} => { <i32>::sse_encode(16, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
 <bool>::sse_encode(stopping, serializer);
  }
  _ => { unimplemented!(""); }}
@@ -59078,6 +59278,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
             crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                 target,
                 has_observation,
+                activity,
                 history_incomplete,
                 active_run,
                 stopping_run,
@@ -59090,6 +59291,9 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                     target, serializer,
                 );
                 <bool>::sse_encode(has_observation, serializer);
+                <crate::api::studio::types::acp_business::BridgeAcpSessionActivity>::sse_encode(
+                    activity, serializer,
+                );
                 <bool>::sse_encode(history_incomplete, serializer);
                 <Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_encode(
                     active_run, serializer,

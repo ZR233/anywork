@@ -69,6 +69,33 @@ pub struct BridgeAcpRunId {
     pub instance: u64,
     pub sequence: u64,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BridgeAcpSessionActivity {
+    #[default]
+    Idle,
+    Running {
+        run: BridgeAcpRunId,
+    },
+    WaitingInteraction {
+        prompt_run: Option<BridgeAcpRunId>,
+        parked_run: Option<BridgeAcpRunId>,
+    },
+    Parked {
+        run: BridgeAcpRunId,
+    },
+    Waking,
+    Stopping {
+        run: BridgeAcpRunId,
+    },
+    Completed {
+        stop_reason: String,
+    },
+    Cancelled,
+    Failed {
+        message: String,
+    },
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BridgeAcpPermissionId {
     pub instance: u64,
@@ -450,6 +477,7 @@ pub enum BridgeAcpSessionFrame {
     Accepted {
         target: BridgeAcpSessionTarget,
         has_observation: bool,
+        activity: BridgeAcpSessionActivity,
         history_incomplete: bool,
         active_run: Option<BridgeAcpRunId>,
         stopping_run: Option<BridgeAcpRunId>,
@@ -511,6 +539,9 @@ pub enum BridgeAcpEntryChange {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeAcpSessionEvent {
+    ActivityUpdated {
+        activity: BridgeAcpSessionActivity,
+    },
     Initialized {
         capabilities: BridgeAcpAgentCapabilities,
         server_info: Option<BridgeAcpServerInfoSnapshot>,
@@ -571,6 +602,7 @@ pub enum BridgeAcpSessionEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpBusinessSnapshot {
     pub target: BridgeAcpSessionTarget,
+    pub activity: BridgeAcpSessionActivity,
     pub acp_session_id: Option<BridgeAcpRemoteSessionId>,
     pub ready: bool,
     pub closing: bool,

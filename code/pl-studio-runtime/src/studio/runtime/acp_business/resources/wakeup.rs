@@ -77,10 +77,17 @@ impl AcpResources {
             .has_parent_report_delivery()
             .then(|| self.cancellation.child_token());
         let _cancel_unsent = request.clone().map(|token| token.drop_guard());
+        let continuation = self.continuation.clone();
+        let interaction_only = park.is_none();
         session
-            .submit_host_prompt(
+            .submit_host_prompt_with_admission(
                 vec![content],
                 request.as_ref().unwrap_or(&self.cancellation),
+                move |run| {
+                    if interaction_only {
+                        continuation.interaction_admitted(run);
+                    }
+                },
             )
             .await
             .map_err(projection::failure)
@@ -131,6 +138,7 @@ where
     // Subscribe before inspecting either owner. Wake versions are hints; the
     // snapshot and claim check take the actual decisions after coalesced updates.
     let mut wakes = owner.subscribe_interaction_wake();
+    let mut prompt_activity = session.activity_changes();
     let mut completions = session.completion_changes();
     let mut continuation_changes = Some({
         let Some(initial_resources) = resources.upgrade() else {
@@ -159,14 +167,19 @@ where
         if close.is_cancelled() {
             return Ok(());
         }
-        let snapshot = session.snapshot().await?;
+        let (snapshot, ()) = session.snapshot_with(|snapshot| {
+            if snapshot.ready
+                && !snapshot.closing
+                && let Some(resources) = resources.upgrade()
+            {
+                resources.continuation.reconcile(snapshot);
+            }
+        });
         if !snapshot.ready || snapshot.closing {
             return Ok(());
         }
-        if let Some(resources) = resources.upgrade() {
-            resources.continuation.reconcile(&snapshot);
-        }
         if snapshot.active_run.is_none()
+            && snapshot.stopping_run.is_none()
             && let Some(id) = owner.claim_interaction_wake()
         {
             let Some(resources) = resources.upgrade().filter(|_| !close.is_cancelled()) else {
@@ -268,7 +281,7 @@ where
                     }
                     restore_unsent(&owner, &id, &errors).await;
                     errors.send_replace(None);
-                    return Ok(());
+                    continue;
                 }
                 result => {
                     // Preserve the durable attempt on success or an unknown
@@ -286,6 +299,9 @@ where
                         );
                     }
                     if let Err(error) = result {
+                        if park.is_none() {
+                            resources.continuation.fail_waiting(error.message.clone());
+                        }
                         if error.kind == AcpBusinessFailureKind::Closed {
                             return Ok(());
                         }
@@ -296,12 +312,19 @@ where
             continue;
         }
         if snapshot.active_run.is_none()
+            && snapshot.stopping_run.is_none()
             && let Some(resources) = resources.upgrade().filter(|_| !close.is_cancelled())
             && !wait_for_completion
         {
             match prepare_park(&resources, &errors).await {
                 ParkPreparation::Ready(park) => {
                     let registration = park.registration.clone();
+                    // Readiness/content preparation can suspend. Re-enter the
+                    // interaction-first path if a decision landed meanwhile.
+                    if owner.interaction_wake_due() {
+                        resources.continuation.restore_busy(&registration);
+                        continue;
+                    }
                     let result = dispatch(
                         resources.clone(),
                         WakeupRequest::Park {
@@ -336,7 +359,7 @@ where
                                 ParkSubmission::Stale,
                                 Some(error.message),
                             );
-                            return Ok(());
+                            continue;
                         }
                         Err(error) => {
                             // RPC/transport/preparation errors do not prove
@@ -369,6 +392,10 @@ where
                 }
             },
             result = completions.changed() => {
+                if result.is_err() { return Ok(()); }
+                wait_for_completion = false;
+            },
+            result = prompt_activity.changed() => {
                 if result.is_err() { return Ok(()); }
                 wait_for_completion = false;
             },
@@ -435,13 +462,17 @@ async fn prepare_park(
             return ParkPreparation::Waiting(readiness_changes);
         }
         Err(error) => {
-            resources.continuation.restore_busy(&registration);
+            resources.continuation.finish(
+                &registration,
+                ParkSubmission::Stale,
+                Some(error.message.clone()),
+            );
             report_failure(
                 errors,
                 "inspect park readiness",
                 &anyhow::anyhow!(error.message.clone()),
             );
-            return ParkPreparation::Waiting(readiness_changes);
+            return ParkPreparation::Unavailable;
         }
     }
     let context = ContinuationContext {
@@ -469,13 +500,17 @@ async fn prepare_park(
             }))
         }
         Err(error) => {
-            resources.continuation.restore_busy(&registration);
+            resources.continuation.finish(
+                &registration,
+                ParkSubmission::Stale,
+                Some(error.message.clone()),
+            );
             report_failure(
                 errors,
                 "build park continuation",
                 &anyhow::anyhow!(error.message),
             );
-            ParkPreparation::Waiting(readiness_changes)
+            ParkPreparation::Unavailable
         }
         Ok(_) => ParkPreparation::Unavailable,
     }

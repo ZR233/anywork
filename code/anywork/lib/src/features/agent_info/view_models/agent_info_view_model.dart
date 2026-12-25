@@ -27,8 +27,7 @@ typedef AcpAgentInfoMetadata = ({
   bool? hasObservation,
   bool? disconnected,
   bool? observationEnded,
-  AcpRunIdView? activeRun,
-  AcpCompletedRunView? completedRun,
+  AcpSessionActivityView? activity,
   List<AcpSessionConfigOptionView>? configOptions,
   AcpSessionModeStateView? modes,
   int? completedTurns,
@@ -52,8 +51,7 @@ AcpAgentInfoMetadata acpAgentInfoMetadata(
     hasObservation: state?.hasObservation,
     disconnected: state?.disconnected,
     observationEnded: state?.observationEnded,
-    activeRun: state?.activeRun,
-    completedRun: state?.lastCompleted,
+    activity: state?.activity,
     configOptions: state?.configOptions,
     modes: state?.modes,
     completedTurns: state?.completedTurns,
@@ -177,9 +175,19 @@ AcpAgentInfoViewData acpAgentInfoViewData(
     isChild: snapshot.isChild,
     status: switch (snapshot.connectionStatus) {
       'connecting' => l10n.acpStatusConnecting,
-      'ready' => l10n.acpStatusReady,
-      'parked' => l10n.liveWorkKindWait,
-      'running' => l10n.acpStatusRunning,
+      'ready' => switch (snapshot.activity.kind) {
+        AcpSessionActivityKind.idle => l10n.acpStatusReady,
+        AcpSessionActivityKind.running => l10n.acpStatusRunning,
+        AcpSessionActivityKind.waitingInteraction =>
+          l10n.timelineToolStateWaitingInteraction,
+        AcpSessionActivityKind.parked => l10n.acpStatusWaitingForWake,
+        AcpSessionActivityKind.stopping => l10n.acpStatusStopping,
+        AcpSessionActivityKind.completed => l10n.acpStatusCompleted(
+          _acpStopReason(snapshot.activity.detail, l10n),
+        ),
+        AcpSessionActivityKind.cancelled => l10n.timelineTurnStopped,
+        AcpSessionActivityKind.failed => l10n.timelineTurnFailed,
+      },
       'stopping' => l10n.acpStatusStopping,
       'disconnected' => l10n.acpStatusDisconnected,
       'ended' => l10n.acpStatusObservationEnded,
@@ -231,15 +239,14 @@ AcpAgentInfoViewData acpAgentInfoViewData(
       AcpHostInstructionsState.none => null,
     },
     completedTurns: snapshot.completedTurns,
-    lastStopReason: switch (snapshot.lastStopReason) {
-      'end_turn' || 'endTurn' => l10n.acpStopReasonEndTurn,
-      'max_tokens' || 'maxTokens' => l10n.acpStopReasonMaxTokens,
-      'max_turn_requests' ||
-      'maxTurnRequests' => l10n.acpStopReasonMaxTurnRequests,
-      'refusal' => l10n.acpStopReasonRefusal,
-      'cancelled' => l10n.acpStopReasonCancelled,
-      '' => null,
-      final reason => reason,
+    lastStopReason: switch (snapshot.activity.kind) {
+      AcpSessionActivityKind.completed => _acpStopReason(
+        snapshot.activity.detail,
+        l10n,
+      ),
+      AcpSessionActivityKind.cancelled => l10n.acpStopReasonCancelled,
+      AcpSessionActivityKind.failed => snapshot.activity.detail,
+      _ => null,
     },
     serverName: server?.name,
     serverVersion: server?.version,
@@ -404,3 +411,15 @@ List<AgentRunningChildThreadViewData> nativeAgentRunningChildThreads({
       ? const []
       : List.unmodifiable(runningChildren);
 }
+
+String _acpStopReason(String? reason, AppLocalizations l10n) =>
+    switch (reason) {
+      'end_turn' || 'endTurn' => l10n.acpStopReasonEndTurn,
+      'max_tokens' || 'maxTokens' => l10n.acpStopReasonMaxTokens,
+      'max_turn_requests' ||
+      'maxTurnRequests' => l10n.acpStopReasonMaxTurnRequests,
+      'refusal' => l10n.acpStopReasonRefusal,
+      'cancelled' => l10n.acpStopReasonCancelled,
+      null || '' => l10n.acpStopReasonEndTurn,
+      final reason => reason,
+    };

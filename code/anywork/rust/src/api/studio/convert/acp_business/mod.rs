@@ -328,9 +328,33 @@ pub(crate) fn list(v: s::ListSessionsResponse) -> R<BridgeAcpListResponse> {
         meta: json::opt_meta(v.meta)?,
     })
 }
+impl From<p::AcpSessionActivity> for BridgeAcpSessionActivity {
+    fn from(activity: p::AcpSessionActivity) -> Self {
+        use p::AcpSessionActivity as Activity;
+        match activity {
+            Activity::Idle => Self::Idle,
+            Activity::Running { run } => Self::Running { run: run.into() },
+            Activity::WaitingInteraction {
+                prompt_run,
+                parked_run,
+            } => Self::WaitingInteraction {
+                prompt_run: prompt_run.map(Into::into),
+                parked_run: parked_run.map(Into::into),
+            },
+            Activity::Parked { run } => Self::Parked { run: run.into() },
+            Activity::Waking => Self::Waking,
+            Activity::Stopping { run } => Self::Stopping { run: run.into() },
+            Activity::Completed { stop_reason } => Self::Completed { stop_reason },
+            Activity::Cancelled => Self::Cancelled,
+            Activity::Failed { message } => Self::Failed { message },
+        }
+    }
+}
+
 pub(crate) fn snapshot(v: p::AcpBusinessSnapshot) -> R<BridgeAcpBusinessSnapshot> {
     Ok(BridgeAcpBusinessSnapshot {
         target: v.target.into(),
+        activity: v.activity.into(),
         acp_session_id: v
             .acp_session_id
             .map(|value| BridgeAcpRemoteSessionId { value }),
@@ -421,6 +445,7 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
         p::AcpSessionFrame::Accepted {
             target,
             has_observation,
+            activity,
             history_incomplete,
             active_run,
             stopping_run,
@@ -430,6 +455,7 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
         } => BridgeAcpSessionFrame::Accepted {
             target: target.into(),
             has_observation,
+            activity: activity.into(),
             history_incomplete,
             active_run: active_run.map(Into::into),
             stopping_run: stopping_run.map(Into::into),
@@ -447,6 +473,11 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
         },
         p::AcpSessionFrame::Event { event } => BridgeAcpSessionFrame::Event {
             event: Box::new(match *event {
+                p::AcpSessionEvent::ActivityUpdated { activity } => {
+                    BridgeAcpSessionEvent::ActivityUpdated {
+                        activity: activity.into(),
+                    }
+                }
                 p::AcpSessionEvent::Initialized {
                     capabilities: v,
                     server_info: info,

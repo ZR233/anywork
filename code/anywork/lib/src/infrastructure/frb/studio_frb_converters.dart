@@ -99,6 +99,7 @@ SessionDirectoryRow _sessionDirectoryRowFromFrb(
         AcpDirectoryActivity.waitingInteraction,
       frb.BridgeAcpDirectoryActivity.cancelling =>
         AcpDirectoryActivity.cancelling,
+      frb.BridgeAcpDirectoryActivity.parked => AcpDirectoryActivity.parked,
       null => null,
     },
     createdAt: dateFromUnix(value.createdAt),

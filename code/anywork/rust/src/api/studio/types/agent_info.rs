@@ -105,6 +105,7 @@ pub struct BridgeAcpAgentInfoSnapshot {
     pub peer_session_id: Option<String>,
     pub connection_status: String,
     pub is_live: bool,
+    pub activity: super::BridgeAcpSessionActivity,
     pub server_info: Option<BridgeAcpServerInfoSnapshot>,
     pub capabilities: Option<BridgeAcpCapabilitiesSummary>,
     pub reported_model: Option<BridgeAcpReportedConfigValue>,

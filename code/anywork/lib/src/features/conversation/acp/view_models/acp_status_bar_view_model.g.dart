@@ -73,7 +73,7 @@ final class AcpStatusBarViewModelProvider
 }
 
 String _$acpStatusBarViewModelHash() =>
-    r'98d8cbbc8a9909cc1174491736e819e31d3847d8';
+    r'874dffd9583fda50773f87ba2deed51fb9dc81ac';
 
 final class AcpStatusBarViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpStatusBarViewState, String> {
@@ -405,7 +405,7 @@ final class AcpSessionDetailViewModelProvider
 }
 
 String _$acpSessionDetailViewModelHash() =>
-    r'a8ee4e84d1ee8fe225fb3b0938b030f80fe7fcc8';
+    r'8a5cc0715d1cd362da9b8364e63627345be4baa4';
 
 final class AcpSessionDetailViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpSessionDetailViewState, String> {

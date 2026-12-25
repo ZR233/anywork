@@ -65,6 +65,7 @@ pub(crate) fn bridge_session_row(
             AcpDirectoryActivity::WaitingInteraction => {
                 BridgeAcpDirectoryActivity::WaitingInteraction
             }
+            AcpDirectoryActivity::Parked => BridgeAcpDirectoryActivity::Parked,
             AcpDirectoryActivity::Cancelling => BridgeAcpDirectoryActivity::Cancelling,
         }),
         created_at: value.created_at,

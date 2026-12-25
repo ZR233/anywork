@@ -66,6 +66,7 @@ impl Source {
             accepted: Some(AcpSessionFrame::Accepted {
                 target: opened.target,
                 has_observation,
+                activity: opened.activity,
                 history_incomplete: opened.history_incomplete,
                 active_run: opened.active_run,
                 stopping_run: opened.stopping_run,
@@ -228,7 +229,7 @@ mod real_transport {
     use super::*;
     use crate::api::studio::types::{
         BridgeAcpContentBlock, BridgeAcpEntryChange, BridgeAcpEntryKind, BridgeAcpRunId,
-        BridgeAcpSessionEvent, BridgeAcpSettlement,
+        BridgeAcpSessionActivity, BridgeAcpSessionEvent, BridgeAcpSettlement,
     };
 
     use acp_transport_fixture::AcpTransportFixture as Fixture;
@@ -324,14 +325,23 @@ mod real_transport {
             let bridged_run: BridgeAcpRunId = run.into();
             ensure!(active.active_run == Some(bridged_run));
             ensure!(active.target == bridged);
-            // A submitted prompt publishes workflow state and its optimistic user
-            // entry before waiting for the held peer. Drain and verify both facts.
-            let (mut workflow_seen, mut user_seen) = (false, false);
-            while !workflow_seen || !user_seen {
+            // Drain the prompt's activity, workflow and user entry before
+            // asserting that the next pull is blocked on the held peer.
+            let (mut running_seen, mut workflow_seen, mut user_seen) = (false, false, false);
+            while !running_seen || !workflow_seen || !user_seen {
                 let BridgeAcpSessionFrame::Event { event } = frame(&handle).await? else {
-                    anyhow::bail!("expected pre-response workflow or user entry frame");
+                    anyhow::bail!("expected pre-response activity, workflow or user entry frame");
                 };
                 match *event {
+                    BridgeAcpSessionEvent::ActivityUpdated {
+                        activity: BridgeAcpSessionActivity::Running { run },
+                    } => {
+                        ensure!(
+                            run == bridged_run && !running_seen,
+                            "unexpected running event: {run:?}"
+                        );
+                        running_seen = true;
+                    }
                     BridgeAcpSessionEvent::WorkflowStateUpdated { state } => {
                         ensure!(state.mode_id.as_deref() == Some("mode.auto"));
                         ensure!(state.run.is_some());
@@ -564,6 +574,7 @@ mod tests {
                 history_incomplete: false,
                 active_run: None,
                 stopping_run: None,
+                activity: Default::default(),
                 info_snapshot: None,
                 workflow_state: None,
                 active_skills: vec![],

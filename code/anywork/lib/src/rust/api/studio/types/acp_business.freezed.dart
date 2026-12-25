@@ -4563,6 +4563,714 @@ as List<BridgeAcpSelectGroup>,
 }
 
 /// @nodoc
+mixin _$BridgeAcpSessionActivity {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity()';
+}
+
+
+}
+
+/// @nodoc
+class $BridgeAcpSessionActivityCopyWith<$Res>  {
+$BridgeAcpSessionActivityCopyWith(BridgeAcpSessionActivity _, $Res Function(BridgeAcpSessionActivity) __);
+}
+
+
+/// Adds pattern-matching-related methods to [BridgeAcpSessionActivity].
+extension BridgeAcpSessionActivityPatterns on BridgeAcpSessionActivity {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpSessionActivity_Idle value)?  idle,TResult Function( BridgeAcpSessionActivity_Running value)?  running,TResult Function( BridgeAcpSessionActivity_WaitingInteraction value)?  waitingInteraction,TResult Function( BridgeAcpSessionActivity_Parked value)?  parked,TResult Function( BridgeAcpSessionActivity_Waking value)?  waking,TResult Function( BridgeAcpSessionActivity_Stopping value)?  stopping,TResult Function( BridgeAcpSessionActivity_Completed value)?  completed,TResult Function( BridgeAcpSessionActivity_Cancelled value)?  cancelled,TResult Function( BridgeAcpSessionActivity_Failed value)?  failed,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case BridgeAcpSessionActivity_Idle() when idle != null:
+return idle(_that);case BridgeAcpSessionActivity_Running() when running != null:
+return running(_that);case BridgeAcpSessionActivity_WaitingInteraction() when waitingInteraction != null:
+return waitingInteraction(_that);case BridgeAcpSessionActivity_Parked() when parked != null:
+return parked(_that);case BridgeAcpSessionActivity_Waking() when waking != null:
+return waking(_that);case BridgeAcpSessionActivity_Stopping() when stopping != null:
+return stopping(_that);case BridgeAcpSessionActivity_Completed() when completed != null:
+return completed(_that);case BridgeAcpSessionActivity_Cancelled() when cancelled != null:
+return cancelled(_that);case BridgeAcpSessionActivity_Failed() when failed != null:
+return failed(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpSessionActivity_Idle value)  idle,required TResult Function( BridgeAcpSessionActivity_Running value)  running,required TResult Function( BridgeAcpSessionActivity_WaitingInteraction value)  waitingInteraction,required TResult Function( BridgeAcpSessionActivity_Parked value)  parked,required TResult Function( BridgeAcpSessionActivity_Waking value)  waking,required TResult Function( BridgeAcpSessionActivity_Stopping value)  stopping,required TResult Function( BridgeAcpSessionActivity_Completed value)  completed,required TResult Function( BridgeAcpSessionActivity_Cancelled value)  cancelled,required TResult Function( BridgeAcpSessionActivity_Failed value)  failed,}){
+final _that = this;
+switch (_that) {
+case BridgeAcpSessionActivity_Idle():
+return idle(_that);case BridgeAcpSessionActivity_Running():
+return running(_that);case BridgeAcpSessionActivity_WaitingInteraction():
+return waitingInteraction(_that);case BridgeAcpSessionActivity_Parked():
+return parked(_that);case BridgeAcpSessionActivity_Waking():
+return waking(_that);case BridgeAcpSessionActivity_Stopping():
+return stopping(_that);case BridgeAcpSessionActivity_Completed():
+return completed(_that);case BridgeAcpSessionActivity_Cancelled():
+return cancelled(_that);case BridgeAcpSessionActivity_Failed():
+return failed(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionActivity_Idle value)?  idle,TResult? Function( BridgeAcpSessionActivity_Running value)?  running,TResult? Function( BridgeAcpSessionActivity_WaitingInteraction value)?  waitingInteraction,TResult? Function( BridgeAcpSessionActivity_Parked value)?  parked,TResult? Function( BridgeAcpSessionActivity_Waking value)?  waking,TResult? Function( BridgeAcpSessionActivity_Stopping value)?  stopping,TResult? Function( BridgeAcpSessionActivity_Completed value)?  completed,TResult? Function( BridgeAcpSessionActivity_Cancelled value)?  cancelled,TResult? Function( BridgeAcpSessionActivity_Failed value)?  failed,}){
+final _that = this;
+switch (_that) {
+case BridgeAcpSessionActivity_Idle() when idle != null:
+return idle(_that);case BridgeAcpSessionActivity_Running() when running != null:
+return running(_that);case BridgeAcpSessionActivity_WaitingInteraction() when waitingInteraction != null:
+return waitingInteraction(_that);case BridgeAcpSessionActivity_Parked() when parked != null:
+return parked(_that);case BridgeAcpSessionActivity_Waking() when waking != null:
+return waking(_that);case BridgeAcpSessionActivity_Stopping() when stopping != null:
+return stopping(_that);case BridgeAcpSessionActivity_Completed() when completed != null:
+return completed(_that);case BridgeAcpSessionActivity_Cancelled() when cancelled != null:
+return cancelled(_that);case BridgeAcpSessionActivity_Failed() when failed != null:
+return failed(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  idle,TResult Function( BridgeAcpRunId run)?  running,TResult Function( BridgeAcpRunId? promptRun,  BridgeAcpRunId? parkedRun)?  waitingInteraction,TResult Function( BridgeAcpRunId run)?  parked,TResult Function()?  waking,TResult Function( BridgeAcpRunId run)?  stopping,TResult Function( String stopReason)?  completed,TResult Function()?  cancelled,TResult Function( String message)?  failed,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case BridgeAcpSessionActivity_Idle() when idle != null:
+return idle();case BridgeAcpSessionActivity_Running() when running != null:
+return running(_that.run);case BridgeAcpSessionActivity_WaitingInteraction() when waitingInteraction != null:
+return waitingInteraction(_that.promptRun,_that.parkedRun);case BridgeAcpSessionActivity_Parked() when parked != null:
+return parked(_that.run);case BridgeAcpSessionActivity_Waking() when waking != null:
+return waking();case BridgeAcpSessionActivity_Stopping() when stopping != null:
+return stopping(_that.run);case BridgeAcpSessionActivity_Completed() when completed != null:
+return completed(_that.stopReason);case BridgeAcpSessionActivity_Cancelled() when cancelled != null:
+return cancelled();case BridgeAcpSessionActivity_Failed() when failed != null:
+return failed(_that.message);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  idle,required TResult Function( BridgeAcpRunId run)  running,required TResult Function( BridgeAcpRunId? promptRun,  BridgeAcpRunId? parkedRun)  waitingInteraction,required TResult Function( BridgeAcpRunId run)  parked,required TResult Function()  waking,required TResult Function( BridgeAcpRunId run)  stopping,required TResult Function( String stopReason)  completed,required TResult Function()  cancelled,required TResult Function( String message)  failed,}) {final _that = this;
+switch (_that) {
+case BridgeAcpSessionActivity_Idle():
+return idle();case BridgeAcpSessionActivity_Running():
+return running(_that.run);case BridgeAcpSessionActivity_WaitingInteraction():
+return waitingInteraction(_that.promptRun,_that.parkedRun);case BridgeAcpSessionActivity_Parked():
+return parked(_that.run);case BridgeAcpSessionActivity_Waking():
+return waking();case BridgeAcpSessionActivity_Stopping():
+return stopping(_that.run);case BridgeAcpSessionActivity_Completed():
+return completed(_that.stopReason);case BridgeAcpSessionActivity_Cancelled():
+return cancelled();case BridgeAcpSessionActivity_Failed():
+return failed(_that.message);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  idle,TResult? Function( BridgeAcpRunId run)?  running,TResult? Function( BridgeAcpRunId? promptRun,  BridgeAcpRunId? parkedRun)?  waitingInteraction,TResult? Function( BridgeAcpRunId run)?  parked,TResult? Function()?  waking,TResult? Function( BridgeAcpRunId run)?  stopping,TResult? Function( String stopReason)?  completed,TResult? Function()?  cancelled,TResult? Function( String message)?  failed,}) {final _that = this;
+switch (_that) {
+case BridgeAcpSessionActivity_Idle() when idle != null:
+return idle();case BridgeAcpSessionActivity_Running() when running != null:
+return running(_that.run);case BridgeAcpSessionActivity_WaitingInteraction() when waitingInteraction != null:
+return waitingInteraction(_that.promptRun,_that.parkedRun);case BridgeAcpSessionActivity_Parked() when parked != null:
+return parked(_that.run);case BridgeAcpSessionActivity_Waking() when waking != null:
+return waking();case BridgeAcpSessionActivity_Stopping() when stopping != null:
+return stopping(_that.run);case BridgeAcpSessionActivity_Completed() when completed != null:
+return completed(_that.stopReason);case BridgeAcpSessionActivity_Cancelled() when cancelled != null:
+return cancelled();case BridgeAcpSessionActivity_Failed() when failed != null:
+return failed(_that.message);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Idle extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Idle(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Idle);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.idle()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Running extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Running({required this.run}): super._();
+
+
+ final  BridgeAcpRunId run;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivity_RunningCopyWith<BridgeAcpSessionActivity_Running> get copyWith => _$BridgeAcpSessionActivity_RunningCopyWithImpl<BridgeAcpSessionActivity_Running>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Running&&(identical(other.run, run) || other.run == run));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,run);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.running(run: $run)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionActivity_RunningCopyWith<$Res> implements $BridgeAcpSessionActivityCopyWith<$Res> {
+  factory $BridgeAcpSessionActivity_RunningCopyWith(BridgeAcpSessionActivity_Running value, $Res Function(BridgeAcpSessionActivity_Running) _then) = _$BridgeAcpSessionActivity_RunningCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpRunId run
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionActivity_RunningCopyWithImpl<$Res>
+    implements $BridgeAcpSessionActivity_RunningCopyWith<$Res> {
+  _$BridgeAcpSessionActivity_RunningCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionActivity_Running _self;
+  final $Res Function(BridgeAcpSessionActivity_Running) _then;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? run = null,}) {
+  return _then(BridgeAcpSessionActivity_Running(
+run: null == run ? _self.run : run // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_WaitingInteraction extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_WaitingInteraction({this.promptRun, this.parkedRun}): super._();
+
+
+ final  BridgeAcpRunId? promptRun;
+ final  BridgeAcpRunId? parkedRun;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivity_WaitingInteractionCopyWith<BridgeAcpSessionActivity_WaitingInteraction> get copyWith => _$BridgeAcpSessionActivity_WaitingInteractionCopyWithImpl<BridgeAcpSessionActivity_WaitingInteraction>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_WaitingInteraction&&(identical(other.promptRun, promptRun) || other.promptRun == promptRun)&&(identical(other.parkedRun, parkedRun) || other.parkedRun == parkedRun));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,promptRun,parkedRun);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.waitingInteraction(promptRun: $promptRun, parkedRun: $parkedRun)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionActivity_WaitingInteractionCopyWith<$Res> implements $BridgeAcpSessionActivityCopyWith<$Res> {
+  factory $BridgeAcpSessionActivity_WaitingInteractionCopyWith(BridgeAcpSessionActivity_WaitingInteraction value, $Res Function(BridgeAcpSessionActivity_WaitingInteraction) _then) = _$BridgeAcpSessionActivity_WaitingInteractionCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpRunId? promptRun, BridgeAcpRunId? parkedRun
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionActivity_WaitingInteractionCopyWithImpl<$Res>
+    implements $BridgeAcpSessionActivity_WaitingInteractionCopyWith<$Res> {
+  _$BridgeAcpSessionActivity_WaitingInteractionCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionActivity_WaitingInteraction _self;
+  final $Res Function(BridgeAcpSessionActivity_WaitingInteraction) _then;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? promptRun = freezed,Object? parkedRun = freezed,}) {
+  return _then(BridgeAcpSessionActivity_WaitingInteraction(
+promptRun: freezed == promptRun ? _self.promptRun : promptRun // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId?,parkedRun: freezed == parkedRun ? _self.parkedRun : parkedRun // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Parked extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Parked({required this.run}): super._();
+
+
+ final  BridgeAcpRunId run;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivity_ParkedCopyWith<BridgeAcpSessionActivity_Parked> get copyWith => _$BridgeAcpSessionActivity_ParkedCopyWithImpl<BridgeAcpSessionActivity_Parked>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Parked&&(identical(other.run, run) || other.run == run));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,run);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.parked(run: $run)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionActivity_ParkedCopyWith<$Res> implements $BridgeAcpSessionActivityCopyWith<$Res> {
+  factory $BridgeAcpSessionActivity_ParkedCopyWith(BridgeAcpSessionActivity_Parked value, $Res Function(BridgeAcpSessionActivity_Parked) _then) = _$BridgeAcpSessionActivity_ParkedCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpRunId run
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionActivity_ParkedCopyWithImpl<$Res>
+    implements $BridgeAcpSessionActivity_ParkedCopyWith<$Res> {
+  _$BridgeAcpSessionActivity_ParkedCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionActivity_Parked _self;
+  final $Res Function(BridgeAcpSessionActivity_Parked) _then;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? run = null,}) {
+  return _then(BridgeAcpSessionActivity_Parked(
+run: null == run ? _self.run : run // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Waking extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Waking(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Waking);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.waking()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Stopping extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Stopping({required this.run}): super._();
+
+
+ final  BridgeAcpRunId run;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivity_StoppingCopyWith<BridgeAcpSessionActivity_Stopping> get copyWith => _$BridgeAcpSessionActivity_StoppingCopyWithImpl<BridgeAcpSessionActivity_Stopping>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Stopping&&(identical(other.run, run) || other.run == run));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,run);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.stopping(run: $run)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionActivity_StoppingCopyWith<$Res> implements $BridgeAcpSessionActivityCopyWith<$Res> {
+  factory $BridgeAcpSessionActivity_StoppingCopyWith(BridgeAcpSessionActivity_Stopping value, $Res Function(BridgeAcpSessionActivity_Stopping) _then) = _$BridgeAcpSessionActivity_StoppingCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpRunId run
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionActivity_StoppingCopyWithImpl<$Res>
+    implements $BridgeAcpSessionActivity_StoppingCopyWith<$Res> {
+  _$BridgeAcpSessionActivity_StoppingCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionActivity_Stopping _self;
+  final $Res Function(BridgeAcpSessionActivity_Stopping) _then;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? run = null,}) {
+  return _then(BridgeAcpSessionActivity_Stopping(
+run: null == run ? _self.run : run // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Completed extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Completed({required this.stopReason}): super._();
+
+
+ final  String stopReason;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivity_CompletedCopyWith<BridgeAcpSessionActivity_Completed> get copyWith => _$BridgeAcpSessionActivity_CompletedCopyWithImpl<BridgeAcpSessionActivity_Completed>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Completed&&(identical(other.stopReason, stopReason) || other.stopReason == stopReason));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,stopReason);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.completed(stopReason: $stopReason)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionActivity_CompletedCopyWith<$Res> implements $BridgeAcpSessionActivityCopyWith<$Res> {
+  factory $BridgeAcpSessionActivity_CompletedCopyWith(BridgeAcpSessionActivity_Completed value, $Res Function(BridgeAcpSessionActivity_Completed) _then) = _$BridgeAcpSessionActivity_CompletedCopyWithImpl;
+@useResult
+$Res call({
+ String stopReason
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionActivity_CompletedCopyWithImpl<$Res>
+    implements $BridgeAcpSessionActivity_CompletedCopyWith<$Res> {
+  _$BridgeAcpSessionActivity_CompletedCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionActivity_Completed _self;
+  final $Res Function(BridgeAcpSessionActivity_Completed) _then;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? stopReason = null,}) {
+  return _then(BridgeAcpSessionActivity_Completed(
+stopReason: null == stopReason ? _self.stopReason : stopReason // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Cancelled extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Cancelled(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Cancelled);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.cancelled()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeAcpSessionActivity_Failed extends BridgeAcpSessionActivity {
+  const BridgeAcpSessionActivity_Failed({required this.message}): super._();
+
+
+ final  String message;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivity_FailedCopyWith<BridgeAcpSessionActivity_Failed> get copyWith => _$BridgeAcpSessionActivity_FailedCopyWithImpl<BridgeAcpSessionActivity_Failed>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionActivity_Failed&&(identical(other.message, message) || other.message == message));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,message);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionActivity.failed(message: $message)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionActivity_FailedCopyWith<$Res> implements $BridgeAcpSessionActivityCopyWith<$Res> {
+  factory $BridgeAcpSessionActivity_FailedCopyWith(BridgeAcpSessionActivity_Failed value, $Res Function(BridgeAcpSessionActivity_Failed) _then) = _$BridgeAcpSessionActivity_FailedCopyWithImpl;
+@useResult
+$Res call({
+ String message
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionActivity_FailedCopyWithImpl<$Res>
+    implements $BridgeAcpSessionActivity_FailedCopyWith<$Res> {
+  _$BridgeAcpSessionActivity_FailedCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionActivity_Failed _self;
+  final $Res Function(BridgeAcpSessionActivity_Failed) _then;
+
+/// Create a copy of BridgeAcpSessionActivity
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? message = null,}) {
+  return _then(BridgeAcpSessionActivity_Failed(
+message: null == message ? _self.message : message // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
 mixin _$BridgeAcpSessionEvent {
 
 
@@ -4606,10 +5314,11 @@ extension BridgeAcpSessionEventPatterns on BridgeAcpSessionEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult Function( BridgeAcpSessionEvent_Update value)?  update,TResult Function( BridgeAcpSessionEvent_EntryPage value)?  entryPage,TResult Function( BridgeAcpSessionEvent_TextPerformance value)?  textPerformance,TResult Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult Function( BridgeAcpSessionEvent_HostToolsUpdated value)?  hostToolsUpdated,TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,TResult Function( BridgeAcpSessionEvent_RunStopping value)?  runStopping,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpSessionEvent_ActivityUpdated value)?  activityUpdated,TResult Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult Function( BridgeAcpSessionEvent_Update value)?  update,TResult Function( BridgeAcpSessionEvent_EntryPage value)?  entryPage,TResult Function( BridgeAcpSessionEvent_TextPerformance value)?  textPerformance,TResult Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult Function( BridgeAcpSessionEvent_HostToolsUpdated value)?  hostToolsUpdated,TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,TResult Function( BridgeAcpSessionEvent_RunStopping value)?  runStopping,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
-case BridgeAcpSessionEvent_Initialized() when initialized != null:
+case BridgeAcpSessionEvent_ActivityUpdated() when activityUpdated != null:
+return activityUpdated(_that);case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that);case BridgeAcpSessionEvent_Update() when update != null:
 return update(_that);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
 return entryPage(_that);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
@@ -4643,10 +5352,11 @@ return runStopping(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpSessionEvent_Initialized value)  initialized,required TResult Function( BridgeAcpSessionEvent_Update value)  update,required TResult Function( BridgeAcpSessionEvent_EntryPage value)  entryPage,required TResult Function( BridgeAcpSessionEvent_TextPerformance value)  textPerformance,required TResult Function( BridgeAcpSessionEvent_Ready value)  ready,required TResult Function( BridgeAcpSessionEvent_Failed value)  failed,required TResult Function( BridgeAcpSessionEvent_Permission value)  permission,required TResult Function( BridgeAcpSessionEvent_Configured value)  configured,required TResult Function( BridgeAcpSessionEvent_ModeSet value)  modeSet,required TResult Function( BridgeAcpSessionEvent_Completed value)  completed,required TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)  workflowStateUpdated,required TResult Function( BridgeAcpSessionEvent_HostToolsUpdated value)  hostToolsUpdated,required TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)  activeSkillsUpdated,required TResult Function( BridgeAcpSessionEvent_Gap value)  gap,required TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)  hostPromptStarted,required TResult Function( BridgeAcpSessionEvent_RunStopping value)  runStopping,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpSessionEvent_ActivityUpdated value)  activityUpdated,required TResult Function( BridgeAcpSessionEvent_Initialized value)  initialized,required TResult Function( BridgeAcpSessionEvent_Update value)  update,required TResult Function( BridgeAcpSessionEvent_EntryPage value)  entryPage,required TResult Function( BridgeAcpSessionEvent_TextPerformance value)  textPerformance,required TResult Function( BridgeAcpSessionEvent_Ready value)  ready,required TResult Function( BridgeAcpSessionEvent_Failed value)  failed,required TResult Function( BridgeAcpSessionEvent_Permission value)  permission,required TResult Function( BridgeAcpSessionEvent_Configured value)  configured,required TResult Function( BridgeAcpSessionEvent_ModeSet value)  modeSet,required TResult Function( BridgeAcpSessionEvent_Completed value)  completed,required TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)  workflowStateUpdated,required TResult Function( BridgeAcpSessionEvent_HostToolsUpdated value)  hostToolsUpdated,required TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)  activeSkillsUpdated,required TResult Function( BridgeAcpSessionEvent_Gap value)  gap,required TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)  hostPromptStarted,required TResult Function( BridgeAcpSessionEvent_RunStopping value)  runStopping,}){
 final _that = this;
 switch (_that) {
-case BridgeAcpSessionEvent_Initialized():
+case BridgeAcpSessionEvent_ActivityUpdated():
+return activityUpdated(_that);case BridgeAcpSessionEvent_Initialized():
 return initialized(_that);case BridgeAcpSessionEvent_Update():
 return update(_that);case BridgeAcpSessionEvent_EntryPage():
 return entryPage(_that);case BridgeAcpSessionEvent_TextPerformance():
@@ -4676,10 +5386,11 @@ return runStopping(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult? Function( BridgeAcpSessionEvent_Update value)?  update,TResult? Function( BridgeAcpSessionEvent_EntryPage value)?  entryPage,TResult? Function( BridgeAcpSessionEvent_TextPerformance value)?  textPerformance,TResult? Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult? Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult? Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult? Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult? Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult? Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult? Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult? Function( BridgeAcpSessionEvent_HostToolsUpdated value)?  hostToolsUpdated,TResult? Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult? Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult? Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,TResult? Function( BridgeAcpSessionEvent_RunStopping value)?  runStopping,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionEvent_ActivityUpdated value)?  activityUpdated,TResult? Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult? Function( BridgeAcpSessionEvent_Update value)?  update,TResult? Function( BridgeAcpSessionEvent_EntryPage value)?  entryPage,TResult? Function( BridgeAcpSessionEvent_TextPerformance value)?  textPerformance,TResult? Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult? Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult? Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult? Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult? Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult? Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult? Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult? Function( BridgeAcpSessionEvent_HostToolsUpdated value)?  hostToolsUpdated,TResult? Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult? Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult? Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,TResult? Function( BridgeAcpSessionEvent_RunStopping value)?  runStopping,}){
 final _that = this;
 switch (_that) {
-case BridgeAcpSessionEvent_Initialized() when initialized != null:
+case BridgeAcpSessionEvent_ActivityUpdated() when activityUpdated != null:
+return activityUpdated(_that);case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that);case BridgeAcpSessionEvent_Update() when update != null:
 return update(_that);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
 return entryPage(_that);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
@@ -4712,9 +5423,10 @@ return runStopping(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult Function( List<(String, String,)> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,TResult Function( BridgeAcpRunId run)?  hostPromptStarted,TResult Function( BridgeAcpRunId run,  bool stopping)?  runStopping,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpSessionActivity activity)?  activityUpdated,TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult Function( List<(String, String,)> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,TResult Function( BridgeAcpRunId run)?  hostPromptStarted,TResult Function( BridgeAcpRunId run,  bool stopping)?  runStopping,required TResult orElse(),}) {final _that = this;
 switch (_that) {
-case BridgeAcpSessionEvent_Initialized() when initialized != null:
+case BridgeAcpSessionEvent_ActivityUpdated() when activityUpdated != null:
+return activityUpdated(_that.activity);case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
 return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
 return entryPage(_that.changes);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
@@ -4748,9 +5460,10 @@ return runStopping(_that.run,_that.stopping);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( List<BridgeAcpEntryChange> changes)  entryPage,required TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)  textPerformance,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<BridgeAcpToolCall> calls)  hostToolsUpdated,required TResult Function( List<(String, String,)> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,required TResult Function( BridgeAcpRunId run)  hostPromptStarted,required TResult Function( BridgeAcpRunId run,  bool stopping)  runStopping,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpSessionActivity activity)  activityUpdated,required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( List<BridgeAcpEntryChange> changes)  entryPage,required TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)  textPerformance,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<BridgeAcpToolCall> calls)  hostToolsUpdated,required TResult Function( List<(String, String,)> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,required TResult Function( BridgeAcpRunId run)  hostPromptStarted,required TResult Function( BridgeAcpRunId run,  bool stopping)  runStopping,}) {final _that = this;
 switch (_that) {
-case BridgeAcpSessionEvent_Initialized():
+case BridgeAcpSessionEvent_ActivityUpdated():
+return activityUpdated(_that.activity);case BridgeAcpSessionEvent_Initialized():
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update():
 return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_EntryPage():
 return entryPage(_that.changes);case BridgeAcpSessionEvent_TextPerformance():
@@ -4780,9 +5493,10 @@ return runStopping(_that.run,_that.stopping);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult? Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult? Function( List<(String, String,)> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,TResult? Function( BridgeAcpRunId run)?  hostPromptStarted,TResult? Function( BridgeAcpRunId run,  bool stopping)?  runStopping,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionActivity activity)?  activityUpdated,TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult? Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult? Function( List<(String, String,)> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,TResult? Function( BridgeAcpRunId run)?  hostPromptStarted,TResult? Function( BridgeAcpRunId run,  bool stopping)?  runStopping,}) {final _that = this;
 switch (_that) {
-case BridgeAcpSessionEvent_Initialized() when initialized != null:
+case BridgeAcpSessionEvent_ActivityUpdated() when activityUpdated != null:
+return activityUpdated(_that.activity);case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
 return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
 return entryPage(_that.changes);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
@@ -4804,6 +5518,83 @@ return runStopping(_that.run,_that.stopping);case _:
 }
 }
 
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionEvent_ActivityUpdated extends BridgeAcpSessionEvent {
+  const BridgeAcpSessionEvent_ActivityUpdated({required this.activity}): super._();
+
+
+ final  BridgeAcpSessionActivity activity;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionEvent_ActivityUpdatedCopyWith<BridgeAcpSessionEvent_ActivityUpdated> get copyWith => _$BridgeAcpSessionEvent_ActivityUpdatedCopyWithImpl<BridgeAcpSessionEvent_ActivityUpdated>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionEvent_ActivityUpdated&&(identical(other.activity, activity) || other.activity == activity));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,activity);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionEvent.activityUpdated(activity: $activity)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionEvent_ActivityUpdatedCopyWith<$Res> implements $BridgeAcpSessionEventCopyWith<$Res> {
+  factory $BridgeAcpSessionEvent_ActivityUpdatedCopyWith(BridgeAcpSessionEvent_ActivityUpdated value, $Res Function(BridgeAcpSessionEvent_ActivityUpdated) _then) = _$BridgeAcpSessionEvent_ActivityUpdatedCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpSessionActivity activity
+});
+
+
+$BridgeAcpSessionActivityCopyWith<$Res> get activity;
+
+}
+/// @nodoc
+class _$BridgeAcpSessionEvent_ActivityUpdatedCopyWithImpl<$Res>
+    implements $BridgeAcpSessionEvent_ActivityUpdatedCopyWith<$Res> {
+  _$BridgeAcpSessionEvent_ActivityUpdatedCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionEvent_ActivityUpdated _self;
+  final $Res Function(BridgeAcpSessionEvent_ActivityUpdated) _then;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? activity = null,}) {
+  return _then(BridgeAcpSessionEvent_ActivityUpdated(
+activity: null == activity ? _self.activity : activity // ignore: cast_nullable_to_non_nullable
+as BridgeAcpSessionActivity,
+  ));
+}
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@override
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivityCopyWith<$Res> get activity {
+
+  return $BridgeAcpSessionActivityCopyWith<$Res>(_self.activity, (value) {
+    return _then(_self.copyWith(activity: value));
+  });
+}
 }
 
 /// @nodoc
@@ -6053,10 +6844,10 @@ return event(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)?  accepted,TResult Function( BridgeAcpSettlement result)?  settled,TResult Function( BridgeAcpSessionEvent event)?  event,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  BridgeAcpSessionActivity activity,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)?  accepted,TResult Function( BridgeAcpSettlement result)?  settled,TResult Function( BridgeAcpSessionEvent event)?  event,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted() when accepted != null:
-return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
+return accepted(_that.target,_that.hasObservation,_that.activity,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
 return settled(_that.result);case BridgeAcpSessionFrame_Event() when event != null:
 return event(_that.event);case _:
   return orElse();
@@ -6076,10 +6867,10 @@ return event(_that.event);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)  accepted,required TResult Function( BridgeAcpSettlement result)  settled,required TResult Function( BridgeAcpSessionEvent event)  event,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  BridgeAcpSessionActivity activity,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)  accepted,required TResult Function( BridgeAcpSettlement result)  settled,required TResult Function( BridgeAcpSessionEvent event)  event,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted():
-return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled():
+return accepted(_that.target,_that.hasObservation,_that.activity,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled():
 return settled(_that.result);case BridgeAcpSessionFrame_Event():
 return event(_that.event);}
 }
@@ -6095,10 +6886,10 @@ return event(_that.event);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)?  accepted,TResult? Function( BridgeAcpSettlement result)?  settled,TResult? Function( BridgeAcpSessionEvent event)?  event,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionTarget target,  bool hasObservation,  BridgeAcpSessionActivity activity,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)?  accepted,TResult? Function( BridgeAcpSettlement result)?  settled,TResult? Function( BridgeAcpSessionEvent event)?  event,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted() when accepted != null:
-return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
+return accepted(_that.target,_that.hasObservation,_that.activity,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
 return settled(_that.result);case BridgeAcpSessionFrame_Event() when event != null:
 return event(_that.event);case _:
   return null;
@@ -6112,11 +6903,12 @@ return event(_that.event);case _:
 
 
 class BridgeAcpSessionFrame_Accepted extends BridgeAcpSessionFrame {
-  const BridgeAcpSessionFrame_Accepted({required this.target, required this.hasObservation, required this.historyIncomplete, this.activeRun, this.stoppingRun, this.infoSnapshot, this.workflowState, required  List<(String, String,)> activeSkills}): _activeSkills = activeSkills,super._();
+  const BridgeAcpSessionFrame_Accepted({required this.target, required this.hasObservation, required this.activity, required this.historyIncomplete, this.activeRun, this.stoppingRun, this.infoSnapshot, this.workflowState, required  List<(String, String,)> activeSkills}): _activeSkills = activeSkills,super._();
 
 
  final  BridgeAcpSessionTarget target;
  final  bool hasObservation;
+ final  BridgeAcpSessionActivity activity;
  final  bool historyIncomplete;
  final  BridgeAcpRunId? activeRun;
  final  BridgeAcpRunId? stoppingRun;
@@ -6140,18 +6932,18 @@ $BridgeAcpSessionFrame_AcceptedCopyWith<BridgeAcpSessionFrame_Accepted> get copy
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionFrame_Accepted&&(identical(other.target, target) || other.target == target)&&(identical(other.hasObservation, hasObservation) || other.hasObservation == hasObservation)&&(identical(other.historyIncomplete, historyIncomplete) || other.historyIncomplete == historyIncomplete)&&(identical(other.activeRun, activeRun) || other.activeRun == activeRun)&&(identical(other.stoppingRun, stoppingRun) || other.stoppingRun == stoppingRun)&&(identical(other.infoSnapshot, infoSnapshot) || other.infoSnapshot == infoSnapshot)&&(identical(other.workflowState, workflowState) || other.workflowState == workflowState)&&const DeepCollectionEquality().equals(other.activeSkills, _activeSkills));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionFrame_Accepted&&(identical(other.target, target) || other.target == target)&&(identical(other.hasObservation, hasObservation) || other.hasObservation == hasObservation)&&(identical(other.activity, activity) || other.activity == activity)&&(identical(other.historyIncomplete, historyIncomplete) || other.historyIncomplete == historyIncomplete)&&(identical(other.activeRun, activeRun) || other.activeRun == activeRun)&&(identical(other.stoppingRun, stoppingRun) || other.stoppingRun == stoppingRun)&&(identical(other.infoSnapshot, infoSnapshot) || other.infoSnapshot == infoSnapshot)&&(identical(other.workflowState, workflowState) || other.workflowState == workflowState)&&const DeepCollectionEquality().equals(other.activeSkills, _activeSkills));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,target,hasObservation,historyIncomplete,activeRun,stoppingRun,infoSnapshot,workflowState,const DeepCollectionEquality().hash(_activeSkills));
+    return Object.hash(runtimeType,target,hasObservation,activity,historyIncomplete,activeRun,stoppingRun,infoSnapshot,workflowState,const DeepCollectionEquality().hash(_activeSkills));
 }
 
 @override
 String toString() {
-    return 'BridgeAcpSessionFrame.accepted(target: $target, hasObservation: $hasObservation, historyIncomplete: $historyIncomplete, activeRun: $activeRun, stoppingRun: $stoppingRun, infoSnapshot: $infoSnapshot, workflowState: $workflowState, activeSkills: $activeSkills)';
+    return 'BridgeAcpSessionFrame.accepted(target: $target, hasObservation: $hasObservation, activity: $activity, historyIncomplete: $historyIncomplete, activeRun: $activeRun, stoppingRun: $stoppingRun, infoSnapshot: $infoSnapshot, workflowState: $workflowState, activeSkills: $activeSkills)';
 }
 
 
@@ -6162,11 +6954,11 @@ abstract mixin class $BridgeAcpSessionFrame_AcceptedCopyWith<$Res> implements $B
   factory $BridgeAcpSessionFrame_AcceptedCopyWith(BridgeAcpSessionFrame_Accepted value, $Res Function(BridgeAcpSessionFrame_Accepted) _then) = _$BridgeAcpSessionFrame_AcceptedCopyWithImpl;
 @useResult
 $Res call({
- BridgeAcpSessionTarget target, bool hasObservation, bool historyIncomplete, BridgeAcpRunId? activeRun, BridgeAcpRunId? stoppingRun, BridgeAcpSessionInfoSnapshot? infoSnapshot, BridgeAcpWorkflowStateSnapshot? workflowState, List<(String, String,)> activeSkills
+ BridgeAcpSessionTarget target, bool hasObservation, BridgeAcpSessionActivity activity, bool historyIncomplete, BridgeAcpRunId? activeRun, BridgeAcpRunId? stoppingRun, BridgeAcpSessionInfoSnapshot? infoSnapshot, BridgeAcpWorkflowStateSnapshot? workflowState, List<(String, String,)> activeSkills
 });
 
 
-
+$BridgeAcpSessionActivityCopyWith<$Res> get activity;
 
 }
 /// @nodoc
@@ -6179,11 +6971,12 @@ class _$BridgeAcpSessionFrame_AcceptedCopyWithImpl<$Res>
 
 /// Create a copy of BridgeAcpSessionFrame
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? target = null,Object? hasObservation = null,Object? historyIncomplete = null,Object? activeRun = freezed,Object? stoppingRun = freezed,Object? infoSnapshot = freezed,Object? workflowState = freezed,Object? activeSkills = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? target = null,Object? hasObservation = null,Object? activity = null,Object? historyIncomplete = null,Object? activeRun = freezed,Object? stoppingRun = freezed,Object? infoSnapshot = freezed,Object? workflowState = freezed,Object? activeSkills = null,}) {
   return _then(BridgeAcpSessionFrame_Accepted(
 target: null == target ? _self.target : target // ignore: cast_nullable_to_non_nullable
 as BridgeAcpSessionTarget,hasObservation: null == hasObservation ? _self.hasObservation : hasObservation // ignore: cast_nullable_to_non_nullable
-as bool,historyIncomplete: null == historyIncomplete ? _self.historyIncomplete : historyIncomplete // ignore: cast_nullable_to_non_nullable
+as bool,activity: null == activity ? _self.activity : activity // ignore: cast_nullable_to_non_nullable
+as BridgeAcpSessionActivity,historyIncomplete: null == historyIncomplete ? _self.historyIncomplete : historyIncomplete // ignore: cast_nullable_to_non_nullable
 as bool,activeRun: freezed == activeRun ? _self.activeRun : activeRun // ignore: cast_nullable_to_non_nullable
 as BridgeAcpRunId?,stoppingRun: freezed == stoppingRun ? _self.stoppingRun : stoppingRun // ignore: cast_nullable_to_non_nullable
 as BridgeAcpRunId?,infoSnapshot: freezed == infoSnapshot ? _self.infoSnapshot : infoSnapshot // ignore: cast_nullable_to_non_nullable
@@ -6193,7 +6986,16 @@ as List<(String, String,)>,
   ));
 }
 
+/// Create a copy of BridgeAcpSessionFrame
+/// with the given fields replaced by the non-null parameter values.
+@override
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionActivityCopyWith<$Res> get activity {
 
+  return $BridgeAcpSessionActivityCopyWith<$Res>(_self.activity, (value) {
+    return _then(_self.copyWith(activity: value));
+  });
+}
 }
 
 /// @nodoc

@@ -103,9 +103,9 @@ impl super::super::SessionReadOwner {
         let session = resources
             .as_ref()
             .and_then(|resources| resources.session().ok());
-        let (snapshot, latest_turn_host_state) = match (&resources, session) {
+        let (snapshot, latest_turn_host_state, activity) = match (&resources, session) {
             (Some(resources), Some(session)) => {
-                let (snapshot, host_state) = session.snapshot_with(|snapshot| {
+                let (snapshot, (host_state, activity)) = session.snapshot_with(|snapshot| {
                     let max_admitted_seq = snapshot
                         .active_run
                         .or_else(|| {
@@ -115,11 +115,14 @@ impl super::super::SessionReadOwner {
                                 .map(|completed| completed.run)
                         })
                         .map_or(0, |run| run.sequence);
-                    resources.latest_turn_host_state(max_admitted_seq)
+                    (
+                        resources.latest_turn_host_state(max_admitted_seq),
+                        resources.activity_at(snapshot),
+                    )
                 });
-                (Some(snapshot), host_state)
+                (Some(snapshot), host_state, activity)
             }
-            _ => (None, None),
+            _ => (None, None, Default::default()),
         };
         let host_mode = if is_child {
             None
@@ -193,19 +196,6 @@ impl super::super::SessionReadOwner {
             (_, Some(snapshot)) if snapshot.closing && !snapshot.ready => ("ended", false),
             (Some(resources), _) if resources.cancellation.is_cancelled() => ("stopping", true),
             (_, Some(snapshot)) if snapshot.closing => ("stopping", true),
-            (_, Some(snapshot)) if snapshot.active_run.is_some() => ("running", true),
-            (Some(resources), Some(snapshot))
-                if snapshot.ready
-                    && resources.park_state().is_some_and(|(_, state)| {
-                        use super::resources::ParkState;
-                        matches!(
-                            state,
-                            ParkState::Registered | ParkState::Armed | ParkState::Claimed
-                        )
-                    }) =>
-            {
-                ("parked", true)
-            }
             (_, Some(snapshot)) if snapshot.ready => ("ready", true),
             _ => ("connecting", true),
         };
@@ -246,6 +236,7 @@ impl super::super::SessionReadOwner {
                 .map(ToString::to_string),
             connection_status: connection_status.into(),
             is_live,
+            activity,
             server_info: snapshot
                 .as_ref()
                 .and_then(|snapshot| snapshot.server_info.clone())

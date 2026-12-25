@@ -599,8 +599,9 @@ impl Owner {
     ///
     /// A target's own terminal record is the condition, not a break, and an unrelated Program
     /// only accumulates: it never interrupts another observation. An explicit wake source and
-    /// the messages the host marked actionable do break the gate.
-    fn breaks_gate(&self) -> bool {
+    /// the messages the host marked actionable do break the gate. The implicit idle reminder
+    /// remains observable, but it is not an explicit wake request for an All join.
+    fn breaks_gate(&self, condition: JoinCondition) -> bool {
         for (record, deliver) in inbox::pending_delivery(&self.state, None) {
             if !deliver {
                 continue;
@@ -611,8 +612,21 @@ impl Owner {
                 continue;
             }
             if record.is_program_tick() {
-                // An explicit wake source is a real event, not progress noise.
-                return true;
+                if condition == JoinCondition::Any
+                    || self
+                        .program_clocks
+                        .get(&record.message.source_id)
+                        .is_some_and(|clock| {
+                            matches!(
+                                clock.wake,
+                                crate::control::ProgramWake::Idle(_)
+                                    | crate::control::ProgramWake::Periodic(_)
+                            )
+                        })
+                {
+                    return true;
+                }
+                continue;
             }
             if self.actionable_sequences.contains(&record.sequence) {
                 return true;
@@ -708,7 +722,7 @@ impl Owner {
         // An outstanding offer is replayed exactly as it was offered; it never becomes a
         // different batch, and the condition never creates a second one beside it.
         let offered = self.replay_offered();
-        let gate = !request.targets.is_empty() && self.breaks_gate();
+        let gate = !request.targets.is_empty() && self.breaks_gate(request.condition);
         let failed = !request.targets.is_empty()
             && settled
                 .iter()
@@ -759,12 +773,13 @@ impl Owner {
 impl AgentHost {
     /// Subscribes to the notification-only delivery frontier.
     ///
-    /// The frontier only carries a version. An observer re-reads the owner's facts when it
-    /// moves, so a host-driven park can wait without holding a request open.
+    /// A fresh subscription starts at the current frontier, not at the cursor of the
+    /// shared handle. Subscribe before reading the owner's facts: the initial read covers
+    /// past changes, and any newer change remains pending even if it arrives during the read.
     pub fn subscribe_delivery(&self) -> DeliverySubscription {
-        DeliverySubscription {
-            updates: self.delivery.clone(),
-        }
+        let mut updates = self.delivery.clone();
+        let _ = updates.borrow_and_update();
+        DeliverySubscription { updates }
     }
 
     /// Publishes one host report and the precise settlements it carries in the same cut.
@@ -1536,13 +1551,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_delivery_subscription_can_hand_its_receiver_to_a_single_park_driver() {
+    async fn repeated_pending_checks_only_wake_for_a_new_owner_fact() {
         let host = host();
-        let mut receiver = host.subscribe_delivery().into_watch();
-        let before = *receiver.borrow_and_update();
-        host.send_message(message("m-5")).await.unwrap();
-        receiver.changed().await.expect("the owner is still open");
-        assert!(*receiver.borrow() > before);
+        host.bind_wake_key("park-target".into()).await.unwrap();
+        let request = ObserveRequest::new(JoinCondition::All)
+            .with_targets(vec![ObserveTarget::WakeKey("park-target".into())]);
+        let observer = CancellationToken::new();
+        // Recreate the reaction subscription exactly as an idle park does after a
+        // real, but irrelevant, Inbox change. The Pending read cannot wake itself.
+        for round in 0..2 {
+            let mut receiver = host.subscribe_delivery().into_watch();
+            let before = *receiver.borrow();
+            assert!(before > 0, "the shared handle predates owner facts");
+            let observation = host
+                .observe_once(
+                    request.clone(),
+                    ObservationQuery::Condition,
+                    observer.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(observation.reason, ObservationReason::Pending);
+            assert!(
+                !receiver.has_changed().unwrap(),
+                "Pending replayed an old owner version"
+            );
+            if round == 0 {
+                host.send_message(message("ordinary")).await.unwrap();
+            } else {
+                host.settle_wake_key("park-target".into(), task::TaskStatus::Succeeded, None)
+                    .await
+                    .unwrap();
+            }
+            // The owner commits before this observer begins waiting. Neither
+            // a fresh receiver nor a prior Pending read may lose that edge.
+            assert!(receiver.has_changed().unwrap());
+            receiver.changed().await.unwrap();
+            assert!(*receiver.borrow() > before);
+        }
+        let observed = host
+            .observe_once(request, ObservationQuery::Batch, observer)
+            .await
+            .unwrap();
+        assert_eq!(observed.reason, ObservationReason::Condition);
+        assert_eq!(
+            observed.settled[0].target,
+            ObserveTarget::WakeKey("park-target".into())
+        );
+        assert_eq!(observed.settled[0].status, task::TaskStatus::Succeeded);
         host.close().await.unwrap();
     }
 
