@@ -23,99 +23,90 @@ pub struct AcpTransportFixture {
 }
 
 impl AcpTransportFixture {
-    /// Runtime unit tests do not get Cargo's integration-test executable path
-    /// for a binary owned by another package. Use only this test's target tree.
-    pub fn cargo_host_mcp_binary() -> Result<std::path::PathBuf> {
+    /// Use the real Host MCP from this Cargo invocation's profile when present.
+    /// A fallback build is private to this call and is removed after reading it.
+    pub fn cargo_host_mcp_binary() -> Result<Vec<u8>> {
+        use std::os::unix::fs::PermissionsExt;
         use std::path::{Path, PathBuf};
-        use std::sync::OnceLock;
 
-        static BINARY: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
-        fn locate() -> Result<PathBuf> {
-            let test = std::env::current_exe()?;
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            // Cargo has put unit tests both under deps/ and under
-            // build/<package>/<hash>/out/. Only recognized profile ancestors
-            // can select a profile; an intermediate build hash never can.
-            let inferred = test.ancestors().skip(1).find(|dir| {
-                matches!(
-                    dir.file_name().and_then(std::ffi::OsStr::to_str),
-                    Some("debug" | "release")
-                )
-            });
-            let profile = inferred
-                .and_then(Path::file_name)
-                .and_then(std::ffi::OsStr::to_str)
-                .unwrap_or(if cfg!(debug_assertions) {
-                    "debug"
-                } else {
-                    "release"
-                });
-            let host_triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
-            let inferred_target = inferred.and_then(Path::parent);
-            let cross_target = inferred_target.and_then(Path::file_name)
-                == Some(std::ffi::OsStr::new(&host_triple));
-            let target = std::env::var_os("CARGO_TARGET_DIR")
-                .map(|path| workspace.join(path))
-                .or_else(|| {
-                    inferred_target
-                        .and_then(|dir| {
-                            if cross_target {
-                                dir.parent()
-                            } else {
-                                Some(dir)
-                            }
-                        })
-                        .map(Path::to_path_buf)
+        let test = std::env::current_exe()?;
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // A binary under deps/ named pl_studio_mcp-<hash> is a libtest
+        // harness, not the --stdio executable. Look beside deps/ instead.
+        let profile_dir = test
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.file_name().is_some_and(|name| name == "deps"))
+            .and_then(Path::parent)
+            .or_else(|| {
+                test.ancestors().skip(1).find(|dir| {
+                    matches!(
+                        dir.file_name().and_then(std::ffi::OsStr::to_str),
+                        Some("debug" | "release")
+                    )
                 })
-                .unwrap_or_else(|| workspace.join("target"));
-            let profile_dir = if cross_target {
-                target.join(&host_triple)
-            } else {
-                target.clone()
+            });
+        let profile = if profile_dir
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "release")
+            || (profile_dir.is_none() && !cfg!(debug_assertions))
+        {
+            "release"
+        } else {
+            "debug"
+        };
+        let host_triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        let binary = "pl-studio-mcp";
+        let target = std::env::var_os("CARGO_TARGET_DIR").map(|path| workspace.join(path));
+        let candidates = std::env::var_os("CARGO_BIN_EXE_pl-studio-mcp")
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(option_env!("CARGO_BIN_EXE_pl-studio-mcp").map(PathBuf::from))
+            .chain(profile_dir.map(|dir| dir.join(binary)))
+            .chain(target.iter().flat_map(|dir| {
+                [
+                    dir.join(&host_triple).join(profile).join(binary),
+                    dir.join(profile).join(binary),
+                ]
+            }));
+        for path in candidates {
+            if path
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            {
+                return std::fs::read(&path)
+                    .with_context(|| format!("read Cargo-built Host MCP at {}", path.display()));
             }
-            .join(profile);
-            let binary = profile_dir.join(format!("pl-studio-mcp{}", std::env::consts::EXE_SUFFIX));
-            // Even an existing executable may predate the current sources.
-            // OnceLock amortizes Cargo's freshness check across this test binary.
-
-            let mut cargo = std::process::Command::new(
-                std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
-            );
-            cargo.current_dir(env!("CARGO_MANIFEST_DIR")).args([
-                "build",
-                "--locked",
-                "-p",
-                "pl-studio-mcp",
-                "--bin",
-                "pl-studio-mcp",
-                "--profile",
-                if profile == "debug" { "dev" } else { profile },
-            ]);
-            if cross_target {
-                cargo.arg("--target").arg(&host_triple);
-            }
-            cargo.arg("--target-dir").arg(target);
-            let output = cargo
-                .output()
-                .context("build real pl-studio-mcp for the ACP fixture")?;
-            anyhow::ensure!(
-                output.status.success(),
-                "building pl-studio-mcp for the ACP fixture failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-            anyhow::ensure!(
-                binary.is_file(),
-                "Cargo did not produce {}",
-                binary.display()
-            );
-            Ok(binary)
         }
-        BINARY
-            .get_or_init(|| locate().map_err(|error| format!("{error:#}")))
-            .as_ref()
-            .cloned()
-            .map_err(|error| anyhow::anyhow!("{error}"))
+
+        let isolated = tempfile::tempdir()?;
+        let output =
+            std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                // Do not inherit the outer Cargo's build directory or jobserver.
+                .env("CARGO_BUILD_BUILD_DIR", isolated.path())
+                .env_remove("CARGO_MAKEFLAGS")
+                .env_remove("MAKEFLAGS")
+                .env_remove("MFLAGS")
+                .args(["build", "--locked", "-p", binary, "--bin", binary])
+                .args([
+                    "--profile",
+                    if profile == "debug" { "dev" } else { profile },
+                ])
+                .arg("--target")
+                .arg(&host_triple)
+                .arg("--target-dir")
+                .arg(isolated.path())
+                .output()
+                .context("build real pl-studio-mcp in an isolated target directory")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "building pl-studio-mcp for the ACP fixture failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let path = isolated.path().join(host_triple).join(profile).join(binary);
+        std::fs::read(&path).with_context(|| format!("read Host MCP built at {}", path.display()))
     }
 
     pub fn business_sessions(&self) -> Result<Vec<serde_json::Value>> {

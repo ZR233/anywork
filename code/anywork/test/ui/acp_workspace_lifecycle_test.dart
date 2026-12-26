@@ -304,6 +304,14 @@ void main() {
     expect(prompt.target, same(harness.owner.state.target));
     expect(prompt.text, 'ACP 消息');
     admission.complete(run);
+    harness.emit(
+      AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.running,
+        promptRun: run,
+        parkedRun: null,
+        detail: null,
+      )),
+    );
     await flushUi();
     expect(draft.state.draft, isEmpty);
     expect(draft.state.submissionRevision, greaterThan(0));
@@ -514,6 +522,14 @@ void main() {
     expect(interrupt.target, same(harness.owner.state.target));
     expect(interrupt.run, run);
     expect(harness.owner.state.activeRun, run);
+    harness.emit(
+      AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.stopping,
+        promptRun: run,
+        parkedRun: null,
+        detail: null,
+      )),
+    );
     await tester.enterText(find.byType(TextField), '下一条草稿');
     harness.emit(
       AcpCompletedEventView(
@@ -539,6 +555,14 @@ void main() {
     expect(
       harness.port.calls.where((call) => call.$1 == 'interrupt'),
       hasLength(1),
+    );
+    harness.emit(
+      const AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.cancelled,
+        promptRun: null,
+        parkedRun: null,
+        detail: null,
+      )),
     );
     harness.emit(AcpRunStoppingEventView(run, false));
     await flushUi();

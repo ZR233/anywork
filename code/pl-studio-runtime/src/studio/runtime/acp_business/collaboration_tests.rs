@@ -2640,13 +2640,7 @@ async fn acp_peer_host_mcp_http_joins_and_reads_mixed_child_reports() -> Result<
 async fn acp_peer_host_mcp_stdio_joins_and_reads_mixed_child_reports() -> Result<()> {
     use sha2::{Digest, Sha256};
 
-    let executable = tokio::task::spawn_blocking(Fixture::cargo_host_mcp_binary).await??;
-    let payload = std::fs::read(&executable).with_context(|| {
-        format!(
-            "read current Cargo-built Host MCP at {}",
-            executable.display()
-        )
-    })?;
+    let payload = tokio::task::spawn_blocking(Fixture::cargo_host_mcp_binary).await??;
     let bundle = tempfile::tempdir()?;
     let target = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
     let directory = bundle.path().join(&target);

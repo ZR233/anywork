@@ -1,16 +1,118 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
 use crate::acp_transport_fixture::AcpTransportFixture;
-use crate::{AcpEntryChange, AcpSessionEvent, acp_schema};
+use crate::studio::runtime::acp_business::workflow_plan::AcpWorkflowPlanOwner;
+use crate::{AcpEntryChange, AcpSessionActivity, AcpSessionEvent, acp_schema};
 
 #[path = "../../../../../../tests/support/acp_interaction_echo.rs"]
 mod acp_interaction_echo;
 use acp_interaction_echo::{
     SECRET, check_structured_task_echo, opaque_question_echo, structured_task_echo,
 };
+
+fn hold_interaction_lock(
+    owner: Arc<AcpWorkflowPlanOwner>,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    tokio::task::JoinHandle<Result<()>>,
+) {
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
+    let locker = tokio::task::spawn_blocking(move || {
+        let mut released = Ok(());
+        owner.with_interaction_observation_lock(|| {
+            let _ = locked_tx.send(());
+            // An async timeout cannot interrupt a poll stuck in Mutex::lock.
+            // Release on this independent thread so a regression fails, not hangs.
+            released = unlock_rx
+                .recv_timeout(Duration::from_secs(10))
+                .context("activity observation did not finish while the owner lock was held");
+        });
+        released
+    });
+    (locked_rx, unlock_tx, locker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn activity_read_and_observation_do_not_wait_for_the_interaction_owner() -> Result<()> {
+    use crate::SessionId;
+
+    let fixture = AcpTransportFixture::new("prompt-hold").await?;
+    let release = fixture.home.path().join("release");
+    let runtime = &fixture.runtime;
+    let result = async {
+        let mut open = fixture.open().await?;
+        AcpTransportFixture::ready(&mut open).await?;
+        let target = open.target;
+        let session = runtime
+            .session_commands
+            .domain
+            .table()
+            .get(&SessionId::new(target.session_id.clone())?)
+            .context("ACP session owner")?;
+        let resources = session
+            .resident_acp(&target.thread_id)?
+            .context("ACP resources")?;
+        let owner = resources.workflow_plan.get().context("workflow owner")?;
+        runtime
+            .acp()
+            .prompt_session(
+                target.clone(),
+                vec![acp_schema::ContentBlock::Text(
+                    acp_schema::TextContent::new("Hold this prompt"),
+                )],
+            )
+            .await?;
+        let observer = open.observation.as_mut().context("original observer")?;
+        let (locked, unlock, locker) = hold_interaction_lock(owner.clone());
+        let busy_read = tokio::time::timeout(Duration::from_secs(3), async {
+            locked.await?;
+            let activity = resources.read_activity();
+            ensure!(
+                matches!(activity, AcpSessionActivity::Running { .. }),
+                "{activity:?}"
+            );
+            loop {
+                if let AcpSessionEvent::ActivityUpdated { activity: updated } =
+                    observer.recv().await.context("ACP observation ended")?
+                    && matches!(updated, AcpSessionActivity::Running { .. })
+                {
+                    ensure!(updated == activity);
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await;
+        let _ = unlock.send(());
+        locker.await??;
+        busy_read??;
+
+        std::fs::write(&release, "release original prompt")?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let AcpSessionEvent::ActivityUpdated {
+                    activity: AcpSessionActivity::Completed { .. },
+                } = observer.recv().await.context("ACP observation ended")?
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+        ensure!(runtime.acp().close_session(target).await?.local_complete);
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    std::fs::write(release, "release original prompt")?;
+    let shutdown = runtime.shutdown_runtime().await;
+    result?;
+    shutdown?;
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -> Result<()> {
@@ -97,16 +199,8 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             serde_json::to_vec(&updates)?,
         )?;
 
-        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
-        let (unlock_tx, unlock_rx) = tokio::sync::oneshot::channel();
-        let lock_owner = owner.clone();
-        let locker = tokio::task::spawn_blocking(move || {
-            lock_owner.with_interaction_observation_lock(|| {
-                let _ = locked_tx.send(());
-                let _ = unlock_rx.blocking_recv();
-            });
-        });
-        let observed = tokio::time::timeout(Duration::from_secs(15), async {
+        let (locked_rx, unlock_tx, locker) = hold_interaction_lock(owner.clone());
+        let observed = tokio::time::timeout(Duration::from_secs(5), async {
             locked_rx.await?;
             ensure!(
                 owner.observed_question_receipt(id).is_none(),
@@ -139,7 +233,7 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
         })
         .await;
         let _ = unlock_tx.send(());
-        locker.await?;
+        locker.await??;
         let echoes = observed??;
         ensure!(echoes.len() == 4, "{echoes:?}");
         let echo = echoes.get("opaque-query").context("redacted query entry")?;

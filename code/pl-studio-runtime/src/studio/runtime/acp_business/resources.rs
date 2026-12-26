@@ -564,7 +564,9 @@ impl AcpResources {
         }
     }
 
-    pub(super) fn continuation_changes(&self) -> watch::Receiver<u64> {
+    pub(super) fn continuation_changes(
+        &self,
+    ) -> watch::Receiver<Option<continuation::ParkActivity>> {
         self.continuation.changes()
     }
 

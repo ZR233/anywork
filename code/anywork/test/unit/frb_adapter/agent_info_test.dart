@@ -207,6 +207,7 @@ wire.BridgeAcpAgentInfoSnapshot _acp({
   accountId: 'account',
   connectionStatus: 'ready',
   isLive: true,
+  activity: const acp.BridgeAcpSessionActivity.idle(),
   configOptions: options,
   contextSize: contextSize,
   hostInstructions: wire.BridgeAcpHostInstructionsInfo(
