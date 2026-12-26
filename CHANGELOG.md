@@ -22,6 +22,20 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.117.0](https://github.com/ZR233/anywork/compare/v6.116.0...v6.117.0) (2026-12-26)
+
+
+### Features
+
+* **studio:** 在右栏分开展示子智能体列表与单个详情，加入猫咪状态动画 ([#1008](https://github.com/ZR233/anywork/issues/1008)) ([024daea](https://github.com/ZR233/anywork/commit/024daeadf8edd820de68fd6290f41a631d35ff6e))
+* **studio:** 收敛 ACP 直接子智能体调度架构并补齐双通道验收与 GUI 支持 ([#1009](https://github.com/ZR233/anywork/issues/1009)) ([a5abe9c](https://github.com/ZR233/anywork/commit/a5abe9ce5d735b0b3fa373998a504b345f425cd6))
+
+
+### Bug Fixes
+
+* **studio:** 修复 Windows 上 SSH 会话粘贴文件后模型无法读取的问题 ([#1007](https://github.com/ZR233/anywork/issues/1007)) ([a814561](https://github.com/ZR233/anywork/commit/a814561ab95868fa7e229e374fc23bc3fa80cda0))
+* **studio:** 统一 ACP 会话活动状态，修复等待误报完成与重复唤醒 ([#1005](https://github.com/ZR233/anywork/issues/1005)) ([e2856b2](https://github.com/ZR233/anywork/commit/e2856b21cda715dd376d0e50d5d09ae8a51d2b5f))
+
 ## [6.116.0](https://github.com/ZR233/anywork/compare/v6.115.0...v6.116.0) (2026-12-25)
 
 
