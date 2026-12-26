@@ -4,138 +4,255 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/studio_l10n.dart';
+import '../../../shared/studio_driver_keys.dart';
 import '../models/subagent_list_data.dart';
 import 'subagent_cat.dart';
+
+typedef AgentRowControls = ({
+  bool blocked,
+  Widget? recovery,
+  Widget? status,
+  Widget stop,
+});
 
 class SubagentRow extends StatelessWidget {
   const SubagentRow({
     required this.data,
-    required this.first,
     required this.clock,
     required this.sheet,
     required this.onTap,
+    required this.onOpen,
+    this.controls,
     super.key,
   });
 
   final SubagentRowData data;
-  final bool first;
   final CatClock? clock;
   final ui.Image? sheet;
   final VoidCallback onTap;
+  final VoidCallback onOpen;
+  final AgentRowControls? controls;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    child: InkWell(
-      key: ValueKey('agent-info-child-thread:${data.threadId}'),
-      onTap: onTap,
-      child: _MemberIdentity(
-        data: data,
-        clock: clock,
-        sheet: sheet,
-        divider: !first,
-      ),
-    ),
-  );
-}
-
-class _MemberIdentity extends StatelessWidget {
-  const _MemberIdentity({
-    required this.data,
-    required this.clock,
-    required this.sheet,
-    this.divider = false,
-    this.detail = false,
-  });
-
-  final SubagentRowData data;
-  final CatClock? clock;
-  final ui.Image? sheet;
-  final bool divider;
-  final bool detail;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, bounds) {
-      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      final compact = bounds.maxWidth < 360 * scale;
-      final size = compact ? 60.0 : 80.0;
-      return Column(
-        children: [
-          if (divider)
-            Divider(
-              height: 1,
-              indent: size + 22,
-              endIndent: 16,
-              color: context.colors.outlineVariant.withValues(alpha: .65),
-            ),
-          Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(12, 5, 12, 5),
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final id = data.threadId;
+    final blocked = controls?.blocked ?? false;
+    final role = data.root
+        ? l10n.rolePlanner
+        : data.retired
+        ? l10n.agentRoleRetired
+        : context.roleLabel(data.role);
+    final title = data.root || data.task.isEmpty || data.task == data.role
+        ? role
+        : data.task;
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final compact =
+            bounds.maxWidth <
+            380 * MediaQuery.textScalerOf(context).scale(14) / 14;
+        final avatarSize = (compact ? 36.0 : 46.0) + (data.root ? 6 : 0);
+        final status = SizedBox(
+          key: ValueKey('agent-status-slot-$id'),
+          width: compact ? double.infinity : 100,
+          height: compact ? 32 : 40,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: compact
+                ? MainAxisAlignment.start
+                : MainAxisAlignment.end,
+            children: [
+              ?controls?.recovery,
+              Flexible(child: controls?.status ?? _Status(data.status)),
+            ],
+          ),
+        );
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Material(
+            key: StudioDriverKeys.agentRow(id),
+            color: data.current
+                ? context.colors.secondaryContainer
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            clipBehavior: Clip.antiAlias,
             child: Row(
-              spacing: 10,
               children: [
-                SubagentCat(
-                  appearance: data.appearance,
-                  action: data.action,
-                  size: size,
-                  sheet: sheet,
-                  clock: clock,
-                ),
-                Expanded(child: _identity(context, compact)),
-                if (!compact) _Status(data.status),
-                if (!detail)
-                  Icon(
-                    Icons.chevron_right,
-                    size: 16,
-                    color: context.colors.onSurfaceVariant,
+                Expanded(
+                  child: Semantics(
+                    selected: data.current,
+                    button: true,
+                    child: InkWell(
+                      onTap: blocked ? null : onTap,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          8,
+                          9,
+                          4,
+                          9,
+                        ),
+                        child: Row(
+                          spacing: 8,
+                          children: [
+                            SizedBox.square(
+                              key: ValueKey('agent-selection-slot-$id'),
+                              dimension: avatarSize,
+                              child: _avatar(data, clock, sheet, avatarSize),
+                            ),
+                            Expanded(
+                              child: Padding(
+                                padding: EdgeInsetsDirectional.only(
+                                  start:
+                                      (data.depth - 1).clamp(
+                                        0,
+                                        compact ? 1 : 4,
+                                      ) *
+                                      10.0,
+                                ),
+                                child: _identity(
+                                  context,
+                                  title,
+                                  role,
+                                  compact ? status : null,
+                                ),
+                              ),
+                            ),
+                            if (!compact) status,
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
+                ),
+                SizedBox.square(
+                  key: ValueKey('agent-action-slot-$id'),
+                  dimension: 36,
+                  child: controls?.stop,
+                ),
+                SizedBox.square(
+                  dimension: 36,
+                  child: data.current
+                      ? null
+                      : IconButton(
+                          key: ValueKey('agent-open-$id'),
+                          tooltip: '${l10n.threadOpenAction} · $title',
+                          icon: const Icon(Icons.north_east, size: 18),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: blocked ? null : onOpen,
+                        ),
+                ),
+                const SizedBox(width: 6),
               ],
             ),
           ),
-        ],
-      );
-    },
-  );
+        );
+      },
+    );
+  }
 
-  Widget _identity(BuildContext context, bool compact) {
-    final role = data.role.isEmpty
-        ? context.l10n.agentInfoChild
-        : context.roleLabel(data.role);
-    final title = data.task.isEmpty || data.task == data.role
-        ? role
-        : data.task;
-    final facts = [
-      if (data.role.isNotEmpty && role != title) role,
-      if (data.model case final model? when model.isNotEmpty && model != title)
-        model,
-    ];
+  Widget _identity(
+    BuildContext context,
+    String title,
+    String role,
+    Widget? compactStatus,
+  ) {
+    final l10n = context.l10n;
+    final id = data.threadId;
+    final identity = data.modelIdentity;
+    final model = data.model?.trim() ?? '';
+    final effort = identity?.effort?.trim() ?? '';
+    final modelLabel = data.acpIdentity != null
+        ? l10n.accountsAcp
+        : model.isEmpty
+        ? l10n.delegationModelNotRecorded
+        : model;
+    final subtitle = data.root
+        ? [
+            if (model.isNotEmpty) model,
+            if (effort.isNotEmpty) l10n.agentInfoEffortValue(effort),
+          ].join(' · ')
+        : [
+            if (role != title && role != modelLabel) role,
+            if (modelLabel != title) modelLabel,
+          ].join(' · ');
+    final description = identity == null
+        ? subtitle
+        : [
+            if (model.isNotEmpty && model != identity.model) model,
+            '${identity.account} / ${identity.model}',
+            if (effort.isNotEmpty) l10n.agentInfoEffortValue(effort),
+          ].join('\n');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 5,
+      spacing: 3,
       children: [
-        Text(
-          title,
-          maxLines: detail ? null : 2,
-          overflow: detail ? null : TextOverflow.ellipsis,
-          style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+        Row(
+          children: [
+            Flexible(
+              child: Tooltip(
+                message: title,
+                excludeFromSemantics: true,
+                child: Text(
+                  title,
+                  key: StudioDriverKeys.agentTaskSummary(id),
+                  style:
+                      (data.root
+                              ? context.text.titleMedium
+                              : context.text.titleSmall)
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            if (data.current) ...[
+              const SizedBox(width: 6),
+              Icon(
+                Icons.check,
+                size: 16,
+                color: context.colors.primary,
+                semanticLabel: l10n.agentInfoCurrent,
+              ),
+            ],
+          ],
         ),
-        if (!detail && facts.isNotEmpty)
-          Text(
-            facts.join(' · '),
-            maxLines: detail ? null : 1,
-            overflow: detail ? null : TextOverflow.ellipsis,
-            style: context.text.bodySmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
+        if (subtitle.isNotEmpty)
+          Tooltip(
+            message: description,
+            excludeFromSemantics: identity == null,
+            child: Text(
+              subtitle,
+              key: StudioDriverKeys.agentModel(id),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
             ),
           ),
-        if (compact) _Status(data.status),
+        ?compactStatus,
       ],
     );
   }
 }
 
+Widget _avatar(
+  SubagentRowData data,
+  CatClock? clock,
+  ui.Image? sheet,
+  double size,
+) => SubagentCat(
+  appearance: data.appearance,
+  action: data.action,
+  size: size,
+  sheet: sheet,
+  clock: clock,
+);
+
 class SubagentOverview extends StatelessWidget {
   const SubagentOverview({
+    required this.showStatus,
+    required this.showTask,
     required this.data,
     required this.clock,
     required this.sheet,
@@ -145,6 +262,8 @@ class SubagentOverview extends StatelessWidget {
   final SubagentRowData data;
   final CatClock? clock;
   final ui.Image? sheet;
+  final bool showStatus;
+  final bool showTask;
 
   @override
   Widget build(BuildContext context) {
@@ -160,29 +279,51 @@ class SubagentOverview extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _MemberIdentity(data: data, clock: clock, sheet: sheet, detail: true),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 6,
+          padding: const EdgeInsets.fromLTRB(12, 0, 16, 8),
+          child: Row(
+            spacing: 10,
             children: [
-              if (data.retired)
-                Text(context.l10n.agentRoleRetired, style: subtle),
-              if (data.parentTask case final parent? when parent.isNotEmpty)
-                Text(
-                  '${context.l10n.agentInfoParentTask} · $parent',
-                  style: subtle,
+              _avatar(data, clock, sheet, 60),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 4,
+                  children: [
+                    if (showTask && data.task.isNotEmpty)
+                      Text(data.task, style: context.text.titleSmall),
+                    if (showStatus) _Status(data.status),
+                    Text(
+                      '${context.l10n.agentInfoUpdated} ${local.formatShortDate(date)} $time',
+                      style: subtle,
+                    ),
+                  ],
                 ),
-              if (data.summary case final summary?)
-                Text(summary, style: context.text.bodyMedium),
-              Text(
-                '${context.l10n.agentInfoUpdated} ${local.formatShortDate(date)} $time',
-                style: subtle,
               ),
             ],
           ),
         ),
+        if (data.retired ||
+            data.parentTask?.isNotEmpty == true ||
+            data.summary != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 6,
+              children: [
+                if (data.retired)
+                  Text(context.l10n.agentRoleRetired, style: subtle),
+                if (data.parentTask case final parent? when parent.isNotEmpty)
+                  Text(
+                    '${context.l10n.agentInfoParentTask} · $parent',
+                    style: subtle,
+                  ),
+                if (data.summary case final summary?)
+                  Text(summary, style: context.text.bodyMedium),
+              ],
+            ),
+          ),
         Divider(height: 1, color: context.colors.outlineVariant),
       ],
     );
@@ -282,8 +423,9 @@ class _Status extends StatelessWidget {
       ),
       _ => tone.foreground(context),
     };
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 125),
+    return Tooltip(
+      message: label,
+      excludeFromSemantics: true,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         spacing: 5,
@@ -292,6 +434,9 @@ class _Status extends StatelessWidget {
           Flexible(
             child: Text(
               label,
+              semanticsLabel: label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: context.text.labelMedium?.copyWith(color: color),
             ),
           ),

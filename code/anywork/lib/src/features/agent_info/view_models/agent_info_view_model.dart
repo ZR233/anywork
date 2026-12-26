@@ -83,7 +83,7 @@ NativeAgentInfoViewData nativeAgentInfoViewData(
     name:
         snapshot.agent?.displayName ??
         snapshot.agent?.definitionId ??
-        (snapshot.isChild ? snapshot.role : l10n.agentInfoRoot),
+        (snapshot.isChild ? snapshot.role : l10n.rolePlanner),
     role: snapshot.role,
     isChild: snapshot.isChild,
     status: isLive

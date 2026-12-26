@@ -4,7 +4,10 @@ import 'dart:async';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/shell/agent_switcher_menu.dart';
+import 'package:anywork/src/features/agent_info/connectors/agent_directory.dart';
+
+import '../support/agent_directory_fixture.dart';
+
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -150,7 +153,7 @@ Future<void> _pump(
         ],
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: AgentSwitcherMenu(
+          body: directoryFixture(
             agents: agents,
             workspaceRows: const [],
             recoveryIssues: recoveryIssues,
@@ -187,21 +190,6 @@ Future<AppGraph> _graph(
   return graph;
 }
 
-Future<void> _openMenu(WidgetTester tester) async {
-  await tester.tap(find.byKey(StudioDriverKeys.agentSwitcher));
-  // The stopping state owns an intentionally infinite progress indicator.
-  // Use a bounded menu transition pump instead of waiting for global quiescence.
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 300));
-}
-
-/// 重建同一位置的 Widget 会保留菜单状态：只有在菜单确实关闭时才重新打开。
-Future<void> _ensureMenuOpen(WidgetTester tester) async {
-  if (find.byKey(StudioDriverKeys.agentRow(_runningChild)).evaluate().isEmpty) {
-    await _openMenu(tester);
-  }
-}
-
 Future<void> _close(WidgetTester tester, AppGraph graph) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await pumpClientFuture(
@@ -227,7 +215,7 @@ void main() {
         detail: 'Repository recovery is required',
       );
       await _pump(tester, graph, _members(), recoveryIssues: [issue]);
-      await _openMenu(tester);
+
       expect(
         find.text('Running'),
         findsOneWidget,
@@ -253,16 +241,16 @@ void main() {
       expect(
         diagnosticIcon.color,
         impact == RecoveryIssueImpact.advisory
-            ? Theme.of(tester.element(find.byType(AgentSwitcherMenu)))
+            ? Theme.of(tester.element(find.byType(AgentDirectory)))
                   .colorScheme
                   .primary
-            : Theme.of(tester.element(find.byType(AgentSwitcherMenu)))
+            : Theme.of(tester.element(find.byType(AgentDirectory)))
                   .colorScheme
                   .error,
         reason: '${impact.name} 使用相应诊断等级颜色',
       );
-      final row = tester.widget<MenuItemButton>(
-        find.byKey(StudioDriverKeys.agentRow(_runningChild)),
+      final row = tester.widget<IconButton>(
+        find.byKey(const ValueKey('agent-open-$_runningChild')),
       );
       expect(
         row.onPressed == null,
@@ -290,7 +278,7 @@ void main() {
         updatedAt: DateTime.utc(2026),
       ),
     ]);
-    await _openMenu(tester);
+
     final row = find.byKey(StudioDriverKeys.agentRow(threadId));
     expect(
       find.descendant(of: row, matching: find.text('Unknown')),
@@ -304,14 +292,17 @@ void main() {
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
 
-    // 计数排除永久关闭成员，但菜单仍列出全部成员。
+    // 计数排除永久关闭成员，但列表仍列出全部成员。
     expect(find.text('2 agents'), findsOneWidget);
-    await _openMenu(tester);
+    expect(find.byKey(StudioDriverKeys.agentRow(_closedChild)), findsNothing);
+    await tester.tap(find.text('Closed'));
+    await tester.pump();
+
     for (final threadId in [_runningChild, _scheduledChild, _closedChild]) {
       expect(
         find.byKey(StudioDriverKeys.agentRow(threadId)),
         findsOneWidget,
-        reason: '菜单仍列出全部成员',
+        reason: '列表仍列出全部成员',
       );
     }
     expect(
@@ -356,7 +347,7 @@ void main() {
       AgentDirectoryState(revision: 2, values: _members(stoppedRunning: true)),
     );
     await _pump(tester, graph, _members(stoppedRunning: true));
-    await _ensureMenuOpen(tester);
+
     expect(
       find.text('Waiting'),
       findsNWidgets(2),
@@ -392,7 +383,7 @@ void main() {
       );
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     final selection = graph.client.selection.state;
     await tester.tap(find.byKey(StudioDriverKeys.agentStop(_runningChild)));
     await tester.pump();
@@ -430,7 +421,9 @@ void main() {
     );
     await _pump(tester, graph, members);
     expect(find.text('0 agents'), findsOneWidget, reason: '已关闭成员不计入标题数量');
-    await _openMenu(tester);
+
+    await tester.tap(find.text('Closed'));
+    await tester.pump();
     expect(find.byKey(StudioDriverKeys.agentRow(_closedChild)), findsOneWidget);
     expect(
       find.byKey(StudioDriverKeys.agentStop(_closedChild)),
@@ -449,7 +442,7 @@ void main() {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     expect(
       find.byKey(StudioDriverKeys.agentStop(_runningChild)),
       findsOneWidget,
@@ -510,7 +503,7 @@ void main() {
         state: const ClosedStudioAgent(),
       ),
     ]);
-    await _ensureMenuOpen(tester);
+
     expect(
       find.byKey(StudioDriverKeys.agentStop(_runningChild)),
       findsNothing,
@@ -598,7 +591,6 @@ void main() {
       AgentDirectoryState(revision: 5, values: members),
     );
     await _pump(tester, graph, members);
-    await _openMenu(tester);
 
     expect(
       find.byKey(StudioDriverKeys.agentStop(_terminalChild)),
@@ -677,7 +669,7 @@ void main() {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     expect(
       find.byKey(StudioDriverKeys.agentStop(_runningChild)),
       findsOneWidget,
@@ -762,7 +754,7 @@ void main() {
         canStop: true,
       ),
     ]);
-    await _ensureMenuOpen(tester);
+
     expect(
       find.byKey(StudioDriverKeys.agentStop(_runningChild)),
       findsOneWidget,
@@ -778,7 +770,7 @@ void main() {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     final gate = Completer<void>();
     transport.stopGate = gate;
     await tester.tap(find.byKey(StudioDriverKeys.agentStop(_runningChild)));
@@ -832,7 +824,7 @@ void main() {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     final stop = find.byKey(StudioDriverKeys.agentStop(_runningChild));
     expect(stop, findsOneWidget);
     expect(
@@ -870,11 +862,11 @@ void main() {
     await _close(tester, graph);
   });
 
-  testWidgets('行内停止在途由命令板派生：菜单换新 State 后仍禁用', (tester) async {
+  testWidgets('行内停止在途由命令板派生：列表换新 State 后仍禁用', (tester) async {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     final gate = Completer<void>();
     transport.stopGate = gate;
     await tester.tap(find.byKey(StudioDriverKeys.agentStop(_runningChild)));
@@ -893,7 +885,7 @@ void main() {
       isNull,
     );
 
-    // 换一个全新的菜单实例（新 State）：在途事实只能来自 Client 命令板。
+    // 换一个全新的列表实例（新 State）：在途事实只能来自 Client 命令板。
     await tester.pumpWidget(
       ProviderScope(
         overrides: [appGraphProvider.overrideWithValue(graph)],
@@ -906,7 +898,7 @@ void main() {
           ],
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
-            body: AgentSwitcherMenu(
+            body: directoryFixture(
               key: UniqueKey(),
               agents: _members(),
               workspaceRows: const [],
@@ -917,8 +909,8 @@ void main() {
       ),
     );
     await tester.pump();
-    // 在途期间有持续动画的进度圈，不能用 pumpAndSettle 打开菜单。
-    await tester.tap(find.byKey(StudioDriverKeys.agentSwitcher));
+    // 在途期间有持续动画的进度圈，不能用 pumpAndSettle 打开列表。
+
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(
@@ -982,7 +974,7 @@ void main() {
       AgentDirectoryState(revision: 9, values: converged),
     );
     await _pump(tester, graph, converged);
-    await _ensureMenuOpen(tester);
+
     await tester.pump();
     expect(
       find.byKey(StudioDriverKeys.agentStop(_runningChild)),
@@ -1000,11 +992,11 @@ void main() {
     await _close(tester, graph);
   });
 
-  testWidgets('菜单重建时命令已在途会重新启动未确认计时', (tester) async {
+  testWidgets('列表重建时命令已在途会重新启动未确认计时', (tester) async {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     final gate = Completer<void>();
     transport.stopGate = gate;
     await tester.tap(find.byKey(StudioDriverKeys.agentStop(_runningChild)));
@@ -1015,7 +1007,7 @@ void main() {
     );
     await tester.pump();
 
-    // 换一个全新的菜单实例（新 State）：在途事实与计时都要能从命令板恢复。
+    // 换一个全新的列表实例（新 State）：在途事实与计时都要能从命令板恢复。
     await tester.pumpWidget(
       ProviderScope(
         overrides: [appGraphProvider.overrideWithValue(graph)],
@@ -1028,7 +1020,7 @@ void main() {
           ],
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
-            body: AgentSwitcherMenu(
+            body: directoryFixture(
               key: UniqueKey(),
               agents: _members(),
               workspaceRows: const [],
@@ -1039,7 +1031,7 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.byKey(StudioDriverKeys.agentSwitcher));
+
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(
@@ -1053,7 +1045,7 @@ void main() {
     expect(
       find.byKey(ValueKey('agent-stop-unconfirmed-$_runningChild')),
       findsOneWidget,
-      reason: '重建后的菜单同样会提示未确认',
+      reason: '重建后的列表同样会提示未确认',
     );
     expect(
       tester
@@ -1076,7 +1068,7 @@ void main() {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     final gate = Completer<void>();
     transport.stopGate = gate;
     await tester.tap(find.byKey(StudioDriverKeys.agentStop(_runningChild)));
@@ -1160,7 +1152,7 @@ void main() {
     final transport = _AgentStopTransport();
     final graph = await _graph(tester, transport);
     await _pump(tester, graph, _members());
-    await _openMenu(tester);
+
     transport.stopError = const StudioFailure(
       code: StudioFailureCode.conflict,
       message: 'raw stale stop',
@@ -1197,7 +1189,7 @@ void main() {
       AgentDirectoryState(revision: 10, values: converged),
     );
     await _pump(tester, graph, converged);
-    await _ensureMenuOpen(tester);
+
     await tester.pump();
     expect(
       find.byKey(ValueKey('agent-stop-failure-$_runningChild')),

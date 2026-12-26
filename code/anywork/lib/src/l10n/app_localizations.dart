@@ -17259,17 +17259,17 @@ abstract class AppLocalizations {
   /// **'Could not show file location'**
   String get attachmentLocationRevealFailed;
 
-  /// No description provided for @statusAgentInfoEntry.
+  /// No description provided for @agentInfoSubagents.
   ///
   /// In en, this message translates to:
-  /// **'Agent information'**
-  String get statusAgentInfoEntry;
+  /// **'Subagents'**
+  String get agentInfoSubagents;
 
-  /// No description provided for @agentInfoRoot.
+  /// No description provided for @agentInfoEffortValue.
   ///
   /// In en, this message translates to:
-  /// **'Root agent'**
-  String get agentInfoRoot;
+  /// **'{effort, select, low{Low reasoning} medium{Medium reasoning} high{High reasoning} xhigh{Extra high reasoning} other{Reasoning {effort}}}'**
+  String agentInfoEffortValue(String effort);
 
   /// No description provided for @agentInfoChild.
   ///
@@ -17714,30 +17714,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Back to list'**
   String get agentInfoBackToList;
-
-  /// No description provided for @agentInfoSubagents.
-  ///
-  /// In en, this message translates to:
-  /// **'Subagents'**
-  String get agentInfoSubagents;
-
-  /// No description provided for @agentInfoOpenChild.
-  ///
-  /// In en, this message translates to:
-  /// **'Open conversation'**
-  String get agentInfoOpenChild;
-
-  /// No description provided for @agentInfoPauseCats.
-  ///
-  /// In en, this message translates to:
-  /// **'Pause cat animations'**
-  String get agentInfoPauseCats;
-
-  /// No description provided for @agentInfoResumeCats.
-  ///
-  /// In en, this message translates to:
-  /// **'Play cat animations'**
-  String get agentInfoResumeCats;
 
   /// No description provided for @agentInfoAwaitingStorage.
   ///

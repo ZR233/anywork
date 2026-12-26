@@ -9770,10 +9770,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get attachmentLocationRevealFailed => 'Could not show file location';
 
   @override
-  String get statusAgentInfoEntry => 'Agent information';
+  String get agentInfoSubagents => 'Subagents';
 
   @override
-  String get agentInfoRoot => 'Root agent';
+  String agentInfoEffortValue(String effort) {
+    String _temp0 = intl.Intl.selectLogic(effort, {
+      'low': 'Low reasoning',
+      'medium': 'Medium reasoning',
+      'high': 'High reasoning',
+      'xhigh': 'Extra high reasoning',
+      'other': 'Reasoning $effort',
+    });
+    return '$_temp0';
+  }
 
   @override
   String get agentInfoChild => 'Child agent';
@@ -10007,18 +10016,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agentInfoBackToList => 'Back to list';
-
-  @override
-  String get agentInfoSubagents => 'Subagents';
-
-  @override
-  String get agentInfoOpenChild => 'Open conversation';
-
-  @override
-  String get agentInfoPauseCats => 'Pause cat animations';
-
-  @override
-  String get agentInfoResumeCats => 'Play cat animations';
 
   @override
   String get agentInfoAwaitingStorage => 'Awaiting save';

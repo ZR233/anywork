@@ -42,7 +42,7 @@ account_id = "desktop-acp-wait-child"
 
 | `--case` | 环境 | 验证 |
 | --- | --- | --- |
-| `acp_wait_l3` | `ANYWORK_ACP_DESKTOP_SCENARIO=L3`；`project/.acp-live-marker-1` 至 `-5` 写不同的 `ACPLIVE-L3-CHILD-1` 至 `-5`（无换行）；fixture root 的 `scale` 可写 `0.5` | 根在第一份产物出现而第五份未完成时仍在同一轮等待；菜单显示根与五个真实成员；最终同一轮正常结束，五份产物严格匹配，时间线显示五项汇总。 |
+| `acp_wait_l3` | `ANYWORK_ACP_DESKTOP_SCENARIO=L3`；`project/.acp-live-marker-1` 至 `-5` 写不同的 `ACPLIVE-L3-CHILD-1` 至 `-5`（无换行）；fixture root 的 `scale` 可写 `0.5` | 根在第一份产物出现而第五份未完成时仍在同一轮等待；顶栏打开右栏列表，显示根与五个真实成员，底栏直接打开当前详情；最终同一轮正常结束，五份产物严格匹配，时间线显示五项汇总。 |
 | `acp_wait_park` | `ANYWORK_ACP_DESKTOP_SCENARIO=L4`；`ANYWORK_ACP_DESKTOP_WORKER_OUTPUT=child-done.txt`、`ANYWORK_ACP_DESKTOP_RESULT=summary.txt`、`ANYWORK_ACP_DESKTOP_RELEASE=release-child`；`project/.acp-live-marker-1` 写单个合成 marker（无换行） | 原轮正常结束后面板显示等待和 Stop；释放子成员后恰好多一个原生完成，汇总与子产物严格匹配。 |
 | `acp_wait_park` | 同上一行，改 `ANYWORK_ACP_DESKTOP_SCENARIO=L4-CANCEL`、`ANYWORK_ACP_DESKTOP_STOP=1` | 点击正式 Stop，确认撤销等待后才放行子成员；匹配子产物，继续观察完整 30 秒，没有新运行或汇总。 |
 

@@ -13,6 +13,7 @@ import '../../conversation/timeline/tools/support/run_code_detail_body.dart';
 import '../../conversation/timeline/widgets/timeline_activity_clock.dart';
 import '../../conversation/timeline/widgets/timeline_activity_row.dart';
 import '../models/agent_info_view_data.dart';
+import 'subagent_list.dart' show MemberOverviewBuilder;
 
 extension _AgentInfoLocalizationsX on BuildContext {
   AppLocalizations get l10n => AppLocalizations.of(this);
@@ -53,7 +54,7 @@ class AgentInfoPanelView extends StatefulWidget {
   final Widget Function(BuildContext context, String url)? imageBuilder;
   final List<AgentBackgroundTaskViewData> backgroundTasks;
   final bool initiallyExpandBackgroundTasks;
-  final Widget? memberOverview;
+  final MemberOverviewBuilder? memberOverview;
   final DateTime Function()? now;
   final Widget? costDetails;
 
@@ -102,7 +103,7 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
           child: CustomScrollView(
             slivers: [
               if (widget.memberOverview case final overview?)
-                SliverToBoxAdapter(child: overview),
+                SliverToBoxAdapter(child: overview(data)),
               SliverPadding(
                 padding: const EdgeInsets.all(16),
                 sliver: SliverList.list(
@@ -157,8 +158,11 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
     final roleName = data is NativeAgentInfoViewData
         ? data.roleDisplayName ?? data.role
         : data.role;
-    final role = roleName.isEmpty || roleName == 'root'
-        ? (data.isChild ? l10n.agentInfoChild : l10n.agentInfoRoot)
+    final role =
+        roleName.isEmpty ||
+            roleName == 'root' ||
+            (!data.isChild && roleName == 'planner')
+        ? (data.isChild ? l10n.agentInfoChild : l10n.rolePlanner)
         : roleName;
     final facts = switch (data) {
       NativeAgentInfoViewData() => [

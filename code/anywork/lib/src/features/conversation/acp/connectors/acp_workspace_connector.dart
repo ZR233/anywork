@@ -27,9 +27,14 @@ import 'acp_timeline_connector.dart';
 
 /// Adapts ACP session data and actions to the shared conversation workspace.
 class AcpWorkspaceConnector extends ConsumerWidget {
-  const AcpWorkspaceConnector({super.key, required this.threadId});
+  const AcpWorkspaceConnector({
+    super.key,
+    this.workspaceKey,
+    required this.threadId,
+  });
 
   final String threadId;
+  final GlobalKey<ConversationWorkspaceState>? workspaceKey;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -72,6 +77,31 @@ class AcpWorkspaceConnector extends ConsumerWidget {
     const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
     final showPlanEntry = hasHostPlan && !pending;
 
+    Widget agentInfo(BuildContext context) => Consumer(
+      builder: (context, ref, _) {
+        final mcp = ref.watch(
+          threadMcpProvider(threadId).select(
+            (state) => (
+              active: state.value?.active,
+              generation: state.value?.generation,
+            ),
+          ),
+        );
+        return AcpAgentInfoPanelConnector(
+          key: ValueKey(threadId),
+          threadId: threadId,
+          metadata: ref.watch(
+            acpConversationStateProvider(threadId).select(
+              (state) => acpAgentInfoMetadata(
+                state.isLoading ? null : state.asData?.value,
+                mcpActive: mcp.active,
+                mcpGeneration: mcp.generation,
+              ),
+            ),
+          ),
+        );
+      },
+    );
     return ColoredBox(
       color: context.colors.surface,
       child: ConversationWorkspace(
@@ -85,30 +115,11 @@ class AcpWorkspaceConnector extends ConsumerWidget {
         workflowPanel: hasWorkflow
             ? (_) => AcpWorkflowGraphPanelConnector(threadId: threadId)
             : null,
-        agentInfoPanel: (_) => Consumer(
-          builder: (context, ref, _) {
-            final mcp = ref.watch(
-              threadMcpProvider(threadId).select(
-                (state) => (
-                  active: state.value?.active,
-                  generation: state.value?.generation,
-                ),
-              ),
-            );
-            return AcpAgentInfoPanelConnector(
-              key: ValueKey(threadId),
-              threadId: threadId,
-              metadata: ref.watch(
-                acpConversationStateProvider(threadId).select(
-                  (state) => acpAgentInfoMetadata(
-                    state.isLoading ? null : state.asData?.value,
-                    mcpActive: mcp.active,
-                    mcpGeneration: mcp.generation,
-                  ),
-                ),
-              ),
-            );
-          },
+        key: workspaceKey,
+        agentInfoPanel: agentInfo,
+        agentListPanel: (context) => AgentListPanelConnector(
+          threadId: threadId,
+          currentDetails: agentInfo(context),
         ),
         plan: pending || hasHostPlan
             ? ConversationWorkspacePlan(
@@ -170,7 +181,8 @@ class AcpWorkspaceConnector extends ConsumerWidget {
         },
         statusBarBuilder: (_, sidebar) => AcpStatusBarConnector(
           threadId: threadId,
-          agentInfoSelected: sidebar.isPanelOpen(agentInfoKind),
+          agentInfoSelected:
+              !sidebar.showingAgentList && sidebar.isPanelOpen(agentInfoKind),
           onToggleAgentInfo: sidebar.onTogglePanel(agentInfoKind),
           workflowExpanded: sidebar.isPanelOpen(workflowKind),
           onToggleWorkflow: sidebar.onTogglePanel(workflowKind),
