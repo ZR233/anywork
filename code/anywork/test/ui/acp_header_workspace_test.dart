@@ -10,7 +10,7 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/models/cost_ledger.dart';
 import 'package:anywork/src/domain/models/studio_models.dart';
 import 'package:anywork_client/statistics.dart' show StatisticsHealth;
-import 'package:anywork/src/features/shell/agent_switcher_menu.dart';
+import 'package:anywork/src/features/shell/agent_list_button.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/platform/terminal_launcher.dart';
@@ -190,7 +190,7 @@ void main() {
         find.byKey(StudioDriverKeys.sessionOpenWorkspaceMenu),
         findsOneWidget,
       );
-      expect(find.byType(AgentSwitcherMenu), findsNothing);
+      expect(find.byType(AgentListButton), findsNothing);
       expect(find.textContaining('自动选模'), findsNothing);
       expect(find.textContaining('快速'), findsNothing);
       expect(find.textContaining('Native'), findsNothing);
@@ -214,7 +214,7 @@ void main() {
         find.byKey(StudioDriverKeys.sessionOpenWorkspaceMenu),
         findsOneWidget,
       );
-      expect(find.byType(AgentSwitcherMenu), findsOneWidget);
+      expect(find.byType(AgentListButton), findsOneWidget);
       expect(find.textContaining('自动选模'), findsOneWidget);
       expect(find.textContaining('快速'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -229,7 +229,7 @@ void main() {
         await tester.pump();
         final workspace = find.byKey(StudioDriverKeys.sessionOpenWorkspaceMenu);
         final cost = find.byKey(StudioDriverKeys.sessionCost);
-        final agents = find.byType(AgentSwitcherMenu);
+        final agents = find.byType(AgentListButton);
         expect(tester.getCenter(agents).dy, tester.getCenter(cost).dy);
         expect(tester.getCenter(workspace).dy, tester.getCenter(cost).dy);
         expect(tester.takeException(), isNull);
@@ -258,7 +258,7 @@ void main() {
       final graph = _testGraph(tester, transport: transport);
       final chip = find.byKey(StudioDriverKeys.sessionCost);
       final dialog = find.byType(AlertDialog);
-      final agents = find.byType(AgentSwitcherMenu);
+      final agents = find.byType(AgentListButton);
       final root = _root(acp: false);
       const refreshed = CostSummary(
         standard: CostTotals(
@@ -318,7 +318,7 @@ void main() {
       );
       await tester.pump();
       final l10n = AppLocalizations.of(tester.element(chip));
-      final originalAgents = tester.widget<AgentSwitcherMenu>(agents);
+      final originalAgents = tester.widget<AgentListButton>(agents);
       expect(
         graph.client.observations.demandCount<SessionCostsStateView>('session'),
         1,
@@ -407,7 +407,7 @@ void main() {
         ClientResourcePhase.registered,
         ClientResourcePhase.acquired,
       ]);
-      expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
+      expect(tester.widget<AgentListButton>(agents), same(originalAgents));
       expect(
         find.descendant(of: dialog, matching: find.text(r'$12.38')),
         findsWidgets,
@@ -458,7 +458,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('MATERIAL ACCOUNT'), findsOneWidget);
-      expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
+      expect(tester.widget<AgentListButton>(agents), same(originalAgents));
 
       graph.client.retryResource<SessionCostsStateView>(root.sessionId);
       await pumpClientUntil(
@@ -502,9 +502,7 @@ void main() {
     await tester.pumpAndSettle();
     final store = graph.client.existingSessionCosts(root.sessionId)!;
     final l10n = AppLocalizations.of(tester.element(chip));
-    final agents = tester.widget<AgentSwitcherMenu>(
-      find.byType(AgentSwitcherMenu),
-    );
+    final agents = tester.widget<AgentListButton>(find.byType(AgentListButton));
     Finder insideChip(Finder child) =>
         find.descendant(of: chip, matching: child);
     void expectUnresolved(String label) {
@@ -556,7 +554,7 @@ void main() {
       isNull,
     );
     expect(
-      tester.widget<AgentSwitcherMenu>(find.byType(AgentSwitcherMenu)),
+      tester.widget<AgentListButton>(find.byType(AgentListButton)),
       same(agents),
     );
 

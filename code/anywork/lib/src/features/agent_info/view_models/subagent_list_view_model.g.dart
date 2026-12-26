@@ -17,7 +17,7 @@ final subagentListViewModelProvider = SubagentListViewModelFamily._();
 /// The visible conversation owns the observations. Never open a child or
 /// request its timeline just to display a row in the sidebar.
 final class SubagentListViewModelProvider
-    extends $NotifierProvider<SubagentListViewModel, SubagentListData> {
+    extends $NotifierProvider<SubagentListViewModel, AgentDirectorySnapshot?> {
   /// The visible conversation owns the observations. Never open a child or
   /// request its timeline just to display a row in the sidebar.
   SubagentListViewModelProvider._({
@@ -46,10 +46,10 @@ final class SubagentListViewModelProvider
   SubagentListViewModel create() => SubagentListViewModel();
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(SubagentListData value) {
+  Override overrideWithValue(AgentDirectorySnapshot? value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<SubagentListData>(value),
+      providerOverride: $SyncValueProvider<AgentDirectorySnapshot?>(value),
     );
   }
 
@@ -65,7 +65,7 @@ final class SubagentListViewModelProvider
 }
 
 String _$subagentListViewModelHash() =>
-    r'13da4a8d2b391aa0f52939998eb22554ed41ef12';
+    r'cd3d84b4527b71d83b96ed8008d85018ef658f93';
 
 /// The visible conversation owns the observations. Never open a child or
 /// request its timeline just to display a row in the sidebar.
@@ -74,9 +74,9 @@ final class SubagentListViewModelFamily extends $Family
     with
         $ClassFamilyOverride<
           SubagentListViewModel,
-          SubagentListData,
-          SubagentListData,
-          SubagentListData,
+          AgentDirectorySnapshot?,
+          AgentDirectorySnapshot?,
+          AgentDirectorySnapshot?,
           String
         > {
   SubagentListViewModelFamily._()
@@ -101,20 +101,22 @@ final class SubagentListViewModelFamily extends $Family
 /// The visible conversation owns the observations. Never open a child or
 /// request its timeline just to display a row in the sidebar.
 
-abstract class _$SubagentListViewModel extends $Notifier<SubagentListData> {
+abstract class _$SubagentListViewModel
+    extends $Notifier<AgentDirectorySnapshot?> {
   late final _$args = ref.$arg as String;
   String get threadId => _$args;
 
-  SubagentListData build(String threadId);
+  AgentDirectorySnapshot? build(String threadId);
   @$mustCallSuper
   @override
   WhenComplete runBuild() {
-    final ref = this.ref as $Ref<SubagentListData, SubagentListData>;
+    final ref =
+        this.ref as $Ref<AgentDirectorySnapshot?, AgentDirectorySnapshot?>;
     final element =
         ref.element
             as $ClassProviderElement<
-              AnyNotifier<SubagentListData, SubagentListData>,
-              SubagentListData,
+              AnyNotifier<AgentDirectorySnapshot?, AgentDirectorySnapshot?>,
+              AgentDirectorySnapshot?,
               Object?,
               Object?
             >;

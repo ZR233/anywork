@@ -9770,9 +9770,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get attachmentLocationRevealFailed => 'Could not show file location';
 
   @override
-  String get statusAgentInfoEntry => 'Agent information';
-
-  @override
   String get agentInfoRoot => 'Root agent';
 
   @override
@@ -10007,12 +10004,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agentInfoBackToList => 'Back to list';
-
-  @override
-  String get agentInfoSubagents => 'Subagents';
-
-  @override
-  String get agentInfoOpenChild => 'Open conversation';
 
   @override
   String get agentInfoPauseCats => 'Pause cat animations';

@@ -64,15 +64,15 @@ void main() {
         phase: AgentExecutionPhase.running,
       ),
     ]);
-    final cat = initial.members.first.appearance;
+    final cat = initial.members[1].appearance;
     expect(cat, (breed: 0, coat: 3, hat: 1, collar: 2, dye: 5, offset: 4));
     expect(reopened.members.last.appearance, cat);
     expect(reopened.members.last.action, CatAction.read);
-    expect(reopened.members.first.appearance, isNot(cat));
+    expect(reopened.members[1].appearance, isNot(cat));
     expect(catAppearance('other-session', 'agent-5'), isNot(cat));
   });
 
-  test('descendants keep their parent and never include siblings, orphans or foreign agents', () {
+  test('a child sees the whole session once, including siblings and detached members', () {
     final rows = [
       _root,
       _agent('grandchild', parent: 'child'),
@@ -84,8 +84,19 @@ void main() {
       _agent('nested', parent: 'grandchild'),
     ];
     final data = subagentListData(threadId: 'thread-child', agents: rows);
-    expect(data.members.map((row) => row.task), ['任务 grandchild', '任务 nested']);
-    expect(data.members.last.parentTask, '任务 grandchild');
+    expect(data.members.map((row) => row.task), [
+      '任务 root',
+      '任务 sibling',
+      '任务 child',
+      '任务 grandchild',
+      '任务 nested',
+      '任务 orphan',
+    ]);
+    expect(
+      data.members.singleWhere((row) => row.current).threadId,
+      'thread-child',
+    );
+    expect(data.members[4].parentTask, '任务 grandchild');
     expect(subagentListData(threadId: 'missing', agents: rows).isEmpty, isTrue);
   });
 
@@ -113,7 +124,7 @@ void main() {
         activity: const AcpStudioAgentActivity(explicitlyClosed: true),
       ),
     ]);
-    expect(data.members.map((row) => row.status), [
+    expect(data.members.skip(1).map((row) => row.status), [
       SubagentStatus.preparing,
       SubagentStatus.awaitingStorage,
       SubagentStatus.scheduled,
@@ -134,7 +145,7 @@ void main() {
     final jobs = [
       for (final role in roles) _agent(role, role: role, state: running),
     ];
-    expect(_list(jobs).members.map((row) => row.action), [
+    expect(_list(jobs).members.skip(1).map((row) => row.action), [
       CatAction.search,
       CatAction.type,
       CatAction.repair,
@@ -142,7 +153,7 @@ void main() {
       CatAction.write,
     ]);
     expect(
-      _list(jobs, current: false).members.map((row) => row.action),
+      _list(jobs, current: false).members.skip(1).map((row) => row.action),
       everyElement(CatAction.rest),
     );
   });
@@ -166,7 +177,7 @@ void main() {
         threadId: _root.threadId,
         agents: [_root, agent],
         current: current,
-        acpRow: (id) => SessionDirectoryRow(
+        directoryRow: (id) => SessionDirectoryRow(
           sessionId: agent.sessionId,
           agentId: agent.agentId,
           parentAgentId: agent.parentAgentId,
@@ -187,7 +198,7 @@ void main() {
           acpActivity: activity,
           updatedAt: agent.updatedAt,
         ),
-      ).members.single.status;
+      ).members.last.status;
 
       expect(status(member, null), SubagentStatus.idle);
       expect(
@@ -240,13 +251,13 @@ void main() {
           ),
       ],
     );
-    expect(data.members.map((row) => row.status), [
+    expect(data.members.skip(1).map((row) => row.status), [
       SubagentStatus.input,
       SubagentStatus.approval,
       SubagentStatus.waiting,
     ]);
     expect(
-      data.members.map((row) => row.action),
+      data.members.skip(1).map((row) => row.action),
       everyElement(CatAction.drink),
     );
   });
@@ -274,9 +285,9 @@ void main() {
       expect(find.text('摘要 idle'), findsOneWidget);
       await tester.tap(find.text('返回列表'));
       await tester.pump();
-      await tester.tap(find.byTooltip('暂停猫咪动画'));
+      await tester.tap(find.text('暂停猫咪动画'));
       await tester.pump();
-      expect(find.byTooltip('播放猫咪动画'), findsOneWidget);
+      expect(find.text('播放猫咪动画'), findsOneWidget);
       expect(find.text('运行中'), findsOneWidget);
       await tester.tap(find.text('已关闭'));
       await tester.pump();
@@ -286,15 +297,37 @@ void main() {
       expect(find.text('任务 work'), findsNothing);
       await tester.tap(find.text('返回列表'));
       await tester.pump();
-      expect(find.byTooltip('播放猫咪动画'), findsOneWidget);
+      expect(find.text('播放猫咪动画'), findsOneWidget);
       expect(find.text('任务 closed'), findsOneWidget);
       await tester.tap(find.text('任务 idle'));
       await tester.pump();
       await tester.pumpWidget(_view(_list([closed])));
-      expect(find.byTooltip('播放猫咪动画'), findsNothing);
+      expect(find.text('播放猫咪动画'), findsNothing);
       expect(find.text('任务 closed'), findsOneWidget);
     },
   );
+
+  testWidgets('a sibling opens only from its own navigation action', (
+    tester,
+  ) async {
+    final data = subagentListData(
+      threadId: 'thread-first',
+      agents: [_root, _agent('first'), _agent('second')],
+    );
+    final opened = <String>[];
+    await tester.pumpWidget(_view(data, onOpen: opened.add));
+    expect(find.byKey(const ValueKey('agent-open-thread-first')), findsNothing);
+    await tester.tap(find.text('任务 second'));
+    await tester.pump();
+    expect(find.text('摘要 second'), findsOneWidget);
+    expect(opened, isEmpty);
+    await tester.tap(find.text('返回列表'));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('agent-open-thread-second')));
+    await tester.pump();
+    expect(opened, ['thread-second']);
+    expect(find.text('摘要 second'), findsNothing);
+  });
 
   testWidgets('returning from details restores the list position', (
     tester,
@@ -303,7 +336,7 @@ void main() {
       for (var index = 0; index < 25; index++) _agent('item-$index'),
     ]);
     await tester.pumpWidget(_view(data));
-    await tester.tap(find.text('当前智能体'));
+    await tester.tap(find.text('任务 root'));
     await tester.pump();
     expect(find.text('当前会话详情'), findsOneWidget);
     expect(find.text('打开子会话'), findsNothing);
@@ -331,7 +364,7 @@ void main() {
         phase: AgentExecutionPhase.running,
       );
       await tester.pumpWidget(_view(_list([member]), compact: true));
-      expect(find.byTooltip('暂停猫咪动画'), findsNothing);
+      expect(find.text('暂停猫咪动画'), findsNothing);
       expect(
         tester.widget<SubagentCat>(find.byType(SubagentCat)).clock,
         isNull,
@@ -345,7 +378,11 @@ void main() {
   );
 }
 
-Widget _view(SubagentListData data, {bool compact = false}) => MaterialApp(
+Widget _view(
+  SubagentListData data, {
+  bool compact = false,
+  ValueChanged<String>? onOpen,
+}) => MaterialApp(
   theme: pureStudioTheme(),
   locale: const Locale('zh'),
   supportedLocales: AppLocalizations.supportedLocales,
@@ -364,8 +401,9 @@ Widget _view(SubagentListData data, {bool compact = false}) => MaterialApp(
         child: SubagentList(
           data: data,
           currentDetails: const Text('当前会话详情'),
-          childDetails: (_, overview) => SingleChildScrollView(child: overview),
-          onOpen: (_) {},
+          childDetails: (_, overview) =>
+              SingleChildScrollView(child: overview(null)),
+          onOpen: onOpen ?? (_) {},
         ),
       ),
     ),

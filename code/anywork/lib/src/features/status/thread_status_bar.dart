@@ -191,8 +191,8 @@ class ThreadStatusBar extends StatelessWidget {
                   ? Icons.smart_toy
                   : Icons.smart_toy_outlined,
               iconOnly: true,
-              label: context.l10n.statusAgentInfoEntry,
-              tooltip: context.l10n.statusAgentInfoEntry,
+              label: context.l10n.agentInfoCurrent,
+              tooltip: context.l10n.agentInfoCurrent,
               selected: agentInfoSelected,
               onPressed: onToggleAgentInfo,
             ),

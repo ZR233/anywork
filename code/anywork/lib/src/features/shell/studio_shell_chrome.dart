@@ -1,8 +1,9 @@
 part of 'studio_shell.dart';
 
 class SessionHeader extends ConsumerWidget {
-  const SessionHeader({required this.state, super.key});
+  const SessionHeader({required this.state, this.onOpenAgents, super.key});
 
+  final VoidCallback? onOpenAgents;
   final HeaderView state;
 
   @override
@@ -12,9 +13,6 @@ class SessionHeader extends ConsumerWidget {
         ? null
         : ref.watch(sessionAgentsProvider(thread.sessionId));
     final project = state.selectedProject;
-    final recoveryIssues =
-        ref.watch(recoveryStoreProvider).value?.values ??
-        const <StudioRecoveryIssue>[];
     final projectLabel = project == null
         ? ''
         : project.isStandalone
@@ -115,11 +113,10 @@ class SessionHeader extends ConsumerWidget {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               if (state.agents.isNotEmpty) ...[
-                AgentSwitcherMenu(
+                AgentListButton(
                   agents: state.agents,
                   workspaceRows: state.workspaceRows,
-                  recoveryIssues: recoveryIssues,
-                  selectedThreadId: state.selectedThreadId,
+                  onPressed: onOpenAgents,
                   pendingInteractionThreadIds: {
                     for (final interaction in state.pendingInteractions)
                       interaction.threadId,

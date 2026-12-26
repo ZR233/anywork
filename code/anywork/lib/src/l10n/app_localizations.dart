@@ -17259,12 +17259,6 @@ abstract class AppLocalizations {
   /// **'Could not show file location'**
   String get attachmentLocationRevealFailed;
 
-  /// No description provided for @statusAgentInfoEntry.
-  ///
-  /// In en, this message translates to:
-  /// **'Agent information'**
-  String get statusAgentInfoEntry;
-
   /// No description provided for @agentInfoRoot.
   ///
   /// In en, this message translates to:
@@ -17714,18 +17708,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Back to list'**
   String get agentInfoBackToList;
-
-  /// No description provided for @agentInfoSubagents.
-  ///
-  /// In en, this message translates to:
-  /// **'Subagents'**
-  String get agentInfoSubagents;
-
-  /// No description provided for @agentInfoOpenChild.
-  ///
-  /// In en, this message translates to:
-  /// **'Open conversation'**
-  String get agentInfoOpenChild;
 
   /// No description provided for @agentInfoPauseCats.
   ///

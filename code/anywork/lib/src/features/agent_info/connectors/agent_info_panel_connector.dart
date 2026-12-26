@@ -23,7 +23,9 @@ import '../../conversation/timeline/connectors/timeline_media_connector.dart';
 import '../agent_info_views.dart';
 import '../view_models/agent_info_view_model.dart';
 import '../widgets/agent_statistics_history_dialog.dart';
-import 'subagent_list_connector.dart';
+import '../../../presentation/providers/recovery_store.dart';
+import '../view_models/subagent_list_view_model.dart';
+import 'agent_directory.dart';
 
 typedef AgentInfoStopAction = Future<void> Function();
 
@@ -49,14 +51,48 @@ class NativeAgentInfoPanelConnector extends StatelessWidget {
   final String threadId;
 
   @override
-  Widget build(BuildContext context) => SubagentListConnector(
-    threadId: threadId,
-    currentDetails: _NativeDetails(threadId: threadId),
-    childDetails: _childDetails,
-  );
+  Widget build(BuildContext context) => _NativeDetails(threadId: threadId);
 }
 
-Widget _childDetails(SubagentRowData row, Widget overview) {
+class AgentListPanelConnector extends ConsumerWidget {
+  const AgentListPanelConnector({
+    required this.threadId,
+    required this.currentDetails,
+    super.key,
+  });
+
+  final String threadId;
+  final Widget currentDetails;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = subagentListViewModelProvider(threadId);
+    final snapshot = ref.watch(provider);
+    if (snapshot == null || snapshot.data.isEmpty) {
+      return Center(child: Text(context.l10n.conversationDirectoryUnavailable));
+    }
+    return AgentDirectory(
+      key: ValueKey(threadId),
+      snapshot: snapshot,
+      recoveryIssues:
+          ref.watch(recoveryStoreProvider).value?.values ?? const [],
+      currentDetails: currentDetails,
+      childDetails: _memberDetails,
+      onOpen: (id) async {
+        try {
+          await ref.read(provider.notifier).open(id);
+        } catch (error) {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(context.recoveryIssueFailureLabel(error))),
+          );
+        }
+      },
+    );
+  }
+}
+
+Widget _memberDetails(SubagentRowData row, MemberOverviewBuilder overview) {
   final identity = row.acpIdentity;
   if (identity == null) {
     return _NativeDetails(threadId: row.threadId, overview: overview);
@@ -76,7 +112,7 @@ class _NativeDetails extends ConsumerWidget {
   const _NativeDetails({required this.threadId, this.overview});
 
   final String threadId;
-  final Widget? overview;
+  final MemberOverviewBuilder? overview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -128,11 +164,7 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
           }),
         );
     if (target == null) return const AgentInfoPanelView();
-    return SubagentListConnector(
-      threadId: threadId,
-      currentDetails: _AcpDetails(target: target, metadata: metadata),
-      childDetails: _childDetails,
-    );
+    return _AcpDetails(target: target, metadata: metadata);
   }
 }
 
@@ -141,7 +173,7 @@ class _AcpDetails extends ConsumerWidget {
 
   final AcpSessionTargetView target;
   final AcpAgentInfoMetadata? metadata;
-  final Widget? overview;
+  final MemberOverviewBuilder? overview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -176,7 +208,7 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
     this.costDetails,
   });
 
-  final Widget? overview;
+  final MemberOverviewBuilder? overview;
   final Widget? costDetails;
   final String threadId;
   final Object request;

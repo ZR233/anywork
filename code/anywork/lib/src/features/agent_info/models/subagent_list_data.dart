@@ -55,6 +55,10 @@ final class SubagentRowData {
     required this.status,
     required this.updatedAt,
     this.acpIdentity,
+    this.current = false,
+    this.root = false,
+    this.depth = 0,
+    this.modelIdentity,
     this.retired = false,
     this.model,
     this.parentTask,
@@ -62,6 +66,10 @@ final class SubagentRowData {
   });
 
   final String threadId;
+  final bool current;
+  final bool root;
+  final int depth;
+  final ({String account, String model, String? effort})? modelIdentity;
   final CatAppearance appearance;
   final String task;
   final String role;
@@ -103,10 +111,12 @@ final class SubagentListData {
 
   SubagentListData(Iterable<SubagentRowData> rows)
     : members = List.unmodifiable(
-        rows.where((row) => row.status != SubagentStatus.closed),
+        rows.where((row) => row.current || row.status != SubagentStatus.closed),
       ),
       closed = List.unmodifiable(
-        rows.where((row) => row.status == SubagentStatus.closed),
+        rows.where(
+          (row) => !row.current && row.status == SubagentStatus.closed,
+        ),
       );
 
   final List<SubagentRowData> members;

@@ -19,6 +19,7 @@ typedef _SidebarSelection = ({ConversationSidebarPanelKind kind, bool open});
 /// 收起、面板切换与宽屏分栏/全宽选择。
 class ConversationSidebarState<F> {
   bool _open = false;
+  bool showingAgentList = false;
   ConversationSidebarPanelKind? _activeKind;
   final Map<ConversationSidebarPanelKind, ConversationSidebarLayoutMode>
   _modeByKind = {};

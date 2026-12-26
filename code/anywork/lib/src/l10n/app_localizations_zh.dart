@@ -9206,9 +9206,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get attachmentLocationRevealFailed => '无法定位文件';
 
   @override
-  String get statusAgentInfoEntry => '智能体信息';
-
-  @override
   String get agentInfoRoot => '根智能体';
 
   @override
@@ -9442,12 +9439,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get agentInfoBackToList => '返回列表';
-
-  @override
-  String get agentInfoSubagents => '子智能体';
-
-  @override
-  String get agentInfoOpenChild => '打开子会话';
 
   @override
   String get agentInfoPauseCats => '暂停猫咪动画';

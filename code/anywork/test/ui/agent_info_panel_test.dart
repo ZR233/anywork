@@ -10,6 +10,8 @@ import 'package:anywork/src/features/agent_info/views/subagent_list.dart';
 import 'package:anywork/src/features/agent_info/views/agent_info_panel_view.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_connector.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
+import 'package:anywork/src/features/shell/shell_view.dart';
+import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -341,20 +343,51 @@ void main() {
           true,
       'initial Native metadata',
     );
+    final workspace = GlobalKey<ConversationWorkspaceState>();
     await tester.pumpWidget(
-      _scope(graph, const AgentWorkspacePane(threadId: 'thread-main')),
+      _scope(
+        graph,
+        Column(
+          children: [
+            Consumer(
+              builder: (_, ref, _) => SessionHeader(
+                state: ref.watch(headerViewProvider),
+                onOpenAgents: () => workspace.currentState!.openAgentList(),
+              ),
+            ),
+            Expanded(
+              child: AgentWorkspacePane(
+                threadId: 'thread-main',
+                workspaceKey: workspace,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
     await tester.pumpAndSettle();
     expect(transport.reads, isEmpty);
     expect(tester.widget<StatusBarButton>(_entry).selected, isFalse);
+    final header = find.byKey(StudioDriverKeys.agentSwitcher);
+    await tester.tap(header);
+    await tester.pump();
+    expect(find.byType(SubagentList), findsOneWidget);
+    expect(
+      find.byKey(StudioDriverKeys.agentRow('thread-reviewer')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(StudioDriverKeys.agentRow('thread-main')),
+      findsOneWidget,
+    );
+    expect(tester.widget<StatusBarButton>(_entry).selected, isFalse);
+    expect(transport.reads, isEmpty);
 
     await tester.tap(_entry);
     await tester.pump();
     expect(_panel, findsOneWidget);
     expect(tester.widget<StatusBarButton>(_entry).selected, isTrue);
-    expect(transport.reads, isEmpty);
-    await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
-    await tester.pump();
+    expect(find.byType(SubagentList), findsNothing);
     expect(
       find.descendant(
         of: _panel,
@@ -405,9 +438,7 @@ void main() {
 
     await tester.tap(_entry);
     await tester.pump();
-    expect(transport.reads, hasLength(3));
-    await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
-    await tester.pump();
+    expect(find.byType(SubagentList), findsNothing);
     expect(transport.reads, hasLength(4));
     transport.reads[3].reply.complete(_native(name: 'Reopened snapshot'));
     await tester.pumpAndSettle();
@@ -1167,7 +1198,12 @@ void main() {
       await tester.pumpWidget(
         _scope(
           graph,
-          const NativeAgentInfoPanelConnector(threadId: 'thread-main'),
+          const AgentListPanelConnector(
+            threadId: 'thread-main',
+            currentDetails: NativeAgentInfoPanelConnector(
+              threadId: 'thread-main',
+            ),
+          ),
         ),
       );
       await tester.pump();
@@ -1177,12 +1213,14 @@ void main() {
           .widget<SubagentList>(find.byType(SubagentList))
           .data
           .members
-          .single;
+          .singleWhere((row) => !row.current);
       expect(initial.status, SubagentStatus.idle);
       expect(initial.threadId, member.threadId);
       expect(find.text(member.task), findsOneWidget);
 
-      await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
+      await tester.tap(
+        find.byKey(StudioDriverKeys.agentTaskSummary('thread-main')),
+      );
       await tester.pump();
       expect(find.text(member.task), findsNothing);
       expect(transport.reads, hasLength(1));
@@ -1298,7 +1336,7 @@ void main() {
           .widget<SubagentList>(find.byType(SubagentList))
           .data
           .members
-          .single;
+          .singleWhere((row) => !row.current);
       expect(current.appearance, initial.appearance);
       expect(current.model, 'gpt-6.2-sol');
       expect(current.action, CatAction.read);
@@ -1331,7 +1369,7 @@ void main() {
         transport.feeds.where((f) => f.threadId == member.threadId),
         isEmpty,
       );
-      await tester.tap(find.text(_l10n(tester).agentInfoOpenChild));
+      await tester.tap(find.text(_l10n(tester).threadOpenAction));
       await pumpClientUntil(
         tester,
         () => client.selection.state.selectedThreadId == member.threadId,

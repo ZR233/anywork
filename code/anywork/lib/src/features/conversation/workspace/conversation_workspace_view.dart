@@ -54,6 +54,7 @@ final class ConversationWorkspacePlanHistory {
 final class ConversationWorkspaceSidebar {
   const ConversationWorkspaceSidebar._({
     required this.isOpen,
+    required this.showingAgentList,
     required this.activeKind,
     required this.onToggleSidebar,
     required this.onTogglePanel,
@@ -63,6 +64,7 @@ final class ConversationWorkspaceSidebar {
   });
 
   final bool isOpen;
+  final bool showingAgentList;
   final ConversationSidebarPanelKind? activeKind;
   final VoidCallback? onToggleSidebar;
   final VoidCallback? Function(ConversationSidebarPanelKind kind) onTogglePanel;
@@ -88,6 +90,7 @@ class ConversationWorkspace extends StatefulWidget {
     this.plan,
     this.taskPanel,
     this.agentInfoPanel,
+    this.agentListPanel,
     this.topBanner,
     this.readingAction,
     this.readingBanner,
@@ -112,6 +115,7 @@ class ConversationWorkspace extends StatefulWidget {
 
   /// Reads agent information even when only directory identity is available.
   final WidgetBuilder? agentInfoPanel;
+  final WidgetBuilder? agentListPanel;
 
   final Widget? topBanner;
   final Widget? readingAction;
@@ -119,10 +123,23 @@ class ConversationWorkspace extends StatefulWidget {
   final Widget? readingOverlay;
 
   @override
-  State<ConversationWorkspace> createState() => _ConversationWorkspaceState();
+  State<ConversationWorkspace> createState() => ConversationWorkspaceState();
 }
 
-class _ConversationWorkspaceState extends State<ConversationWorkspace> {
+class ConversationWorkspaceState extends State<ConversationWorkspace> {
+  int _listRequest = 0;
+
+  /// 顶栏始终定位到列表，即使右栏正在查看某个成员。
+  void openAgentList() {
+    if (widget.agentListPanel == null) return;
+    setState(() {
+      _listRequest++;
+      _sidebar!
+        ..showingAgentList = true
+        ..openPanel(ConversationSidebarPanelKind.agentInfo);
+    });
+  }
+
   final _localStorage = PageStorageBucket();
   late PageStorageBucket _storage;
   ConversationSidebarState<ConversationWorkspaceFile>? _sidebar;
@@ -237,6 +254,7 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
     const fileKind = ConversationSidebarPanelKind.file;
     const taskKind = ConversationSidebarPanelKind.todo;
     const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
+    final list = sidebar.showingAgentList ? widget.agentListPanel : null;
     final agentInfo = widget.agentInfoPanel;
     entries.addAll({
       if (workflow != null)
@@ -315,9 +333,14 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
         agentInfoKind: ConversationSidebarPanelEntry(
           kind: agentInfoKind,
           icon: Icons.smart_toy_outlined,
-          label: l10n.statusAgentInfoEntry,
+          label: list == null ? l10n.agentInfoCurrent : l10n.settingsAgentsTab,
           defaultWidthBuilder: (w) => (w * 0.42).clamp(380.0, 560.0),
-          builder: agentInfo,
+          builder: list == null
+              ? agentInfo
+              : (context) => KeyedSubtree(
+                  key: ValueKey(_listRequest),
+                  child: list(context),
+                ),
         ),
     });
     if (history != null && currentHistory == null) {
@@ -335,6 +358,7 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
         (hasCurrent && entries.keys.any((kind) => kind != agentInfoKind));
     final controls = ConversationWorkspaceSidebar._(
       isOpen: active != null,
+      showingAgentList: list != null && active?.kind == agentInfoKind,
       activeKind: active?.kind,
       openFile: _openFile,
       openPlanHistoryItemId: active?.kind == historyKind
@@ -350,12 +374,18 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
         final entry = entries[kind];
         return entry == null
             ? null
-            : () => setState(
-                () => sidebar.togglePanel(
-                  kind,
-                  defaultMode: entry.defaultLayoutMode,
-                ),
-              );
+            : () => setState(() {
+                if (kind == agentInfoKind && sidebar.showingAgentList) {
+                  sidebar
+                    ..showingAgentList = false
+                    ..openPanel(kind, defaultMode: entry.defaultLayoutMode);
+                } else {
+                  sidebar.togglePanel(
+                    kind,
+                    defaultMode: entry.defaultLayoutMode,
+                  );
+                }
+              });
       },
     );
 

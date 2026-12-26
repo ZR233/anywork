@@ -61,11 +61,13 @@ class AgentWorkspacePane extends ConsumerWidget {
   const AgentWorkspacePane({
     required this.threadId,
     this.needsOpen = false,
+    this.workspaceKey,
     super.key,
   });
 
   final String? threadId;
   final bool needsOpen;
+  final GlobalKey<ConversationWorkspaceState>? workspaceKey;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -74,7 +76,10 @@ class AgentWorkspacePane extends ConsumerWidget {
     return switch (ref.watch(conversationBackendViewModelProvider(threadId))) {
       ConversationBackendKind.acp => LatestScrollScope(
         key: ValueKey('acp-workspace-$threadId'),
-        child: AcpWorkspaceConnector(threadId: threadId),
+        child: AcpWorkspaceConnector(
+          threadId: threadId,
+          workspaceKey: workspaceKey,
+        ),
       ),
       ConversationBackendKind.loading => const Center(
         key: ValueKey('agent-workspace-loading'),
@@ -180,6 +185,11 @@ class AgentWorkspacePane extends ConsumerWidget {
     final showPlanEntry = pendingPlan == null && planHead != null;
 
     return ConversationWorkspace(
+      key: workspaceKey,
+      agentListPanel: (_) => AgentListPanelConnector(
+        threadId: threadId,
+        currentDetails: NativeAgentInfoPanelConnector(threadId: threadId),
+      ),
       threadId: threadId,
       agentInfoPanel: (_) => NativeAgentInfoPanelConnector(
         key: ValueKey(threadId),
@@ -297,7 +307,8 @@ class AgentWorkspacePane extends ConsumerWidget {
       statusBarBuilder: (_, sidebar) => ThreadStatusConnector(
         threadId: threadId,
         showAgentInfoEntry: true,
-        agentInfoSelected: sidebar.isPanelOpen(agentInfoKind),
+        agentInfoSelected:
+            !sidebar.showingAgentList && sidebar.isPanelOpen(agentInfoKind),
         onToggleAgentInfo: sidebar.onTogglePanel(agentInfoKind),
         showTodo: hasTodo,
         todoExpanded: sidebar.isPanelOpen(todoKind),

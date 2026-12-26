@@ -24,7 +24,6 @@ import '../../presentation/providers/client_provider.dart';
 import '../../presentation/providers/observe_client.dart';
 import '../../presentation/providers/typed_observation.dart';
 import '../../presentation/providers/project_store.dart';
-import '../../presentation/providers/recovery_store.dart';
 import '../../presentation/providers/selection_store.dart';
 import '../../presentation/providers/thread_session_store.dart';
 import '../../presentation/providers/thread_directory_store.dart';
@@ -45,7 +44,7 @@ import '../../shared/studio_chrome.dart';
 import '../../shared/studio_driver_keys.dart';
 import '../../shared/widgets/studio_menu_button.dart';
 import '../../shared/delegation_labels.dart';
-import 'agent_switcher_menu.dart';
+import 'agent_list_button.dart';
 import '../settings/settings_common.dart';
 import '../settings/settings_section.dart';
 import '../settings/settings_ssh_password_dialog.dart';
@@ -95,6 +94,7 @@ class StudioShell extends ConsumerStatefulWidget {
 class _StudioShellState extends ConsumerState<StudioShell> {
   static const _sidebarDividerWidth = 5.0;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  final _workspaceKey = GlobalKey<ConversationWorkspaceState>();
   final _sidebarKey = GlobalKey<_SidebarState>();
   // Header/runtime updates must not update the independent sidebar subtree.
   late final _sidebarWidget = _Sidebar(
@@ -313,7 +313,14 @@ class _StudioShellState extends ConsumerState<StudioShell> {
                                         setState(() => _sidebarHidden = false),
                                     icon: const Icon(Icons.chevron_right),
                                   ),
-                                Expanded(child: SessionHeader(state: header)),
+                                Expanded(
+                                  child: SessionHeader(
+                                    state: header,
+                                    onOpenAgents: () => _workspaceKey
+                                        .currentState
+                                        ?.openAgentList(),
+                                  ),
+                                ),
                               ],
                             ),
                             if (startup.directoryError case final error?)
@@ -353,6 +360,7 @@ class _StudioShellState extends ConsumerState<StudioShell> {
                                     .timeline
                                     .updateReadDemand,
                                 child: AgentWorkspacePane(
+                                  workspaceKey: _workspaceKey,
                                   threadId: selection.selectedThreadId,
                                   needsOpen: selection.needsOpen,
                                 ),

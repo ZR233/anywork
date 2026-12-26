@@ -4,12 +4,15 @@ import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/studio_l10n.dart';
 import '../../../shared/studio_driver_keys.dart';
 import '../models/subagent_list_data.dart';
+import '../models/agent_info_view_data.dart';
 import '../widgets/subagent_cat.dart';
 import '../widgets/subagent_row.dart';
 
+typedef MemberOverviewBuilder = Widget Function(AgentInfoViewData? details);
+
 typedef ChildDetailsBuilder = Widget Function(
   SubagentRowData row,
-  Widget overview,
+  MemberOverviewBuilder overview,
 );
 
 /// The sidebar shows either a directory or one agent. Unmounting the details
@@ -20,6 +23,7 @@ class SubagentList extends StatefulWidget {
     required this.currentDetails,
     required this.childDetails,
     required this.onOpen,
+    this.controls,
     super.key,
   });
 
@@ -28,6 +32,7 @@ class SubagentList extends StatefulWidget {
 
   final SubagentListData data;
   final ValueChanged<String> onOpen;
+  final AgentRowControls Function(SubagentRowData)? controls;
 
   @override
   State<SubagentList> createState() => _SubagentListState();
@@ -44,7 +49,7 @@ class _SubagentListState extends State<SubagentList> {
   bool _paused = false;
   bool _showClosed = false;
   final _scrollPosition = PageStorageBucket();
-  bool _showCurrent = false;
+
   String? _selectedId;
 
   SubagentRowData? get _selected {
@@ -89,9 +94,15 @@ class _SubagentListState extends State<SubagentList> {
         TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context);
     final clock = allowMotion && !_paused ? _clock : null;
-    if (_showCurrent || selected != null) {
+    if (selected != null) {
       return _details(context, selected, clock);
     }
+    final motion =
+        allowMotion &&
+        data.members.any((row) => !row.root && row.action != CatAction.rest);
+    final motionLabel = _paused
+        ? context.l10n.agentInfoResumeCats
+        : context.l10n.agentInfoPauseCats;
     return Material(
       key: StudioDriverKeys.agentInfoPanel,
       color: context.colors.surface,
@@ -101,44 +112,39 @@ class _SubagentListState extends State<SubagentList> {
           key: const PageStorageKey('members'),
           scrollCacheExtent: const ScrollCacheExtent.pixels(0),
           slivers: [
-            SliverToBoxAdapter(child: _current(context)),
-            SliverToBoxAdapter(
-              child: _header(
-                context,
-                allowMotion &&
-                    data.members.any((row) => row.action != CatAction.rest),
-              ),
-            ),
             _rows(data.members, clock),
-            if (data.closed.isNotEmpty) ...[
-              SliverToBoxAdapter(child: _closedGroup(context)),
-              if (_showClosed) _rows(data.closed, null),
-            ],
+            if (data.closed.isNotEmpty || motion)
+              SliverToBoxAdapter(
+                child: Row(
+                  children: [
+                    if (data.closed.isNotEmpty)
+                      Expanded(child: _closedGroup(context))
+                    else
+                      const Spacer(),
+                    if (motion)
+                      Flexible(
+                        child: TextButton.icon(
+                          onPressed: () => setState(() => _paused = !_paused),
+                          icon: Icon(
+                            _paused ? Icons.play_arrow_outlined : Icons.pause,
+                            size: 16,
+                          ),
+                          label: Text(motionLabel),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            if (_showClosed && data.closed.isNotEmpty) _rows(data.closed, null),
           ],
         ),
       ),
     );
   }
 
-  Widget _current(BuildContext context) => Column(
-    children: [
-      ListTile(
-        contentPadding: const EdgeInsetsDirectional.only(start: 16, end: 12),
-        leading: const Icon(Icons.person_outline, size: 20),
-        title: Text(
-          context.l10n.agentInfoCurrent,
-          style: context.text.titleSmall,
-        ),
-        trailing: const Icon(Icons.chevron_right, size: 18),
-        onTap: () => setState(() => _showCurrent = true),
-      ),
-      Divider(height: 1, color: context.colors.outlineVariant),
-    ],
-  );
-
   Widget _details(
     BuildContext context,
-    SubagentRowData? selected,
+    SubagentRowData selected,
     CatClock? clock,
   ) => Material(
     color: context.colors.surface,
@@ -152,16 +158,16 @@ class _SubagentListState extends State<SubagentList> {
             children: [
               TextButton.icon(
                 onPressed: () => setState(() {
-                  _showCurrent = false;
                   _selectedId = null;
                 }),
                 icon: const Icon(Icons.arrow_back, size: 16),
                 label: Text(context.l10n.agentInfoBackToList),
               ),
-              if (selected != null)
+              if (!selected.current &&
+                  widget.controls?.call(selected).blocked != true)
                 TextButton.icon(
                   onPressed: () => widget.onOpen(selected.threadId),
-                  label: Text(context.l10n.agentInfoOpenChild),
+                  label: Text(context.l10n.threadOpenAction),
                   icon: const Icon(Icons.arrow_forward, size: 16),
                   iconAlignment: IconAlignment.end,
                 ),
@@ -170,11 +176,16 @@ class _SubagentListState extends State<SubagentList> {
         ),
         Divider(height: 1, color: context.colors.outlineVariant),
         Expanded(
-          child: selected == null
+          child: selected.current
               ? widget.currentDetails
               : widget.childDetails(
                   selected,
-                  SubagentOverview(
+                  (details) => SubagentOverview(
+                    // ACP 详情已有执行状态，Native 详情的徽标只表示快照来源。
+                    showStatus:
+                        details is! AcpAgentInfoViewData ||
+                        selected.status == SubagentStatus.closeRequested,
+                    showTask: selected.task != details?.name,
                     data: selected,
                     clock: clock,
                     sheet: _sheet?.image,
@@ -184,61 +195,6 @@ class _SubagentListState extends State<SubagentList> {
       ],
     ),
   );
-
-  Widget _header(BuildContext context, bool motion) {
-    final count = widget.data.members.length;
-    return Padding(
-      padding: const EdgeInsetsDirectional.fromSTEB(16, 6, 8, 0),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 42),
-        child: Row(
-          children: [
-            Expanded(
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      context.l10n.agentInfoSubagents,
-                      style: context.text.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  if (count > 0) ...[
-                    const SizedBox(width: 8),
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: context.colors.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(StudioRadii.xs),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        child: Text('$count', style: context.text.labelSmall),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (motion)
-              IconButton(
-                tooltip: _paused
-                    ? context.l10n.agentInfoResumeCats
-                    : context.l10n.agentInfoPauseCats,
-                onPressed: () => setState(() => _paused = !_paused),
-                icon: Icon(
-                  _paused ? Icons.play_arrow_outlined : Icons.pause,
-                  size: 18,
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
 
   Widget _rows(List<SubagentRowData> rows, CatClock? clock) {
     final indices = {
@@ -252,7 +208,8 @@ class _SubagentListState extends State<SubagentList> {
         return SubagentRow(
           key: ValueKey(row.threadId),
           data: row,
-          first: index == 0,
+          controls: widget.controls?.call(row),
+          onOpen: () => widget.onOpen(row.threadId),
           clock: clock,
           sheet: _sheet?.image,
           onTap: () => setState(() => _selectedId = row.threadId),

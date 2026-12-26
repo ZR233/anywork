@@ -5,14 +5,16 @@ import 'dart:ui' as ui;
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
-import 'package:anywork/src/features/shell/agent_switcher_menu.dart';
+import 'package:anywork/src/features/agent_info/connectors/agent_directory.dart';
+
+import '../support/agent_directory_fixture.dart';
+
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/services.dart';
 
 import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
@@ -144,7 +146,7 @@ Future<AppGraph> _layoutGraph(WidgetTester tester) async {
   return graph;
 }
 
-Future<void> _pumpAgentMenu(
+Future<void> _pumpDirectory(
   WidgetTester tester,
   AppGraph graph,
   List<StudioAgentView> agents, {
@@ -165,7 +167,7 @@ Future<void> _pumpAgentMenu(
         ],
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: AgentSwitcherMenu(
+          body: directoryFixture(
             agents: agents,
             workspaceRows: workspaceRows,
             recoveryIssues: recoveryIssues,
@@ -176,12 +178,6 @@ Future<void> _pumpAgentMenu(
     ),
   );
   await tester.pump();
-}
-
-Future<void> _ensureLayoutMenuOpen(WidgetTester tester) async {
-  if (find.byKey(StudioDriverKeys.agentRow(_selectedId)).evaluate().isEmpty) {
-    await _openLayoutMenu(tester);
-  }
 }
 
 class _AgentGeometry {
@@ -246,12 +242,6 @@ StudioRecoveryIssue _layoutRecoveryIssue() => const StudioRecoveryIssue(
   detail: 'The selected synthetic repository needs recovery',
 );
 
-Future<void> _openLayoutMenu(WidgetTester tester) async {
-  await tester.tap(find.byKey(StudioDriverKeys.agentSwitcher));
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 300));
-}
-
 Finder _tooltipWithin(Finder scope, String message) => find.descendant(
   of: scope,
   // Flutter's byTooltip cannot match an unannounced material_ui Tooltip:
@@ -275,11 +265,6 @@ Future<void> _expectTooltipOverlay(
 }
 
 Future<void> _closeLayoutGraph(WidgetTester tester, AppGraph graph) async {
-  final anchors = find.byType(MenuAnchor);
-  if (anchors.evaluate().isNotEmpty) {
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pump(const Duration(milliseconds: 300));
-  }
   await tester.pumpWidget(const SizedBox.shrink());
   await pumpClientFuture(
     tester,
@@ -327,11 +312,18 @@ void main() {
             true,
             AcpDirectoryActivity.cancelling,
             false,
-            'Cancelling',
+            'Stopping',
             'active',
             null,
           ),
-          (true, AcpDirectoryActivity.running, true, 'Closed', 'neutral', null),
+          (
+            true,
+            AcpDirectoryActivity.running,
+            true,
+            'Close requested',
+            'neutral',
+            null,
+          ),
           (true, null, false, 'Idle', 'idle', null),
           (false, null, false, 'Unknown', 'neutral', null),
         ]) {
@@ -347,7 +339,7 @@ void main() {
             activity: AcpStudioAgentActivity(explicitlyClosed: closed),
             updatedAt: DateTime.utc(2026),
           );
-          await _pumpAgentMenu(
+          await _pumpDirectory(
             tester,
             graph,
             [agent],
@@ -413,15 +405,11 @@ void main() {
               badge,
             );
           }
-          await _openLayoutMenu(tester);
+
           final row = find.byKey(StudioDriverKeys.agentRow(threadId));
           expect(row, findsOneWidget);
           final status = find.descendant(of: row, matching: find.text(label));
-          expect(
-            tester.widget<Text>(status).style?.color,
-            color,
-            reason: label,
-          );
+          expect(status, findsOneWidget, reason: label);
           expect(tester.widget<Text>(status).semanticsLabel, label);
           expect(find.bySemanticsLabel(RegExp('Executor · ACP')), findsWidgets);
           expect(
@@ -433,7 +421,7 @@ void main() {
             findsOneWidget,
           );
           expect(tester.takeException(), isNull);
-          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+
           await tester.pumpAndSettle();
         }
       } finally {
@@ -447,11 +435,10 @@ void main() {
     tester,
   ) async {
     final graph = await _layoutGraph(tester);
-    await _pumpAgentMenu(tester, graph, _layoutAgents());
+    await _pumpDirectory(tester, graph, _layoutAgents());
 
-    final menuElement = find.byType(AgentSwitcherMenu);
-    expect(menuElement, findsOneWidget);
-    await _openLayoutMenu(tester);
+    final directory = find.byType(AgentDirectory);
+    expect(directory, findsOneWidget);
 
     expect(find.byKey(StudioDriverKeys.agentRow(_selectedId)), findsOneWidget);
     expect(find.byKey(StudioDriverKeys.agentStop(_selectedId)), findsOneWidget);
@@ -490,8 +477,7 @@ void main() {
     });
 
     final graph = await _layoutGraph(tester);
-    await _pumpAgentMenu(tester, graph, _layoutAgents());
-    await _openLayoutMenu(tester);
+    await _pumpDirectory(tester, graph, _layoutAgents());
 
     final ids = _layoutAgents().map((agent) => agent.threadId).toList();
     final rowHeight = tester
@@ -547,8 +533,8 @@ void main() {
       });
 
       final graph = await _layoutGraph(tester);
-      await _pumpAgentMenu(tester, graph, _layoutAgents());
-      await _openLayoutMenu(tester);
+      await _pumpDirectory(tester, graph, _layoutAgents());
+
       final baseline = _agentGeometry(tester, _selectedId);
       expect(
         find.byKey(StudioDriverKeys.agentStop(_selectedId)),
@@ -559,7 +545,7 @@ void main() {
           <({String name, String label, List<StudioAgentView> agents})>[
             (
               name: 'input',
-              label: 'Input',
+              label: 'Waiting for input',
               agents: _agentsWithSelectedState(
                 state: const WaitingInteractionStudioAgent(
                   'selected-turn',
@@ -614,8 +600,7 @@ void main() {
         graph.client.project.applyAgentDirectory(
           AgentDirectoryState(revision: revision++, values: transition.agents),
         );
-        await _pumpAgentMenu(tester, graph, transition.agents);
-        await _ensureLayoutMenuOpen(tester);
+        await _pumpDirectory(tester, graph, transition.agents);
 
         final statusText = tester.widget<Text>(
           find.descendant(
@@ -624,7 +609,7 @@ void main() {
           ),
         );
         expect(statusText.data, transition.label);
-        expect(statusText.data!.split(RegExp(r'\s+')), hasLength(1));
+
         expect(statusText.semanticsLabel, isNotEmpty);
         _expectAgentGeometryStable(
           baseline,
@@ -668,12 +653,12 @@ void main() {
           ),
         ),
       );
-      await _pumpAgentMenu(
+      await _pumpDirectory(
         tester,
         graph,
         _agentsWithSelectedState(state: const CloseFailedStudioAgent()),
       );
-      await _ensureLayoutMenuOpen(tester);
+
       final closeFailedText = tester.widget<Text>(
         find.descendant(
           of: find.byKey(ValueKey('agent-status-slot-$_selectedId')),
@@ -683,9 +668,7 @@ void main() {
       expect(closeFailedText.data, 'Close failed');
       expect(
         closeFailedText.style?.color,
-        Theme.of(tester.element(find.byType(AgentSwitcherMenu)))
-            .colorScheme
-            .error,
+        Theme.of(tester.element(find.byType(AgentDirectory))).colorScheme.error,
       );
       _expectAgentGeometryStable(
         baseline,
@@ -713,8 +696,8 @@ void main() {
 
       final graph = await _layoutGraph(tester);
       final agents = _layoutAgents();
-      await _pumpAgentMenu(tester, graph, agents);
-      await _openLayoutMenu(tester);
+      await _pumpDirectory(tester, graph, agents);
+
       final before = _agentGeometry(tester, _selectedId);
       expect(
         find.byKey(StudioDriverKeys.agentStop(_selectedId)),
@@ -722,8 +705,8 @@ void main() {
       );
 
       final issue = _layoutRecoveryIssue();
-      await _pumpAgentMenu(tester, graph, agents, recoveryIssues: [issue]);
-      await _ensureLayoutMenuOpen(tester);
+      await _pumpDirectory(tester, graph, agents, recoveryIssues: [issue]);
+
       final withRecovery = _agentGeometry(tester, _selectedId);
       _expectAgentGeometryStable(
         before,
@@ -754,8 +737,8 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
 
-      await _pumpAgentMenu(tester, graph, agents);
-      await _ensureLayoutMenuOpen(tester);
+      await _pumpDirectory(tester, graph, agents);
+
       _expectAgentGeometryStable(
         before,
         _agentGeometry(tester, _selectedId),
@@ -771,11 +754,11 @@ void main() {
       );
 
       tester.view.physicalSize = const Size(320, 700);
-      await _pumpAgentMenu(tester, graph, agents);
-      await _ensureLayoutMenuOpen(tester);
+      await _pumpDirectory(tester, graph, agents);
+
       final narrowBefore = _agentGeometry(tester, _selectedId);
-      await _pumpAgentMenu(tester, graph, agents, recoveryIssues: [issue]);
-      await _ensureLayoutMenuOpen(tester);
+      await _pumpDirectory(tester, graph, agents, recoveryIssues: [issue]);
+
       final narrowWithRecovery = _agentGeometry(tester, _selectedId);
       _expectAgentGeometryStable(
         narrowBefore,
@@ -806,13 +789,13 @@ void main() {
     });
 
     final graph = await _layoutGraph(tester);
-    await _pumpAgentMenu(
+    await _pumpDirectory(
       tester,
       graph,
       _deepLayoutAgents(),
       selectedThreadId: 'thread-deep-a',
     );
-    await _openLayoutMenu(tester);
+
     final firstLeft = tester
         .getRect(find.byKey(StudioDriverKeys.agentTaskSummary('thread-deep-a')))
         .left;
@@ -829,12 +812,12 @@ void main() {
 
     final narrowGraph = await _layoutGraph(tester);
     tester.view.physicalSize = const Size(320, 700);
-    await _pumpAgentMenu(tester, narrowGraph, _layoutAgents());
+    await _pumpDirectory(tester, narrowGraph, _layoutAgents());
     expect(
-      MediaQuery.sizeOf(tester.element(find.byType(AgentSwitcherMenu))),
+      MediaQuery.sizeOf(tester.element(find.byType(AgentDirectory))),
       const Size(320, 700),
     );
-    await _openLayoutMenu(tester);
+
     final narrowIds = _layoutAgents().map((agent) => agent.threadId);
     final narrowRows = [
       for (final id in narrowIds)
@@ -842,7 +825,7 @@ void main() {
     ];
     final viewport =
         Offset.zero &
-        MediaQuery.sizeOf(tester.element(find.byType(AgentSwitcherMenu)));
+        MediaQuery.sizeOf(tester.element(find.byType(AgentDirectory)));
     for (final (index, row) in narrowRows.indexed) {
       expect(row.width, greaterThan(0));
       expect(row.left, greaterThanOrEqualTo(viewport.left));

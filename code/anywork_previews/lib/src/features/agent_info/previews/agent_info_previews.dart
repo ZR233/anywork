@@ -481,6 +481,16 @@ SubagentList _members() {
     ),
     onOpen: (_) {},
     data: SubagentListData([
+      SubagentRowData(
+        threadId: 'root',
+        appearance: catAppearance('search', 'root'),
+        current: true,
+        root: true,
+        task: '优化文件搜索',
+        role: 'root',
+        status: SubagentStatus.running,
+        updatedAt: DateTime(2026, 12, 25),
+      ),
       member(
         17,
         'explorer',

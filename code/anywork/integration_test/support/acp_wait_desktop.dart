@@ -10,7 +10,7 @@ import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/drafts_ports.dart';
-import 'package:flutter/services.dart';
+import 'package:anywork/src/features/agent_info/views/subagent_list.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -229,8 +229,46 @@ void runAcpWaitDesktop({required bool fiveChildren}) {
         await tester.tap(switcher);
         await tester.pump(const Duration(milliseconds: 250));
         expect(files.last.existsSync(), isFalse);
+        final list = find.byType(SubagentList);
+        expect(tester.widget<SubagentList>(list).data.members, hasLength(6));
+        expect(find.byType(AgentInfoPanelView), findsNothing);
         await scene.capture('l3-waiting-five-children');
-        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        final member = tester
+            .widget<SubagentList>(list)
+            .data
+            .members
+            .firstWhere((row) => !row.current);
+        await tester.tap(
+          find.byKey(StudioDriverKeys.agentTaskSummary(member.threadId)),
+        );
+        final details = find.byType(AgentInfoPanelView);
+        await scene.until(
+          () =>
+              details.evaluate().length == 1 &&
+              tester.widget<AgentInfoPanelView>(details).data != null,
+          'a member can be inspected without changing the conversation',
+        );
+        expect(graph.client.selection.state.selectedThreadId, thread);
+        // Keep the host prompt and the local fixture path below the viewport.
+        await configurePresentationWindow(
+          tester,
+          logicalHeight: 540,
+          requireNativeResize: true,
+        );
+        await scene.capture('l3-member-details');
+        final current = find.byKey(StudioDriverKeys.statusAgentInfoButton);
+        await tester.tap(current);
+        await scene.until(
+          () =>
+              details.evaluate().length == 1 &&
+              tester.widget<AgentInfoPanelView>(details).data != null,
+          'status bar opens the current agent directly',
+        );
+        expect(list, findsNothing);
+        expect(graph.client.selection.state.selectedThreadId, thread);
+        await scene.capture('l3-current-agent');
+        await tester.tap(current);
+        await configurePresentationWindow(tester, requireNativeResize: true);
         await scene.until(
           () =>
               owner.state.activeRun == null &&

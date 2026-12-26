@@ -13,30 +13,34 @@ import '../models/subagent_list_data.dart';
 
 part 'subagent_list_view_model.g.dart';
 
+typedef AgentDirectorySnapshot = ({
+  SubagentListData data,
+  List<StudioAgentView> agents,
+  String? workspaceId,
+});
+
 /// The visible conversation owns the observations. Never open a child or
 /// request its timeline just to display a row in the sidebar.
 @riverpod
 class SubagentListViewModel extends _$SubagentListViewModel {
   @override
-  SubagentListData build(String threadId) {
-    final sessionId = ref.watch(
-      threadMetadataStoreProvider(threadId)
-          .select((state) => state.frame?.row?.sessionId),
+  AgentDirectorySnapshot? build(String threadId) {
+    final host = ref.watch(
+      threadMetadataStoreProvider(threadId).select((state) => state.frame?.row),
     );
-    if (sessionId == null) return const SubagentListData.empty();
-    final directory = ref.watch(sessionAgentsProvider(sessionId));
+    if (host == null) return null;
+    final directory = ref.watch(sessionAgentsProvider(host.sessionId));
     final agents = directory?.value?.values;
-    if (directory == null || agents == null || agents.length < 2) {
-      return const SubagentListData.empty();
-    }
-    return subagentListData(
+    if (directory == null || agents == null || agents.isEmpty) return null;
+    final root = agents.where((agent) => agent.isRootAgent).firstOrNull;
+    final data = subagentListData(
       threadId: threadId,
       agents: agents,
       current: directory.sync.isReady,
-      interactions: _existingInteractions(threadId),
+      interactions: _existingInteractions(root?.threadId ?? threadId),
       models: ref.watch(modelDirectoryStateProvider),
       // This observes only the published directory row, not the ACP connection.
-      acpRow: (id) => ref.watch(
+      directoryRow: (id) => ref.watch(
         threadMetadataStoreProvider(id).select(
           (state) => state.isLoading || state.closed || state.error != null
               ? null
@@ -44,6 +48,7 @@ class SubagentListViewModel extends _$SubagentListViewModel {
         ),
       ),
     );
+    return (data: data, agents: agents, workspaceId: host.workspaceId);
   }
 
   List<ChildInteractionSummary> _existingInteractions(String threadId) {
@@ -70,7 +75,7 @@ SubagentListData subagentListData({
   bool current = true,
   List<ChildInteractionSummary> interactions = const [],
   ModelDirectoryState? models,
-  SessionDirectoryRow? Function(String threadId)? acpRow,
+  SessionDirectoryRow? Function(String threadId)? directoryRow,
 }) {
   final host = agents.where((a) => a.threadId == threadId).firstOrNull;
   if (host == null) return const SubagentListData.empty();
@@ -78,21 +83,39 @@ SubagentListData subagentListData({
     sessionId: host.sessionId,
     agents: agents,
   );
-  final descendants = {host.agentId: host};
+  final byId = {for (final agent in ordered) agent.agentId: agent};
+  final depths = <String, int>{};
   final pending = {
     for (final item in interactions)
       (item.childThreadId, item.interactionId): item.kind,
   };
   final rows = <SubagentRowData>[];
   for (final agent in ordered) {
-    final parent = descendants[agent.parentAgentId];
-    if (parent == null || agent.agentId == host.agentId) continue;
-    descendants[agent.agentId] = agent;
-    final task = agent.task.trim();
+    final parent = byId[agent.parentAgentId];
+    final depth = agent.isRootAgent
+        ? 0
+        : (depths[agent.parentAgentId] ?? 0) + 1;
+    depths[agent.agentId] = depth;
+    final row = directoryRow?.call(agent.threadId);
+    final title = row?.title.trim() ?? '';
+    final task = title.isEmpty ? agent.task.trim() : title;
+    final route = agent.activity is AcpStudioAgentActivity
+        ? null
+        : agent.frozenModel ?? row?.frozenModel;
     final summary = agent.summary?.trim();
     rows.add(
       SubagentRowData(
         threadId: agent.threadId,
+        current: agent.threadId == threadId,
+        root: agent.isRootAgent,
+        depth: depth,
+        modelIdentity: route == null
+            ? null
+            : (
+                account: route.accountId,
+                model: route.modelId,
+                effort: route.effort,
+              ),
         acpIdentity: agent.activity is AcpStudioAgentActivity
             ? (sessionId: agent.sessionId, agentId: agent.agentId)
             : null,
@@ -100,17 +123,15 @@ SubagentListData subagentListData({
         task: task,
         role: agent.role.trim(),
         retired: isRetiredAgentRow(agent),
-        model: _modelName(agent, models),
-        parentTask: parent == host ? null : parent.task.trim(),
+        model: _modelName(route, models),
+        parentTask: parent?.isRootAgent == true ? null : parent?.task.trim(),
         summary: summary == task || summary == '' ? null : summary,
         updatedAt: agent.updatedAt,
         status: switch (agent.activity) {
           // A durable close request bars execution but does not confirm cleanup.
           AcpStudioAgentActivity(explicitlyClosed: true) =>
             SubagentStatus.closeRequested,
-          AcpStudioAgentActivity() => _acpStatus(
-            current ? acpRow?.call(agent.threadId) : null,
-          ),
+          AcpStudioAgentActivity() => _acpStatus(current ? row : null),
           NativeStudioAgentActivity activity => _nativeStatus(
             activity,
             agent.threadId,
@@ -135,9 +156,8 @@ SubagentStatus _acpStatus(SessionDirectoryRow? row) {
   };
 }
 
-String? _modelName(StudioAgentView agent, ModelDirectoryState? models) {
-  final route = agent.frozenModel;
-  if (route == null || agent.activity is AcpStudioAgentActivity) return null;
+String? _modelName(NewThreadModelRoute? route, ModelDirectoryState? models) {
+  if (route == null) return null;
   final name = models
       ?.model(
         AccountModelIdentity(
