@@ -4,6 +4,7 @@ pub mod chat;
 pub mod responses;
 
 mod response_scripts;
+mod usage;
 
 pub use response_scripts::*;
 
@@ -13,13 +14,18 @@ fn value(payload: impl serde::Serialize) -> serde_json::Value {
 
 /// Chat and Responses share the same HTTP error envelope.
 pub(crate) fn error_body(code: &str, message: &str) -> serde_json::Value {
-    #[derive(serde::Serialize)]
-    struct Failure<'a> {
-        error: responses::Error<'a>,
-    }
-    value(Failure {
-        error: responses::Error { code, message },
+    value(pl_model_openai_schema::error::ErrorEnvelope {
+        error: error_fields(code, message),
     })
+}
+
+fn error_fields(code: &str, message: &str) -> pl_model_openai_schema::error::ErrorFields {
+    use pl_model_openai_schema::error::{ErrorFields, StringOrNumber};
+    ErrorFields {
+        code: Some(StringOrNumber::Text(code.to_owned())),
+        message: Some(message.to_owned()),
+        ..Default::default()
+    }
 }
 
 /// One assistant tool call used by [`responses_tool_calls`].

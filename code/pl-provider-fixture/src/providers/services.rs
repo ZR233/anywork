@@ -4,6 +4,9 @@ use axum::{
     http::Method,
     response::{IntoResponse, Response},
 };
+use pl_model_openai_schema::search::{
+    DeepSeekFetch, DeepSeekSearch, ExternalWebAccess, SearchAllowedCaller, SearchRequest,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -86,7 +89,7 @@ pub(super) async fn serve(
             search(service, &json_body(request).await?)?
         }
         Service::Balance => json!({
-            "base_resp":{"status_code":0,"status_msg":"success"},
+            "base_resp":minimax_success(),
             "available_amount":"12.50","cash_balance":"10.00","voucher_balance":"2.50"
         }),
         Service::SubscriptionUsage => json!({
@@ -124,7 +127,7 @@ async fn upload(dialect: Dialect, request: Request) -> Result<Value, Rejection> 
                 .expect("fixture clock after epoch")
                 .as_secs();
             Ok(
-                json!({"base_resp":{"status_code":0,"status_msg":"success"},"file":{"file_id":101,"created_at":created_at}}),
+                json!({"base_resp":minimax_success(),"file":{"file_id":101,"created_at":created_at}}),
             )
         }
         _ => Err(Rejection::InvalidRequest),
@@ -175,7 +178,7 @@ fn search(service: Service, body: &[u8]) -> Result<Value, Rejection> {
     match service {
         Service::OpenAiSearch => {
             let search: OpenAiSearch = parse(body)?;
-            if !search.valid() {
+            if !valid_search(&search) {
                 return Err(Rejection::InvalidRequest);
             }
             Ok(json!({"output":RESULT_TEXT,"results":[result()]}))
@@ -189,7 +192,7 @@ fn search(service: Service, body: &[u8]) -> Result<Value, Rejection> {
             Ok(json!({"results":[result()]}))
         }
         Service::DeepSeekFetch => {
-            let fetch: Fetch = parse(body)?;
+            let fetch: DeepSeekFetch = parse(body)?;
             let address = url::Url::parse(&fetch.url).map_err(|_| Rejection::InvalidRequest)?;
             if !matches!(address.scheme(), "http" | "https")
                 || address.host_str().is_none()
@@ -208,56 +211,30 @@ fn result() -> Value {
     json!({"url":RESULT_URL,"title":RESULT_TITLE,"snippet":RESULT_TEXT})
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OpenAiSearch {
-    id: String,
-    model: String,
-    commands: Map<String, Value>,
-    settings: SearchSettings,
-    #[serde(rename = "input")]
-    _input: Option<Vec<Value>>,
-    #[serde(rename = "max_output_tokens")]
-    _max_output_tokens: Option<u64>,
-}
+type OpenAiSearch = SearchRequest<Map<String, Value>, SearchSettings>;
 
-impl OpenAiSearch {
-    fn valid(&self) -> bool {
-        nonempty(&self.id)
-            && nonempty(&self.model)
-            && !self.commands.is_empty()
-            && self.commands.values().all(|value| {
-                value
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_object))
-            })
-            && self
-                .settings
-                .allowed_callers
-                .iter()
-                .all(|caller| caller == "direct")
-            && (self.settings.external_web_access.is_boolean()
-                || self.settings.external_web_access.as_str() == Some("indexed"))
-    }
+fn valid_search(search: &OpenAiSearch) -> bool {
+    nonempty(&search.id)
+        && nonempty(&search.model)
+        && !search.commands.is_empty()
+        && search.commands.values().all(|value| {
+            value
+                .as_array()
+                .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_object))
+        })
 }
 
 #[derive(Deserialize)]
 struct SearchSettings {
-    allowed_callers: Vec<String>,
-    external_web_access: Value,
+    #[serde(rename = "allowed_callers")]
+    _allowed_callers: Vec<SearchAllowedCaller>,
+    #[serde(rename = "external_web_access")]
+    _external_web_access: ExternalWebAccess,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeepSeekSearch {
-    query: String,
-    count: u8,
-    #[serde(default)]
-    need_content: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fetch {
-    url: String,
+fn minimax_success() -> pl_model_openai_schema::error::MiniMaxBaseResponse {
+    pl_model_openai_schema::error::MiniMaxBaseResponse {
+        status_code: 0,
+        status_msg: Some("success".into()),
+    }
 }

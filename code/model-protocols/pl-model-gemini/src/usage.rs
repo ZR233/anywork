@@ -1,75 +1,61 @@
+pub use pl_model_gemini_schema::response::UsageMetadata as GeminiUsageMetadata;
 use pl_model_wire::model::UsageReport;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GeminiUsageMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_token_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_use_prompt_token_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub candidates_token_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thoughts_token_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_content_token_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_token_count: Option<u64>,
-}
-
-impl GeminiUsageMetadata {
-    /// Converts Google `usageMetadata` to canonical `UsageReport`.
-    ///
-    /// Returns `None` when an intermediate chunk carries only non-count metadata such as
-    /// `trafficType` without any token counters.
-    ///
-    /// Note: Gemini `candidatesTokenCount` excludes `thoughtsTokenCount`, whereas billing and
-    /// throughput (TPS) metrics require `output_tokens` to include thinking tokens without
-    /// double-counting.
-    pub fn to_usage_report(&self) -> Option<UsageReport> {
-        if self.prompt_token_count.is_none()
-            && self.tool_use_prompt_token_count.is_none()
-            && self.candidates_token_count.is_none()
-            && self.thoughts_token_count.is_none()
-            && self.cached_content_token_count.is_none()
-            && self.total_token_count.is_none()
-        {
-            return None;
-        }
-        let input_tokens = match (self.prompt_token_count, self.tool_use_prompt_token_count) {
-            (None, None) => None,
-            (prompt, tools) => Some(prompt.unwrap_or(0).saturating_add(tools.unwrap_or(0))),
-        };
-        let output_tokens = match (self.candidates_token_count, self.thoughts_token_count) {
-            (None, None) => None,
-            (candidates, thoughts) => Some(
-                candidates
-                    .unwrap_or(0)
-                    .saturating_add(thoughts.unwrap_or(0)),
-            ),
-        };
-        // Gemini REST uses Proto3 JSON serialization, which omits `cachedContentTokenCount` when 0
-        // (e.g., short prompts below the 4,096-token implicit cache threshold or cache misses).
-        // Normalize omitted cache counts to `Some(0)` whenever prompt token counts are reported so
-        // tiered/discounted cache pricing can price cache-miss calls instead of reporting
-        // `UnpricedReason::MissingCacheUsage`.
-        let cache_read_tokens = if self.prompt_token_count.is_some() {
-            self.cached_content_token_count.or(Some(0))
-        } else {
-            self.cached_content_token_count
-        };
-        Some(UsageReport {
-            input_tokens,
-            output_tokens,
-            total_tokens: self.total_token_count,
-            cache_read_tokens,
-            cache_write_tokens: None,
-            reasoning_tokens: self.thoughts_token_count,
-        })
+/// Converts Google `usageMetadata` to canonical `UsageReport`.
+///
+/// Returns `None` when an intermediate chunk carries only non-count metadata such as
+/// `trafficType` without any token counters.
+///
+/// Note: Gemini `candidatesTokenCount` excludes `thoughtsTokenCount`, whereas billing and
+/// throughput (TPS) metrics require `output_tokens` to include thinking tokens without
+/// double-counting.
+pub fn to_usage_report(metadata: &GeminiUsageMetadata) -> Option<UsageReport> {
+    if metadata.prompt_token_count.is_none()
+        && metadata.tool_use_prompt_token_count.is_none()
+        && metadata.candidates_token_count.is_none()
+        && metadata.thoughts_token_count.is_none()
+        && metadata.cached_content_token_count.is_none()
+        && metadata.total_token_count.is_none()
+    {
+        return None;
     }
+    let input_tokens = match (
+        metadata.prompt_token_count,
+        metadata.tool_use_prompt_token_count,
+    ) {
+        (None, None) => None,
+        (prompt, tools) => Some(prompt.unwrap_or(0).saturating_add(tools.unwrap_or(0))),
+    };
+    let output_tokens = match (
+        metadata.candidates_token_count,
+        metadata.thoughts_token_count,
+    ) {
+        (None, None) => None,
+        (candidates, thoughts) => Some(
+            candidates
+                .unwrap_or(0)
+                .saturating_add(thoughts.unwrap_or(0)),
+        ),
+    };
+    // Gemini REST uses Proto3 JSON serialization, which omits `cachedContentTokenCount` when 0
+    // (e.g., short prompts below the 4,096-token implicit cache threshold or cache misses).
+    // Normalize omitted cache counts to `Some(0)` whenever prompt token counts are reported so
+    // tiered/discounted cache pricing can price cache-miss calls instead of reporting
+    // `UnpricedReason::MissingCacheUsage`.
+    let cache_read_tokens = if metadata.prompt_token_count.is_some() {
+        metadata.cached_content_token_count.or(Some(0))
+    } else {
+        metadata.cached_content_token_count
+    };
+    Some(UsageReport {
+        input_tokens,
+        output_tokens,
+        total_tokens: metadata.total_token_count,
+        cache_read_tokens,
+        cache_write_tokens: None,
+        reasoning_tokens: metadata.thoughts_token_count,
+    })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,7 +65,7 @@ mod tests {
     fn empty_metadata_with_only_traffic_type_yields_none() {
         let meta: GeminiUsageMetadata =
             serde_json::from_str(r#"{"trafficType":"ON_DEMAND"}"#).unwrap();
-        assert!(meta.to_usage_report().is_none());
+        assert!(to_usage_report(&meta).is_none());
     }
 
     #[test]
@@ -94,7 +80,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let report = meta.to_usage_report().unwrap();
+        let report = to_usage_report(&meta).unwrap();
         assert_eq!(report.input_tokens, Some(120));
         assert_eq!(report.output_tokens, Some(70));
         assert_eq!(report.reasoning_tokens, Some(30));
@@ -109,7 +95,7 @@ mod tests {
             "thoughtsTokenCount":30,"cachedContentTokenCount":50,"totalTokenCount":205
         }))
         .unwrap();
-        let report = meta.to_usage_report().unwrap();
+        let report = to_usage_report(&meta).unwrap();
         assert_eq!(report.input_tokens, Some(135));
         assert_eq!(report.output_tokens, Some(70));
         assert_eq!(report.total_tokens, Some(205));
@@ -127,7 +113,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let report = meta.to_usage_report().unwrap();
+        let report = to_usage_report(&meta).unwrap();
         assert_eq!(report.cache_read_tokens, Some(0));
     }
 
@@ -162,7 +148,7 @@ mod tests {
             },
         };
         let miss_accounting =
-            account_usage(miss.to_usage_report().unwrap(), &ctx, &ChargeEvidence::None);
+            account_usage(to_usage_report(&miss).unwrap(), &ctx, &ChargeEvidence::None);
         let CostValue::Known { amount, .. } = &miss_accounting.costs.standard.value else {
             panic!("expected priced miss")
         };
@@ -190,7 +176,7 @@ mod tests {
         )
         .unwrap();
         let hit_accounting =
-            account_usage(hit.to_usage_report().unwrap(), &ctx, &ChargeEvidence::None);
+            account_usage(to_usage_report(&hit).unwrap(), &ctx, &ChargeEvidence::None);
         let CostValue::Known { amount, .. } = &hit_accounting.costs.standard.value else {
             panic!("expected priced hit")
         };

@@ -15,7 +15,7 @@ impl ProviderErrorPolicy for MiniMaxErrorPolicy {
         if let Some(base) = input.payload.and_then(|payload| payload.get("base_resp")) {
             let base: BaseResponse = serde::Deserialize::deserialize(base)?;
             if base.status_code != 0 {
-                return Ok(Some(base.classify()));
+                return Ok(Some(classify_base(base)));
             }
         }
         classify_openai_error(
@@ -54,22 +54,16 @@ pub(crate) fn business_reason(code: i64) -> Option<(Kind, bool)> {
     })
 }
 
-#[derive(serde::Deserialize)]
-pub(crate) struct BaseResponse {
-    pub status_code: i64,
-    status_msg: Option<String>,
-}
+pub(crate) use pl_model_openai_schema::error::MiniMaxBaseResponse as BaseResponse;
 
-impl BaseResponse {
-    pub fn classify(self) -> ClassifiedProviderError {
-        let (kind, retryable) = business_reason(self.status_code).unwrap_or((Kind::Unknown, false));
-        let mut error = ClassifiedProviderError::new(
-            kind,
-            retryable,
-            self.status_msg
-                .unwrap_or_else(|| "MiniMax reported a failure".into()),
-        );
-        error.code = Some(self.status_code.to_string());
-        error
-    }
+pub(crate) fn classify_base(base: BaseResponse) -> ClassifiedProviderError {
+    let (kind, retryable) = business_reason(base.status_code).unwrap_or((Kind::Unknown, false));
+    let mut error = ClassifiedProviderError::new(
+        kind,
+        retryable,
+        base.status_msg
+            .unwrap_or_else(|| "MiniMax reported a failure".into()),
+    );
+    error.code = Some(base.status_code.to_string());
+    error
 }

@@ -1,5 +1,6 @@
 //! OpenAI Responses events shared by SSE and WebSocket fixture replies.
 
+use pl_model_openai_schema::stream::{StreamEvent, kind};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -168,54 +169,7 @@ impl<'a> Item<'a> {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
-pub struct Usage {
-    pub input_tokens: usize,
-    pub output_tokens: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub total_tokens: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_tokens_details: Option<InputTokens>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_tokens_details: Option<OutputTokens>,
-}
-
-#[derive(Clone, Copy, Serialize)]
-struct InputTokens {
-    cached_tokens: usize,
-}
-
-#[derive(Clone, Copy, Serialize)]
-struct OutputTokens {
-    reasoning_tokens: usize,
-}
-
-impl Usage {
-    pub fn new(input_tokens: usize, output_tokens: usize) -> Self {
-        Self {
-            input_tokens,
-            output_tokens,
-            total_tokens: None,
-            input_tokens_details: None,
-            output_tokens_details: None,
-        }
-    }
-
-    pub fn cached(mut self, cached_tokens: usize) -> Self {
-        self.input_tokens_details = Some(InputTokens { cached_tokens });
-        self
-    }
-
-    pub fn reasoning(mut self, reasoning_tokens: usize) -> Self {
-        self.output_tokens_details = Some(OutputTokens { reasoning_tokens });
-        self
-    }
-
-    pub fn with_total(mut self) -> Self {
-        self.total_tokens = Some(self.input_tokens + self.output_tokens);
-        self
-    }
-}
+pub type Usage = super::usage::Usage<false>;
 
 #[derive(Serialize)]
 struct Response<'a> {
@@ -228,7 +182,7 @@ struct Response<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<Error<'a>>,
+    error: Option<pl_model_openai_schema::error::ErrorFields>,
 }
 
 #[derive(Serialize)]
@@ -245,86 +199,8 @@ enum Object {
     Response,
 }
 
-#[derive(Serialize)]
-pub(super) struct Error<'a> {
-    pub(super) code: &'a str,
-    pub(super) message: &'a str,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "type")]
-enum Event<'a, I = Item<'a>> {
-    #[serde(rename = "response.created")]
-    Created { response: Response<'a> },
-    #[serde(rename = "response.completed")]
-    Completed { response: Response<'a> },
-    #[serde(rename = "response.failed")]
-    Failed { response: Response<'a> },
-    #[serde(rename = "response.output_item.added")]
-    ItemAdded {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_index: Option<usize>,
-        item: I,
-    },
-    #[serde(rename = "response.output_item.done")]
-    ItemDone {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_index: Option<usize>,
-        item: I,
-    },
-    #[serde(rename = "response.output_text.delta")]
-    TextDelta {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_index: Option<usize>,
-        item_id: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        content_index: Option<usize>,
-        delta: &'a str,
-    },
-    #[serde(rename = "response.reasoning_summary_text.delta")]
-    SummaryDelta {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_index: Option<usize>,
-        item_id: &'a str,
-        summary_index: usize,
-        delta: &'a str,
-    },
-    #[serde(rename = "response.reasoning_text.delta")]
-    ReasoningDelta {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_index: Option<usize>,
-        item_id: &'a str,
-        content_index: usize,
-        delta: &'a str,
-    },
-    #[serde(rename = "response.function_call_arguments.delta")]
-    ArgumentsDelta {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_index: Option<usize>,
-        item_id: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        call_id: Option<&'a str>,
-        delta: &'a str,
-    },
-    #[serde(rename = "response.content_part.added")]
-    PartAdded {
-        #[serde(flatten)]
-        part: ContentPart<'a>,
-    },
-    #[serde(rename = "response.content_part.done")]
-    PartDone {
-        #[serde(flatten)]
-        part: ContentPart<'a>,
-    },
-}
-
-#[derive(Serialize)]
-struct ContentPart<'a> {
-    output_index: usize,
-    item_id: &'a str,
-    content_index: usize,
-    part: Part<'a>,
-}
+type Event<'a, I = Item<'a>> =
+    StreamEvent<&'a str, Response<'a>, I, Part<'a>, (), (), usize, usize>;
 
 pub fn completion(id: &str, model: &str, output: &[Value], usage: Usage) -> Value {
     value(Completion {
@@ -341,15 +217,16 @@ pub fn completion(id: &str, model: &str, output: &[Value], usage: Usage) -> Valu
 }
 
 pub fn created(id: &str, model: Option<&str>) -> Value {
-    value(Event::<Item<'_>>::Created {
-        response: Response {
+    response_event(
+        kind::CREATED,
+        Response {
             id: Some(id),
             model,
             output: None,
             usage: None,
             error: None,
         },
-    })
+    )
 }
 
 pub fn completed(
@@ -358,35 +235,37 @@ pub fn completed(
     output: Option<&[Value]>,
     usage: Option<Usage>,
 ) -> Value {
-    value(Event::<Item<'_>>::Completed {
-        response: Response {
+    response_event(
+        kind::COMPLETED,
+        Response {
             id: Some(id),
             model,
             output,
             usage,
             error: None,
         },
-    })
+    )
 }
 
 pub fn failed(id: Option<&str>, code: &str, message: &str) -> Value {
-    value(Event::<Item<'_>>::Failed {
-        response: Response {
+    response_event(
+        kind::FAILED,
+        Response {
             id,
             model: None,
             output: None,
             usage: None,
-            error: Some(Error { code, message }),
+            error: Some(super::error_fields(code, message)),
         },
-    })
+    )
 }
 
 pub fn added(output_index: Option<usize>, item: impl Serialize) -> Value {
-    value(Event::ItemAdded { output_index, item })
+    item_event(kind::OUTPUT_ITEM_ADDED, output_index, item)
 }
 
 pub fn done(output_index: Option<usize>, item: impl Serialize) -> Value {
-    value(Event::ItemDone { output_index, item })
+    item_event(kind::OUTPUT_ITEM_DONE, output_index, item)
 }
 
 pub fn text_delta(
@@ -395,11 +274,13 @@ pub fn text_delta(
     content_index: Option<usize>,
     delta: &str,
 ) -> Value {
-    value(Event::<Item<'_>>::TextDelta {
+    value(Event::<Item<'_>> {
+        kind: kind::OUTPUT_TEXT_DELTA.into(),
         output_index,
-        item_id,
+        item_id: Some(item_id),
         content_index,
-        delta,
+        delta: Some(delta),
+        ..Default::default()
     })
 }
 
@@ -409,11 +290,13 @@ pub fn summary_delta(
     summary_index: usize,
     delta: &str,
 ) -> Value {
-    value(Event::<Item<'_>>::SummaryDelta {
+    value(Event::<Item<'_>> {
+        kind: kind::REASONING_SUMMARY_DELTA.into(),
         output_index,
-        item_id,
-        summary_index,
-        delta,
+        item_id: Some(item_id),
+        summary_index: Some(summary_index),
+        delta: Some(delta),
+        ..Default::default()
     })
 }
 
@@ -423,11 +306,13 @@ pub fn reasoning_delta(
     content_index: usize,
     delta: &str,
 ) -> Value {
-    value(Event::<Item<'_>>::ReasoningDelta {
+    value(Event::<Item<'_>> {
+        kind: kind::REASONING_DELTA.into(),
         output_index,
-        item_id,
-        content_index,
-        delta,
+        item_id: Some(item_id),
+        content_index: Some(content_index),
+        delta: Some(delta),
+        ..Default::default()
     })
 }
 
@@ -437,11 +322,13 @@ pub fn arguments_delta(
     call_id: Option<&str>,
     delta: &str,
 ) -> Value {
-    value(Event::<Item<'_>>::ArgumentsDelta {
+    value(Event::<Item<'_>> {
+        kind: kind::FUNCTION_ARGUMENTS_DELTA.into(),
         output_index,
-        item_id,
+        item_id: Some(item_id),
         call_id,
-        delta,
+        delta: Some(delta),
+        ..Default::default()
     })
 }
 
@@ -451,14 +338,13 @@ pub fn part_added(
     content_index: usize,
     part: Part<'_>,
 ) -> Value {
-    value(Event::<Item<'_>>::PartAdded {
-        part: ContentPart {
-            output_index,
-            item_id,
-            content_index,
-            part,
-        },
-    })
+    part_event(
+        kind::CONTENT_PART_ADDED,
+        item_id,
+        output_index,
+        content_index,
+        part,
+    )
 }
 
 pub fn part_done(
@@ -467,13 +353,46 @@ pub fn part_done(
     content_index: usize,
     part: Part<'_>,
 ) -> Value {
-    value(Event::<Item<'_>>::PartDone {
-        part: ContentPart {
-            output_index,
-            item_id,
-            content_index,
-            part,
-        },
+    part_event(
+        kind::CONTENT_PART_DONE,
+        item_id,
+        output_index,
+        content_index,
+        part,
+    )
+}
+
+fn response_event(kind: &str, response: Response<'_>) -> Value {
+    value(Event::<Item<'_>> {
+        kind: kind.into(),
+        response: Some(response),
+        ..Default::default()
+    })
+}
+
+fn item_event(kind: &str, output_index: Option<usize>, item: impl Serialize) -> Value {
+    value(Event {
+        kind: kind.into(),
+        output_index,
+        item: Some(item),
+        ..Default::default()
+    })
+}
+
+fn part_event(
+    kind: &str,
+    item_id: &str,
+    output_index: usize,
+    content_index: usize,
+    part: Part<'_>,
+) -> Value {
+    value(Event::<Item<'_>> {
+        kind: kind.into(),
+        output_index: Some(output_index),
+        item_id: Some(item_id),
+        content_index: Some(content_index),
+        part: Some(part),
+        ..Default::default()
     })
 }
 

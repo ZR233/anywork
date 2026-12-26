@@ -249,7 +249,9 @@ fn parse_receipt(
             };
         return Err(FileUploadFailure {
             outcome,
-            source: receipt.base_resp.classify().into_failure(context).into(),
+            source: crate::error::classify_base(receipt.base_resp)
+                .into_failure(context)
+                .into(),
         });
     }
     let file: File = receipt

@@ -1,4 +1,6 @@
 //! Native Gemini message parts for the reusable file methods.
+use pl_model_gemini_schema::content::{InlineData, Part};
+use pl_model_wire::completion::request_support::to_object_map;
 use pl_model_wire::{
     completion::AttachmentInput,
     files::{
@@ -8,7 +10,7 @@ use pl_model_wire::{
     model::{CatalogModel, MediaRepresentation, MediaWireFormat},
     protocol::{ProtocolEndpoint, WireApi},
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 #[derive(Debug)]
 pub struct GeminiFiles;
@@ -43,22 +45,22 @@ fn format_part(
     _: bool,
     delivery: MediaDelivery<'_>,
 ) -> pl_protocol::Result<Map<String, Value>> {
-    let value = match (format, delivery) {
-        (None, MediaDelivery::Location(text)) => json!({"text": text}),
+    let part = match (format, delivery) {
+        (None, MediaDelivery::Location(text)) => Part::text(text),
         (
             Some(MediaWireFormat::GeminiInlineImage | MediaWireFormat::GeminiInlineFile),
             MediaDelivery::Inline(data),
-        ) => {
-            json!({"inlineData":{"mimeType":input.media_type, "data":data}})
-        }
+        ) => Part::InlineData {
+            inline_data: InlineData {
+                mime_type: input.media_type.clone(),
+                data: data.to_owned(),
+            },
+        },
         _ => {
             return Err(pl_protocol::PureError::ConfigError(
                 "unsupported Gemini file representation".into(),
             ));
         }
     };
-    let Value::Object(part) = value else {
-        unreachable!("formatter produces a JSON object")
-    };
-    Ok(part)
+    to_object_map(&part)
 }

@@ -3,6 +3,10 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use pl_model_openai_schema::stream::{
+    ChatChoice, ChatDelta, ChatFunctionDelta, ChatToolCallDelta, StreamEvent,
+};
+
 use super::value;
 
 #[derive(Clone, Copy, Serialize)]
@@ -12,48 +16,7 @@ pub enum Finish {
     ToolCalls,
 }
 
-#[derive(Clone, Copy, Serialize)]
-pub struct Usage {
-    prompt_tokens: usize,
-    completion_tokens: usize,
-    total_tokens: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    prompt_tokens_details: Option<PromptTokens>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    completion_tokens_details: Option<CompletionTokens>,
-}
-
-#[derive(Clone, Copy, Serialize)]
-struct PromptTokens {
-    cached_tokens: usize,
-}
-
-#[derive(Clone, Copy, Serialize)]
-struct CompletionTokens {
-    reasoning_tokens: usize,
-}
-
-impl Usage {
-    pub fn new(prompt_tokens: usize, completion_tokens: usize) -> Self {
-        Self {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-            prompt_tokens_details: None,
-            completion_tokens_details: None,
-        }
-    }
-
-    pub fn cached(mut self, cached_tokens: usize) -> Self {
-        self.prompt_tokens_details = Some(PromptTokens { cached_tokens });
-        self
-    }
-
-    pub fn reasoning(mut self, reasoning_tokens: usize) -> Self {
-        self.completion_tokens_details = Some(CompletionTokens { reasoning_tokens });
-        self
-    }
-}
+pub type Usage = super::usage::Usage<true>;
 
 #[derive(Clone, Copy)]
 pub struct ToolCall<'a> {
@@ -70,39 +33,39 @@ pub struct Answer<'a> {
     pub tool_calls: Vec<ToolCall<'a>>,
 }
 
-#[derive(Serialize)]
-struct Message<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    role: Option<Role>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_content: Option<&'a str>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    tool_calls: Vec<FunctionCall<'a>>,
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Label {
+    Assistant,
+    Function,
 }
 
-impl<'a> Message<'a> {
-    fn from_answer(answer: &Answer<'a>, streaming: bool) -> Self {
-        Self {
-            role: (!streaming || answer.assistant_role).then_some(Role::Assistant),
-            content: answer.content,
-            reasoning_content: answer.reasoning_content,
-            tool_calls: answer
+type Message<'a> = ChatDelta<&'a str, Label>;
+type Chunk<'a> = StreamEvent<&'a str, Value, Value, Value, Vec<DeltaChoice<'a>>, Usage>;
+type DeltaChoice<'a> = ChatChoice<&'a str, Label, usize, Finish>;
+
+fn message<'a>(answer: &Answer<'a>, streaming: bool) -> Message<'a> {
+    Message {
+        role: (!streaming || answer.assistant_role).then_some(Label::Assistant),
+        content: answer.content,
+        reasoning_content: answer.reasoning_content,
+        tool_calls: (!answer.tool_calls.is_empty()).then(|| {
+            answer
                 .tool_calls
                 .iter()
                 .enumerate()
-                .map(|(index, call)| FunctionCall {
+                .map(|(index, call)| ChatToolCallDelta {
                     index: streaming.then_some(index),
-                    id: call.id,
-                    kind: ToolKind::Function,
-                    function: Function {
-                        name: call.name,
-                        arguments: call.arguments,
-                    },
+                    id: Some(call.id),
+                    kind: Some(Label::Function),
+                    function: Some(ChatFunctionDelta {
+                        name: Some(call.name),
+                        arguments: Some(call.arguments),
+                    }),
+                    custom: None,
                 })
-                .collect(),
-        }
+                .collect()
+        }),
     }
 }
 
@@ -113,78 +76,42 @@ enum Object {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Role {
-    Assistant,
-}
-
-#[derive(Serialize)]
-struct FunctionCall<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    index: Option<usize>,
-    id: &'a str,
-    #[serde(rename = "type")]
-    kind: ToolKind,
-    function: Function<'a>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ToolKind {
-    Function,
-}
-
-#[derive(Serialize)]
-struct Function<'a> {
-    name: &'a str,
-    arguments: &'a str,
-}
-
-#[derive(Serialize)]
-struct Choice<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    index: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    delta: Option<Message<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<Message<'a>>,
-    finish_reason: Option<Finish>,
+struct CompletionChoice<'a> {
+    index: usize,
+    message: Message<'a>,
+    finish_reason: Finish,
 }
 
 #[derive(Serialize)]
 struct Completion<'a> {
     id: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    object: Option<Object>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<&'a str>,
-    choices: Vec<Choice<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    usage: Option<Usage>,
+    object: Object,
+    model: &'a str,
+    choices: [CompletionChoice<'a>; 1],
+    usage: Usage,
 }
 
 pub fn completion(id: &str, model: &str, answer: &Answer<'_>, usage: Usage) -> Value {
     value(Completion {
         id,
-        object: Some(Object::Completion),
-        model: Some(model),
-        choices: vec![Choice {
-            index: Some(0),
-            delta: None,
-            message: Some(Message::from_answer(answer, false)),
-            finish_reason: Some(if answer.tool_calls.is_empty() {
+        object: Object::Completion,
+        model,
+        choices: [CompletionChoice {
+            index: 0,
+            message: message(answer, false),
+            finish_reason: if answer.tool_calls.is_empty() {
                 Finish::Stop
             } else {
                 Finish::ToolCalls
-            }),
+            },
         }],
-        usage: Some(usage),
+        usage,
     })
 }
 
 /// Encode the assistant message used as a replay expectation.
 pub fn assistant_message(answer: &Answer<'_>) -> Value {
-    value(Message::from_answer(answer, false))
+    value(message(answer, false))
 }
 
 pub fn chunk(id: &str, model: Option<&str>, index: Option<usize>, answer: &Answer<'_>) -> Value {
@@ -196,12 +123,12 @@ pub fn finish(id: &str, model: Option<&str>, index: Option<usize>, reason: Finis
 }
 
 pub fn usage_chunk(id: &str, model: Option<&str>, usage: Usage) -> Value {
-    value(Completion {
-        id,
-        object: None,
+    value(Chunk {
+        id: Some(id),
         model,
-        choices: Vec::new(),
+        choices: Some(Vec::new()),
         usage: Some(usage),
+        ..Default::default()
     })
 }
 
@@ -241,16 +168,14 @@ fn delta_chunk(
     answer: &Answer<'_>,
     finish_reason: Option<Finish>,
 ) -> Value {
-    value(Completion {
-        id,
-        object: None,
+    value(Chunk {
+        id: Some(id),
         model,
-        choices: vec![Choice {
+        choices: Some(vec![DeltaChoice {
             index,
-            delta: Some(Message::from_answer(answer, true)),
-            message: None,
+            delta: message(answer, true),
             finish_reason,
-        }],
-        usage: None,
+        }]),
+        ..Default::default()
     })
 }

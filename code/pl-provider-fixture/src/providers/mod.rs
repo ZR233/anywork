@@ -1,7 +1,7 @@
 //! Stateless loopback counterparts for registered provider deployments.
 //!
 //! Supply the deployment inventory from the application's registry. The peer
-//! owns the wire contracts, responses and sanitized request evidence.
+//! validates shared wire data independently and records sanitized request evidence.
 
 mod catalog;
 mod error;

@@ -3,7 +3,13 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use pl_model_gemini_schema::error::{
+    ErrorEnvelope as GoogleEnvelope, GoogleCode, GoogleDetail, GoogleError, QuotaViolation,
+};
+use pl_model_openai_schema::error::{
+    ErrorEnvelope, ErrorFields, MiniMaxBaseResponse, StringOrNumber,
+};
+use serde_json::{Value, json};
 
 use super::{Dialect, TOKEN};
 
@@ -41,7 +47,7 @@ impl Rejection {
                 Self::InvalidRequest => "INVALID_ARGUMENT",
                 Self::Authentication => "UNAUTHENTICATED",
             };
-            json!({"error": {"code": status.as_u16(), "status": code, "message": self.message()}})
+            google_error(status.as_u16(), code, self.message().into(), Vec::new())
         } else {
             let code = match self {
                 Self::UnknownRoute | Self::UnknownModel => "model_not_found",
@@ -66,27 +72,27 @@ pub(super) fn provider(dialect: Dialect) -> Response {
             401,
             crate::protocol::error_body("invalid_api_key", &message),
         ),
-        Dialect::DeepSeek => (
-            402,
-            json!({"error":{"type":"insufficient_balance","message":message}}),
-        ),
-        Dialect::Glm => (429, json!({"error":{"code":1113,"message":message}})),
-        Dialect::MiMo => (421, json!({"error":{"message":message}})),
+        Dialect::DeepSeek => (402, failure(Some("insufficient_balance"), None, message)),
+        Dialect::Glm => (429, failure(None, Some(1113), message)),
+        Dialect::MiMo => (421, failure(None, None, message)),
         Dialect::MiniMax => (
             200,
-            json!({"base_resp":{"status_code":1008,"status_msg":message}}),
+            json!({"base_resp":MiniMaxBaseResponse { status_code: 1008, status_msg: Some(message) }}),
         ),
-        Dialect::Xai => (
-            429,
-            json!({"error":{"type":"permission_error","message":message}}),
-        ),
+        Dialect::Xai => (429, failure(Some("permission_error"), None, message)),
         Dialect::Gemini | Dialect::VertexAi => (
             429,
-            json!({"error":{
-                "code":429, "status":"RESOURCE_EXHAUSTED", "message":message,
-                "details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure",
-                    "violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel"}]}]
-            }}),
+            google_error(
+                429,
+                "RESOURCE_EXHAUSTED",
+                message,
+                vec![GoogleDetail::QuotaFailure {
+                    violations: vec![QuotaViolation {
+                        quota_id: Some("GenerateRequestsPerDayPerProjectPerModel".into()),
+                        quota_metric: None,
+                    }],
+                }],
+            ),
         ),
     };
     (
@@ -98,4 +104,32 @@ pub(super) fn provider(dialect: Dialect) -> Response {
         Json(body),
     )
         .into_response()
+}
+
+fn failure(kind: Option<&str>, code: Option<i64>, message: String) -> serde_json::Value {
+    json!(ErrorEnvelope {
+        error: ErrorFields {
+            error_type: kind.map(str::to_owned),
+            code: code.map(|value| StringOrNumber::Number(value.into())),
+            message: Some(message),
+            ..Default::default()
+        }
+    })
+}
+
+fn google_error(code: u16, status: &str, message: String, details: Vec<GoogleDetail>) -> Value {
+    serde_json::to_value(GoogleEnvelope {
+        error: GoogleError {
+            code: Some(GoogleCode::Number(code.into())),
+            status: Some(status.into()),
+            message: Some(message),
+            details: details
+                .into_iter()
+                .map(|detail| {
+                    serde_json::to_value(detail).expect("fixture Google RPC detail serializes")
+                })
+                .collect(),
+        },
+    })
+    .expect("fixture Google RPC error serializes")
 }

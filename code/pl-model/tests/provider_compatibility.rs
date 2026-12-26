@@ -278,15 +278,27 @@ async fn provider_specific_tool_arguments_and_signed_replay_round_trip() {
                 .contains(&mode)
         );
         model.spec.binding.default_connection_mode = mode;
-        let client = new_with_account_id(provider, endpoint(&fixture, deployment), model).unwrap();
+        let mut endpoint = endpoint(&fixture, deployment);
         let mut request = request();
-        request.tools.push(ToolSpec::Function {
-            name: TOOL_NAME.into(),
-            description: "Look up fixture targets".into(),
-            input_schema: json!({"type":"object","properties":{"targets":{"type":"array","items":{"type":"string"}}},"required":["targets"]}),
-            allowed_callers: Vec::new(),
-            output_schema: None,
-        });
+        let policy = if provider == "openai" {
+            endpoint
+                .service_capabilities
+                .responses_tools
+                .programmatic_tool_calling = true;
+            request.tools.push(ToolSpec::ProgrammaticToolCalling);
+            pl_model::completion::ToolCallPolicy::DirectAndProgrammatic
+        } else {
+            pl_model::completion::ToolCallPolicy::DirectOnly
+        };
+        let client = new_with_account_id(provider, endpoint, model).unwrap();
+        let tool = pl_agent_tool::ToolDefinition::json(
+            TOOL_NAME,
+            "Look up fixture targets",
+            json!({"type":"object","properties":{"targets":{"type":"array","items":{"type":"string"}}},"required":["targets"]}),
+        ).unwrap().with_output_schema(json!({"type":"string"})).unwrap();
+        request
+            .tools
+            .push(pl_model::completion::tool_definition_to_spec(&tool, policy));
         let context = ModelInvocationContext::default();
         let response = client
             .complete(request.clone(), context.clone())
@@ -431,7 +443,28 @@ async fn strict_routes_reject_malformed_requests_without_exposing_their_contents
         .provider
         .models[0]
         .id;
+    let deepseek = fixture.endpoint("deepseek").unwrap();
     let cases = [
+        (
+            client.post(format!("{openai}/responses")).bearer_auth(TOKEN)
+                .json(&json!({
+                    "model":response_model, "input":PROMPT, "stream":true,
+                    "tools":[{"type":"programmatic_tool_calling"},
+                        {"type":"function","name":TOOL_NAME,"parameters":{"type":"object"},
+                         "allowed_callers":["direct","programmatic"]}]
+                })),
+            400,
+        ),
+        (
+            client.post(format!("{deepseek}/tools/search")).bearer_auth(TOKEN)
+                .json(&json!({"query":PROMPT,"count":51,"need_content":false})),
+            400,
+        ),
+        (
+            client.post(format!("{deepseek}/tools/fetch")).bearer_auth(TOKEN)
+                .json(&json!({"url":"https://untrusted-id@example.com/private"})),
+            400,
+        ),
         (
             client
                 .post(format!("{action}?alt=sse"))
@@ -490,6 +523,7 @@ async fn strict_routes_reject_malformed_requests_without_exposing_their_contents
             400,
         ),
     ];
+    let expected_requests = cases.len();
     for (request, expected) in cases {
         let response = request.send().await.unwrap();
         assert_eq!(response.status(), expected);
@@ -497,7 +531,7 @@ async fn strict_routes_reject_malformed_requests_without_exposing_their_contents
         assert!(!body.contains(PROMPT) && !body.contains(TOKEN) && !body.contains("untrusted-id"));
     }
     let report = fixture.shutdown().await.unwrap();
-    assert_eq!(report.requests.len(), 8);
+    assert_eq!(report.requests.len(), expected_requests);
     assert!(report.requests.iter().all(|request| request.rejected));
     assert!(report.verify().is_err());
     let evidence = serde_json::to_string(&report).unwrap();

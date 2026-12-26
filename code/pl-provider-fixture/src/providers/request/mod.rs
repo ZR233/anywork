@@ -2,6 +2,7 @@ mod chat;
 mod responses;
 
 use axum::{body::Bytes, extract::Request, http::header};
+use pl_model_openai_schema::request::{ContentPart, MessageContent};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -204,56 +205,36 @@ impl Thinking {
     }
 }
 
-#[derive(Deserialize)]
-struct FunctionTool {
-    name: String,
-    #[serde(rename = "parameters")]
-    _parameters: Map<String, Value>,
-}
+type Content = MessageContent<Media>;
 
-#[derive(Deserialize)]
-struct CustomTool {
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Content {
-    Text(String),
-    Parts(Vec<Part>),
-}
-
-impl Content {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Text(_) => true,
-            Self::Parts(parts) => !parts.is_empty() && parts.iter().all(Part::valid),
+fn content_valid(content: &Content) -> bool {
+    match content {
+        Content::Text(_) => true,
+        Content::Parts(parts) => {
+            !parts.is_empty()
+                && parts.iter().all(|part| match part {
+                    ContentPart::Media(media) => media.valid(),
+                    ContentPart::Text { .. }
+                    | ContentPart::InputText { .. }
+                    | ContentPart::OutputText { .. } => true,
+                })
         }
     }
+}
 
-    fn fixture_result(&self) -> bool {
-        match self {
-            Self::Text(text) => text == TOOL_RESULT,
-            Self::Parts(parts) => parts.iter().any(|part| matches!(
-                part,
-                Part::Text { text } | Part::InputText { text } | Part::OutputText { text } if text == TOOL_RESULT
-            )),
-        }
+fn is_fixture_result(content: &Content) -> bool {
+    match content {
+        Content::Text(text) => text == TOOL_RESULT,
+        Content::Parts(parts) => parts.iter().any(|part| matches!(
+            part,
+            ContentPart::Text { text } | ContentPart::InputText { text } | ContentPart::OutputText { text } if text == TOOL_RESULT
+        )),
     }
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum Part {
-    Text {
-        text: String,
-    },
-    InputText {
-        text: String,
-    },
-    OutputText {
-        text: String,
-    },
+enum Media {
     ImageUrl {
         image_url: UrlPart,
     },
@@ -274,10 +255,9 @@ enum Part {
     },
 }
 
-impl Part {
+impl Media {
     fn valid(&self) -> bool {
         match self {
-            Self::Text { .. } | Self::InputText { .. } | Self::OutputText { .. } => true,
             Self::ImageUrl { image_url } => nonempty(&image_url.url),
             Self::VideoUrl { video_url } => nonempty(&video_url.url),
             Self::InputImage { image_url, file_id } => one_reference(&[image_url, file_id]),

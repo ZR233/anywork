@@ -18,7 +18,11 @@ cargo run --locked -p pl-model --example provider_fixture
 
 启动后终端会打印本地测试凭据和每个账号模板的地址、模型 ID。将测试账号的 API 地址和凭据设置为对应行的值，保留该模板的协议与模型配置。按 Ctrl+C 停止。需要固定端口时在命令末尾追加 `-- 19321`。
 
-[目录装配](../pl-model/tests/support/provider_inventory.rs)读取项目的账号模板、模型声明和服务能力。仅在线发现的空目录使用明确标记的测试模型。自定义兼容端点可通过 `Provider::new` 和 `Model::new` 指定自己的模型及传输方式。供应商的网络协议由本 crate 独立实现，生产客户端与模拟端分别负责编码和验证。
+[目录装配](../pl-model/tests/support/provider_inventory.rs)读取项目的账号模板、模型声明和服务能力。仅在线发现的空目录使用明确标记的测试模型。自定义兼容端点可通过 `Provider::new` 和 `Model::new` 指定自己的模型及传输方式。生产客户端与模拟端共享 [OpenAI 兼容协议](../model-protocols/pl-model-openai-schema/src/lib.rs)和 [Gemini 协议](../model-protocols/pl-model-gemini-schema/src/lib.rs)的 serde 数据类型。两个协议包只依赖 serde 和 serde_json。
+
+- 新增通用字段时，在对应协议包定义一次。各端的必填项或扩展不同，可以仅共享嵌套消息，保留各端的外层结构。
+- 模拟端独立检查鉴权、模型能力、字段组合、工具顺序与续接状态。生产端独立决定请求投影、错误分类、重试、计费和告警。
+- 回归样本应保留脱敏后的原始请求或帧。对端返回畸形数据时，用 `--case-file` 直接回放，避免经过同一套 serde 编解码后掩盖问题。
 
 `Behavior::Text`、`ToolRoundTrip` 和 `ProviderError` 分别驱动文本、工具往返和供应商错误案例。通过 `ProviderServer::shutdown` 取得报告，再调用 `verify()`。报告区分主动注入的错误与真实违规。只记录已注册的供应商、模型、操作和状态。超过 4096 条的记录会被淘汰，验证会指出证据缺失。
 

@@ -1,8 +1,12 @@
+use pl_model_gemini_schema::{
+    STREAM_GENERATE_CONTENT,
+    catalog::{GENERATE_CONTENT, Model, Page, model_id},
+};
 use pl_model_wire::discovery::{
     ModelCatalogQueryError, ParsedCatalogPage, Record, presentation_name,
 };
 use pl_model_wire::model::CatalogFormat;
-use serde::Deserialize;
+use serde_json::{Map, Value};
 
 fn required_id(raw: Option<String>) -> Result<String, ModelCatalogQueryError> {
     raw.map(|value| value.trim().to_owned())
@@ -10,74 +14,39 @@ fn required_id(raw: Option<String>) -> Result<String, ModelCatalogQueryError> {
         .ok_or(ModelCatalogQueryError::Protocol)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Envelope {
-    models: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
-    publisher_models: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
-    next_page_token: Option<String>,
-    error: Option<serde::de::IgnoredAny>,
-    data: Option<serde::de::IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GeminiModel {
-    name: Option<String>,
-    display_name: Option<String>,
-    description: Option<String>,
-    input_token_limit: Option<u64>,
-    output_token_limit: Option<u64>,
-    supported_generation_methods: Option<Vec<String>>,
-    thinking: Option<bool>,
-}
-
-fn normalize_model_id(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("publishers/google/models/") {
-        return rest.to_owned();
-    }
-    if let Some(rest) = trimmed.strip_prefix("models/") {
-        return rest.to_owned();
-    }
-    trimmed.to_owned()
-}
-
-impl GeminiModel {
-    fn into_record(self) -> Result<Record, ModelCatalogQueryError> {
-        let id = required_id(self.name.map(|s| normalize_model_id(&s)))?;
-        let (input_modalities, output_modalities) = match self.supported_generation_methods {
-            Some(methods) => {
-                if methods
-                    .iter()
-                    .any(|m| matches!(m.as_str(), "generateContent" | "streamGenerateContent"))
-                {
-                    // A generation method is not a modality declaration. Preserve bundled
-                    // media limits; unknown models use only the adapter's minimal text policy.
-                    (None, None)
-                } else {
-                    (Some(Vec::new()), Some(Vec::new()))
-                }
+fn into_record(model: Model) -> Result<Record, ModelCatalogQueryError> {
+    let id = required_id(model.name.as_deref().map(|name| model_id(name).to_owned()))?;
+    let (input_modalities, output_modalities) = match model.supported_generation_methods {
+        Some(methods) => {
+            if methods
+                .iter()
+                .any(|m| matches!(m.as_str(), GENERATE_CONTENT | STREAM_GENERATE_CONTENT))
+            {
+                // A generation method is not a modality declaration. Preserve bundled
+                // media limits; unknown models use only the adapter's minimal text policy.
+                (None, None)
+            } else {
+                (Some(Vec::new()), Some(Vec::new()))
             }
-            None => (None, None),
-        };
-        Ok(Record {
-            id,
-            display_name: presentation_name(self.display_name, None),
-            description: self.description.map(Some),
-            context_window: self.input_token_limit.map(Some),
-            max_context_window: self.input_token_limit.map(Some),
-            max_output_tokens: self.output_token_limit.map(Some),
-            input_modalities,
-            output_modalities,
-            // A boolean capability does not identify any selectable thinking levels.
-            supports_reasoning: self.thinking,
-            ..Record::default()
-        })
-    }
+        }
+        None => (None, None),
+    };
+    Ok(Record {
+        id,
+        display_name: presentation_name(model.display_name, None),
+        description: model.description.map(Some),
+        context_window: model.input_token_limit.map(Some),
+        max_context_window: model.input_token_limit.map(Some),
+        max_output_tokens: model.output_token_limit.map(Some),
+        input_modalities,
+        output_modalities,
+        // A boolean capability does not identify any selectable thinking levels.
+        supports_reasoning: model.thinking,
+        ..Record::default()
+    })
 }
 pub fn parse_page(bytes: &[u8]) -> Result<ParsedCatalogPage, ModelCatalogQueryError> {
-    let envelope: Envelope =
+    let envelope: Page<Map<String, Value>, serde::de::IgnoredAny> =
         serde_json::from_slice(bytes).map_err(|_| ModelCatalogQueryError::Protocol)?;
     if envelope.error.is_some() || envelope.data.is_some() {
         return Err(ModelCatalogQueryError::Protocol);
@@ -92,10 +61,9 @@ pub fn parse_page(bytes: &[u8]) -> Result<ParsedCatalogPage, ModelCatalogQueryEr
     let records = rows
         .into_iter()
         .map(|fields| {
-            let model: GeminiModel =
-                serde_json::from_value(serde_json::Value::Object(fields.clone()))
-                    .map_err(|_| ModelCatalogQueryError::Protocol)?;
-            Ok(model.into_record()?.with_native(format, fields))
+            let model: Model = serde_json::from_value(serde_json::Value::Object(fields.clone()))
+                .map_err(|_| ModelCatalogQueryError::Protocol)?;
+            Ok(into_record(model)?.with_native(format, fields))
         })
         .collect::<Result<Vec<_>, ModelCatalogQueryError>>()?;
     Ok(ParsedCatalogPage {

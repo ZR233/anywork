@@ -4325,6 +4325,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "pl-model-gemini-schema",
  "pl-model-runtime",
  "pl-model-types",
  "pl-model-wire",
@@ -4337,6 +4338,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-model-gemini-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pl-model-openai"
 version = "0.1.0"
 dependencies = [
@@ -4345,6 +4354,7 @@ dependencies = [
  "clap",
  "futures",
  "pl-model-auth",
+ "pl-model-openai-schema",
  "pl-model-openai-wire",
  "pl-model-runtime",
  "pl-model-wire",
@@ -4367,6 +4377,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
+ "pl-model-openai-schema",
  "pl-model-openai-wire",
  "pl-model-runtime",
  "pl-model-wire",
@@ -4407,6 +4418,7 @@ dependencies = [
 name = "pl-model-openai-minimax"
 version = "0.1.0"
 dependencies = [
+ "pl-model-openai-schema",
  "pl-model-openai-wire",
  "pl-model-wire",
  "pl-protocol",
@@ -4417,9 +4429,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-model-openai-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pl-model-openai-wire"
 version = "0.1.0"
 dependencies = [
+ "pl-model-openai-schema",
  "pl-model-types",
  "pl-model-wire",
  "pl-protocol",
@@ -4566,6 +4587,8 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
+ "pl-model-gemini-schema",
+ "pl-model-openai-schema",
  "prost",
  "reqwest",
  "serde",

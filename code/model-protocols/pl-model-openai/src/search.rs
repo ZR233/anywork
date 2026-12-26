@@ -130,18 +130,12 @@ fn configured_headers(headers: Option<&HashMap<String, String>>) -> Result<Heade
 }
 
 /// 独立 `/alpha/search` 请求。
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct SearchRequest {
-    /// Search session identity used by the endpoint to resolve prior result references.
-    pub id: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input: Option<Vec<serde_json::Value>>,
-    pub commands: SearchCommands,
-    pub settings: SearchSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u64>,
-}
+pub type SearchRequest =
+    pl_model_openai_schema::search::SearchRequest<SearchCommands, SearchSettings>;
+
+pub use pl_model_openai_schema::search::{
+    ExternalWebAccess, ExternalWebAccessMode, SearchAllowedCaller,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchSettings {
@@ -153,23 +147,4 @@ pub struct SearchSettings {
     pub filters: Option<WebSearchFilters>,
     pub allowed_callers: Vec<SearchAllowedCaller>,
     pub external_web_access: ExternalWebAccess,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum SearchAllowedCaller {
-    Direct,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum ExternalWebAccess {
-    Boolean(bool),
-    Mode(ExternalWebAccessMode),
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ExternalWebAccessMode {
-    Indexed,
 }

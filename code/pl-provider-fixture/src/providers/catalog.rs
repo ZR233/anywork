@@ -43,59 +43,48 @@ struct OpenAiModel<'a> {
 }
 
 fn gemini(provider: &Provider, query: Option<&str>) -> Result<Response, Rejection> {
+    use pl_model_gemini_schema::catalog::{PAGE_SIZE, PAGE_TOKEN, Page};
+
     // Use a second page whenever the configured inventory has at least two models.
+    let first = format!("{PAGE_SIZE}=1000");
+    let second = format!("{first}&{PAGE_TOKEN}=fixture-next");
     let (models, next_page_token) = match query {
-        Some("pageSize=1000") if provider.models.len() > 1 => {
-            (&provider.models[..1], Some("fixture-next"))
+        Some(query) if query == first && provider.models.len() > 1 => {
+            (&provider.models[..1], Some("fixture-next".into()))
         }
-        Some("pageSize=1000") => (provider.models.as_slice(), None),
-        Some("pageSize=1000&pageToken=fixture-next") if provider.models.len() > 1 => {
+        Some(query) if query == first => (provider.models.as_slice(), None),
+        Some(query) if query == second && provider.models.len() > 1 => {
             (&provider.models[1..], None)
         }
         _ => return Err(Rejection::InvalidRequest),
     };
-    let models = models.iter().map(GeminiModel::from).collect();
-    Ok(Json(GeminiCatalog {
-        models,
+    let page: Page = Page {
+        models: Some(models.iter().map(gemini_model).collect()),
+        publisher_models: None,
         next_page_token,
-    })
-    .into_response())
+        error: None,
+        data: None,
+    };
+    Ok(Json(page).into_response())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GeminiCatalog<'a> {
-    models: Vec<GeminiModel<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_page_token: Option<&'static str>,
-}
+fn gemini_model(model: &Model) -> pl_model_gemini_schema::catalog::Model {
+    use pl_model_gemini_schema::{
+        STREAM_GENERATE_CONTENT,
+        catalog::{Model, model_name},
+    };
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GeminiModel<'a> {
-    name: String,
-    display_name: &'a str,
-    supported_generation_methods: &'static [&'static str],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_token_limit: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_token_limit: Option<u64>,
-    thinking: bool,
-}
-
-impl<'a> From<&'a Model> for GeminiModel<'a> {
-    fn from(model: &'a Model) -> Self {
-        Self {
-            name: format!("models/{}", model.id),
-            display_name: &model.display_name,
-            supported_generation_methods: if model.operations.contains(&Operation::Gemini) {
-                &["streamGenerateContent"]
-            } else {
-                &[]
-            },
-            input_token_limit: model.context_window,
-            output_token_limit: model.max_output_tokens,
-            thinking: model.reasoning,
-        }
+    Model {
+        name: Some(model_name(&model.id)),
+        display_name: Some(model.display_name.clone()),
+        supported_generation_methods: Some(if model.operations.contains(&Operation::Gemini) {
+            vec![STREAM_GENERATE_CONTENT.into()]
+        } else {
+            Vec::new()
+        }),
+        input_token_limit: model.context_window,
+        output_token_limit: model.max_output_tokens,
+        thinking: Some(model.reasoning),
+        ..Model::default()
     }
 }

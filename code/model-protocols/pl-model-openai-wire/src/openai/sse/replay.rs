@@ -1,4 +1,5 @@
 use crate::completion::stream::replay::ReplayUpdate;
+use pl_model_openai_schema::stream::kind;
 use serde_json::Value;
 pub fn replay_update(event: &super::SseStreamEvent) -> Option<ReplayUpdate> {
     if let Some(choices) = &event.choices {
@@ -10,15 +11,15 @@ pub fn replay_update(event: &super::SseStreamEvent) -> Option<ReplayUpdate> {
         ));
     }
     match event.kind.as_str() {
-        "response.output_item.added" => event.item.clone().map(|item| ReplayUpdate::PendingItem {
+        kind::OUTPUT_ITEM_ADDED => event.item.clone().map(|item| ReplayUpdate::PendingItem {
             index: event.output_index,
             item,
         }),
-        "response.output_item.done" => event.item.clone().map(|item| ReplayUpdate::Item {
+        kind::OUTPUT_ITEM_DONE => event.item.clone().map(|item| ReplayUpdate::Item {
             index: event.output_index,
             item,
         }),
-        "response.completed" => Some(ReplayUpdate::Output {
+        kind::COMPLETED => Some(ReplayUpdate::Output {
             items: event
                 .response
                 .as_ref()

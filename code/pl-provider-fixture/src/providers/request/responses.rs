@@ -1,11 +1,19 @@
+use pl_model_openai_schema::request::{
+    self as wire, AllowedCaller, ResponsesReasoning, ResponsesText, Role,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    Content, Continuation, CustomTool, Dialect, FunctionTool, Generation, Operation, Rejection,
-    Thinking, ToolHistory, nonempty, object_arguments, parse, sampling_valid, tool_choice_valid,
+    Content, Continuation, Dialect, Generation, Media, Operation, Rejection, Thinking, ToolHistory,
+    content_valid, is_fixture_result, nonempty, object_arguments, parse, sampling_valid,
+    tool_choice_valid,
 };
 use crate::providers::TOOL_NAME;
+
+type ResponsesTool = wire::ResponsesTool<Map<String, Value>, Value, Map<String, Value>>;
+type ResponsesItem = wire::ResponsesItem<Content, Content, ResponsesTool, Value>;
+type ShortMessage = wire::ResponsesShortMessage<Media>;
 
 pub(super) fn decode(
     operation: Operation,
@@ -45,36 +53,19 @@ struct Responses {
     service_tier: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResponsesReasoning {
-    effort: Option<String>,
-    summary: Option<String>,
+fn reasoning_valid(reasoning: &ResponsesReasoning) -> bool {
+    reasoning.effort.as_deref().is_none_or(nonempty)
+        && reasoning.summary.as_deref().is_none_or(nonempty)
 }
 
-impl ResponsesReasoning {
-    fn valid(&self) -> bool {
-        self.effort.as_deref().is_none_or(nonempty) && self.summary.as_deref().is_none_or(nonempty)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResponsesText {
-    verbosity: Option<String>,
-    format: Option<Map<String, Value>>,
-}
-
-impl ResponsesText {
-    fn valid(&self) -> bool {
-        self.verbosity.as_deref().is_none_or(nonempty)
-            && self.format.as_ref().is_none_or(|format| {
-                format
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .is_some_and(nonempty)
-            })
-    }
+fn text_valid(text: &ResponsesText) -> bool {
+    text.verbosity.as_deref().is_none_or(nonempty)
+        && text.format.as_ref().is_none_or(|format| {
+            format
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(nonempty)
+        })
 }
 
 impl Responses {
@@ -115,7 +106,7 @@ impl Responses {
             || self
                 .reasoning
                 .as_ref()
-                .is_some_and(|reasoning| !reasoning.valid())
+                .is_some_and(|reasoning| !reasoning_valid(reasoning))
             || self
                 .reasoning_effort
                 .as_deref()
@@ -125,12 +116,12 @@ impl Responses {
                 .as_ref()
                 .is_some_and(|thinking| !thinking.valid())
             || (dialect == Dialect::DeepSeek && !self.input.deepseek_role_valid())
-            || self.text.as_ref().is_some_and(|text| !text.valid())
+            || self.text.as_ref().is_some_and(|text| !text_valid(text))
         {
             return Err(Rejection::InvalidRequest);
         }
         let tools = self.tools.unwrap_or_default();
-        if !tools.iter().all(ResponsesTool::valid) {
+        if !tools.iter().all(|tool| tool_valid(tool, true)) {
             return Err(Rejection::InvalidRequest);
         }
         let awaiting_tool = match self.previous_response_id.as_deref() {
@@ -146,7 +137,7 @@ impl Responses {
             model: self.model,
             stream: self.stream || websocket,
             include_usage: true,
-            use_tools: tools.iter().any(|tool| matches!(tool, ResponsesTool::Function { function } if function.name == TOOL_NAME)),
+            use_tools: tools.iter().any(allows_fixture_call),
             tool_result: self.input.fixture_result(awaiting_tool)?,
             compaction: self.input.compaction(),
         })
@@ -192,10 +183,12 @@ impl ResponsesInput {
                     | ResponsesItem::CustomToolCall { call_id, name, .. } => {
                         history.call(Some(call_id), name)?
                     }
-                    ResponsesItem::FunctionCallOutput { call_id, output }
-                    | ResponsesItem::CustomToolCallOutput { call_id, output } => {
-                        history.result(Some(call_id), None, output.fixture_result())?
+                    ResponsesItem::FunctionCallOutput {
+                        call_id, output, ..
                     }
+                    | ResponsesItem::CustomToolCallOutput {
+                        call_id, output, ..
+                    } => history.result(Some(call_id), None, is_fixture_result(output))?,
                     _ => {}
                 }
             }
@@ -217,10 +210,10 @@ impl ResponsesInput {
                 !matches!(
                     item,
                     ResponsesInputItem::Typed(ResponsesItem::Message {
-                        role: ResponsesRole::Developer,
+                        role: Role::Developer,
                         ..
                     }) | ResponsesInputItem::Message(ShortMessage {
-                        role: ResponsesRole::Developer,
+                        role: Role::Developer,
                         ..
                     })
                 )
@@ -240,8 +233,8 @@ enum ResponsesInputItem {
 impl ResponsesInputItem {
     fn valid(&self) -> bool {
         match self {
-            Self::Typed(item) => item.valid(),
-            Self::Message(message) => message.content.valid(),
+            Self::Typed(item) => item_valid(item),
+            Self::Message(message) => message.role != Role::Tool && content_valid(&message.content),
         }
     }
 
@@ -250,111 +243,75 @@ impl ResponsesInputItem {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShortMessage {
-    role: ResponsesRole,
-    content: Content,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ResponsesItem {
-    Message {
-        role: ResponsesRole,
-        content: Content,
-    },
-    FunctionCall {
-        call_id: String,
-        name: String,
-        arguments: String,
-    },
-    FunctionCallOutput {
-        call_id: String,
-        output: Content,
-    },
-    CustomToolCall {
-        call_id: String,
-        name: String,
-        input: String,
-    },
-    CustomToolCallOutput {
-        call_id: String,
-        output: Content,
-    },
-    AdditionalTools {
-        tools: Vec<ResponsesTool>,
-    },
-    Reasoning {
-        id: String,
-        encrypted_content: Option<String>,
-    },
-    Compaction {
-        encrypted_content: String,
-    },
-    CompactionTrigger,
-}
-
-impl ResponsesItem {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Message {
-                role: _role,
-                content,
-            } => content.valid(),
-            Self::FunctionCall {
-                call_id,
-                name,
-                arguments,
-            } => nonempty(call_id) && nonempty(name) && object_arguments(arguments),
-            Self::CustomToolCall {
-                call_id,
-                name,
-                input,
-            } => nonempty(call_id) && nonempty(name) && nonempty(input),
-            Self::FunctionCallOutput { call_id, output }
-            | Self::CustomToolCallOutput { call_id, output } => nonempty(call_id) && output.valid(),
-            Self::AdditionalTools { tools } => tools.iter().all(ResponsesTool::valid),
-            Self::Reasoning {
-                id,
-                encrypted_content,
-            } => nonempty(id) && encrypted_content.as_deref().is_none_or(nonempty),
-            Self::Compaction { encrypted_content } => nonempty(encrypted_content),
-            Self::CompactionTrigger => true,
+fn item_valid(item: &ResponsesItem) -> bool {
+    match item {
+        ResponsesItem::Message { role, content } => *role != Role::Tool && content_valid(content),
+        ResponsesItem::FunctionCall {
+            call_id,
+            name,
+            arguments,
+            ..
+        } => nonempty(call_id) && nonempty(name) && object_arguments(arguments),
+        ResponsesItem::CustomToolCall {
+            call_id,
+            name,
+            input,
+            ..
+        } => nonempty(call_id) && nonempty(name) && nonempty(input),
+        ResponsesItem::FunctionCallOutput {
+            call_id, output, ..
         }
+        | ResponsesItem::CustomToolCallOutput {
+            call_id, output, ..
+        } => nonempty(call_id) && content_valid(output),
+        ResponsesItem::AdditionalTools { tools, .. } => {
+            // The SIWC additional-tools payload carries direct declarations.
+            tools.iter().all(|tool| tool_valid(tool, false))
+        }
+        ResponsesItem::Reasoning {
+            id,
+            encrypted_content,
+        } => nonempty(id) && encrypted_content.as_deref().is_none_or(nonempty),
+        ResponsesItem::Compaction { encrypted_content } => nonempty(encrypted_content),
+        ResponsesItem::CompactionTrigger => true,
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ResponsesRole {
-    System,
-    Developer,
-    Assistant,
-    User,
+fn allows_fixture_call(tool: &ResponsesTool) -> bool {
+    matches!(tool, ResponsesTool::Function { function, allowed_callers, .. }
+        if function.name == TOOL_NAME
+            && (allowed_callers.is_empty() || allowed_callers.contains(&AllowedCaller::Direct)))
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ResponsesTool {
-    Function {
-        #[serde(flatten)]
-        function: FunctionTool,
-    },
-    Custom {
-        #[serde(flatten)]
-        custom: CustomTool,
-    },
-    WebSearch,
-    WebSearchPreview,
-}
-
-impl ResponsesTool {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Function { function } => nonempty(&function.name),
-            Self::Custom { custom } => nonempty(&custom.name),
-            Self::WebSearch | Self::WebSearchPreview => true,
+fn tool_valid(tool: &ResponsesTool, allow_programmatic: bool) -> bool {
+    match tool {
+        ResponsesTool::Function {
+            function,
+            allowed_callers,
+            output_schema,
+            ..
+        } => {
+            nonempty(&function.name)
+                && caller_policy_valid(allowed_callers, output_schema.as_ref(), allow_programmatic)
         }
+        ResponsesTool::Custom {
+            custom,
+            allowed_callers,
+            output_schema,
+        } => {
+            nonempty(&custom.name)
+                && caller_policy_valid(allowed_callers, output_schema.as_ref(), allow_programmatic)
+        }
+        ResponsesTool::WebSearch { .. } | ResponsesTool::WebSearchPreview => true,
+        ResponsesTool::ProgrammaticToolCalling => allow_programmatic,
     }
+}
+
+fn caller_policy_valid(
+    callers: &[AllowedCaller],
+    output_schema: Option<&Value>,
+    allow_programmatic: bool,
+) -> bool {
+    !callers.contains(&AllowedCaller::Programmatic)
+        || (allow_programmatic && output_schema.is_some_and(Value::is_object))
 }

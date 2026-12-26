@@ -1,3 +1,4 @@
+use pl_model_gemini_schema::catalog::{PAGE_SIZE, PAGE_TOKEN};
 use pl_model_wire::{
     adapter::Adapter,
     discovery::DiscoveryPolicy,
@@ -19,8 +20,8 @@ pub static ADAPTER: Adapter = Adapter {
     api_key_header: ApiKeyHeaderScheme::XGoogApiKey,
     responses_instruction_role: InstructionWireRole::System,
     discovery: CATALOG,
-    discovery_query_params: &[("pageSize", "1000")],
-    discovery_page_token_param: Some("pageToken"),
+    discovery_query_params: &[(PAGE_SIZE, "1000")],
+    discovery_page_token_param: Some(PAGE_TOKEN),
     files: &crate::files::GEMINI_FILES,
     file_upload: None,
     prepare_request: None,

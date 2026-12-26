@@ -1,11 +1,15 @@
+use pl_model_openai_schema::request::{self as wire, ChatStreamOptions, ChatToolCall, Role};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{
-    Content, CustomTool, Dialect, FunctionTool, Generation, Rejection, Thinking, ToolHistory,
+    Dialect, Generation, Media, Rejection, Thinking, ToolHistory, content_valid, is_fixture_result,
     nonempty, object_arguments, parse, sampling_valid, tool_choice_valid,
 };
 use crate::providers::TOOL_NAME;
+
+type ChatMessage = wire::ChatMessage<Media>;
+type ChatTool = wire::ChatTool<Map<String, Value>, Value>;
 
 pub(super) fn decode(dialect: Dialect, body: &[u8]) -> Result<Generation, Rejection> {
     parse::<Chat>(body)?.validate(dialect)
@@ -18,7 +22,7 @@ struct Chat {
     messages: Vec<ChatMessage>,
     #[serde(default)]
     stream: bool,
-    stream_options: Option<StreamOptions>,
+    stream_options: Option<ChatStreamOptions>,
     tools: Option<Vec<ChatTool>>,
     tool_choice: Option<Value>,
     parallel_tool_calls: Option<bool>,
@@ -66,7 +70,7 @@ impl Chat {
             self.validate_minimax(include_usage)?;
         }
         let tools = self.tools.unwrap_or_default();
-        if !self.messages.iter().all(ChatMessage::valid) || !tools.iter().all(ChatTool::valid) {
+        if !self.messages.iter().all(message_valid) || !tools.iter().all(tool_valid) {
             return Err(Rejection::InvalidRequest);
         }
         Ok(Generation {
@@ -103,38 +107,22 @@ impl Chat {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StreamOptions {
-    include_usage: bool,
-}
-
-#[derive(Deserialize)]
-struct ChatMessage {
-    role: ChatRole,
-    content: Option<Content>,
-    tool_call_id: Option<String>,
-    tool_calls: Option<Vec<ChatToolCall>>,
-}
-
-impl ChatMessage {
-    fn valid(&self) -> bool {
-        let calls = self.tool_calls.as_deref().unwrap_or_default();
-        let content_valid = self.content.as_ref().is_some_and(Content::valid);
-        match self.role {
-            ChatRole::Developer | ChatRole::System | ChatRole::User => {
-                content_valid && self.tool_call_id.is_none() && calls.is_empty()
-            }
-            ChatRole::Assistant => {
-                self.tool_call_id.is_none()
-                    && (content_valid || !calls.is_empty())
-                    && calls.iter().all(ChatToolCall::valid)
-            }
-            ChatRole::Tool => {
-                content_valid
-                    && self.tool_call_id.as_deref().is_some_and(nonempty)
-                    && calls.is_empty()
-            }
+fn message_valid(message: &ChatMessage) -> bool {
+    let calls = message.tool_calls.as_deref().unwrap_or_default();
+    let valid_content = message.content.as_ref().is_some_and(content_valid);
+    match message.role {
+        Role::Developer | Role::System | Role::User => {
+            valid_content && message.tool_call_id.is_none() && calls.is_empty()
+        }
+        Role::Assistant => {
+            message.tool_call_id.is_none()
+                && (valid_content || !calls.is_empty())
+                && calls.iter().all(call_valid)
+        }
+        Role::Tool => {
+            valid_content
+                && message.tool_call_id.as_deref().is_some_and(nonempty)
+                && calls.is_empty()
         }
     }
 }
@@ -150,74 +138,31 @@ fn fixture_tool_result(messages: &[ChatMessage]) -> Result<bool, Rejection> {
                 ChatToolCall::Custom { id, custom } => history.call(Some(id), &custom.name)?,
             }
         }
-        if matches!(message.role, ChatRole::Tool) {
+        if matches!(message.role, Role::Tool) {
             history.result(
                 message.tool_call_id.as_deref(),
                 None,
-                message
-                    .content
-                    .as_ref()
-                    .is_some_and(Content::fixture_result),
+                message.content.as_ref().is_some_and(is_fixture_result),
             )?;
         }
     }
     history.completed()
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ChatRole {
-    Developer,
-    System,
-    User,
-    Assistant,
-    Tool,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ChatToolCall {
-    Function { id: String, function: FunctionCall },
-    Custom { id: String, custom: CustomCall },
-}
-
-impl ChatToolCall {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Function { id, function } => {
-                nonempty(id) && nonempty(&function.name) && object_arguments(&function.arguments)
-            }
-            Self::Custom { id, custom } => {
-                nonempty(id) && nonempty(&custom.name) && nonempty(&custom.input)
-            }
+fn call_valid(call: &ChatToolCall) -> bool {
+    match call {
+        ChatToolCall::Function { id, function } => {
+            nonempty(id) && nonempty(&function.name) && object_arguments(&function.arguments)
+        }
+        ChatToolCall::Custom { id, custom } => {
+            nonempty(id) && nonempty(&custom.name) && nonempty(&custom.input)
         }
     }
 }
 
-#[derive(Deserialize)]
-struct FunctionCall {
-    name: String,
-    arguments: String,
-}
-
-#[derive(Deserialize)]
-struct CustomCall {
-    name: String,
-    input: String,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ChatTool {
-    Function { function: FunctionTool },
-    Custom { custom: CustomTool },
-}
-
-impl ChatTool {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Function { function } => nonempty(&function.name),
-            Self::Custom { custom } => nonempty(&custom.name),
-        }
+fn tool_valid(tool: &ChatTool) -> bool {
+    match tool {
+        ChatTool::Function { function } => nonempty(&function.name),
+        ChatTool::Custom { custom } => nonempty(&custom.name),
     }
 }

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+pl-model-gemini-schema = { workspace = true }
 pl-model-types = { workspace = true }
 pl-model-wire = { workspace = true }
 pl-protocol = { workspace = true }

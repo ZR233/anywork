@@ -1,48 +1,23 @@
 //! Shared Chat Completions and Responses error envelope, without vendor code tables.
 
+use pl_model_openai_schema::stream::kind;
 use pl_model_wire::protocol::WireApi;
 use pl_model_wire::provider_error::{
     ClassifiedProviderError, ErrorDecodeError, ProviderErrorEntry, ProviderErrorInput,
     ProviderFailureKind as Kind, RetryHint,
 };
-use serde::Deserialize;
+
 use serde_json::Value;
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum StringOrNumber {
-    Text(String),
-    Number(serde_json::Number),
-}
+use pl_model_openai_schema::error::ErrorFields;
+pub use pl_model_openai_schema::error::StringOrNumber;
 
-impl From<StringOrNumber> for String {
-    fn from(value: StringOrNumber) -> Self {
-        match value {
-            StringOrNumber::Text(text) => text,
-            StringOrNumber::Number(number) => number.to_string(),
-        }
-    }
-}
-
-#[derive(Default, Deserialize)]
-struct ErrorFields {
-    code: Option<StringOrNumber>,
-    #[serde(rename = "type")]
-    error_type: Option<String>,
-    message: Option<String>,
-    param: Option<StringOrNumber>,
-    status: Option<Value>,
-    status_code: Option<Value>,
-    retry_after_ms: Option<StringOrNumber>,
-}
-
-impl ErrorFields {
-    fn status(&self) -> Option<u16> {
-        self.status
-            .as_ref()
-            .and_then(status_number)
-            .or_else(|| self.status_code.as_ref().and_then(status_number))
-    }
+fn error_status(fields: &ErrorFields) -> Option<u16> {
+    fields
+        .status
+        .as_ref()
+        .and_then(status_number)
+        .or_else(|| fields.status_code.as_ref().and_then(status_number))
 }
 
 /// The extracted shape shared by the OpenAI-family adapters.
@@ -121,7 +96,7 @@ pub fn decode_openai_error(
             .filter(|name| {
                 matches!(
                     *name,
-                    "error" | "response.completed" | "response.failed" | "response.incomplete"
+                    "error" | kind::COMPLETED | kind::FAILED | kind::INCOMPLETE
                 )
             })
             .or_else(|| value.get("type").and_then(Value::as_str))
@@ -130,7 +105,7 @@ pub fn decode_openai_error(
     };
     let response_event = matches!(
         event,
-        Some("response.completed" | "response.failed" | "response.incomplete")
+        Some(kind::COMPLETED | kind::FAILED | kind::INCOMPLETE)
     );
     let outer = if response_event {
         match value.get("response") {
@@ -140,7 +115,7 @@ pub fn decode_openai_error(
     } else {
         value
     };
-    let explicit_failure = matches!(event, Some("response.failed" | "response.incomplete"));
+    let explicit_failure = matches!(event, Some(kind::FAILED | kind::INCOMPLETE));
     let body_error = outer.get("error").filter(|error| !error.is_null());
     let terminal = terminal_reason(input, event, outer)?;
     if body_error.is_none() && !explicit_failure && event != Some("error") && terminal.is_none() {
@@ -163,7 +138,7 @@ pub fn decode_openai_error(
         Some(StringOrNumber::Number(value)) => RetryHint::from_number_millis(&value),
         None => RetryHint::Absent,
     };
-    let http_status = inner.status().or(fields.status()).or_else(|| {
+    let http_status = error_status(&inner).or(error_status(&fields)).or_else(|| {
         response_event
             .then(|| {
                 value
@@ -203,8 +178,8 @@ fn terminal_reason<'a>(
     event: Option<&str>,
     outer: &'a Value,
 ) -> Result<Option<(&'a str, Kind)>, ErrorDecodeError> {
-    if event == Some("response.incomplete")
-        || (event == Some("response.completed")
+    if event == Some(kind::INCOMPLETE)
+        || (event == Some(kind::COMPLETED)
             && outer.get("status").and_then(Value::as_str) == Some("incomplete"))
     {
         let reason = match outer.get("incomplete_details") {
@@ -226,7 +201,7 @@ fn terminal_reason<'a>(
     if input.entry == ProviderErrorEntry::HttpResponse {
         return Ok(None);
     }
-    if event == Some("response.completed")
+    if event == Some(kind::COMPLETED)
         && outer
             .get("output")
             .and_then(Value::as_array)
