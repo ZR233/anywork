@@ -17,6 +17,7 @@ import 'views/composer_content_view.dart';
 import 'views/composer_submission_status.dart';
 import 'views/prompt_composer_exceptions.dart';
 import 'views/start_environment_bar.dart';
+import 'widgets/session_reference_catalog.dart';
 
 export 'state/composer_view_state.dart' show ComposerTarget;
 
@@ -128,6 +129,17 @@ class Composer extends ConsumerWidget {
                     },
                   ),
                   skillCompletionScope: nativeWorkspaceId,
+                  sessionCatalogBuilder: nativeWorkspaceId == null
+                      ? null
+                      : (query, builder) => SessionReferenceCatalog(
+                          query: query,
+                          workspaceId: nativeWorkspaceId,
+                          threadId: switch (target) {
+                            ThreadComposerTarget(:final threadId) => threadId,
+                            _ => null,
+                          },
+                          builder: builder,
+                        ),
                 );
               },
             ),

@@ -196,6 +196,7 @@ fn descriptor(
         ExecutionShape::Text(text) => ItemDescriptor::Text(TextDescriptor {
             channel: text.channel(),
             attachments: text.attachments().to_vec(),
+            session_references: text.session_references().to_vec(),
             outcome: content_outcome(text.lifecycle())?,
             model_recovery: text.model_recovery().cloned(),
         }),

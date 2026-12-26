@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub struct InputContent {
     pub text: String,
     pub attachments: Vec<ThreadAttachment>,
+    pub session_references: Vec<crate::SessionReference>,
     pub presentation: MessagePresentation,
     pub original: OpaquePayload,
 }
@@ -30,6 +31,10 @@ struct Prompt<A> {
     text: String,
     presentation: MessagePresentation,
     attachments: Vec<A>,
+    #[serde(default)]
+    session_references: Vec<crate::SessionReference>,
+    #[serde(rename = "sessionReferenceCuts")]
+    _session_reference_cuts: Option<serde::de::IgnoredAny>,
     // Admission metadata is validated but does not replace the saved display content.
     #[serde(rename = "request")]
     _request: Option<serde::de::IgnoredAny>,
@@ -122,10 +127,11 @@ pub(super) fn input_content(input: &InputRecord) -> Result<InputContent, Content
                 text: prompt.text,
                 presentation: prompt.presentation,
                 attachments: prompt.attachments,
+                session_references: prompt.session_references,
                 original: payload.clone(),
             })
         }
-        ("pl.studio.prompt", 2) => {
+        ("pl.studio.prompt", 2 | 3) => {
             let prompt: Prompt<pl_studio_storage::records::AttachmentRecord> =
                 serde_json::from_str(payload.content())?;
             Ok(InputContent {
@@ -137,6 +143,7 @@ pub(super) fn input_content(input: &InputRecord) -> Result<InputContent, Content
                     .map(super::attachments::thread_attachment)
                     .collect(),
                 original: payload.clone(),
+                session_references: prompt.session_references,
             })
         }
         ("pl.studio.interaction-continuation", 1) => {
@@ -151,6 +158,7 @@ pub(super) fn input_content(input: &InputRecord) -> Result<InputContent, Content
                 text: text_content(&input.input.context),
                 presentation: continuation.presentation,
                 attachments: Vec::new(),
+                session_references: Vec::new(),
                 original: payload.clone(),
             })
         }

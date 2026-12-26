@@ -4,6 +4,9 @@ import 'package:anywork_client/models.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/studio_l10n.dart';
+import 'session_reference_widgets.dart';
+
 /// Builds a catalog consumer in a stable position, borrowing its observation
 /// only while the editor requests it. The editor never owns a catalog copy.
 typedef SkillCatalogBuilder = Widget Function(
@@ -28,6 +31,9 @@ class SkillCompletion extends StatefulWidget {
     required this.onChanged,
     required this.child,
     this.catalogBuilder,
+    this.sessionCatalogBuilder,
+    this.onSessionSelected,
+    this.acceptSessionReference,
     super.key,
   });
 
@@ -39,17 +45,21 @@ class SkillCompletion extends StatefulWidget {
   final ValueChanged<String> onChanged;
   final Widget child;
   final SkillCatalogBuilder? catalogBuilder;
+  final SessionReferenceCatalogBuilder? sessionCatalogBuilder;
+  final ValueChanged<SessionReference>? onSessionSelected;
+  final bool Function(SessionReference)? acceptSessionReference;
 
   @override
   State<SkillCompletion> createState() => _SkillCompletionState();
 }
 
 class _SkillWord {
-  const _SkillWord(this.start, this.end, this.query);
+  const _SkillWord(this.start, this.end, this.query, {this.session = false});
 
   final int start;
   final int end;
   final String query;
+  final bool session;
 
   static _SkillWord? at(TextEditingValue value) {
     if (value.composing.isValid ||
@@ -59,6 +69,22 @@ class _SkillWord {
     }
     final caret = value.selection.extentOffset;
     final before = value.text.substring(0, caret);
+    // A trigger starts a whitespace-delimited word, never the @ in an email.
+    final sessionMatch = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(before);
+    if (sessionMatch != null) {
+      final start = caret - sessionMatch[1]!.length - 1;
+      var end = caret;
+      while (end < value.text.length &&
+          !RegExp(r'\s').hasMatch(value.text[end])) {
+        end++;
+      }
+      return _SkillWord(
+        start,
+        end,
+        sessionMatch[1]!.toLowerCase(),
+        session: true,
+      );
+    }
     final match = RegExp(r'(?:^|\s)\$([a-zA-Z0-9_.-]*)$').firstMatch(before);
     if (match == null) return null;
     final start = caret - match[1]!.length - 1;
@@ -88,8 +114,16 @@ class _SkillCompletionState extends State<SkillCompletion> {
       widget.controller.value != _dismissed &&
       _SkillWord.at(widget.controller.value) != null;
 
+  bool get _sessionObserving =>
+      _observing &&
+      widget.onSessionSelected != null &&
+      _SkillWord.at(widget.controller.value)?.session == true;
+
+  bool get _skillObserving =>
+      _observing && _SkillWord.at(widget.controller.value)?.session == false;
+
   List<SkillSummaryView> _matches(List<SkillSummaryView> skills) {
-    if (!_observing) return const [];
+    if (!_skillObserving) return const [];
     final word = _SkillWord.at(widget.controller.value)!;
     return skills
         .where(
@@ -136,7 +170,9 @@ class _SkillCompletionState extends State<SkillCompletion> {
     assert(oldWidget.controller == widget.controller);
     assert(oldWidget.focusNode == widget.focusNode);
     if (oldWidget.scope != widget.scope) {
-      _dismissed = null;
+      _dismissed = _SkillWord.at(widget.controller.value)?.session == true
+          ? widget.controller.value
+          : null;
       _highlight = 0;
     }
   }
@@ -150,7 +186,7 @@ class _SkillCompletionState extends State<SkillCompletion> {
 
   void _dismiss() {
     _dismissed = widget.controller.value;
-    _portal.hide();
+    _schedulePortal(false);
     setState(() {});
   }
 
@@ -177,7 +213,7 @@ class _SkillCompletionState extends State<SkillCompletion> {
     _dismissed = updated;
     widget.controller.value = updated;
     widget.onChanged(next);
-    _portal.hide();
+    _schedulePortal(false);
     widget.focusNode.requestFocus();
     setState(() {});
     return true;
@@ -185,33 +221,103 @@ class _SkillCompletionState extends State<SkillCompletion> {
 
   int _portalRevision = 0;
 
-  @override
-  Widget build(BuildContext context) {
-    final catalogBuilder = widget.catalogBuilder;
-    if (catalogBuilder != null) {
-      return catalogBuilder(_observing, _buildCompletion);
-    }
-    return _buildCompletion(widget.skills);
-  }
-
-  Widget _buildCompletion(List<SkillSummaryView> skills) {
-    final matches = _matches(skills);
-    _highlight = _highlight.clamp(0, math.max(0, matches.length - 1));
+  void _schedulePortal(bool show) {
     final revision = ++_portalRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || revision != _portalRevision) return;
-      if (_observing && matches.isNotEmpty) {
+      final shouldShow = show && _observing;
+      if (_portal.isShowing == shouldShow) return;
+      if (shouldShow) {
         _portal.show();
       } else {
         _portal.hide();
       }
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget withSkills(SessionReferenceOptions options) {
+      final catalogBuilder = widget.catalogBuilder;
+      if (catalogBuilder != null) {
+        return catalogBuilder(
+          _skillObserving,
+          (skills) => _buildCompletion(skills, options),
+        );
+      }
+      return _buildCompletion(widget.skills, options);
+    }
+
+    final catalogBuilder = widget.sessionCatalogBuilder;
+    return catalogBuilder == null
+        ? withSkills(const SessionReferenceOptions())
+        : catalogBuilder(
+            _sessionObserving
+                ? _SkillWord.at(widget.controller.value)!.query
+                : null,
+            withSkills,
+          );
+  }
+
+  SessionReferenceOptions? _activeSessionOptions;
+
+  bool _completeSession(
+    SessionReferenceCandidate candidate,
+    TextEditingValue expectedValue,
+    Object? expectedScope,
+    SessionReferenceOptions expectedOptions,
+  ) {
+    if (widget.controller.value != expectedValue ||
+        widget.scope != expectedScope ||
+        !identical(_activeSessionOptions, expectedOptions)) {
+      return false;
+    }
+    if (!_sessionObserving ||
+        !(widget.acceptSessionReference?.call(candidate.reference) ?? true)) {
+      return false;
+    }
+    final word = _SkillWord.at(widget.controller.value)!;
+    final value = widget.controller.value;
+    final next = value.text.replaceRange(word.start, word.end, '');
+    final updated = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: word.start),
+    );
+    // Publish the explicit structured gesture, separately from its display text.
+    widget.onSessionSelected!(candidate.reference);
+    _dismissed = updated;
+    widget.controller.value = updated;
+    widget.onChanged(next);
+    _schedulePortal(false);
+    widget.focusNode.requestFocus();
+    setState(() {});
+    return true;
+  }
+
+  Widget _buildCompletion(
+    List<SkillSummaryView> skills,
+    SessionReferenceOptions options,
+  ) {
+    _activeSessionOptions = options;
+    final expectedValue = widget.controller.value;
+    final expectedScope = widget.scope;
+    bool selectSession(SessionReferenceCandidate candidate) =>
+        _completeSession(candidate, expectedValue, expectedScope, options);
+    final matches = _matches(skills);
+    final sessions = _sessionObserving
+        ? options.candidates
+        : const <SessionReferenceCandidate>[];
+    final count = _sessionObserving ? sessions.length : matches.length;
+    final show = _sessionObserving || matches.isNotEmpty;
+    _highlight = _highlight.clamp(0, math.max(0, count - 1));
+    _schedulePortal(_observing && show);
     final shortcuts = <ShortcutActivator, Intent>{};
     if (_observing) {
       shortcuts[const SingleActivator(LogicalKeyboardKey.escape)] =
           const _SkillDismiss();
     }
-    if (matches.isNotEmpty) {
+    if (count > 0) {
       shortcuts.addAll(const {
         SingleActivator(LogicalKeyboardKey.arrowUp): _SkillMove(-1),
         SingleActivator(LogicalKeyboardKey.arrowDown): _SkillMove(1),
@@ -223,14 +329,18 @@ class _SkillCompletionState extends State<SkillCompletion> {
       child: Actions(
         actions: {
           _SkillMove: _SkillAction<_SkillMove>(
-            enabled: () => _matches(skills).isNotEmpty,
+            enabled: () => _sessionObserving
+                ? sessions.isNotEmpty
+                : _matches(skills).isNotEmpty,
             onInvoke: (intent) {
-              final current = _matches(skills);
-              if (current.isNotEmpty) {
+              final length = _sessionObserving
+                  ? sessions.length
+                  : _matches(skills).length;
+              if (length > 0) {
                 setState(
                   () => _highlight = (_highlight + intent.delta).clamp(
                     0,
-                    current.length - 1,
+                    length - 1,
                   ),
                 );
               }
@@ -238,9 +348,17 @@ class _SkillCompletionState extends State<SkillCompletion> {
             },
           ),
           _SkillAccept: _SkillAction<_SkillAccept>(
-            enabled: () => _matches(skills).isNotEmpty,
+            enabled: () => _sessionObserving
+                ? sessions.isNotEmpty
+                : _matches(skills).isNotEmpty,
             onInvoke: (_) {
-              _complete(skills);
+              if (_sessionObserving && sessions.isNotEmpty) {
+                selectSession(
+                  sessions[_highlight.clamp(0, sessions.length - 1)],
+                );
+              } else {
+                _complete(skills);
+              }
               return null;
             },
           ),
@@ -275,11 +393,17 @@ class _SkillCompletionState extends State<SkillCompletion> {
                       constraints: BoxConstraints(
                         maxHeight: math.min(280.0, available),
                       ),
-                      child: _SkillOptions(
-                        skills: _matches(skills),
-                        highlight: _highlight,
-                        onSelected: (skill) => _complete(skills, skill),
-                      ),
+                      child: _sessionObserving
+                          ? _SessionOptions(
+                              options: options,
+                              highlight: _highlight,
+                              onSelected: selectSession,
+                            )
+                          : _SkillOptions(
+                              skills: _matches(skills),
+                              highlight: _highlight,
+                              onSelected: (skill) => _complete(skills, skill),
+                            ),
                     ),
                   ),
                 ),
@@ -439,4 +563,165 @@ class _SkillAccept extends Intent {
 
 class _SkillDismiss extends Intent {
   const _SkillDismiss();
+}
+
+class _SessionOptions extends StatelessWidget {
+  const _SessionOptions({
+    required this.options,
+    required this.highlight,
+    required this.onSelected,
+  });
+  final SessionReferenceOptions options;
+  final int highlight;
+  final ValueChanged<SessionReferenceCandidate> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final material = MaterialLocalizations.of(context);
+    return SingleChildScrollView(
+      key: const ValueKey('session-reference-options'),
+      primary: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (options.groupLabel case final label?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+            ),
+          if (options.loading) const LinearProgressIndicator(),
+          for (var i = 0; i < options.candidates.length; i++)
+            _SessionOption(
+              key: ValueKey(options.candidates[i].reference.threadId),
+              candidate: options.candidates[i],
+              selected: i == highlight,
+              onTap: () => onSelected(options.candidates[i]),
+            ),
+          if (!options.loading &&
+              options.error == null &&
+              options.candidates.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(context.l10n.sessionReferenceNoMatches),
+            ),
+          if (options.error case final error?)
+            ListTile(
+              title: Text(
+                '$error',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: IconButton(
+                tooltip: context.l10n.sidebarRetry,
+                onPressed: options.onRetry,
+                icon: const Icon(Icons.refresh),
+              ),
+            ),
+          if (options.onPrevious != null || options.onNext != null)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  key: const ValueKey('session-reference-previous'),
+                  tooltip: material.previousPageTooltip,
+                  onPressed: options.onPrevious,
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                IconButton(
+                  key: const ValueKey('session-reference-next'),
+                  tooltip: material.nextPageTooltip,
+                  onPressed: options.onNext,
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SessionOption extends StatefulWidget {
+  const _SessionOption({
+    required this.candidate,
+    required this.selected,
+    required this.onTap,
+    super.key,
+  });
+  final SessionReferenceCandidate candidate;
+  final bool selected;
+  final VoidCallback onTap;
+  @override
+  State<_SessionOption> createState() => _SessionOptionState();
+}
+
+class _SessionOptionState extends State<_SessionOption> {
+  final _tile = GlobalKey();
+
+  void _reveal() {
+    if (!widget.selected) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.selected) return;
+      final target = _tile.currentContext?.findRenderObject();
+      final scroll = Scrollable.maybeOf(context);
+      if (target != null && scroll != null) {
+        scroll.position.ensureVisible(
+          target,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        );
+        scroll.position.ensureVisible(
+          target,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        );
+      }
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _reveal();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SessionOption oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected != widget.selected) _reveal();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final candidate = widget.candidate;
+    final material = MaterialLocalizations.of(context);
+    final local = candidate.updatedAt.toLocal();
+    final date = material.formatShortDate(local);
+    final time = material.formatTimeOfDay(TimeOfDay.fromDateTime(local));
+    return Tooltip(
+      message:
+          '${candidate.reference.title}\n${candidate.projectName} · $date $time',
+      child: ListTile(
+        key: _tile,
+        selected: widget.selected,
+        leading: const Icon(Icons.forum_outlined, size: 18),
+        title: Text(
+          candidate.reference.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(
+          '${candidate.projectName} · $date $time',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: widget.selected ? const Text('Tab') : null,
+        onTap: widget.onTap,
+      ),
+    );
+  }
 }

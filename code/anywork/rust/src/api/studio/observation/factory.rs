@@ -204,6 +204,7 @@ pub(crate) mod tests {
                     CreateThreadRequest {
                         title: Some("Conversation boundary fixture".into()),
                         input: StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: INITIAL_INPUT.into(),
                             text: INITIAL_PROMPT.into(),
                             attachments: Vec::new(),
@@ -266,6 +267,7 @@ pub(crate) mod tests {
                     self.thread_id.clone(),
                     SubmitPromptRequest {
                         input: StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: FOLLOWUP_INPUT.into(),
                             text: FOLLOWUP_PROMPT.into(),
                             attachments: Vec::new(),

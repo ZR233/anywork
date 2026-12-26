@@ -719,7 +719,10 @@ async fn already_ready_primary_is_settled_before_a_simultaneously_queued_user_co
     let (reply, receipt) = oneshot::channel();
     thread
         .commands
-        .send(UserCommand::SubmitInput(steer_input("after-ready-primary"), None, reply).into())
+        .send(
+            UserCommand::SubmitInput(steer_input("after-ready-primary"), None, Vec::new(), reply)
+                .into(),
+        )
         .unwrap();
     receipt.await.unwrap().unwrap();
     let next = next_step(&mut steps).await;
@@ -1299,12 +1302,17 @@ async fn a_pre_take_barrier_lets_two_user_inputs_share_one_step_of_the_parked_tu
     let (first_reply, first_receipt) = oneshot::channel();
     thread
         .commands
-        .send(UserCommand::SubmitInput(steer_input("queued-a"), None, first_reply).into())
+        .send(
+            UserCommand::SubmitInput(steer_input("queued-a"), None, Vec::new(), first_reply).into(),
+        )
         .unwrap();
     let (second_reply, second_receipt) = oneshot::channel();
     thread
         .commands
-        .send(UserCommand::SubmitInput(steer_input("queued-b"), None, second_reply).into())
+        .send(
+            UserCommand::SubmitInput(steer_input("queued-b"), None, Vec::new(), second_reply)
+                .into(),
+        )
         .unwrap();
     thread.commands.control().release_before_take();
     thread.commands.control().wait_after_apply_parked().await;
@@ -1434,7 +1442,10 @@ async fn a_report_before_the_swap_and_an_insert_after_it_share_one_live_step() {
     let (insert_reply, insert_receipt) = oneshot::channel();
     thread
         .commands
-        .send(UserCommand::SubmitInput(steer_input("after-swap"), None, insert_reply).into())
+        .send(
+            UserCommand::SubmitInput(steer_input("after-swap"), None, Vec::new(), insert_reply)
+                .into(),
+        )
         .unwrap();
     assert_eq!(
         thread.commands.pending_len(),

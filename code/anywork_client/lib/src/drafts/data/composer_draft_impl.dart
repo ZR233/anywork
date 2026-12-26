@@ -9,6 +9,8 @@ import '../../contracts/stamps.dart';
 import '../../observation/latest_value.dart';
 import '../../observation/read_model.dart';
 import '../../../models.dart';
+import '../../models/collection_equality.dart';
+import '../../models/session_reference_models.dart';
 import 'drafts_dependencies.dart';
 import '../domain/draft_owners.dart';
 import '../domain/session_draft_transport.dart';
@@ -135,10 +137,12 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
           !_closed &&
           stamp == original &&
           state.draft.isEmpty &&
-          state.attachments.isEmpty) {
+          state.attachments.isEmpty &&
+          state.sessionReferences.isEmpty) {
         apply(
           ComposerThreadState.idle(
             draft: saved.edit.project.text,
+            sessionReferences: saved.edit.project.sessionReferences,
             attachments: saved.attachmentReferences(drafts),
           ),
         );
@@ -241,7 +245,8 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   void apply(ComposerThreadState next) {
     if (_closed || next == state) return;
     if (next.draft != state.draft ||
-        !_sameIds(next.attachments, state.attachments)) {
+        !_sameIds(next.attachments, state.attachments) ||
+        !listEquals(next.sessionReferences, state.sessionReferences)) {
       _revision += 1;
     }
     state = next;
@@ -250,7 +255,26 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   void updateDraft(String value) {
     final cleared = value.isEmpty && state.draft.isNotEmpty;
     apply(state.updateDraft(value));
-    if (cleared && state.attachments.isEmpty) {
+    if (cleared &&
+        state.attachments.isEmpty &&
+        state.sessionReferences.isEmpty) {
+      unawaited(_discardRetryInput().catchError(reportFailure));
+    }
+  }
+
+  @override
+  void updateSessionReferences(List<SessionReference> references) {
+    if (_closed || _dependencies.isClosed) return;
+    final session = _dependencies.conversations.session(threadId).state;
+    if (references.isNotEmpty &&
+        (session.directoryRow?.backend is! NativeAgentBackendView ||
+            (session.directoryRow?.isChildRow ?? true))) {
+      throw StateError('Only Native root sessions accept session references');
+    }
+    apply(state.updateSessionReferences(references));
+    if (state.draft.isEmpty &&
+        state.attachments.isEmpty &&
+        state.sessionReferences.isEmpty) {
       unawaited(_discardRetryInput().catchError(reportFailure));
     }
   }
@@ -297,7 +321,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       workspaceId: _workspaceId,
       draftId: draftId,
     );
-    if (state.draft.isEmpty && state.attachments.isEmpty) {
+    if (state.draft.isEmpty &&
+        state.attachments.isEmpty &&
+        state.sessionReferences.isEmpty) {
       await _discardRetryInput();
     }
   }
@@ -308,7 +334,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       throw StateError('The composer is closed');
     if (_unknownStamp == stamp)
       throw StateError('The previous submission outcome is unknown');
-    if (state.draft.trim().isEmpty && state.attachments.isEmpty) {
+    if (state.draft.trim().isEmpty &&
+        state.attachments.isEmpty &&
+        state.sessionReferences.isEmpty) {
       throw StateError('Cannot submit an empty draft');
     }
     final session = _dependencies.conversations.session(threadId).state;
@@ -355,6 +383,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     final frozenAttachmentViews = ComposerSubmission.freezeAttachments(
       state.attachments,
     );
+    final frozenReferences = normalizeSessionReferences(
+      state.sessionReferences,
+    );
     final operation = _dependencies.mutations.begin(
       target: 'submit:$threadId',
       draft: frozenStamp,
@@ -362,6 +393,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     final input = StudioPromptInput(
       inputId: operation.id.value,
       text: frozenText,
+      sessionReferences: frozenReferences,
       attachments: frozenAttachmentViews,
     );
     try {
@@ -389,7 +421,10 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   Future<void> submit() {
     final acpPending = _acpPending;
     if (acpPending != null) return acpPending;
-    if (_closed || (state.draft.trim().isEmpty && state.attachments.isEmpty))
+    if (_closed ||
+        (state.draft.trim().isEmpty &&
+            state.attachments.isEmpty &&
+            state.sessionReferences.isEmpty))
       return Future<void>.value();
     final submissionStamp = stamp;
     final active = _pendingByStamp[submissionStamp];
@@ -794,6 +829,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         _submissionById[frozen.input.inputId] = ComposerSubmission(
           inputId: frozen.input.inputId,
           text: frozen.input.text,
+          sessionReferences: frozen.input.sessionReferences,
           attachments: frozen.attachments,
           phase: ComposerSubmissionPhase.sending,
         );
@@ -848,6 +884,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
             ComposerThreadState.failure(
               error: known,
               draft: frozen.input.text,
+              sessionReferences: frozen.input.sessionReferences,
               attachments: frozen.attachments,
               submissionRevision: state.submissionRevision,
               attachmentGeneration: state.attachmentGeneration,
@@ -1017,6 +1054,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     final input = StudioPromptInput(
       inputId: operation.id.value,
       text: previous.input.text,
+      sessionReferences: previous.input.sessionReferences,
       attachments: previous.input.attachments,
     );
     _dependencies.attachments.retainRetryFrozen(
@@ -1074,6 +1112,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     _submissionById[input.inputId] = ComposerSubmission(
       inputId: input.inputId,
       text: input.text,
+      sessionReferences: input.sessionReferences,
       attachments: previous.attachments,
       phase: ComposerSubmissionPhase.sending,
     );

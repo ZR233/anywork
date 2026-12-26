@@ -292,7 +292,7 @@ class SidebarThreadRow extends StatelessWidget {
     final target = touchMode ? 44.0 : 28.0;
     final alias = project.sshAlias;
     final status = _status;
-    return KeyedSubtree(
+    final tile = KeyedSubtree(
       key: StudioDriverKeys.threadRow(row.threadId),
       child: _SidebarHoverDetail(
         detailBuilder: (context) => _threadDetail(context, compact: true),
@@ -432,6 +432,22 @@ class SidebarThreadRow extends StatelessWidget {
                 ),
         ),
       ),
+    );
+    if (archived ||
+        row.archived ||
+        !row.isRootRow ||
+        row.backend is! NativeAgentBackendView ||
+        removalPending ||
+        issue?.blocksAccess == true) {
+      return tile;
+    }
+    return SessionReferenceDragSource(
+      reference: SessionReference(
+        threadId: row.threadId,
+        title: row.title,
+        workspaceId: row.workspaceId,
+      ),
+      child: tile,
     );
   }
 

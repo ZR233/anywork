@@ -21978,8 +21978,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return BridgeSessionDraftContent(
       workspaceId: dco_decode_opt_String(arr[0]),
       workspaceMode: dco_decode_bridge_acp_workspace_mode(arr[1]),
@@ -21990,6 +21990,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           dco_decode_opt_box_autoadd_bridge_delegation_preference(arr[5]),
       backend: dco_decode_bridge_draft_backend(arr[6]),
       text: dco_decode_String(arr[7]),
+      sessionReferences: dco_decode_list_bridge_session_reference(arr[8]),
     );
   }
 
@@ -22030,6 +22031,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       plan: dco_decode_opt_box_autoadd_bridge_plan_runtime_snapshot(arr[17]),
       mode: dco_decode_opt_String(arr[18]),
       executionPresent: dco_decode_bool(arr[19]),
+    );
+  }
+
+  @protected
+  BridgeSessionReference dco_decode_bridge_session_reference(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return BridgeSessionReference(
+      threadId: dco_decode_String(arr[0]),
+      title: dco_decode_String(arr[1]),
+      workspaceId: dco_decode_String(arr[2]),
     );
   }
 
@@ -22923,12 +22937,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeStudioPromptInput dco_decode_bridge_studio_prompt_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return BridgeStudioPromptInput(
       inputId: dco_decode_String(arr[0]),
       text: dco_decode_String(arr[1]),
       attachments: dco_decode_list_bridge_composer_attachment_source(arr[2]),
+      sessionReferences: dco_decode_list_bridge_session_reference(arr[3]),
     );
   }
 
@@ -24015,7 +24030,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             raw[7],
           ),
           attachmentsJson: dco_decode_String(raw[8]),
-          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[9]),
+          sessionReferences: dco_decode_list_bridge_session_reference(raw[9]),
+          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[10]),
         );
       case 1:
         return BridgeTimelineItem_AssistantText(
@@ -26471,6 +26487,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
         .map(dco_decode_bridge_session_directory_row)
+        .toList();
+  }
+
+  @protected
+  List<BridgeSessionReference> dco_decode_list_bridge_session_reference(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_session_reference)
         .toList();
   }
 
@@ -43028,6 +43054,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_decode_opt_box_autoadd_bridge_delegation_preference(deserializer);
     var var_backend = sse_decode_bridge_draft_backend(deserializer);
     var var_text = sse_decode_String(deserializer);
+    var var_sessionReferences = sse_decode_list_bridge_session_reference(
+      deserializer,
+    );
     return BridgeSessionDraftContent(
       workspaceId: var_workspaceId,
       workspaceMode: var_workspaceMode,
@@ -43037,6 +43066,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       delegationPreference: var_delegationPreference,
       backend: var_backend,
       text: var_text,
+      sessionReferences: var_sessionReferences,
     );
   }
 
@@ -43099,6 +43129,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       plan: var_plan,
       mode: var_mode,
       executionPresent: var_executionPresent,
+    );
+  }
+
+  @protected
+  BridgeSessionReference sse_decode_bridge_session_reference(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_threadId = sse_decode_String(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_workspaceId = sse_decode_String(deserializer);
+    return BridgeSessionReference(
+      threadId: var_threadId,
+      title: var_title,
+      workspaceId: var_workspaceId,
     );
   }
 
@@ -44296,10 +44341,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_attachments = sse_decode_list_bridge_composer_attachment_source(
       deserializer,
     );
+    var var_sessionReferences = sse_decode_list_bridge_session_reference(
+      deserializer,
+    );
     return BridgeStudioPromptInput(
       inputId: var_inputId,
       text: var_text,
       attachments: var_attachments,
+      sessionReferences: var_sessionReferences,
     );
   }
 
@@ -45742,6 +45791,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               deserializer,
             );
         var var_attachmentsJson = sse_decode_String(deserializer);
+        var var_sessionReferences = sse_decode_list_bridge_session_reference(
+          deserializer,
+        );
         var var_occurredAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeTimelineItem_UserMessage(
           id: var_id,
@@ -45752,6 +45804,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           text: var_text,
           contentRef: var_contentRef,
           attachmentsJson: var_attachmentsJson,
+          sessionReferences: var_sessionReferences,
           occurredAtMs: var_occurredAtMs,
         );
       case 1:
@@ -49189,6 +49242,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BridgeSessionDirectoryRow>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_bridge_session_directory_row(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<BridgeSessionReference> sse_decode_list_bridge_session_reference(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeSessionReference>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_session_reference(deserializer));
     }
     return ans_;
   }
@@ -64963,6 +65030,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     sse_encode_bridge_draft_backend(self.backend, serializer);
     sse_encode_String(self.text, serializer);
+    sse_encode_list_bridge_session_reference(
+      self.sessionReferences,
+      serializer,
+    );
   }
 
   @protected
@@ -65009,6 +65080,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     sse_encode_opt_String(self.mode, serializer);
     sse_encode_bool(self.executionPresent, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_session_reference(
+    BridgeSessionReference self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.threadId, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.workspaceId, serializer);
   }
 
   @protected
@@ -65868,6 +65950,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.text, serializer);
     sse_encode_list_bridge_composer_attachment_source(
       self.attachments,
+      serializer,
+    );
+    sse_encode_list_bridge_session_reference(
+      self.sessionReferences,
       serializer,
     );
   }
@@ -66903,6 +66989,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         text: final text,
         contentRef: final contentRef,
         attachmentsJson: final attachmentsJson,
+        sessionReferences: final sessionReferences,
         occurredAtMs: final occurredAtMs,
       ):
         sse_encode_i_32(0, serializer);
@@ -66917,6 +67004,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           serializer,
         );
         sse_encode_String(attachmentsJson, serializer);
+        sse_encode_list_bridge_session_reference(sessionReferences, serializer);
         sse_encode_opt_box_autoadd_i_64(occurredAtMs, serializer);
       case BridgeTimelineItem_AssistantText(
         id: final id,
@@ -69776,6 +69864,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_session_directory_row(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_bridge_session_reference(
+    List<BridgeSessionReference> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_session_reference(item, serializer);
     }
   }
 

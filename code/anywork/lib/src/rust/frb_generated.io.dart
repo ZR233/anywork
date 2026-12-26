@@ -3714,6 +3714,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSessionReference dco_decode_bridge_session_reference(dynamic raw);
+
+  @protected
   BridgeSetBotEnabledRequest dco_decode_bridge_set_bot_enabled_request(
     dynamic raw,
   );
@@ -4962,6 +4965,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeSessionDirectoryRow> dco_decode_list_bridge_session_directory_row(
+    dynamic raw,
+  );
+
+  @protected
+  List<BridgeSessionReference> dco_decode_list_bridge_session_reference(
     dynamic raw,
   );
 
@@ -10534,6 +10542,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSessionReference sse_decode_bridge_session_reference(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeSetBotEnabledRequest sse_decode_bridge_set_bot_enabled_request(
     SseDeserializer deserializer,
   );
@@ -12052,6 +12065,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeSessionDirectoryRow> sse_decode_list_bridge_session_directory_row(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeSessionReference> sse_decode_list_bridge_session_reference(
     SseDeserializer deserializer,
   );
 
@@ -18710,6 +18728,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_session_reference(
+    BridgeSessionReference self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_set_bot_enabled_request(
     BridgeSetBotEnabledRequest self,
     SseSerializer serializer,
@@ -20548,6 +20572,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_session_directory_row(
     List<BridgeSessionDirectoryRow> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_session_reference(
+    List<BridgeSessionReference> self,
     SseSerializer serializer,
   );
 

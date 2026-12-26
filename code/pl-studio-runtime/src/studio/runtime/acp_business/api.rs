@@ -79,6 +79,10 @@ impl super::super::session_draft::FirstInputDriver {
             anyhow::bail!("ACP first input requires an ACP draft");
         };
         ensure!(
+            input.session_references.is_empty(),
+            crate::StudioError::invalid_argument("ACP does not support session references")
+        );
+        ensure!(
             !input.text.trim().is_empty() || !input.attachments.is_empty(),
             crate::StudioError::invalid_argument("prompt is empty")
         );

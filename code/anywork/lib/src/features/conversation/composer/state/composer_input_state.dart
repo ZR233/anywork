@@ -11,6 +11,7 @@ final class ComposerInputState {
     required this.composer,
     required this.enabled,
     this.draftText,
+    this.draftSessionReferences,
     this.execution,
     this.continuation,
     this.continuationAccepted = false,
@@ -25,6 +26,9 @@ final class ComposerInputState {
 
   final ComposerThreadState composer;
   final String? draftText;
+  final List<SessionReference>? draftSessionReferences;
+  List<SessionReference> get sessionReferences =>
+      draftSessionReferences ?? composer.sessionReferences;
   String get text => draftText ?? composer.draft;
   final bool enabled;
   final AgentExecutionView? execution;
@@ -83,7 +87,10 @@ final class ComposerInputState {
     isChild: false,
     execution: execution,
     continuation: continuation,
-    hasContent: text.trim().isNotEmpty || composer.attachments.isNotEmpty,
+    hasContent:
+        text.trim().isNotEmpty ||
+        composer.attachments.isNotEmpty ||
+        sessionReferences.isNotEmpty,
     inputEnabled: enabled,
     submissionPending: submissionPending,
     stopPending: stopPending,

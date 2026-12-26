@@ -4371,5 +4371,12 @@
   "acpModelPriceExecutor": "默认执行",
   "acpModelPriceUnit": "美元 / 百万 token",
   "acpModelPriceReferenceLabel": "参考",
-  "acpModelPriceReference": "官方 API 参考价，并非 Antigravity 实际收费。默认执行模型可能变化。"
+  "acpModelPriceReference": "官方 API 参考价，并非 Antigravity 实际收费。默认执行模型可能变化。",
+  "sessionReferenceRemove": "移除会话引用",
+  "sessionReferenceAgain": "再次引用",
+  "sessionReferenceNoMatches": "此页没有匹配的会话",
+  "sessionReferenceLimit": "一次最多引用 16 个会话",
+  "sessionReferenceUnknownProject": "项目不可用",
+  "sessionReferenceCurrentProject": "本项目",
+  "sessionReferenceOtherProjects": "其他项目"
 }

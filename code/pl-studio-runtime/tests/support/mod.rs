@@ -164,6 +164,7 @@ pub(super) async fn submit_turn(
             id.to_owned(),
             pl_studio_runtime::SubmitPromptRequest {
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: format!("input-{prompt}"),
                     text: prompt.to_owned(),
                     attachments: Vec::new(),
@@ -432,6 +433,7 @@ impl Environment {
             CreateThreadRequest {
                 title: Some("Lifecycle integration".into()),
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: format!("input-{prompt}"),
                     text: prompt.into(),
                     attachments: Vec::new(),

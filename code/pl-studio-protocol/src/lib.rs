@@ -35,7 +35,7 @@ pub mod prelude {
     pub use super::cost_amount::LegacyCostAmount;
     pub use super::history::*;
     pub use super::session_detail_types::{SessionDetailKind, SessionDetailWindow};
-    pub use super::session_draft_types::DraftStartRequest;
+    pub use super::session_draft_types::{DraftStartRequest, SessionReference};
 }
 
 mod activity;
@@ -100,6 +100,7 @@ pub use runtime_state_types::{
 };
 pub use session_draft_types::{
     DraftAcpSelection, DraftAttachment, DraftBackend, SessionDraft, SessionDraftContent,
+    SessionReference,
 };
 pub use skills_types::{SkillSearchResult, SkillsStateData, SkillsStateSnapshot};
 pub use thread_mode_id::ThreadModeId;

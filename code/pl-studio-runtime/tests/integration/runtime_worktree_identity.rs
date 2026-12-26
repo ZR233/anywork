@@ -243,6 +243,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
                 pl_studio_runtime::CreateThreadRequest {
                     title: Some("Conflicting root worktree".into()),
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-conflicting-worktree".into(),
                         text: "must not reach a model".into(),
                         attachments: Vec::new(),
@@ -337,6 +338,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
                 pl_studio_runtime::CreateThreadRequest {
                     title: Some("Rejected initial input".into()),
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-rejected-initial".into(),
                         text: "must not reach a model".into(),
                         attachments: vec![pl_studio_runtime::ComposerAttachmentSource::LocalFile {
@@ -563,6 +565,7 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
                     root.thread.id.clone(),
                     SubmitPromptRequest {
                         input: StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: "input-cold-resume-parent".into(),
                             text: "cold-resume-parent".into(),
                             attachments: vec![],
@@ -986,6 +989,7 @@ async fn factory_missing_error_stays_typed_and_recovery_never_calls_missing_deta
                 root.thread.id.clone(),
                 SubmitPromptRequest {
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-missing-identity-rejected".into(),
                         text: "must not execute in the missing workspace".into(),
                         attachments: vec![],
@@ -1353,6 +1357,7 @@ async fn submit_prompt_without_wait(
             id.to_owned(),
             SubmitPromptRequest {
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: format!("input-{prompt}"),
                     text: prompt.to_owned(),
                     attachments: vec![],
@@ -1543,6 +1548,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 root.thread.id.clone(),
                 SubmitPromptRequest {
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-eval-send-child-followup".into(),
                         text: "eval-send-child-followup".into(),
                         attachments: vec![],

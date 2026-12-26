@@ -142,6 +142,20 @@ impl Drop for InitialRouteGuard {
 }
 
 impl StudioThreadFactory {
+    pub(in crate::studio) fn reference_history(
+        &self,
+    ) -> anyhow::Result<super::runtime::session_references::ReferenceHistory> {
+        anyhow::ensure!(
+            !self.services.non_interactive,
+            "session references require a desktop Native session"
+        );
+        Ok(super::runtime::session_references::ReferenceHistory::new(
+            self.services.store.clone(),
+            self.services.directory_state.clone(),
+            self.services.recovery.clone(),
+        ))
+    }
+
     /// Use the exact same directory, store and recovery handles for physical assembly
     /// and member services. The recovery callback only retains a weak host reference.
     pub(in crate::studio) fn session_assignment(

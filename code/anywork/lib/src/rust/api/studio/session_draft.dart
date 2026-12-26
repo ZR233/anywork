@@ -444,6 +444,7 @@ class BridgeSessionDraftContent {
   final BridgeDelegationPreference? delegationPreference;
   final BridgeDraftBackend backend;
   final String text;
+  final List<BridgeSessionReference> sessionReferences;
 
   const BridgeSessionDraftContent({
     this.workspaceId,
@@ -454,6 +455,7 @@ class BridgeSessionDraftContent {
     this.delegationPreference,
     required this.backend,
     required this.text,
+    required this.sessionReferences,
   });
 
   @override
@@ -465,7 +467,8 @@ class BridgeSessionDraftContent {
       delegationMode.hashCode ^
       delegationPreference.hashCode ^
       backend.hashCode ^
-      text.hashCode;
+      text.hashCode ^
+      sessionReferences.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -479,5 +482,6 @@ class BridgeSessionDraftContent {
           delegationMode == other.delegationMode &&
           delegationPreference == other.delegationPreference &&
           backend == other.backend &&
-          text == other.text;
+          text == other.text &&
+          sessionReferences == other.sessionReferences;
 }

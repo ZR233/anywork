@@ -91,8 +91,8 @@ impl Owner {
             UserCommand::HoldTurnAdmission(reply) => {
                 let _ = reply.send(self.hold_turn_admission());
             }
-            UserCommand::SubmitInput(input, drive, reply) => {
-                let _ = reply.send(self.admit_input(input, drive));
+            UserCommand::SubmitInput(input, drive, mutations, reply) => {
+                let _ = reply.send(self.admit_input(input, drive, mutations));
             }
             UserCommand::DiscardInput(id, reply) => {
                 let _ = reply.send(self.discard_input(&id));
@@ -218,7 +218,7 @@ impl UserCommand {
                     | UserCommand::Turn(_, _)
                     | UserCommand::Resume(_, _, _, _)
                     | UserCommand::ContinueMessage(_, _, _, _)
-                    | UserCommand::SubmitInput(_, _, _)
+                    | UserCommand::SubmitInput(_, _, _, _)
                     | UserCommand::DrivePending(_, _)
             )
         {

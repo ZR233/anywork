@@ -5242,5 +5242,12 @@
   "acpModelPriceExecutor": "Default executor",
   "acpModelPriceUnit": "USD / 1M tokens",
   "acpModelPriceReferenceLabel": "Reference",
-  "acpModelPriceReference": "Official API reference price, not an Antigravity charge. The default executor may change."
+  "acpModelPriceReference": "Official API reference price, not an Antigravity charge. The default executor may change.",
+  "sessionReferenceRemove": "Remove session reference",
+  "sessionReferenceAgain": "Reference again",
+  "sessionReferenceNoMatches": "No matching sessions on this page",
+  "sessionReferenceLimit": "Reference up to 16 sessions per message",
+  "sessionReferenceUnknownProject": "Project unavailable",
+  "sessionReferenceCurrentProject": "This project",
+  "sessionReferenceOtherProjects": "Other projects"
 }

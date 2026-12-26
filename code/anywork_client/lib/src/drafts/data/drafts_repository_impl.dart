@@ -47,6 +47,7 @@ final class DraftsRepositoryImpl implements DraftsRepository {
       final snapshot = owner.state;
       if (snapshot.draft.isNotEmpty ||
           snapshot.attachments.isNotEmpty ||
+          snapshot.sessionReferences.isNotEmpty ||
           owner.submissions.value.isNotEmpty) {
         return;
       }

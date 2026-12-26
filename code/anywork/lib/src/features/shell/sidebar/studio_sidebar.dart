@@ -8,6 +8,7 @@ import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/studio_l10n.dart';
 import '../../../shared/host_app_artwork.dart';
 import '../../../shared/studio_badges.dart';
+import '../../../shared/session_reference_widgets.dart';
 import '../../../shared/studio_driver_keys.dart';
 import '../../../shared/studio_hover_detail.dart';
 import '../../../shared/widgets/studio_menu_button.dart';

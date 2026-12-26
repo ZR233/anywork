@@ -9960,4 +9960,25 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get acpModelPriceReference =>
       '官方 API 参考价，并非 Antigravity 实际收费。默认执行模型可能变化。';
+
+  @override
+  String get sessionReferenceRemove => '移除会话引用';
+
+  @override
+  String get sessionReferenceAgain => '再次引用';
+
+  @override
+  String get sessionReferenceNoMatches => '此页没有匹配的会话';
+
+  @override
+  String get sessionReferenceLimit => '一次最多引用 16 个会话';
+
+  @override
+  String get sessionReferenceUnknownProject => '项目不可用';
+
+  @override
+  String get sessionReferenceCurrentProject => '本项目';
+
+  @override
+  String get sessionReferenceOtherProjects => '其他项目';
 }

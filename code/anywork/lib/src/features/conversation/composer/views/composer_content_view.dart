@@ -1,4 +1,5 @@
 import '../../../../shared/skill_completion.dart';
+import '../../../../shared/session_reference_widgets.dart';
 
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +40,7 @@ class ComposerContentView extends StatefulWidget {
     this.onAddProject,
     this.skills = const [],
     this.skillCatalogBuilder,
+    this.sessionCatalogBuilder,
     this.skillCompletionScope,
     super.key,
   });
@@ -51,6 +53,7 @@ class ComposerContentView extends StatefulWidget {
   final VoidCallback? onAddProject;
   final List<SkillSummaryView> skills;
   final SkillCatalogBuilder? skillCatalogBuilder;
+  final SessionReferenceCatalogBuilder? sessionCatalogBuilder;
   final Object? skillCompletionScope;
 
   @override
@@ -116,6 +119,17 @@ class _ComposerContentViewState extends State<ComposerContentView>
     Widget input({Widget? environmentBar}) => PromptComposerView(
       skills: widget.skills,
       skillCatalogBuilder: widget.skillCatalogBuilder,
+      sessionCatalogBuilder: widget.sessionCatalogBuilder,
+      referenceProjectNames: {
+        for (final project in state.projects)
+          project.id: project.isStandalone
+              ? context.l10n.sidebarStandaloneSessions
+              : project.name,
+      },
+      receiverThreadId: switch (widget.target) {
+        ThreadComposerTarget(:final threadId) => threadId,
+        _ => null,
+      },
       skillCompletionScope: widget.skillCompletionScope,
       key: ValueKey(widget.target),
       state: state.input,
@@ -173,8 +187,20 @@ class _ComposerContentViewState extends State<ComposerContentView>
                   children: [
                     ComposerSubmissionBody(
                       submission: submission,
+                      referenceProjectNames: {
+                        for (final project in state.projects)
+                          project.id: project.isStandalone
+                              ? context.l10n.sidebarStandaloneSessions
+                              : project.name,
+                      },
                       isSafeLink: actions.isSafeExternalLink,
                       onLink: actions.openExternalLink,
+                      onOpenSessionReference: actions.openSessionReference,
+                      onSessionReference:
+                          state.input.enabled &&
+                              state.input.sessionReferences.length < 16
+                          ? actions.addSessionReference
+                          : null,
                     ),
                     for (final attachment in submission.attachments)
                       Text(attachment.filename),

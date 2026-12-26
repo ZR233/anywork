@@ -1,4 +1,5 @@
 import 'attachment_models.dart';
+import 'session_reference_models.dart';
 
 enum ComposerSubmissionPhase { sending, accepted, failed, unknownOutcome }
 
@@ -8,14 +9,17 @@ final class ComposerSubmission {
     required this.inputId,
     required this.text,
     required Iterable<AttachmentRef> attachments,
+    Iterable<SessionReference> sessionReferences = const [],
     required this.phase,
     this.error,
-  }) : attachments = freezeAttachments(attachments);
+  }) : attachments = freezeAttachments(attachments),
+       sessionReferences = List.unmodifiable(sessionReferences);
 
   ComposerSubmission._({
     required this.inputId,
     required this.text,
     required this.attachments,
+    required this.sessionReferences,
     required this.phase,
     this.error,
   });
@@ -23,6 +27,7 @@ final class ComposerSubmission {
   final String inputId;
   final String text;
   final List<AttachmentRef> attachments;
+  final List<SessionReference> sessionReferences;
   final ComposerSubmissionPhase phase;
   final Object? error;
 
@@ -35,6 +40,7 @@ final class ComposerSubmission {
     inputId: inputId,
     text: text,
     attachments: attachments,
+    sessionReferences: sessionReferences,
     phase: phase,
     error: error,
   );

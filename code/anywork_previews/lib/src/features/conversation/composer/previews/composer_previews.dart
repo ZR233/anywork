@@ -22,6 +22,7 @@ import 'package:anywork/src/features/conversation/composer/views/start_model_sel
 import 'package:anywork/src/features/conversation/composer/views/start_environment_view.dart';
 import 'package:anywork/src/features/status/session_selectors.dart';
 import 'package:anywork/src/shared/composer_action_button.dart';
+import 'package:anywork/src/shared/session_reference_widgets.dart';
 
 import '../../timeline/previews/message_attachment_previews.dart';
 import '../../timeline/previews/timeline_preview_fixtures.dart';
@@ -36,6 +37,50 @@ import '../../timeline/previews/timeline_preview_fixtures.dart';
 )
 Widget composerInputPreview() =>
     _composerPreviewHost(const _PreviewInput(key: ValueKey('native-editable')));
+
+const _referencePreviewSources = [
+  SessionReference(
+    threadId: 'reference-release',
+    title: '桌面版发布计划',
+    workspaceId: 'project-a',
+  ),
+  SessionReference(
+    threadId: 'reference-design',
+    title: '桌面版发布计划',
+    workspaceId: 'project-b',
+  ),
+  SessionReference(
+    threadId: 'reference-long',
+    title: '跨项目讨论：长标题、紧凑标签与输入空间的平衡',
+    workspaceId: 'project-b',
+  ),
+];
+
+@Preview(
+  name: 'Composer / 引用会话 · 拖放与 @',
+  group: 'Composer',
+  size: Size(760, 620),
+)
+@Preview(
+  name: 'Composer / 引用会话 · 窄窗大字',
+  group: 'Composer',
+  size: Size(360, 620),
+  textScaleFactor: 1.8,
+)
+Widget sessionReferencesComposerPreview() => _composerPreviewHost(
+  const _PreviewInput(
+    key: ValueKey('native-session-references'),
+    initialText: '请参考这些会话，整理下一步计划。',
+    initialReferences: [
+      SessionReference(
+        threadId: 'reference-release',
+        title: '桌面版发布计划',
+        workspaceId: 'project-a',
+      ),
+    ],
+    referenceCandidates: _referencePreviewSources,
+  ),
+);
 
 @Preview(name: '输入异常 / 01 中文正常输入', group: '输入异常', size: Size(760, 300))
 Widget composerNormalChinesePreview() => _composerPreviewHost(
@@ -310,6 +355,8 @@ Widget _composerPreviewHost(
 
 class _PreviewInput extends StatefulWidget {
   const _PreviewInput({
+    this.initialReferences = const [],
+    this.referenceCandidates = const [],
     required super.key,
     this.showSubmission = false,
     this.newConversation = false,
@@ -329,6 +376,9 @@ class _PreviewInput extends StatefulWidget {
   final List<AttachmentRef> attachments;
   final _ExceptionScenario scenario;
   final List<SkillSummaryView> skills;
+  final List<SessionReference> initialReferences;
+  final List<SessionReference> referenceCandidates;
+
   @override
   State<_PreviewInput> createState() => _PreviewInputState();
 }
@@ -380,6 +430,9 @@ class _PreviewInputState extends State<_PreviewInput>
     _modelId = modelId;
   });
 
+  late List<SessionReference> _references = widget.initialReferences;
+  List<SessionReference> _submittedReferences = const [];
+
   @override
   Widget build(BuildContext context) => Column(
     mainAxisSize: MainAxisSize.min,
@@ -417,14 +470,56 @@ class _PreviewInputState extends State<_PreviewInput>
           submission: ComposerSubmission(
             inputId: 'preview-current-draft',
             text: message,
+            sessionReferences: _submittedReferences,
             attachments: const [],
             phase: ComposerSubmissionPhase.accepted,
           ),
           isSafeLink: (raw) => safeExternalWebUrl(raw) != null,
           onLink: (_) {},
         ),
+      if (widget.referenceCandidates.isNotEmpty)
+        for (final reference in widget.referenceCandidates)
+          SessionReferenceDragSource(
+            reference: reference,
+            child: ListTile(
+              title: Text(
+                reference.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                reference.workspaceId == 'project-a' ? 'anywork' : '设计项目',
+              ),
+            ),
+          ),
       PromptComposerView(
-        skillCompletionScope: widget.skills.isEmpty ? null : 'preview',
+        referenceProjectNames: const {
+          'project-a': 'anywork',
+          'project-b': '设计项目',
+        },
+        skillCompletionScope:
+            widget.skills.isEmpty && widget.referenceCandidates.isEmpty
+            ? null
+            : 'preview',
+        sessionCatalogBuilder: widget.referenceCandidates.isEmpty
+            ? null
+            : (query, builder) => builder(
+                SessionReferenceOptions(
+                  candidates: [
+                    if (query != null)
+                      for (final reference in widget.referenceCandidates)
+                        if (reference.title.contains(query) ||
+                            reference.workspaceId.contains(query))
+                          SessionReferenceCandidate(
+                            reference: reference,
+                            projectName: reference.workspaceId == 'project-a'
+                                ? 'anywork'
+                                : '设计项目',
+                            updatedAt: DateTime.utc(2026, 5, 10, 9, 30),
+                          ),
+                  ],
+                ),
+              ),
         skills: widget.skills,
         targetKey: widget.key!,
         creationCard: widget.newConversation,
@@ -470,6 +565,7 @@ class _PreviewInputState extends State<_PreviewInput>
           composer: ComposerThreadState.idle(
             draft: _text,
             attachments: widget.attachments,
+            sessionReferences: _references,
           ),
           enabled: true,
           nowMs: 0,
@@ -560,8 +656,13 @@ class _PreviewInputState extends State<_PreviewInput>
   @override
   void updateText(String text) => setState(() => _text = text);
   @override
+  void updateSessionReferences(List<SessionReference> references) =>
+      setState(() => _references = references);
+  @override
   void submit() => setState(() {
     _submittedText = _text;
+    _submittedReferences = _references;
+    _references = const [];
     _text = '';
   });
   @override

@@ -10553,4 +10553,25 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get acpModelPriceReference =>
       'Official API reference price, not an Antigravity charge. The default executor may change.';
+
+  @override
+  String get sessionReferenceRemove => 'Remove session reference';
+
+  @override
+  String get sessionReferenceAgain => 'Reference again';
+
+  @override
+  String get sessionReferenceNoMatches => 'No matching sessions on this page';
+
+  @override
+  String get sessionReferenceLimit => 'Reference up to 16 sessions per message';
+
+  @override
+  String get sessionReferenceUnknownProject => 'Project unavailable';
+
+  @override
+  String get sessionReferenceCurrentProject => 'This project';
+
+  @override
+  String get sessionReferenceOtherProjects => 'Other projects';
 }

@@ -463,6 +463,7 @@ impl Owner {
         &mut self,
         input: ThreadInput,
         drive: Option<InputDriverOptions>,
+        mutations: Vec<super::extensions::ExtensionMutation>,
     ) -> Result<InputRecord, ThreadError> {
         if let Some(receipt) = validate_input(&self.state, &input)? {
             return Ok(receipt);
@@ -480,7 +481,15 @@ impl Owner {
         if follows_stop && self.stopped_followup.is_some() {
             return Err(ThreadError::InputRequiresIdle);
         }
-        let record = append_input(&mut self.state, input)?;
+        let record = if mutations.is_empty() {
+            append_input(&mut self.state, input)?
+        } else {
+            let mut candidate = self.state.clone();
+            super::extensions::stage_extensions(&mut candidate, mutations)?;
+            let record = append_input(&mut candidate, input)?;
+            self.state = candidate;
+            record
+        };
         self.bind_input_to_runtime_candidate(&record.input.id);
         if let Some(options) = drive {
             if follows_stop {

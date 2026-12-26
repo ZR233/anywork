@@ -450,6 +450,7 @@ async fn execute_observed(
                         workspace_id: project.id,
                         title: Some("anywk run".into()),
                         input: StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: format!("anywk-{}", uuid::Uuid::new_v4()),
                             text: request.prompt,
                             attachments: Vec::new(),

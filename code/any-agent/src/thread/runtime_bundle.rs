@@ -852,7 +852,10 @@ mod tests {
                 if let Some(reply) = reply.lock().unwrap().take() {
                     assert!(
                         mailbox
-                            .send((UserCommand::SubmitInput(input("next"), drive, reply)).into())
+                            .send(
+                                (UserCommand::SubmitInput(input("next"), drive, Vec::new(), reply))
+                                    .into()
+                            )
                             .is_ok()
                     );
                 }

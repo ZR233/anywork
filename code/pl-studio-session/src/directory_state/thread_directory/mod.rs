@@ -554,6 +554,24 @@ impl StudioDirectoryState {
             .map(|(session, agent)| (session.clone(), agent.clone()))
     }
 
+    /// Resolve a bounded set against one directory commit, preserving its input order.
+    pub fn directory_facts_batch(
+        &self,
+        ids: &[&str],
+    ) -> Vec<Option<(SessionDirectoryRecord, AgentDirectoryRecord)>> {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ids.iter()
+            .map(|id| {
+                index
+                    .directory_facts(id)
+                    .map(|(session, agent)| (session.clone(), agent.clone()))
+            })
+            .collect()
+    }
+
     /// Atomically reserves or validates `(account_id, acp_session_id) -> thread_id` in the
     /// directory owner before async ACP open/prepare starts.
     ///

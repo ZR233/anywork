@@ -115,6 +115,7 @@ pub(in crate::thread) enum UserCommand {
     SubmitInput(
         input::ThreadInput,
         Option<input::InputDriverOptions>,
+        Vec<extensions::ExtensionMutation>,
         oneshot::Sender<Result<input::InputRecord, ThreadError>>,
     ),
     DiscardInput(
@@ -196,7 +197,7 @@ impl UserCommand {
             Self::CurrentResume { reply, .. } => {
                 let _ = reply.send(Err(current::CurrentError::Closed));
             }
-            Self::SubmitInput(_, _, reply) | Self::DiscardInput(_, reply) => {
+            Self::SubmitInput(_, _, _, reply) | Self::DiscardInput(_, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::ContinueMessage(_, _, _, reply) => {

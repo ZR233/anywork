@@ -172,6 +172,7 @@ mod tests {
                     id.clone(),
                     crate::SubmitPromptRequest {
                         input: crate::StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: format!("input-{SECOND}"),
                             text: SECOND.to_owned(),
                             attachments: vec![],

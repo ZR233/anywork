@@ -130,6 +130,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             text,
             content_ref: text_content,
             attachments,
+            session_references,
             occurred_at_ms,
         } => BridgeTimelineItem::UserMessage {
             id,
@@ -140,6 +141,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             text,
             content_ref: text_content.map(resource_content_ref),
             attachments_json: serde_json::to_string(&attachments)?,
+            session_references: session_references.into_iter().map(Into::into).collect(),
             occurred_at_ms,
         },
         protocol::TimelineItem::AssistantText {

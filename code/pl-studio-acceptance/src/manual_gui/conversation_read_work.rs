@@ -209,6 +209,7 @@ async fn seed_thread(runtime: &StudioRuntime, workspace_id: &str, index: usize) 
                     created.clone(),
                     SubmitPromptRequest {
                         input: StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: input_id.clone(),
                             text: format!("read-seed-{index}-{turn:02}"),
                             attachments: Vec::new(),
@@ -368,6 +369,7 @@ async fn create_seed_thread(
             CreateThreadRequest {
                 title: Some(format!("conversation-read-{index}")),
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: format!("read-input-{index}-00"),
                     text: format!("read-seed-{index}-00"),
                     attachments: Vec::new(),

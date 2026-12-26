@@ -368,6 +368,7 @@ impl BenchCluster {
             CreateThreadRequest {
                 title: Some(title.to_owned()),
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: input_id.to_owned(),
                     text: prompt.to_owned(),
                     attachments: Vec::new(),
@@ -401,6 +402,7 @@ impl BenchCluster {
                 thread_id.to_owned(),
                 SubmitPromptRequest {
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: input_id.to_owned(),
                         text: prompt.to_owned(),
                         attachments: Vec::new(),

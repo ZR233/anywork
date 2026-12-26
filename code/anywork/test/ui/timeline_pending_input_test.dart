@@ -17,6 +17,11 @@ import '../support/test_statistics_feed.dart';
 const _threadId = 'thread-main';
 const _pendingId = 'still-pending';
 const _pendingLabel = 'Waiting to be included in a model request';
+const _reference = SessionReference(
+  threadId: 'source-reference-root',
+  title: '发布计划',
+  workspaceId: 'other-project',
+);
 
 final class _PendingTransport extends RecordingDemoTransport {
   @override
@@ -37,7 +42,8 @@ void main() {
                 seq: 10,
                 channel: 'user',
                 inputId: 'already-consumed',
-                text: 'Same input text',
+                text: '',
+                sessionReferences: const [_reference],
                 attachments: const [],
               ),
               TimelineUserMessage(
@@ -94,12 +100,32 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
 
       final oldRow = find.byKey(StudioDriverKeys.timelineRow('msg:10'));
       final pendingRow = find.byKey(StudioDriverKeys.timelineRow('msg:11'));
       final badge = find.byTooltip(_pendingLabel);
       expect(oldRow, findsOneWidget);
       expect(pendingRow, findsOneWidget);
+      expect(
+        find.descendant(of: oldRow, matching: find.text('发布计划')),
+        findsOneWidget,
+      );
+      // A reference-only accepted input must not be optimized away as empty.
+      final referenceAgain = find.descendant(
+        of: oldRow,
+        matching: find.byTooltip('Reference again'),
+      );
+      expect(referenceAgain, findsOneWidget);
+      await tester.tap(referenceAgain);
+      await tester.pumpAndSettle();
+      expect(
+        graph.client.drafts
+            .existingComposer(_threadId)!
+            .state
+            .sessionReferences,
+        [_reference],
+      );
       expect(badge, findsOneWidget);
       expect(find.descendant(of: pendingRow, matching: badge), findsOneWidget);
       final oldRowElement = tester.element(oldRow);

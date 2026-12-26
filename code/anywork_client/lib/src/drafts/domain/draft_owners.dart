@@ -13,6 +13,7 @@ abstract interface class ComposerDraftOwner {
   String get threadId;
   DraftStamp get stamp;
   void updateDraft(String value);
+  void updateSessionReferences(List<SessionReference> references);
   void reportFailure(Object error);
   Future<void> addLocalAttachments(List<String> paths);
   Future<void> addAttachmentSources(List<AttachmentSource> sources);
@@ -33,6 +34,10 @@ abstract interface class StartSessionDraftOwner {
   ValueObservation<StartSessionDraft> get source;
   ValueObservation<Map<String, List<ComposerSubmission>>> get submissions;
   void updateDraft(String workspaceId, String text);
+  void updateSessionReferences(
+    String workspaceId,
+    List<SessionReference> references,
+  );
   void setAcpService(String workspaceId, String? accountId);
   Future<void> open(String workspaceId);
   ValueObservation<DraftAcpCacheState?> get acpConfiguration;

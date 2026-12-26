@@ -22373,6 +22373,9 @@ impl SseDecode for crate::api::studio::session_draft::BridgeSessionDraftContent 
         let mut var_backend =
             <crate::api::studio::session_draft::BridgeDraftBackend>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
+        let mut var_sessionReferences = <Vec<
+            crate::api::studio::types::attachment::BridgeSessionReference,
+        >>::sse_decode(deserializer);
         return crate::api::studio::session_draft::BridgeSessionDraftContent {
             workspace_id: var_workspaceId,
             workspace_mode: var_workspaceMode,
@@ -22382,6 +22385,7 @@ impl SseDecode for crate::api::studio::session_draft::BridgeSessionDraftContent 
             delegation_preference: var_delegationPreference,
             backend: var_backend,
             text: var_text,
+            session_references: var_sessionReferences,
         };
     }
 }
@@ -22454,6 +22458,20 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeSessionMetaSna
             plan: var_plan,
             mode: var_mode,
             execution_present: var_executionPresent,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::attachment::BridgeSessionReference {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_threadId = <String>::sse_decode(deserializer);
+        let mut var_title = <String>::sse_decode(deserializer);
+        let mut var_workspaceId = <String>::sse_decode(deserializer);
+        return crate::api::studio::types::attachment::BridgeSessionReference {
+            thread_id: var_threadId,
+            title: var_title,
+            workspace_id: var_workspaceId,
         };
     }
 }
@@ -23839,10 +23857,14 @@ impl SseDecode for crate::api::studio::types::attachment::BridgeStudioPromptInpu
         let mut var_attachments = <Vec<
             crate::api::studio::types::attachment::BridgeComposerAttachmentSource,
         >>::sse_decode(deserializer);
+        let mut var_sessionReferences = <Vec<
+            crate::api::studio::types::attachment::BridgeSessionReference,
+        >>::sse_decode(deserializer);
         return crate::api::studio::types::attachment::BridgeStudioPromptInput {
             input_id: var_inputId,
             text: var_text,
             attachments: var_attachments,
+            session_references: var_sessionReferences,
         };
     }
 }
@@ -25492,6 +25514,9 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                     crate::api::studio::types::presentation::BridgeResourceContentRef,
                 >>::sse_decode(deserializer);
                 let mut var_attachmentsJson = <String>::sse_decode(deserializer);
+                let mut var_sessionReferences = <Vec<
+                    crate::api::studio::types::attachment::BridgeSessionReference,
+                >>::sse_decode(deserializer);
                 let mut var_occurredAtMs = <Option<i64>>::sse_decode(deserializer);
                 return crate::api::studio::types::presentation::BridgeTimelineItem::UserMessage {
                     id: var_id,
@@ -25502,6 +25527,7 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                     text: var_text,
                     content_ref: var_contentRef,
                     attachments_json: var_attachmentsJson,
+                    session_references: var_sessionReferences,
                     occurred_at_ms: var_occurredAtMs,
                 };
             }
@@ -29251,6 +29277,22 @@ impl SseDecode for Vec<crate::api::studio::types::session_directory::BridgeSessi
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::studio::types::session_directory::BridgeSessionDirectoryRow>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::studio::types::attachment::BridgeSessionReference> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::studio::types::attachment::BridgeSessionReference>::sse_decode(
+                    deserializer,
+                ),
+            );
         }
         return ans_;
     }
@@ -48548,6 +48590,7 @@ impl flutter_rust_bridge::IntoDart
             self.delegation_preference.into_into_dart().into_dart(),
             self.backend.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
+            self.session_references.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -48603,6 +48646,31 @@ impl
     > for crate::api::studio::types::presentation::BridgeSessionMetaSnapshot
 {
     fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeSessionMetaSnapshot {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::attachment::BridgeSessionReference
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.thread_id.into_into_dart().into_dart(),
+            self.title.into_into_dart().into_dart(),
+            self.workspace_id.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::attachment::BridgeSessionReference
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::attachment::BridgeSessionReference>
+    for crate::api::studio::types::attachment::BridgeSessionReference
+{
+    fn into_into_dart(self) -> crate::api::studio::types::attachment::BridgeSessionReference {
         self
     }
 }
@@ -50297,6 +50365,7 @@ impl flutter_rust_bridge::IntoDart
             self.input_id.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
             self.attachments.into_into_dart().into_dart(),
+            self.session_references.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -52257,6 +52326,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 text,
                 content_ref,
                 attachments_json,
+                session_references,
                 occurred_at_ms,
             } => [
                 0.into_dart(),
@@ -52268,6 +52338,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 text.into_into_dart().into_dart(),
                 content_ref.into_into_dart().into_dart(),
                 attachments_json.into_into_dart().into_dart(),
+                session_references.into_into_dart().into_dart(),
                 occurred_at_ms.into_into_dart().into_dart(),
             ]
             .into_dart(),
@@ -65904,6 +65975,10 @@ impl SseEncode for crate::api::studio::session_draft::BridgeSessionDraftContent 
             serializer,
         );
         <String>::sse_encode(self.text, serializer);
+        <Vec<crate::api::studio::types::attachment::BridgeSessionReference>>::sse_encode(
+            self.session_references,
+            serializer,
+        );
     }
 }
 
@@ -65958,6 +66033,15 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeSessionMetaSna
         );
         <Option<String>>::sse_encode(self.mode, serializer);
         <bool>::sse_encode(self.execution_present, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::attachment::BridgeSessionReference {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.thread_id, serializer);
+        <String>::sse_encode(self.title, serializer);
+        <String>::sse_encode(self.workspace_id, serializer);
     }
 }
 
@@ -66947,6 +67031,10 @@ impl SseEncode for crate::api::studio::types::attachment::BridgeStudioPromptInpu
         <String>::sse_encode(self.text, serializer);
         <Vec<crate::api::studio::types::attachment::BridgeComposerAttachmentSource>>::sse_encode(
             self.attachments,
+            serializer,
+        );
+        <Vec<crate::api::studio::types::attachment::BridgeSessionReference>>::sse_encode(
+            self.session_references,
             serializer,
         );
     }
@@ -68127,6 +68215,7 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 text,
                 content_ref,
                 attachments_json,
+                session_references,
                 occurred_at_ms,
             } => {
                 <i32>::sse_encode(0, serializer);
@@ -68138,6 +68227,10 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 <String>::sse_encode(text, serializer);
                 <Option<crate::api::studio::types::presentation::BridgeResourceContentRef>>::sse_encode(content_ref, serializer);
                 <String>::sse_encode(attachments_json, serializer);
+                <Vec<crate::api::studio::types::attachment::BridgeSessionReference>>::sse_encode(
+                    session_references,
+                    serializer,
+                );
                 <Option<i64>>::sse_encode(occurred_at_ms, serializer);
             }
             crate::api::studio::types::presentation::BridgeTimelineItem::AssistantText {
@@ -71096,6 +71189,18 @@ impl SseEncode for Vec<crate::api::studio::types::session_directory::BridgeSessi
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::studio::types::session_directory::BridgeSessionDirectoryRow>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::studio::types::attachment::BridgeSessionReference> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::attachment::BridgeSessionReference>::sse_encode(
                 item, serializer,
             );
         }

@@ -2,6 +2,26 @@
 use super::*;
 
 impl AgentHost {
+    /// Queries the original admission still owned by this live Thread. Pending inputs
+    /// and the retained reliable export can answer this without reconstructing a body.
+    pub fn recent_input_admission(&self, id: &str) -> Option<input::InputRecord> {
+        self.snapshot()
+            .inputs
+            .iter()
+            .find(|record| record.input.id == id)
+            .cloned()
+            .or_else(|| {
+                recent_effect_fact(&self.effect_window, |effect| {
+                    effect.inputs.iter().find_map(|change| match change {
+                        input::InputChange::Accepted(record) if record.input.id == id => {
+                            Some(record.clone())
+                        }
+                        _ => None,
+                    })
+                })
+            })
+    }
+
     /// Accepts a typed, idempotent Resume control without manufacturing user input.
     pub async fn resume_execution(
         &self,
@@ -85,9 +105,21 @@ impl AgentHost {
         input: input::ThreadInput,
         drive: Option<input::InputDriverOptions>,
     ) -> Result<input::InputRecord, ThreadError> {
+        self.submit_input_with_extensions(input, drive, Vec::new())
+            .await
+    }
+
+    /// Installs trusted host metadata in the same owner commit as a new input.
+    /// An identical replay returns the original receipt without applying mutations.
+    pub async fn submit_input_with_extensions(
+        &self,
+        input: input::ThreadInput,
+        drive: Option<input::InputDriverOptions>,
+        mutations: Vec<extensions::ExtensionMutation>,
+    ) -> Result<input::InputRecord, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.commands
-            .send((UserCommand::SubmitInput(input, drive, reply)).into())
+            .send((UserCommand::SubmitInput(input, drive, mutations, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
