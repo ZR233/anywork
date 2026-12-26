@@ -374,7 +374,7 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 
 外部历史接管（`session/list` 与 `Load` / `Resume`）以及新建/恢复打开在目录索引层维护 `(account_id, acp_session_id)` 与 Studio 线程的原子 1:1 唯一绑定（预留态 `Reserved` -> 提交态 `Bound`，未提交退出时由 RAII claim 自动释放）：`list_acp_sessions` 在更新已有线程标题后过滤已绑定的远端会话 ID，`begin_acp_open` 在 `Load` / `Resume` 准备前原子预留并在打开返回远端 ID 时校验唯一归属，杜绝并发竞态下多条线程共享同一远端上下文。
 
-ACP 配置栏与配置持久化完全动态、不做任何选项类别或值语义特判：统一配置协调器同时承接严格模式（新建首配 `Strict`）与尽力重放模式（`Load` / `Resume` / `Recover` 与子会话继承 `BestEffort`），支持多轮依赖收敛（先应用当前已支持的更高优先级选项、每次变更后重读对端 `snapshot()` 校验 `current_matches`，并在终态执行复核 pass 识别后继选项回滚）。用户期望意图（`DesiredConfig`）经按线程串行化的 Windows 安全原子写持久化在 `data/acp-session-config/<thread_id>.json`（持久化与加载错误显式传播或记录日志，永久删除线程时同步清理），与对端观测快照严格分离：重放失败或不兼容不覆写磁盘意图；派生同账号 ACP 子智能体统一继承父线程已保存的用户期望意图（无论父线程在内存常驻还是已冷回收，都不把未修改的对端默认值固化为子线程意图）。
+ACP 配置栏与配置持久化完全动态、不做任何选项类别或值语义特判：统一配置协调器同时承接严格模式（新建首配 `Strict`）与尽力重放模式（`Load` / `Resume` / `Recover` 与子会话继承 `BestEffort`），支持多轮依赖收敛（先应用当前已支持的更高优先级选项、每次变更后重读对端 `snapshot()` 校验 `current_matches`，并在终态执行复核 pass 识别后继选项回滚）。用户期望意图（`DesiredConfig`）经按线程串行化的 Windows 安全原子写持久化在 `data/acp-session-config/<thread_id>.json`（持久化与加载错误显式传播或记录日志，永久删除线程时同步清理），与对端观测快照严格分离：重放失败或不兼容不覆写磁盘意图；新建同账号 ACP 子智能体时，父线程已保存的用户期望意图可尽力（`BestEffort`）作为初始默认继承（无论父线程在内存常驻还是已冷回收，都不把未修改的对端默认值固化为子线程意图），但若 `spawn_agent` 显式传入 `acpConfig` 且通过顺序设置与全量回读核验，则将该组显式确认的条目持久化写入该子成员自身的 `DesiredConfig`（不从整份 snapshot 反推），确保后续冷恢复保持子成员显式配置而不漂移回父级意图。
 
 对端工具通知不必回显 HostResult。隔离验收需要核对原返回值时，按 [24](./24-testing.md) 使用原 handler 的定向 TRACE 诊断；它不新增执行通路或产品结果镜像，不修改 ACP 更新，不把宿主 call ID 伪装为 MCP／ACP ID，也不改变任务的受理、取消和关闭语义。普通会话不依赖或读取该日志。
 
@@ -440,3 +440,16 @@ ACP 成员与 Native 同类成员通过同一套 Thread MCP 能力接入已启�
 **打开与关闭。** 资格在 `required` 准入前判定：未启用 MCP 能力或角色只读（`ReadOnly`）的成员不启动上游进程、不注册工具、也不等待握手，冷态读取与认证探测同样不启动；可写 Directory 与 Worktree 成员均与 Native 一致具备业务 MCP 资格。合格成员先登记可清理的 owner 槽位再等待 `required` 握手；`required` 失败阻断打开并清理，只有 owner 真正关闭后才释放槽位，关闭失败时槽位继续持有 owner 与最后清理责任；`optional` 继续后台准备且不阻塞打开。取消立即封闭新准入、订阅与热重装；关闭先发取消再按依赖序等待，`runtime.shutdown` 早于 `finish_preparation`，被等待的回调只持有弱句柄或独立取消令牌，不反取资源锁。每个实例唯一的目录安装器在 Program 关闭前由成员持久关闭任务取消并等待退出；未完成或 join 失败时保留失败结论与关闭责任，不将局部清理或工作区标记完成。上游 MCP 关闭并行汇入成员的本地关闭结算（不与远端 SDK 共享固定关闭预算），未完成或失败时保留原 owner 与清理责任，不提前释放账号或 SSH 资源。
 
 **目录安装。** 每个物理实例只有一个安装执行者：先订阅 MCP 代次信号再读取首份租约，无锁构造完整目录（工作区作者、技能、协作、发现、`run_code` 与最新 MCP 装配），在原子替换前复核物理实例身份与关闭状态。中间唤醒合并为最新目标。构建或注册失败时保留最新目标、上次成功目录与可诊断错误，并在主循环内按 200ms、500ms、1s、2s、4s 有界退避重试同一目标：每次重试前复核物理代次与关闭状态，等待期间收到新目标立即安装并重置次数，收到取消立即退出；成功后清除保留错误，耗尽次数时仍保留最新错误与上次成功目录，直到新目标到来。`WorkspaceTools` 按 `(tool, domain)` 稳定复用执行策略句柄，热重装不撤销在途 Program 已冻结的授权。配置撤权仍由 `McpTurnLease` 的授权令牌即时生效。
+
+## 28.14 ACP 作为直接子智能体
+
+ACP 智能体作为直接子智能体接入既有协作架构，不建立伪 Native Thread、第二套成员目录、独立工作区所有者或 ACP 结果数据库；完整协作参数、分发模式与免评边界见 [12](./12-collaboration.md#123-子智能体派生spawn_agent与动态参数模式)。
+
+- **拓扑与非递归边界**：支持 `Native 根 → ACP 子`、`ACP 根 → ACP 子` 及两类根智能体混合派发 Native 与 ACP 子智能体。ACP 子智能体仅作为直接子成员运行，其 Host MCP Program 目录不包含 `spawn_agent` 等派发工具，不支持递归派发孙子智能体。业务工作区必须来自父级实际执行目录与 workspace owner（允许 `unrestricted`、`directory`、`worktree`，拒绝 `review`），ACP 协议 `cwd` 仅属协议资源，不充当业务工作区来源。
+- **分阶段所有权交接与原子提交**：
+  1. **预约与受管清理**：`spawn_owned` 对 Native 与 ACP 共用预约与准备守卫；预约之后、交接之前的任何失败或取消都必须进入按后端分派的未发布清理路径（ACP 未发布清理不得调用 Native 专属的 `thread_snapshot`），保证目录、工作区租约与 `unpublished_children` 容量无泄漏。
+  2. **私有准备与投递闸门**：`AcpBusinessOwner::open_child` 使用 `AcpOpenIntent::New` 与 `headless=true` 打开无头远端会话，先完成远端关联落定，再**严格早于成员发布**安装父级报告投递闸门（`bind_acp_result_delivery`）。
+  3. **单锁原子提交**：`AcpPreparation` 在同一把 Session 状态锁内校验身份、取消与关闭资格，并原子完成 ACP 成员注册与未发布工作区资源移交，锁外释放旧准备所有者；区分新建子成员与无预约的冷恢复。已落定远端关联后的成员保留冻结身份交接，不再退回纯私有资源删除。
+  4. **有序首配与受理分离**：成员发布后，宿主按调用顺序逐项执行 `acpConfig` 设置、立即回读 `snapshot()` 并全量复核无覆盖，确认通过后才持久化该组显式条目为子成员 `DesiredConfig`、获取子操作许可、校验取消并提交首条 prompt。首配失败或提交前取消保留已发布成员与 `messageAccepted=false` 且绝不提交首条 prompt；一旦 prompt 已受理并生成 `runRef`（`run.acp.v1.<len>:<generation>:<instance>:<sequence>`），固定保留 `messageAccepted=true` 与真实 `runRef`，后续父级观察登记失败单独报告，绝不误报未受理或诱导自动重放。
+- **报告投递、唤醒与双通道等价**：ACP 子向 Native 父投递复用统一 pending-delivery marker 与 `ChildWakeLeases`（按 `AcpRunKey` 绑定，不适用 Native→Native automatic 的 `receipt_wake` 回执合并）；ACP 子向 ACP 父经父级 External AgentHost 事件流与 `anywork_wait` 观察，按 `(runRef, reportRef)` 唯一结算、ACK 后不重投。HTTP capability 与本地 IPC 支撑的 stdio `pl-studio-mcp` 共用同一 `HostMcpService` handler，对 ACP 根调用 `anywork_run_code(tools.spawn_agent)`、`anywork_wait` 与 `tools.read_agent_session` 提供等价契约。`read_agent_session` 读取 ACP 子成员必须携带精确 `reportRef`，报告已不可用时返回不可用、不得以最新报告替代。
+- **冷恢复与关闭等待图**：未显式关闭的 ACP 子成员在运行时重建或冷回收后通过 `AcpOpenIntent::Load` 恢复原远端会话并沿用已保存的工作区分配与自身 `DesiredConfig`。关闭 ACP 子成员复用持久关闭意图、工作树保护与 `skipEvaluation=true` 契约；显式关闭根会话时先封闭准入并向在途准备发出取消，再等待操作许可，避免外部对端挂起在打开阶段时阻塞根关闭。

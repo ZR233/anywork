@@ -147,6 +147,68 @@ void main() {
     );
   });
 
+  test(
+    'ACP rows distinguish known idle, active work and permanent input closure',
+    () {
+      final member = _agent(
+        'acp',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: false),
+      );
+      final closed = _agent(
+        'acp',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: true),
+      );
+      SubagentStatus status(
+        StudioAgentView agent,
+        AcpDirectoryActivity? activity, {
+        bool current = true,
+      }) => subagentListData(
+        threadId: _root.threadId,
+        agents: [_root, agent],
+        current: current,
+        acpRow: (id) => SessionDirectoryRow(
+          sessionId: agent.sessionId,
+          agentId: agent.agentId,
+          parentAgentId: agent.parentAgentId,
+          threadId: id,
+          workspaceId: 'workspace',
+          title: 'ACP',
+          mode: null,
+          delegationMode: DelegationMode.profile,
+          delegationPreference: DelegationPreference.balanced,
+          workspacePath: '/project',
+          backend: const AcpAgentBackendView(
+            reference: AcpSessionReferenceView(
+              accountId: 'account',
+              acpSessionId: 'remote',
+              cwd: '/project',
+            ),
+          ),
+          acpActivity: activity,
+          updatedAt: agent.updatedAt,
+        ),
+      ).members.single.status;
+
+      expect(status(member, null), SubagentStatus.idle);
+      expect(
+        status(member, AcpDirectoryActivity.running),
+        SubagentStatus.running,
+      );
+      expect(
+        status(member, AcpDirectoryActivity.parked),
+        SubagentStatus.parked,
+      );
+      expect(
+        status(member, AcpDirectoryActivity.running, current: false),
+        SubagentStatus.unknown,
+      );
+      expect(
+        status(closed, AcpDirectoryActivity.running),
+        SubagentStatus.closeRequested,
+      );
+    },
+  );
+
   test('waiting labels require the same child and interaction', () {
     const waiting = WaitingInteractionStudioAgent('turn', 'interaction');
     final rows = [

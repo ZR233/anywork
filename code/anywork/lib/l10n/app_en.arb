@@ -1097,6 +1097,22 @@
     }
   },
   "statusSkillsSection": "Skills",
+  "agentSwitcherRunningCount": "{count} running",
+  "@agentSwitcherRunningCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentSwitcherWaitingCount": "{count} waiting for input",
+  "@agentSwitcherWaitingCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "statusMcpSection": "MCP",
   "statusMcpToolCount": "{count, plural, =1{1 tool} other{{count} tools}}",
   "@statusMcpToolCount": {
@@ -2021,6 +2037,28 @@
   "settingsAgentProfileWhenToUseField": "Best for",
   "settingsAgentProfileInstructionsField": "System instructions",
   "settingsAgentProfileAccountField": "Account",
+  "agentBackendLabel": "Backend",
+  "settingsAgentProfileAcpAccountField": "ACP connection",
+  "settingsAgentProfileOpenAcpAccounts": "Open ACP account settings",
+  "settingsAgentProfileAcpAccountDisabled": "{name} ({id}, disabled)",
+  "@settingsAgentProfileAcpAccountDisabled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsAgentProfileAcpAccountUnverified": "{id} (not verified against account settings)",
+  "@settingsAgentProfileAcpAccountUnverified": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
   "settingsAgentProfileEffortDefault": "Use model default",
   "settingsAgentProfileWorkspaceModeField": "Workspace mode",
   "settingsAgentWorkspaceModeUnrestricted": "Unrestricted",
@@ -3901,6 +3939,22 @@
   "timelineToolCollisionOverwrite": "Overwrite",
   "timelineToolDetailTask": "Task",
   "timelineToolDetailProfile": "Collaboration profile",
+  "timelineToolAcpRequestedOptions": "{count, plural, =1{1 requested ACP option} other{{count} requested ACP options}}",
+  "@timelineToolAcpRequestedOptions": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "timelineToolAcpMoreOptions": "+{count} more",
+  "@timelineToolAcpMoreOptions": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "timelineToolDetailTaskDescription": "Task description",
   "timelineToolDetailDeleteObject": "Delete target",
   "timelineToolDeleteEmptyDirectory": "Empty directory",

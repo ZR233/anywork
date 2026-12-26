@@ -80,6 +80,36 @@ impl super::SessionRuntime {
         if !self.0.state().session.is_unpublished_child(id) {
             return Ok(());
         }
+        // A failed ACP open can still own the peer association and workspace usage.
+        // Join that exact owner before considering private retirement. Its retry may
+        // have committed the directory row even after the original observer failed.
+        let failed_acp = self
+            .0
+            .state()
+            .session
+            .activation
+            .failed(id)
+            .is_some_and(|failed| failed.resources.acp().is_some());
+        if failed_acp {
+            self.close_failed_preparation(id, super::AcpCloseWait::Bounded)
+                .await?;
+        }
+        let services = { self.0.state().host.agent_services.clone() };
+        if let Some(services) = &services
+            && let Some((_, crate::AgentBinding::Acp(_), _)) =
+                services.events.agent_execution_identity(id)
+        {
+            let removed = self.0.state().session.retire_unpublished_child(id);
+            drop(removed);
+            return services
+                .store
+                .publish_preparation(id)
+                .await
+                .map_err(|error| ThreadAssemblyError::Resource {
+                    operation: "acknowledge late ACP association",
+                    source: error.into_boxed_dyn_error(),
+                });
+        }
         let purpose = if self.review_dispatcher().is_deleting(id) {
             super::ClosePurpose::Delete
         } else {
@@ -103,7 +133,6 @@ impl super::SessionRuntime {
             super::AcpCloseWait::Bounded,
         )
         .await?;
-        let services = { self.0.state().host.agent_services.clone() };
         let stopped = UnpublishedChild::confirm_stopped(
             id,
             services.as_ref().map(|services| services.store.product()),

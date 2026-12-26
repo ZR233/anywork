@@ -4433,6 +4433,18 @@ abstract class AppLocalizations {
   /// **'Skills'**
   String get statusSkillsSection;
 
+  /// No description provided for @agentSwitcherRunningCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} running'**
+  String agentSwitcherRunningCount(int count);
+
+  /// No description provided for @agentSwitcherWaitingCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} waiting for input'**
+  String agentSwitcherWaitingCount(int count);
+
   /// No description provided for @statusMcpSection.
   ///
   /// In en, this message translates to:
@@ -7328,6 +7340,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Account'**
   String get settingsAgentProfileAccountField;
+
+  /// No description provided for @agentBackendLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Backend'**
+  String get agentBackendLabel;
+
+  /// No description provided for @settingsAgentProfileAcpAccountField.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP connection'**
+  String get settingsAgentProfileAcpAccountField;
+
+  /// No description provided for @settingsAgentProfileOpenAcpAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Open ACP account settings'**
+  String get settingsAgentProfileOpenAcpAccounts;
+
+  /// No description provided for @settingsAgentProfileAcpAccountDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} ({id}, disabled)'**
+  String settingsAgentProfileAcpAccountDisabled(String name, String id);
+
+  /// No description provided for @settingsAgentProfileAcpAccountUnverified.
+  ///
+  /// In en, this message translates to:
+  /// **'{id} (not verified against account settings)'**
+  String settingsAgentProfileAcpAccountUnverified(String id);
 
   /// No description provided for @settingsAgentProfileEffortDefault.
   ///
@@ -14210,6 +14252,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Collaboration profile'**
   String get timelineToolDetailProfile;
+
+  /// No description provided for @timelineToolAcpRequestedOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 requested ACP option} other{{count} requested ACP options}}'**
+  String timelineToolAcpRequestedOptions(int count);
+
+  /// No description provided for @timelineToolAcpMoreOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} more'**
+  String timelineToolAcpMoreOptions(int count);
 
   /// No description provided for @timelineToolDetailTaskDescription.
   ///

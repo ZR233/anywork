@@ -247,6 +247,11 @@ class _Status extends StatelessWidget {
         Icons.error_outline,
         StudioTone.error,
       ),
+      SubagentStatus.parked => (
+        l10n.acpStatusWaitingForWake,
+        Icons.schedule,
+        StudioTone.neutral,
+      ),
       SubagentStatus.idle => (
         l10n.threadStatusIdle,
         Icons.bedtime_outlined,

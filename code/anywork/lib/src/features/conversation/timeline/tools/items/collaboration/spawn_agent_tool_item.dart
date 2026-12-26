@@ -1,9 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
+import '../../../../../../shared/typed_json.dart';
+import '../../../state/tool_data_value.dart';
 import '../../../state/tool_presentation.dart';
+import '../../../widgets/timeline_activity_row.dart';
+import '../../../widgets/timeline_expandable_item.dart';
 import '../../support/agent_result_support.dart';
 import '../../support/structured_tool_adapter.dart';
+import '../../support/tool_detail_panel.dart';
 import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
@@ -65,14 +70,82 @@ class SpawnAgentToolItem extends StructuredTimelineToolAdapter {
   @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
     final direct = super.rowTarget(l10n, item);
-    if (direct != null && !isRawThreadIdentifier(direct)) {
-      return direct;
-    }
-    return toolAgentRowTarget(
-      item,
-      readableKeys: targetFields,
-      idKeys: const ['agentId', 'target', 'threadId'],
+    final target = direct != null && !isRawThreadIdentifier(direct)
+        ? direct
+        : toolAgentRowTarget(
+            item,
+            readableKeys: targetFields,
+            idKeys: const ['agentId', 'target', 'threadId'],
+          );
+    final backend = switch (item.toolData) {
+      ToolDataArtifactPresent(:final value) => toolAgentBackendLabel(
+        l10n,
+        jsonObject(value)['backend'],
+      ),
+      _ => null,
+    };
+    return backend == null ? target : [?target, backend].join(' · ');
+  }
+
+  @override
+  List<Widget> buildExpandedChildren(
+    TimelineToolItemContext context,
+    TimelineToolExpandedSlots slots,
+  ) {
+    final config = decodeJsonObject(context.item.arguments)['acpConfig'];
+    return [
+      ...super.buildExpandedChildren(context, slots),
+      if (config is List && config.isNotEmpty)
+        _acpConfigSummary(context.l10n, config),
+    ];
+  }
+
+  Widget _acpConfigSummary(AppLocalizations l10n, List<Object?> config) {
+    const maxOptions = 6;
+    return TimelineExpandableItem(
+      titleBuilder: (context, expanded) => TimelineActivityRow(
+        icon: Icons.tune,
+        label: l10n.timelineToolAcpRequestedOptions(config.length),
+        expanded: expanded,
+      ),
+      children: [
+        TimelineToolDetailPanel(
+          children: [
+            TimelineToolSemanticBody(
+              values: [
+                for (final entry in config.take(maxOptions))
+                  switch (entry) {
+                    {'id': final String id, 'value': final String value} =>
+                      ToolDetailText(
+                        _boundedOption(id, 32),
+                        _boundedOption(value, 64),
+                      ),
+                    {'id': final String id, 'value': final bool value} =>
+                      ToolDetailText(
+                        _boundedOption(id, 32),
+                        value
+                            ? l10n.timelineToolDetailYes
+                            : l10n.timelineToolDetailNo,
+                      ),
+                    _ => ToolDetailUnavailable(
+                      l10n.timelineToolResultMalformed,
+                    ),
+                  },
+              ],
+            ),
+            if (config.length > maxOptions)
+              Text(l10n.timelineToolAcpMoreOptions(config.length - maxOptions)),
+          ],
+        ),
+      ],
     );
+  }
+
+  static String _boundedOption(String text, int limit) {
+    final prefix = text.runes.take(limit + 1).toList();
+    final bounded = String.fromCharCodes(prefix.take(limit))
+        .replaceAll(RegExp(r'\s+'), ' ');
+    return prefix.length > limit ? '$bounded…' : bounded;
   }
 
   @override

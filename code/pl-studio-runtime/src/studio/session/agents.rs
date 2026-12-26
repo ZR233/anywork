@@ -5,6 +5,7 @@ mod fork;
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
 use crate::session::AgentRuntime;
+use crate::studio::runtime::acp_business::{AcpBusinessOwner, AcpResources};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{ThreadLifecycle, input::InputState, task::TaskStatus},
@@ -141,6 +142,15 @@ impl StudioAgentHost {
             "acp_wait_fact"
         );
         Ok(())
+    }
+
+    /// Observation is a separate parent-side action, never a rollback of a child input.
+    async fn observe_accepted_run(&self, run_ref: &str) -> Option<String> {
+        let error = self.bind_accepted_run(run_ref).await.err()?;
+        tracing::warn!(run_ref, %error, "accepted child run could not be registered for observation");
+        Some(format!(
+            "Task accepted; parent observation registration failed: {error}. Do not replay."
+        ))
     }
 
     pub(in crate::studio) fn acp_host_resources(
@@ -327,6 +337,7 @@ pub(crate) fn agent_row(
     #[serde(rename_all = "camelCase")]
     struct AgentRow<'a> {
         id: &'a str,
+        backend: pl_protocol::AgentBackendKind,
         #[serde(skip_serializing_if = "Option::is_none")]
         parent_id: Option<&'a str>,
         lifecycle: &'a any_agent::thread::ThreadLifecycle,
@@ -347,6 +358,7 @@ pub(crate) fn agent_row(
     let delegation = crate::studio::delegation::saved(snapshot)?;
     let row = AgentRow {
         id,
+        backend: pl_protocol::AgentBackendKind::Native,
         parent_id: parent,
         lifecycle: &snapshot.lifecycle,
         frozen_model: model,
@@ -409,35 +421,63 @@ async fn cleanup_spawn_failure(
     }
 }
 
-/// Cancellation seals the original reservation but still joins the admitted factory future.
-async fn settle_child_preparation<T, E, F>(
+enum SpawnAdmission<'a> {
+    Native(pl_studio_session::child_factory::ErasedAdmission<'a, super::NativeResources>),
+    Acp {
+        business: &'a AcpBusinessOwner,
+        profile: Box<(crate::AgentProfile, crate::config::AcpServiceDefinition)>,
+    },
+}
+
+enum PublishedChild<'a> {
+    Native {
+        child: any_agent::thread::AgentHost,
+        options: any_agent::thread::input::InputDriverOptions,
+        _parent_operation: tokio::sync::OwnedMutexGuard<()>,
+        _operation: tokio::sync::OwnedMutexGuard<()>,
+    },
+    Acp {
+        configuration: InitialAcpConfiguration<'a>,
+        publication_error: Option<ControlError>,
+    },
+}
+
+struct AcceptedRun {
+    run_ref: String,
+    sequence: Option<u64>,
+    receipt_wake: Option<any_agent::thread::WakeTicket>,
+}
+
+/// The entire private phase, including journal creation and review admission, runs
+/// under one cleanup boundary. Never drop an admitted factory future on cancellation.
+async fn settle_child_preparation<T>(
     owner: &SessionRuntime,
     context: &AgentCallContext,
     reservation: &super::children::ChildReservation,
-    preparation: F,
-    map_error: impl FnOnce(E) -> ThreadAssemblyError,
-) -> Result<T, ControlError>
-where
-    F: std::future::Future<Output = Result<T, E>>,
-{
-    tokio::pin!(preparation);
-    let result = tokio::select! {
-        result = &mut preparation => result,
-        () = context.cancellation.cancelled() => {
-            reservation.cancellation.cancel();
-            preparation.await
+    preparation: impl Future<Output = Result<T, ThreadAssemblyError>>,
+) -> Result<T, ControlError> {
+    let result = {
+        tokio::pin!(preparation);
+        tokio::select! { biased;
+            () = context.cancellation.cancelled() => {
+                reservation.cancellation.cancel();
+                preparation.await
+            }
+            result = &mut preparation => result,
         }
     };
+    // The private future and all its permits have been dropped on failure. Retained
+    // disposal may acquire the child permit and join deliveries into the parent.
     match result {
         Ok(prepared) => Ok(prepared),
-        Err(error) => Err(cleanup_spawn_failure(owner, &reservation.id, map_error(error)).await),
+        Err(error) => Err(cleanup_spawn_failure(owner, &reservation.id, error).await),
     }
 }
 
 async fn configure_acp_child(
     session: &pl_acp::session::Session,
     options: Vec<pl_tool::collaboration::thread::AcpSessionConfig>,
-) -> Result<(), ControlError> {
+) -> Result<Vec<crate::studio::DraftAcpSelection>, ControlError> {
     let mut requested = Vec::new();
     for option in options {
         use pl_tool::collaboration::thread::AcpSessionConfigValue;
@@ -462,7 +502,6 @@ async fn configure_acp_child(
                 "ACP child configuration readback differs from the request",
             )));
         }
-        requested.retain(|(id, _)| id != &option.id);
         requested.push((option.id, value));
     }
     if !requested.is_empty() {
@@ -476,15 +515,24 @@ async fn configure_acp_child(
             )));
         }
     }
-    Ok::<_, ControlError>(())
+    Ok(requested
+        .into_iter()
+        .map(|(id, value)| crate::studio::DraftAcpSelection {
+            id: id.into(),
+            value,
+        })
+        .collect())
 }
 
 /// Releases only setup admission on every return path; the session still owns accepted RPCs.
-struct InitialAcpConfiguration<'a>(&'a crate::studio::runtime::acp_business::AcpResources);
+struct InitialAcpConfiguration<'a> {
+    business: &'a AcpBusinessOwner,
+    resources: Arc<AcpResources>,
+}
 
 impl Drop for InitialAcpConfiguration<'_> {
     fn drop(&mut self) {
-        self.0.finish_initial_configuration();
+        self.resources.finish_initial_configuration();
     }
 }
 
@@ -513,13 +561,15 @@ fn acp_config_matches(
 }
 
 impl StudioAgentHost {
-    async fn spawn_acp_owned(
-        &self,
-        owner: SessionRuntime,
-        context: AgentCallContext,
-        request: AgentSpawn,
-        parent_operation: tokio::sync::OwnedMutexGuard<()>,
-    ) -> Result<AgentSpawnResult, ControlError> {
+    fn admit_acp_spawn<'a>(
+        services: &'a super::owner::StudioSessionOwner,
+        request: &AgentSpawn,
+    ) -> Result<SpawnAdmission<'a>, ControlError> {
+        if request.parallel {
+            return Err(ControlError::service(std::io::Error::other(
+                "ACP target forbids parallel=true",
+            )));
+        }
         if request.model_selection.is_some()
             || request.writable_paths.is_some()
             || request.review_target_agent_id.is_some()
@@ -529,145 +579,76 @@ impl StudioAgentHost {
                 "ACP target forbids modelSelection, writablePaths and structured review",
             )));
         }
-        let caller = self.caller(&context)?;
-        let services = owner
-            .0
-            .state()
-            .host
-            .agent_services
-            .clone()
-            .ok_or(ControlError::Closed)?;
-        let (profile, definition) = services
+        let profile = services
             .config
             .resolve_acp_child_profile(&request.profile_id)
             .map_err(ControlError::service)?;
-        if profile.workspace_mode == crate::AgentWorkspaceMode::Review {
+        if profile.0.workspace_mode == crate::AgentWorkspaceMode::Review {
             return Err(ControlError::service(std::io::Error::other(
                 "ACP target supports ordinary tasks only",
             )));
         }
-        let business = services.acp_business.clone().ok_or(ControlError::Closed)?;
-        let (_, reservation) = owner
-            .reserve_child(&context)
+        Ok(SpawnAdmission::Acp {
+            business: services.acp_business.as_ref().ok_or(ControlError::Closed)?,
+            profile: Box::new(profile),
+        })
+    }
+
+    async fn submit_acp_child(
+        &self,
+        owner: &SessionRuntime,
+        context: &AgentCallContext,
+        id: &str,
+        configuration: &InitialAcpConfiguration<'_>,
+        request: AgentSpawn,
+    ) -> Result<AcceptedRun, ControlError> {
+        let resources = &configuration.resources;
+        let session = resources
+            .session()
+            .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+        // No parent/child permit while waiting on the peer. The original driver owns
+        // accepted config RPCs. Once a durable write starts, join it before returning.
+        let selections = tokio::select! { biased;
+            () = context.cancellation.cancelled() => return Err(ControlError::Closed),
+            () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
+            result = configure_acp_child(session, request.acp_config) => result?,
+        };
+        if !selections.is_empty() {
+            configuration
+                .business
+                .record_child_config(id, resources, selections)
+                .await
+                .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+        }
+        let _operation = tokio::select! { biased;
+            () = context.cancellation.cancelled() => return Err(ControlError::Closed),
+            () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
+            permit = owner.agent_operation(id) => permit,
+        };
+        owner
+            .ensure_agent_admission_open(id)
             .map_err(ControlError::service)?;
-        services
-            .factory
-            .begin_child_preparation(&caller, &reservation.id)
+        Self::ensure_archive_execution_admission(owner, id).await?;
+        let caller = self.caller(context)?;
+        if context.cancellation.is_cancelled() || resources.cancellation.is_cancelled() {
+            return Err(ControlError::Closed);
+        }
+        let lease = owner.acquire_child_wake_lease(&caller, id);
+        let run = resources
+            .submit_collaboration_prompt(
+                vec![crate::acp_schema::ContentBlock::Text(
+                    pl_acp::session::schema::TextContent::new(request.message),
+                )],
+                true,
+                &context.cancellation,
+            )
             .await
             .map_err(ControlError::service)?;
-        let workspace_owner = owner
-            .0
-            .state()
-            .session
-            .unpublished_child(&reservation.id)
-            .expect("a child reservation holds unpublished resources")
-            .workspace
-            .clone();
-        let child_request = super::ChildThreadRequest {
-            workspace_owner,
-            id: reservation.id.clone(),
-            cancellation: reservation.cancellation.clone(),
-            caller: caller.clone(),
-            call_id: context.call_id.clone(),
-            profile_id: request.profile_id.clone(),
-            model_selection: None,
-            delegation: self.selection,
-            task_summary: request.task_summary,
-            writable_paths: None,
-            review_target_agent_id: None,
-            review_feedback: None,
-            review_target: None,
-            review_workspace: None,
-            metadata: OpaquePayload::new(
-                "pl.studio.agent-metadata",
-                1,
-                serde_json::to_string(&request.metadata).map_err(ControlError::service)?,
-            )
-            .map_err(ControlError::service)?,
-        };
-        let preparation = business.open_child(&owner, &child_request, &profile, definition);
-        let (resources, workspace) = settle_child_preparation(
-            &owner,
-            &context,
-            &reservation,
-            preparation,
-            |error: anyhow::Error| ThreadAssemblyError::Resource {
-                operation: "prepare ACP child",
-                source: error.into_boxed_dyn_error(),
-            },
-        )
-        .await?;
-        let _configuration_admission = InitialAcpConfiguration(&resources);
-        let agent = self.target_agent(&owner, &reservation.id)?;
-        let mut receipt = SpawnReceipt {
-            agent_id: agent.to_string(),
-            profile_id: request.profile_id,
-            model: None,
-            delegation: self.selection,
-            workspace: Some(workspace),
-            message_accepted: false,
-            message_sequence: None,
-            run_ref: None,
-        };
-        if let Err(error) = services.store.publish_preparation(&reservation.id).await {
-            return Ok(AgentSpawnResult {
-                receipt_wake: None,
-                receipt,
-                message_error: Some(ControlError::service(super::owner::ServiceError(error))),
-            });
-        }
-        // The child is now published and owns its configuration RPCs. Parent/child close must
-        // not wait for a configuration reply before it can seal and close this session.
-        drop(parent_operation);
-        let delivery = async {
-            if context.cancellation.is_cancelled() {
-                return Err(ControlError::Closed);
-            }
-            let session = resources
-                .session()
-                .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
-            // Config RPCs remain owned by the session driver. Close must be able to acquire
-            // the member operation lock even when the peer never answers a configuration.
-            let configuration = configure_acp_child(session, request.acp_config);
-            tokio::select! { biased;
-                () = context.cancellation.cancelled() => return Err(ControlError::Closed),
-                () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
-                result = configuration => result?,
-            }
-            let _operation = tokio::select! { biased;
-                () = context.cancellation.cancelled() => return Err(ControlError::Closed),
-                () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
-                permit = owner.agent_operation(&reservation.id) => permit,
-            };
-            owner
-                .ensure_agent_admission_open(&reservation.id)
-                .map_err(ControlError::service)?;
-            self.caller(&context)?;
-            if context.cancellation.is_cancelled() || resources.cancellation.is_cancelled() {
-                return Err(ControlError::Closed);
-            }
-            let lease = owner.acquire_child_wake_lease(caller.as_str(), &reservation.id);
-            let run = resources
-                .submit_collaboration_prompt(
-                    vec![crate::acp_schema::ContentBlock::Text(
-                        pl_acp::session::schema::TextContent::new(request.message),
-                    )],
-                    true,
-                )
-                .await
-                .map_err(ControlError::service)?;
-            lease.bind_acp_run(super::wake_leases::acp_run_key(run));
-            let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
-            self.bind_accepted_run(&run_ref).await?;
-            Ok::<_, ControlError>(run_ref)
-        }
-        .await;
-        receipt.message_accepted = delivery.is_ok();
-        receipt.run_ref = delivery.as_ref().ok().cloned();
-        Ok(AgentSpawnResult {
+        lease.bind_acp_run(super::wake_leases::acp_run_key(run));
+        Ok(AcceptedRun {
+            run_ref: super::run_ref::acp(&resources.generation, run.instance, run.sequence),
+            sequence: None,
             receipt_wake: None,
-            receipt,
-            message_error: delivery.err(),
         })
     }
 
@@ -713,12 +694,14 @@ impl StudioAgentHost {
         Ok(SpawnReceipt {
             agent_id,
             profile_id,
+            backend: pl_protocol::AgentBackendKind::Native,
             model: Some(model),
             delegation,
             workspace,
             message_accepted: false,
             message_sequence: None,
             run_ref: None,
+            observation_error: None,
         })
     }
 
@@ -727,7 +710,7 @@ impl StudioAgentHost {
         owner: SessionRuntime,
         context: AgentCallContext,
         request: AgentSpawn,
-        _parent_operation: tokio::sync::OwnedMutexGuard<()>,
+        parent_operation: tokio::sync::OwnedMutexGuard<()>,
         direct: Option<Arc<super::host_agent_tools::once::DirectReport>>,
     ) -> Result<AgentSpawnResult, ControlError> {
         let caller = self.caller(&context)?;
@@ -789,34 +772,34 @@ impl StudioAgentHost {
                 },
             ));
         }
-        if declared.is_some_and(|profile| matches!(profile.binding, crate::AgentBinding::Acp(_))) {
-            return self
-                .spawn_acp_owned(owner, context, request, _parent_operation)
-                .await;
-        }
-        if !request.acp_config.is_empty() {
-            return Err(ControlError::service(std::io::Error::other(
-                "Native targets reject ACP session configuration",
-            )));
-        }
-        let admission = factory
-            .admit(
-                &request.profile_id,
-                delegation,
-                request.model_selection.clone(),
+        let services = owner.0.state().host.agent_services.clone();
+        let admission = if declared
+            .is_some_and(|profile| matches!(profile.binding, crate::AgentBinding::Acp(_)))
+        {
+            Self::admit_acp_spawn(services.as_deref().ok_or(ControlError::Closed)?, &request)?
+        } else {
+            if !request.acp_config.is_empty() {
+                return Err(ControlError::service(std::io::Error::other(
+                    "Native targets reject ACP session configuration",
+                )));
+            }
+            SpawnAdmission::Native(
+                factory
+                    .admit(
+                        &request.profile_id,
+                        delegation,
+                        request.model_selection.clone(),
+                    )
+                    .await
+                    .map_err(ControlError::service)?,
             )
-            .await
-            .map_err(ControlError::service)?;
-        // Reject an incompatible explicit route before reserving a member or workspace.
-        // The actual child binding and the parent's current route are rechecked at handoff.
+        };
         if request.handoff.forks_context()
             && let Some(route) = &request.model_selection
         {
             let parent = owner.thread(&caller).ok_or(ControlError::Closed)?;
             fork::check_route(&parent.snapshot(), Some(route)).map_err(ControlError::service)?;
         }
-        // The model names a member; the existing Native review preparation consumes its
-        // default Thread binding, just like the Native send and close implementations.
         let review_target_thread = request
             .review_target_agent_id
             .as_deref()
@@ -827,241 +810,265 @@ impl StudioAgentHost {
                 ThreadAssemblyError::ReviewTargetInvalid(caller.clone()),
             ));
         }
+        let metadata = OpaquePayload::new(
+            "pl.studio.agent-metadata",
+            1,
+            serde_json::to_string(&request.metadata).map_err(ControlError::service)?,
+        )
+        .map_err(ControlError::service)?;
         let (_, reservation) = owner
             .reserve_child(&context)
             .map_err(ControlError::service)?;
-        if let Some(services) = { owner.0.state().host.agent_services.clone() } {
-            services
-                .factory
-                .begin_child_preparation(&caller, &reservation.id)
-                .await
-                .map_err(ControlError::service)?;
-        }
-        let _review_operation = match review_target_thread.as_deref() {
-            Some(target) => Some(owner.agent_operation(target).await),
-            None => None,
-        };
-        let review_target = match review_target_thread.as_deref() {
-            Some(target) => Some(
-                owner
-                    .freeze_review_target(&caller, target, request.review_feedback)
-                    .await
-                    .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?,
-            ),
-            None => None,
-        };
-        let (review_target, review_workspace, review_check) = match review_target {
-            Some((target, workspace, check)) => (Some(target), Some(workspace), Some(check)),
-            None => (None, None, None),
-        };
-        let workspace_owner = {
-            owner
+        let thread_id = reservation.id.clone();
+        let id = thread_id.as_str();
+        let preparation = async {
+            if let Some(services) = &services {
+                services
+                    .factory
+                    .begin_child_preparation(&caller, id)
+                    .await?;
+            }
+            let check_cancelled = || {
+                if reservation.cancellation.is_cancelled() || context.cancellation.is_cancelled() {
+                    Err(ThreadAssemblyError::from(
+                        any_agent::thread::ThreadError::Cancelled,
+                    ))
+                } else {
+                    Ok(())
+                }
+            };
+            check_cancelled()?;
+            let workspace_owner = owner
                 .0
                 .state()
                 .session
-                .unpublished_child(&reservation.id)
-                .ok_or_else(|| ControlError::Missing(reservation.id.clone()))?
+                .unpublished_child(id)
+                .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?
                 .workspace
-                .clone()
-        };
-        let preparation = admission(super::ChildThreadRequest {
-            workspace_owner,
-            id: reservation.id.clone(),
-            cancellation: reservation.cancellation.clone(),
-            caller: caller.clone(),
-            call_id: context.call_id.clone(),
-            profile_id: request.profile_id.clone(),
-            model_selection: request.model_selection,
-            delegation,
-            task_summary: request.task_summary,
-            writable_paths: request.writable_paths,
-            review_target_agent_id: review_target_thread,
-            review_feedback: request.review_feedback,
-            review_target,
-            review_workspace,
-            metadata: OpaquePayload::new(
-                "pl.studio.agent-metadata",
-                1,
-                serde_json::to_string(&request.metadata).map_err(ControlError::service)?,
-            )
-            .map_err(ControlError::service)?,
-        });
-        let spec = settle_child_preparation(
-            &owner,
-            &context,
-            &reservation,
-            preparation,
-            std::convert::identity,
-        )
-        .await?;
-        if reservation.cancellation.is_cancelled() {
-            drop(spec);
-            return Err(cleanup_spawn_failure(
-                &owner,
-                &reservation.id,
-                any_agent::thread::ThreadError::Cancelled.into(),
-            )
-            .await);
-        }
-        if spec.id != reservation.id {
-            let invalid = spec.id.clone();
-            drop(spec);
-            return Err(cleanup_spawn_failure(
-                &owner,
-                &reservation.id,
-                ThreadAssemblyError::Identity(invalid),
-            )
-            .await);
-        }
-        let id = spec.id.clone();
-        if let Some(check) = &review_check
-            && let Err(error) = check.confirm().await
-        {
-            return Err(cleanup_spawn_failure(
-                &owner,
-                &id,
-                ThreadAssemblyError::Resource {
-                    operation: "recheck reviewed workspace before publication",
-                    source: Box::new(error),
-                },
-            )
-            .await);
-        }
-        let options = spec.execution;
-        let assembly = owner.assemble_child(spec, &context);
-        let child = settle_child_preparation(
-            &owner,
-            &context,
-            &reservation,
-            assembly,
-            std::convert::identity,
-        )
-        .await?;
-        if reservation.cancellation.is_cancelled() {
-            return Err(cleanup_spawn_failure(
-                &owner,
-                &id,
-                any_agent::thread::ThreadError::Cancelled.into(),
-            )
-            .await);
-        }
-        if let Some(direct) = direct {
-            let resources = owner.native_thread_identity_and_resources(&id, &child);
-            match resources {
-                Ok((_, resources)) => {
-                    if resources.direct_report.set(direct).is_err() {
-                        return Err(cleanup_spawn_failure(
-                            &owner,
-                            &id,
-                            ThreadAssemblyError::Identity(
-                                "child already has a result recipient".into(),
-                            ),
-                        )
-                        .await);
-                    }
-                }
-                Err(error) => return Err(cleanup_spawn_failure(&owner, &id, error).await),
-            }
-        }
-        let mut receipt =
-            match self.native_spawn_receipt(&owner, &id, &child, request.profile_id, delegation) {
-                Ok(receipt) => receipt,
-                Err(error) => return Err(cleanup_spawn_failure(&owner, &id, error).await),
+                .clone();
+            let mut child_request = super::ChildThreadRequest {
+                workspace_owner,
+                id: id.to_owned(),
+                cancellation: reservation.cancellation.clone(),
+                caller: caller.clone(),
+                call_id: context.call_id.clone(),
+                profile_id: request.profile_id.clone(),
+                model_selection: request.model_selection.take(),
+                delegation,
+                task_summary: request.task_summary.clone(),
+                writable_paths: request.writable_paths.take(),
+                review_target_agent_id: review_target_thread,
+                review_feedback: request.review_feedback,
+                review_target: None,
+                review_workspace: None,
+                metadata,
             };
-        if request.handoff.forks_context()
-            && let Err(error) =
-                fork::prepend(&owner, &caller, &id, &child, &receipt, &mut request.message)
-        {
-            return Err(cleanup_spawn_failure(&owner, &id, error).await);
-        }
-        if let Some(check) = &review_check
-            && let Err(error) = check.confirm().await
-        {
-            return Err(cleanup_spawn_failure(
-                &owner,
-                &id,
-                ThreadAssemblyError::Resource {
-                    operation: "confirm reviewed workspace before publication",
-                    source: Box::new(error),
-                },
-            )
-            .await);
-        }
-        if reservation.cancellation.is_cancelled() || context.cancellation.is_cancelled() {
-            return Err(cleanup_spawn_failure(
-                &owner,
-                &id,
-                any_agent::thread::ThreadError::Cancelled.into(),
-            )
-            .await);
-        }
-        let operation = owner.agent_operation(&id).await;
-        if context.cancellation.is_cancelled() {
-            reservation.cancellation.cancel();
-            drop(operation);
-            return Err(cleanup_spawn_failure(
-                &owner,
-                &id,
-                any_agent::thread::ThreadError::Cancelled.into(),
-            )
-            .await);
-        }
-        if let Err(error) = owner.publish_child_resources(&id) {
-            // Retained disposal acquires this same identity's permit. Never join it while
-            // holding the publication permit (the caller also owns the root spawn permit).
-            drop(operation);
-            return Err(cleanup_spawn_failure(&owner, &id, error).await);
-        }
-        let _operation = operation;
-        if let Some(services) = { owner.0.state().host.agent_services.clone() }
-            && let Err(error) = services.store.publish_preparation(&id).await
-        {
-            return Ok(AgentSpawnResult {
-                receipt_wake: None,
-                receipt,
-                message_error: Some(ControlError::service(super::owner::ServiceError(error))),
-            });
-        }
-        let message = any_agent::thread::inbox::ThreadMessage {
-            kind: any_agent::context::AgentMessageKind::Task,
-            id: format!("initial:{}:{}", caller.len(), context.call_id),
-            source_id: format!("agent:{}", caller),
-            payload: OpaquePayload::text(request.message.clone()),
-            context: vec![ContextContent::Text {
-                text: Arc::from(request.message),
-            }],
-        };
-        // The existing owner resolves only its bounded current identities.
-        let lease = owner.acquire_child_wake_lease(&caller, &id);
-        let receipt_wake = self.receipt_wake(&lease);
-        let delivery = match owner.adjudicate_message(&id, &message) {
-            DeliveryDisposition::Receipt(sequence) => Ok(sequence),
-            DeliveryDisposition::New => match owner.prepare_input_admission(&id, &child).await {
-                Ok(()) => child
-                    .send_message_and_continue(message, options)
+            let admission = match admission {
+                SpawnAdmission::Acp { business, profile } => {
+                    // The reservation now fences the workspace. Never join a remote open
+                    // (or its close/report cleanup) while holding the parent inbox permit.
+                    drop(parent_operation);
+                    let (profile, definition) = *profile;
+                    let opened = business
+                        .open_child(
+                            &owner,
+                            &child_request,
+                            &profile,
+                            definition,
+                            !request.acp_config.is_empty(),
+                        )
+                        .await
+                        .map_err(|error| ThreadAssemblyError::Resource {
+                            operation: "prepare ACP child",
+                            // Keep the original typed error downcastable without
+                            // changing the redacted Display at this boundary.
+                            source: error.reallocate_into_boxed_dyn_error_without_backtrace(),
+                        })?;
+                    let receipt = SpawnReceipt {
+                        agent_id: opened.identity.agent_id.to_string(),
+                        profile_id: child_request.profile_id,
+                        backend: pl_protocol::AgentBackendKind::Acp,
+                        model: None,
+                        delegation,
+                        workspace: Some(opened.workspace),
+                        message_accepted: false,
+                        message_sequence: None,
+                        run_ref: None,
+                        observation_error: None,
+                    };
+                    return Ok((
+                        receipt,
+                        PublishedChild::Acp {
+                            configuration: InitialAcpConfiguration {
+                                business,
+                                resources: opened.resources,
+                            },
+                            publication_error: opened.publication_error.map(ControlError::service),
+                        },
+                    ));
+                }
+                SpawnAdmission::Native(admission) => admission,
+            };
+            // Review owns root -> target through the Native publication cut.
+            let mut review_operation = None;
+            let mut review_check = None;
+            if let Some(target) = child_request.review_target_agent_id.as_deref() {
+                review_operation = Some(tokio::select! { biased;
+                    () = reservation.cancellation.cancelled() => return Err(ThreadAssemblyError::Closed),
+                    permit = owner.agent_operation(target) => permit,
+                });
+                let (frozen, workspace, check) = owner
+                    .freeze_review_target(&caller, target, request.review_feedback)
                     .await
-                    .map_err(ThreadAssemblyError::from),
-                Err(error) => Err(error),
-            },
-            DeliveryDisposition::Conflict => {
-                Err(ThreadAssemblyError::MessageConflict(message.id.clone()))
+                    .map_err(|error| ThreadAssemblyError::Resource {
+                        operation: "freeze reviewed workspace",
+                        source: error.into_boxed_dyn_error(),
+                    })?;
+                child_request.review_target = Some(frozen);
+                child_request.review_workspace = Some(workspace);
+                review_check = Some(check);
             }
-        };
-        let (sequence, message_error) = match delivery {
-            Ok(sequence) => {
-                // A replay answers with the original receipt, whose sequence is already covered by
-                // a settled Turn: binding releases this acquisition instead of leaking it.
-                lease.bind_native_message(sequence);
-                (Some(sequence), None)
+            check_cancelled()?;
+            let spec = admission(child_request).await?;
+            check_cancelled()?;
+            if spec.id != id {
+                return Err(ThreadAssemblyError::Identity(spec.id.clone()));
             }
-            Err(source) => (None, Some(ControlError::service(source))),
+            if let Some(check) = &review_check {
+                check
+                    .confirm()
+                    .await
+                    .map_err(|error| ThreadAssemblyError::Resource {
+                        operation: "recheck reviewed workspace before publication",
+                        source: Box::new(error),
+                    })?;
+            }
+            let options = spec.execution;
+            let child = owner.assemble_child(spec, &context).await?;
+            check_cancelled()?;
+            if let Some(direct) = direct {
+                let (_, resources) = owner.native_thread_identity_and_resources(id, &child)?;
+                resources.direct_report.set(direct).map_err(|_| {
+                    ThreadAssemblyError::Identity("child already has a result recipient".into())
+                })?;
+            }
+            let receipt = self.native_spawn_receipt(
+                &owner,
+                id,
+                &child,
+                request.profile_id.clone(),
+                delegation,
+            )?;
+            if request.handoff.forks_context() {
+                fork::prepend(&owner, &caller, id, &child, &receipt, &mut request.message)?;
+            }
+            if let Some(check) = &review_check {
+                check
+                    .confirm()
+                    .await
+                    .map_err(|error| ThreadAssemblyError::Resource {
+                        operation: "confirm reviewed workspace before publication",
+                        source: Box::new(error),
+                    })?;
+            }
+            check_cancelled()?;
+            let operation = owner.agent_operation(id).await;
+            check_cancelled()?;
+            owner.publish_child_resources(id)?;
+            drop(review_operation);
+            Ok((
+                receipt,
+                PublishedChild::Native {
+                    child,
+                    options,
+                    _parent_operation: parent_operation,
+                    _operation: operation,
+                },
+            ))
         };
-        receipt.message_accepted = sequence.is_some();
-        receipt.message_sequence = sequence;
-        receipt.run_ref = sequence.map(|sequence| super::run_ref::native(&id, sequence));
-        if let Some(run_ref) = &receipt.run_ref {
-            self.bind_accepted_run(run_ref).await?;
+        let (mut receipt, mut published) =
+            settle_child_preparation(&owner, &context, &reservation, Box::pin(preparation)).await?;
+
+        // From here on the directory member survives every failure. Keep the actual
+        // creation receipt even if the preparation ACK or the first input fails.
+        let delivery = async {
+            if let Some(services) = &services {
+                services
+                    .store
+                    .publish_preparation(id)
+                    .await
+                    .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+            }
+            if context.cancellation.is_cancelled() || reservation.cancellation.is_cancelled() {
+                return Err(ControlError::Closed);
+            }
+            // A published ACP member owns setup admission now. Its close must not wait
+            // for this reservation while we wait for its configuration RPC to finish.
+            drop(reservation);
+            match &mut published {
+                PublishedChild::Acp {
+                    configuration,
+                    publication_error,
+                } => {
+                    if let Some(error) = publication_error.take() {
+                        return Err(error);
+                    }
+                    self.submit_acp_child(&owner, &context, id, configuration, request)
+                        .await
+                }
+                PublishedChild::Native { child, options, .. } => {
+                    let message = any_agent::thread::inbox::ThreadMessage {
+                        kind: any_agent::context::AgentMessageKind::Task,
+                        id: format!("initial:{}:{}", caller.len(), context.call_id),
+                        source_id: format!("agent:{caller}"),
+                        payload: OpaquePayload::text(request.message.clone()),
+                        context: vec![ContextContent::Text {
+                            text: Arc::from(request.message),
+                        }],
+                    };
+                    let lease = owner.acquire_child_wake_lease(&caller, id);
+                    let receipt_wake = self.receipt_wake(&lease);
+                    let sequence = match owner.adjudicate_message(id, &message) {
+                        DeliveryDisposition::Receipt(sequence) => sequence,
+                        DeliveryDisposition::New => {
+                            owner
+                                .prepare_input_admission(id, child)
+                                .await
+                                .map_err(ControlError::service)?;
+                            child
+                                .send_message_and_continue(message, *options)
+                                .await
+                                .map_err(ThreadAssemblyError::from)
+                                .map_err(ControlError::service)?
+                        }
+                        DeliveryDisposition::Conflict => {
+                            return Err(ControlError::service(
+                                ThreadAssemblyError::MessageConflict(message.id),
+                            ));
+                        }
+                    };
+                    lease.bind_native_message(sequence);
+                    Ok(AcceptedRun {
+                        run_ref: super::run_ref::native(id, sequence),
+                        sequence: Some(sequence),
+                        receipt_wake,
+                    })
+                }
+            }
         }
+        .await;
+        // Registration belongs to the parent; neither physical member permit is needed.
+        drop(published);
+        let (receipt_wake, message_error) = match delivery {
+            Ok(accepted) => {
+                receipt.message_accepted = true;
+                receipt.message_sequence = accepted.sequence;
+                receipt.observation_error = self.observe_accepted_run(&accepted.run_ref).await;
+                receipt.run_ref = Some(accepted.run_ref);
+                (accepted.receipt_wake, None)
+            }
+            Err(error) => (None, Some(error)),
+        };
         Ok(AgentSpawnResult {
             receipt_wake,
             receipt,
@@ -1141,8 +1148,9 @@ impl AgentControlHost for StudioAgentHost {
                 target: target_agent,
             });
         }
-        // Preserve caller qualification across cold activation and target admission.
-        let _caller_operation = owner.agent_operation(caller).await;
+        // Serialize activation registration with close; ACP protocol IO is joined
+        // outside these gates and the same physical caller/target must still qualify.
+        let caller_operation = owner.agent_operation(caller).await;
         self.validate_instance()?;
         Self::ensure_archive_execution_admission(&owner, caller).await?;
         Self::ensure_archive_execution_admission(&owner, &message.target).await?;
@@ -1171,34 +1179,50 @@ impl AgentControlHost for StudioAgentHost {
             .get(&message.target)
             .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)));
         if acp_target {
-            let _operation = owner.agent_operation(&message.target).await;
+            let operation = owner.agent_operation(&message.target).await;
             let services = services.as_ref().ok_or(ControlError::Closed)?;
             let business = services.acp_business.as_ref().ok_or(ControlError::Closed)?;
             let resources = business
-                .activate_child(&owner, caller, &message.target)
+                .begin_child_activation(&owner, caller, &message.target)
                 .await
                 .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
-            self.validate_instance()?;
+            drop(operation);
+            drop(caller_operation);
+            resources
+                .completion
+                .wait()
+                .await
+                .map_err(ControlError::service)?;
+            let caller_operation = owner.agent_operation(caller).await;
+            let operation = owner.agent_operation(&message.target).await;
+            self.caller(&context)?;
             owner
                 .ensure_agent_admission_open(&message.target)
                 .map_err(ControlError::service)?;
+            owner
+                .acp_resources(&message.target, &target_agent, resources.instance)
+                .map_err(ControlError::service)?;
+            Self::ensure_archive_execution_admission(&owner, &message.target).await?;
             let content = vec![crate::acp_schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new(message.message),
             )];
             let lease = owner.acquire_child_wake_lease(caller, &message.target);
             let run = resources
-                .submit_collaboration_prompt(content, false)
+                .submit_collaboration_prompt(content, false, &context.cancellation)
                 .await
                 .map_err(ControlError::service)?;
             lease.bind_acp_run(super::wake_leases::acp_run_key(run));
             let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
-            self.bind_accepted_run(&run_ref).await?;
+            drop(operation);
+            drop(caller_operation);
+            let observation_error = self.observe_accepted_run(&run_ref).await;
             return Ok(AgentSendResult {
                 receipt_wake: None,
                 target: target_agent,
                 message_id: message.id,
                 sequence: None,
                 run_ref,
+                observation_error,
             });
         }
         if owner.thread(&message.target).is_none() {
@@ -1210,7 +1234,7 @@ impl AgentControlHost for StudioAgentHost {
                     .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
             }
         }
-        let _operation = owner.agent_operation(&message.target).await;
+        let operation = owner.agent_operation(&message.target).await;
         owner
             .ensure_agent_admission_open(&message.target)
             .map_err(ControlError::service)?;
@@ -1278,13 +1302,16 @@ impl AgentControlHost for StudioAgentHost {
         let receipt_wake = self.receipt_wake(&lease);
         lease.bind_native_message(sequence);
         let run_ref = super::run_ref::native(&message.target, sequence);
-        self.bind_accepted_run(&run_ref).await?;
+        drop(operation);
+        drop(caller_operation);
+        let observation_error = self.observe_accepted_run(&run_ref).await;
         Ok(AgentSendResult {
             receipt_wake,
             target: target_agent,
             message_id: message.id,
             sequence: Some(sequence),
             run_ref,
+            observation_error,
         })
     }
 
@@ -1341,6 +1368,9 @@ impl AgentControlHost for StudioAgentHost {
                 let native = match &entry.runtime {
                     crate::session::AgentRuntime::Native(native) => native,
                     crate::session::AgentRuntime::Acp(acp) => {
+                        // Publication and preparation release can straddle this snapshot.
+                        // The resident owns the row, even if its SDK snapshot later fails.
+                        rows.remove(id);
                         acp_members.push((entry.identity().clone(), acp.clone()));
                         continue;
                     }

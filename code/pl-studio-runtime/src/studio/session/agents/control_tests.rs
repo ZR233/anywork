@@ -137,6 +137,7 @@ async fn product_tree_controls_native_members_with_distinct_typed_ids() {
     ));
     let rows = root.list(call("root-member")).await.unwrap();
     assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["backend"] == "native"));
     let child = rows.iter().find(|row| row["id"] == "child-member").unwrap();
     assert_eq!(child["parentId"], "root-member");
     assert!(matches!(
@@ -711,8 +712,10 @@ mod publication_commit {
                 .is_none()
         );
         let receipt = delivery.output.data().expect("agent-control receipt data");
+        assert_eq!(receipt["backend"], "native");
         assert_eq!(receipt["messageAccepted"], false);
         assert!(receipt.get("messageSequence").is_none());
+        assert!(receipt.get("runRef").is_none());
         assert_eq!(
             receipt["workspace"]["root"],
             dir.path().to_string_lossy().as_ref()

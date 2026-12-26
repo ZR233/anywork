@@ -28,18 +28,24 @@ pub(super) fn declaration(
     let input_schema = spawn_schema(profiles, mode, modes.keys().copied())?;
     let routing = match mode {
         DelegationMode::Automatic => {
-            "当前 Native 分发模式为 automatic（自动）。Profile 仅决定角色和工作区；modelSelection 的 accountId 和 modelId 须取自同一候选，跨模型或账号请省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
+            "当前分发模式为 automatic（自动）。仅 Native 目标动态选模：modelSelection 的 accountId 和 modelId 须取自同一候选。若模型声明 effort 候选，必须显式选择其中之一；否则请省略或传 null。跨模型或账号时省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发 Native 子任务的回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
         }
         DelegationMode::Profile => {
-            "当前 Native 分发模式为 profile（固定）。使用 Profile 配置的路由，禁止传入 modelSelection。"
+            "当前分发模式为 profile（固定）。Native 目标使用 Profile 配置的路由，禁止传入 modelSelection。"
         }
     };
-    const SUMMARY: &str = pl_agent_tool::checked_tool_description("创建具有独立上下文的子智能体。");
-    let mut description = format!(
-        "{SUMMARY}\n\nNative 父会话应在派发后按需重新发现后续工具（如 `send_message`、`close_agent`、`evaluate_agent`），以创建回执的 agentId 为操作目标。派发成功后宿主通过唤醒管理器自动保持本轮挂起并在子智能体产生终态报告时唤醒，无需轮询或调用 `wait`。没有子智能体时，工具目录中没有 close_agent；派发前缺少该工具是正常状态，可以继续已授权的派发。ACP 父会话保留受理回执的精确 `runRef`，用 `anywork_wait` 和收到的游标观测报告；需要全部完成时传入 `until=all` 和这些 `runRefs`，不轮询成员列表。顶层属性列出可用参数，请按 profileId 选择对应的 oneOf 分支。{routing} ACP 始终使用其配置的账号，禁止 modelSelection、writablePaths 和结构化审查。所选 Native 模型若声明 effort 候选，必须通过 modelSelection.effort 显式选择其中之一；只有模型不支持 effort 时才可省略或传 null。省略不会继承主代理或 Profile 的强度，也不会选择模型默认值。writablePaths 仅对 Native directory Profile 可选：省略表示整个工作区可写，[] 表示业务目录只读，但本 Thread 的 scratch/artifacts 仍可写。reviewTargetAgentId 仅对 Native review Profile 必填，必须为被审查的直接子智能体 agentId，宿主采用该成员的冻结工作区。宿主独立校验权限、当前可用性与限制。容量统计包含主代理以及树中所有未关闭和准备中的子智能体；因容量不足被拒绝时，先用 close_agent 关闭已完成成员，再创建新成员。Profile 工作区模式：{}。",
+    const SUMMARY: &str =
+        pl_agent_tool::checked_tool_description("创建具有独立上下文的直接子智能体。");
+    let description = format!(
+        "{SUMMARY}\n\n仅支持直接子智能体，不支持递归派发。按 profileId 选择 oneOf 分支。{routing}\
+         ACP Profile 在两种模式下均使用绑定账号，禁止 modelSelection、writablePaths、parallel 和结构化审查。\
+         新建同账号 ACP 子智能体时尽力继承父会话已保存的配置。可传有序 acpConfig 条目 {{id,value}}，使用服务声明的字符串值 ID 或布尔值。仅在目录发布并逐项回读、全量复核显式配置后才提交首条 prompt。首配失败保留已创建成员，messageAccepted=false。Native 不接受 acpConfig。\
+         writablePaths 仅对 Native directory Profile 可选：省略表示整个工作区可写，[] 表示业务目录只读，但本 Thread 的 scratch/artifacts 仍可写。reviewTargetAgentId 仅对 Native review Profile 必填，必须为被审查的直接子智能体 agentId，宿主采用该成员的冻结工作区。\
+         \nspawn_agent 成功仅代表任务已受理，不代表完成。保留回执中的 backend、agentId 和精确 runRef；observationError 表示父级观察登记失败，不撤销受理。失败或结果未知时禁止自动重放。\
+         ACP 父会话用 anywork_wait 和收到的游标观察 runRef；需要全部完成时传入 until=all 和这些 runRefs，不轮询成员列表。Native 父会话由宿主在终态报告到达时自动唤醒，无需调用 wait。派发后按需重新发现 send_message、close_agent、evaluate_agent；没有子智能体时缺少 close_agent 不阻止派发。\
+         容量包含主代理及未关闭和准备中的成员，容量不足时先关闭已完成成员。Profile 工作区模式：{}。",
         serde_json::to_string(&modes)?
     );
-    description.push_str(" ACP 可选传入有序 acpConfig 条目 {id,value}，使用服务声明的字符串值 ID 或布尔值，在首条消息前应用并确认。省略时使用新会话默认值，不继承父代理选择的模型。Native 不接受 ACP 配置。配置失败时，已创建的成员会保留且 messageAccepted=false；应检查或关闭该成员，不能假定没有创建子智能体。");
     Ok(Some(
         ToolDefinition::json("spawn_agent", description, input_schema)
             .expect("valid tool definition"),
@@ -132,6 +138,11 @@ fn spawn_schema<'a>(
             if rule == Field::Required {
                 branch_required.insert(name.clone());
             }
+        }
+        // In profile mode or an ACP-only catalog the closed envelope omits
+        // parallel entirely. Keep the ACP branch explicit even in that case.
+        if profile.backend == pl_protocol::AgentBackendKind::Acp {
+            properties.insert("parallel".into(), Value::Bool(false));
         }
         common.retain(|name| branch_required.contains(*name));
         branches.push(serde_json::json!({
@@ -228,11 +239,20 @@ mod tests {
             for branch in branches {
                 assert!(branch.get("additionalProperties").is_none());
                 let fields = branch["properties"].as_object().unwrap();
-                assert_eq!(
-                    fields.keys().collect::<BTreeSet<_>>(),
-                    envelope.keys().collect::<BTreeSet<_>>()
-                );
                 let id = fields["profileId"]["const"].as_str().unwrap();
+                let mut expected = envelope.keys().map(String::as_str).collect::<BTreeSet<_>>();
+                if id == "acp" {
+                    expected.insert("parallel");
+                    assert_eq!(fields["parallel"], false);
+                } else if mode == DelegationMode::Automatic {
+                    assert_eq!(fields["parallel"], true);
+                } else {
+                    assert!(!fields.contains_key("parallel"));
+                }
+                assert_eq!(
+                    fields.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+                    expected
+                );
                 for field in ["reviewTargetAgentId", "reviewFeedback"] {
                     assert_eq!(fields[field] == false, id != "review");
                 }

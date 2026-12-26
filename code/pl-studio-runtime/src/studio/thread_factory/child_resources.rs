@@ -552,6 +552,14 @@ impl StudioChildFactory<crate::session::NativeResources> for StudioThreadFactory
         usage: Option<&crate::studio::WorkspaceUsageLease>,
         disposition: pl_tool::collaboration::thread::WorkspaceRelease,
     ) -> Result<(), ThreadAssemblyError> {
+        // A private child may have no directory row at all. Only a Native row can
+        // owe a Native fault transition; a committed ACP reference is never private.
+        let member = self.services.directory_state.agent_execution_identity(id);
+        if matches!(&member, Some((_, crate::AgentBinding::Acp(_), _))) {
+            return Err(ThreadAssemblyError::Identity(
+                "cannot discard an associated ACP workspace".into(),
+            ));
+        }
         if disposition == pl_tool::collaboration::thread::WorkspaceRelease::Preserve {
             StudioChildFactory::close_published(self, id, disposition).await?;
         } else {
@@ -559,13 +567,7 @@ impl StudioChildFactory<crate::session::NativeResources> for StudioThreadFactory
                 .await
                 .map_err(|error| resource_error("discard unpublished assigned resources", error))?;
         }
-        if self
-            .services
-            .directory_state
-            .thread_snapshot(id)
-            .map_err(|error| resource_error("read Native child directory", error))?
-            .is_some_and(|thread| thread.parent_thread_id.is_some())
-        {
+        if member.is_some_and(|(identity, _, _)| identity.parent_agent_id.is_some()) {
             self.services
                 .directory_state
                 .fault_unregistered_child(id, "child preparation was not published")

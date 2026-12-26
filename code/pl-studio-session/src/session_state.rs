@@ -168,7 +168,14 @@ impl<B: SessionBackends> SessionState<B> {
     }
 
     pub fn release_reservation(&mut self, id: &str) {
-        let retained_owner = self.is_unpublished_child(id) || self.members.contains_thread(id);
+        // The unpublished workspace owns Native preparation resources, not the ACP driver.
+        // A failed ACP close must remain joinable even while the workspace is still private.
+        let retained_owner = self.members.contains_thread(id)
+            || (self.is_unpublished_child(id)
+                && matches!(
+                    self.preparing_resources(id),
+                    Some(PreparedResources::Native(_))
+                ));
         self.activation.release_reservation(id, retained_owner);
     }
 
@@ -187,7 +194,7 @@ impl<B: SessionBackends> SessionState<B> {
         self.unpublished_children.contains_key(id)
     }
 
-    /// Called only after the original unpublished cleanup completes successfully.
+    /// Retire after private cleanup or after a late ACP directory association takes ownership.
     /// Return the resource owner to let the caller drop it outside the registry lock.
     pub fn retire_unpublished_child(&mut self, id: &str) -> Option<UnpublishedChild<B::NativeCtx>> {
         self.unpublished_children.remove(id)
@@ -409,20 +416,6 @@ impl<B: SessionBackends> SessionState<B> {
         Ok(self.unpublished_children.remove(id))
     }
 
-    pub fn publish_acp_child(
-        &mut self,
-        id: &str,
-    ) -> Result<Option<UnpublishedChild<B::NativeCtx>>, ThreadAssemblyError> {
-        let cancelled = self
-            .activation
-            .preparing_child(id)
-            .is_some_and(|child| child.cancellation.is_cancelled());
-        self.close
-            .check_acp_child_publication(&self.members, id, cancelled)?;
-        // A cold ACP member has no new-child reservation.
-        Ok(self.unpublished_children.remove(id))
-    }
-
     pub fn consume_native_activation(
         &mut self,
         directory: Option<&StudioDirectoryState>,
@@ -469,17 +462,50 @@ impl<B: SessionBackends> SessionState<B> {
         Ok(())
     }
 
+    /// Commit the physical member and transfer its private workspace in one transaction.
+    /// A root or cold activation cannot consume a new child's reservation.
     pub fn publish_acp(
         &mut self,
         identity: &AgentThreadIdentity,
         binding: AgentBinding,
         host: Arc<B::AcpThread>,
-    ) -> Result<AgentThreadIdentity, ThreadAssemblyError> {
-        self.validate_acp_preparation(identity.thread_id.as_str(), host.as_ref())?;
+        new_child: bool,
+    ) -> Result<Option<UnpublishedChild<B::NativeCtx>>, ThreadAssemblyError> {
+        let id = identity.thread_id.as_str();
+        self.validate_acp_preparation(id, host.as_ref())?;
+        let preparation = self
+            .activation
+            .preparation(id)
+            .filter(|entry| entry.identity.as_ref() == Some(identity))
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
+        if let Some(parent) = preparation.parent_id.as_deref()
+            && self.close.publication_blocked(parent)
+        {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        match (
+            new_child,
+            self.activation.preparing_child(id),
+            self.unpublished_child(id),
+        ) {
+            (true, Some(child), Some(workspace))
+                if child.parent == workspace.parent
+                    && preparation.parent_id.as_ref() == Some(&child.parent)
+                    && identity.parent_agent_id.as_ref().is_some_and(|agent| {
+                        self.members.thread_of(agent) == Some(child.parent.as_str())
+                    }) =>
+            {
+                if child.cancellation.is_cancelled() {
+                    return Err(ThreadAssemblyError::Closed);
+                }
+            }
+            (false, None, None) => {}
+            _ => return Err(ThreadAssemblyError::Identity(id.into())),
+        }
         self.members
             .register_acp(identity.clone(), binding, host)
             .map_err(|boxed| boxed.1)?;
-        Ok(identity.clone())
+        Ok(self.unpublished_children.remove(id))
     }
 
     pub fn seal_execution(&mut self) {

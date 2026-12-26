@@ -135,7 +135,7 @@ async fn drive<F>(
 where
     F: Future<Output = Result<RunId, AcpBusinessFailure>>,
 {
-    // Subscribe before inspecting either owner. Wake versions are hints; the
+    // Subscribe before inspecting either owner. Wake notifications are hints; the
     // snapshot and claim check take the actual decisions after coalesced updates.
     let mut wakes = owner.subscribe_interaction_wake();
     let mut prompt_activity = session.activity_changes();
@@ -406,7 +406,9 @@ where
     }
 }
 
-async fn wait_continuation(receiver: &mut Option<watch::Receiver<u64>>) -> bool {
+async fn wait_continuation(
+    receiver: &mut Option<watch::Receiver<Option<super::continuation::ParkActivity>>>,
+) -> bool {
     match receiver {
         Some(receiver) => receiver.changed().await.is_ok(),
         None => std::future::pending().await,

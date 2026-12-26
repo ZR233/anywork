@@ -681,6 +681,15 @@ impl AcpWorkflowPlanOwner {
             .expect("question observation contention already configured");
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::studio::runtime::acp_business) fn with_interaction_observation_lock(
+        &self,
+        test: impl FnOnce(),
+    ) {
+        let _held = self.inner.lock();
+        test();
+    }
+
     /// Check the same terminal record committed by `answer_interaction`; `None`
     /// means it is still pending and must go through the serialized write path.
     pub(in crate::studio::runtime::acp_business) fn replay_interaction(
@@ -821,8 +830,10 @@ impl AcpWorkflowPlanOwner {
     }
 
     /// Subscribe before reading a receipt or repairing and looking for a claim.
-    /// Terminal changes and unconfirmed writes both notify; a claim still requires a human decision.
-    pub(in crate::studio::runtime) fn subscribe_interaction_wake(&self) -> watch::Receiver<u64> {
+    /// Activity changes and unconfirmed writes both notify; a claim still requires a human decision.
+    pub(in crate::studio::runtime) fn subscribe_interaction_wake(
+        &self,
+    ) -> watch::Receiver<(bool, bool)> {
         self.interaction_wakes.subscribe()
     }
 
@@ -837,14 +848,7 @@ impl AcpWorkflowPlanOwner {
     }
 
     pub(in crate::studio::runtime::acp_business) fn interaction_activity(&self) -> (bool, bool) {
-        let guard = self.inner.lock();
-        let pending = guard.active_interaction().is_some();
-        let waking = guard.wake_claim.is_some()
-            || guard
-                .interactions
-                .iter()
-                .any(|record| record.needs_wake(&guard.plan));
-        (pending, waking)
+        *self.interaction_wakes.borrow()
     }
 
     pub(in crate::studio::runtime) fn claim_interaction_wake(&self) -> Option<String> {
@@ -936,9 +940,22 @@ impl AcpWorkflowPlanOwner {
             .is_some_and(|claim| claim.id == id)
         {
             guard.wake_claim = None;
-            self.interaction_wakes.send_modify(|version| *version += 1);
+            self.interaction_wakes
+                .send_replace(guard.interaction_activity());
         }
         Ok(())
+    }
+}
+
+impl AcpWorkflowStateInner {
+    pub(super) fn interaction_activity(&self) -> (bool, bool) {
+        let pending = self.active_interaction().is_some();
+        let waking = self.wake_claim.is_some()
+            || self
+                .interactions
+                .iter()
+                .any(|record| record.needs_wake(&self.plan));
+        (pending, waking)
     }
 }
 

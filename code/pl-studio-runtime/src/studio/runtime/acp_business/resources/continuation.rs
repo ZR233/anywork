@@ -143,7 +143,8 @@ pub(super) enum ParkStop {
     Failed(String),
 }
 
-pub(super) struct ParkActivity {
+#[derive(Clone)]
+pub(in crate::studio::runtime) struct ParkActivity {
     pub(super) origin: RunId,
     pub(super) state: ParkState,
     pub(super) error: Option<String>,
@@ -154,30 +155,25 @@ pub(super) struct ParkActivity {
 #[derive(Debug)]
 struct Inner {
     park: Option<ParkRecord>,
-    version: u64,
 }
 
 /// The single in-memory owner for one ACP member's park lifecycle.
 pub(crate) struct ContinuationOwner {
     inner: StateCell<Inner>,
-    changed: watch::Sender<u64>,
+    changed: watch::Sender<Option<ParkActivity>>,
 }
 
 impl Default for ContinuationOwner {
     fn default() -> Self {
-        let (changed, _) = watch::channel(0);
         Self {
-            inner: StateCell::new(Inner {
-                park: None,
-                version: 0,
-            }),
-            changed,
+            inner: StateCell::new(Inner { park: None }),
+            changed: watch::channel(None).0,
         }
     }
 }
 
 impl ContinuationOwner {
-    pub(crate) fn changes(&self) -> watch::Receiver<u64> {
+    pub(in crate::studio::runtime) fn changes(&self) -> watch::Receiver<Option<ParkActivity>> {
         self.changed.subscribe()
     }
 
@@ -216,7 +212,7 @@ impl ContinuationOwner {
             local_stop: None,
             interaction_run: None,
         });
-        bump(&mut inner, &self.changed);
+        self.publish_activity(&inner, true);
         let park_id = inner
             .park
             .as_ref()
@@ -237,7 +233,7 @@ impl ContinuationOwner {
         {
             park.state = ParkState::Revoked;
             park.registration.trace("parkRevoked", None);
-            bump(&mut inner, &self.changed);
+            self.publish_activity(&inner, true);
         }
     }
 
@@ -264,7 +260,7 @@ impl ContinuationOwner {
         park.state = ParkState::Revoked;
         park.local_stop = Some(stop);
         park.registration.trace("parkRevoked", None);
-        bump(&mut inner, &self.changed);
+        self.publish_activity(&inner, true);
         true
     }
 
@@ -279,13 +275,23 @@ impl ContinuationOwner {
     }
 
     pub(super) fn activity(&self) -> Option<ParkActivity> {
-        self.inner.lock().park.as_ref().map(|park| ParkActivity {
+        self.changed.borrow().clone()
+    }
+
+    // Publish the same cut used by the writer without making an observer
+    // acquire the continuation StateCell under the SDK state lock.
+    fn publish_activity(&self, inner: &Inner, notify: bool) {
+        let activity = inner.park.as_ref().map(|park| ParkActivity {
             origin: park.registration.origin,
             state: park.state,
             error: park.last_error.clone(),
             local_stop: park.local_stop.clone(),
             completion_run: park.interaction_run.unwrap_or(park.registration.origin),
-        })
+        });
+        self.changed.send_if_modified(|previous| {
+            *previous = activity;
+            notify
+        });
     }
 
     pub(super) fn interaction_admitted(&self, run: RunId) {
@@ -294,6 +300,8 @@ impl ContinuationOwner {
             && matches!(park.state, ParkState::Armed)
         {
             park.interaction_run = Some(run);
+            // The SDK admission itself notifies activity observers.
+            self.publish_activity(&inner, false);
         }
     }
 
@@ -305,7 +313,7 @@ impl ContinuationOwner {
             park.state = ParkState::Revoked;
             park.last_error = Some(message);
             park.registration.trace("parkRevoked", None);
-            bump(&mut inner, &self.changed);
+            self.publish_activity(&inner, true);
         }
     }
 
@@ -337,7 +345,7 @@ impl ContinuationOwner {
             if newer_active || newer_completion {
                 park.state = ParkState::Revoked;
                 park.registration.trace("parkRevoked", None);
-                bump(&mut inner, &self.changed);
+                self.publish_activity(&inner, true);
             }
             return;
         };
@@ -361,7 +369,7 @@ impl ContinuationOwner {
                 },
                 None,
             );
-            bump(&mut inner, &self.changed);
+            self.publish_activity(&inner, true);
         }
     }
 
@@ -376,6 +384,7 @@ impl ContinuationOwner {
             park.registration.trace("parkClaimed", None);
             park.registration.clone()
         };
+        self.publish_activity(&inner, false);
         Some(registration)
     }
 
@@ -427,9 +436,7 @@ impl ContinuationOwner {
         }
         // Busy is local to the wake driver, which already waits for the next
         // completion/readiness edge. Do not wake it with its own retry.
-        if state != ParkState::Armed {
-            bump(&mut inner, &self.changed);
-        }
+        self.publish_activity(&inner, state != ParkState::Armed);
     }
 
     pub(crate) fn is_claimed(&self, registration: &ParkRegistration) -> bool {
@@ -460,7 +467,7 @@ impl ParkStopGuard<'_> {
             && matches!(&park.local_stop, Some(ParkStop::Stopping))
         {
             park.local_stop = Some(stop);
-            bump(&mut inner, &self.owner.changed);
+            self.owner.publish_activity(&inner, true);
         }
     }
 }
@@ -507,11 +514,6 @@ fn equivalent(left: &ParkRegistration, right: &ParkRegistration) -> bool {
         && left.targets == right.targets
         && left.origin == right.origin
         && left.generation == right.generation
-}
-
-fn bump(inner: &mut Inner, changed: &watch::Sender<u64>) {
-    inner.version = inner.version.wrapping_add(1);
-    changed.send_replace(inner.version);
 }
 
 #[cfg(test)]

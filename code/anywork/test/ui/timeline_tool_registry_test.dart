@@ -301,6 +301,124 @@ class _ScopeIconAdapter extends TimelineToolItemAdapter {
 }
 
 void main() {
+  testWidgets('spawn details disclose only a bounded ACP request summary', (
+    tester,
+  ) async {
+    final longValue = List.filled(160, 'x').join();
+    await tester.pumpWidget(
+      _host(
+        TimelineToolItemView(
+          item: _tool(
+            'builtin.spawn_agent@1',
+            jsonEncode({
+              'taskSummary': 'Check report',
+              'profileId': 'reviewer',
+              'message': 'Review the attached report',
+              'acpConfig': [
+                {'id': 'requested-model-option', 'value': longValue},
+                {'id': 'verbose-option', 'value': true},
+                for (var i = 2; i <= 6; i++)
+                  {'id': 'option-$i', 'value': 'value-$i'},
+              ],
+            }),
+            '',
+            name: 'spawn_agent',
+            toolData: const ToolDataArtifactPresent({
+              'messageAccepted': true,
+              'backend': 'acp',
+            }),
+          ),
+        ),
+        locale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_row(tester).label, 'Check report · ACP');
+    final summary = find.text('7 requested ACP options');
+    expect(summary, findsNothing);
+    await tester.tap(
+      find.byKey(const ValueKey('timeline-tool-details:semantic-tool')),
+    );
+    await tester.pumpAndSettle();
+    expect(summary, findsOneWidget);
+    expect(find.text('requested-model-option'), findsNothing);
+    await tester.ensureVisible(summary);
+    await tester.tap(summary);
+    await tester.pumpAndSettle();
+    final rendered = _visible(tester);
+    expect(rendered, contains('requested-model-option'));
+    expect(rendered, contains('${longValue.substring(0, 64)}…'));
+    expect(rendered, isNot(contains(longValue)));
+    expect(rendered, contains('verbose-option'));
+    expect(rendered, contains('option-5'));
+    expect(rendered, isNot(contains('option-6')));
+    expect(rendered, contains('+1 more'));
+  });
+
+  testWidgets(
+    'spawn labels known receipt backends without inferring from input',
+    (tester) async {
+      for (final (backend, label) in [
+        ('native', 'Check report · anywork'),
+        ('unknown', 'Check report'),
+        (null, 'Check report'),
+      ]) {
+        await tester.pumpWidget(
+          _host(
+            TimelineToolItemView(
+              item: _tool(
+                'builtin.spawn_agent@1',
+                '{"taskSummary":"Check report","backend":"acp"}',
+                '',
+                name: 'spawn_agent',
+                toolData: ToolDataArtifactPresent({
+                  'messageAccepted': true,
+                  'backend': ?backend,
+                }),
+              ),
+            ),
+            locale: const Locale('en'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_row(tester).label, label);
+      }
+    },
+  );
+
+  testWidgets('agent list annotates only entries with a recorded ACP backend', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        TimelineToolItemView(
+          initiallyExpanded: true,
+          item: _tool(
+            'builtin.list_agents@1',
+            '{}',
+            '',
+            name: 'list_agents',
+            toolData: const ToolDataArtifactPresent({
+              'agents': [
+                {'name': 'External reviewer', 'backend': 'acp'},
+                {'name': 'Native reviewer', 'backend': 'native'},
+                {'name': 'Legacy reviewer'},
+                {'name': 'Future reviewer', 'backend': 'future'},
+              ],
+            }),
+          ),
+        ),
+        locale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('External reviewer · ACP'), findsOneWidget);
+    expect(find.text('Native reviewer'), findsOneWidget);
+    expect(find.text('Legacy reviewer'), findsOneWidget);
+    expect(find.text('Future reviewer'), findsOneWidget);
+    expect(find.textContaining(' · ACP'), findsOneWidget);
+  });
+
   testWidgets(
     'terminal commands preserve whitespace and report zero exit code',
     (tester) async {

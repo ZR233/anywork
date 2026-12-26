@@ -52,17 +52,20 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
     final isCancelled =
         member.status == 'cancelled' || member.status == 'interrupted';
 
-    final roleBadge = parsed.role ?? parsed.displayName;
+    final roleLabel = parsed.role ?? parsed.displayName;
+    final roleBadge = parsed.isAcp
+        ? [l10n.accountsAcp, ?roleLabel].join(' · ')
+        : roleLabel;
     final taskHeadline = parsed.taskSummary;
     final fallbackName = roleBadge ?? l10n.liveWorkKindAgent;
 
     final String plainLabel;
     if (roleBadge != null &&
         taskHeadline != null &&
-        taskHeadline != roleBadge) {
+        taskHeadline != roleLabel) {
       plainLabel = '$roleBadge · $taskHeadline';
     } else if (taskHeadline != null) {
-      plainLabel = taskHeadline;
+      plainLabel = parsed.isAcp ? fallbackName : taskHeadline;
     } else {
       plainLabel = fallbackName;
     }
@@ -72,7 +75,7 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
       height: 1.5,
     );
     final Widget? labelWidget =
-        roleBadge != null && taskHeadline != null && taskHeadline != roleBadge
+        roleBadge != null && taskHeadline != null && taskHeadline != roleLabel
         ? LayoutBuilder(
             builder: (context, constraints) {
               if (constraints.maxWidth.isFinite && constraints.maxWidth < 120) {
@@ -113,6 +116,8 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
         : null;
 
     final detailRows = <ToolDetailValue>[
+      if (context.detailsOnly && parsed.isAcp)
+        ToolDetailText(l10n.agentBackendLabel, l10n.accountsAcp),
       if (parsed.role != null)
         ToolDetailText(l10n.workGroupAgentRole, parsed.role!),
       if (parsed.displayName != null && parsed.displayName != parsed.role)
@@ -224,6 +229,7 @@ class _ParsedAgentPayload {
     this.role,
     this.displayName,
     this.taskSummary,
+    required this.isAcp,
     this.outcomeSummary = const TimelineOutcomeSummary(),
     this.formattedJson,
   });
@@ -231,6 +237,7 @@ class _ParsedAgentPayload {
   final String? role;
   final String? displayName;
   final String? taskSummary;
+  final bool isAcp;
   final TimelineOutcomeSummary outcomeSummary;
   final String? formattedJson;
 }
@@ -252,6 +259,13 @@ _ParsedAgentPayload _parseAgentPayload(
       outcome is Map<String, dynamic> && outcome['data'] is Map<String, dynamic>
       ? outcome['data'] as Map<String, dynamic>
       : null;
+  final backend = [
+    identity?['backend'],
+    data?['backend'],
+    outcomeData?['backend'],
+    startIdentity?['backend'],
+    earlier?['backend'],
+  ].where((value) => value == 'acp' || value == 'native').firstOrNull;
 
   final role =
       _readableLabel(identity?['role']) ??
@@ -284,6 +298,7 @@ _ParsedAgentPayload _parseAgentPayload(
     role: role,
     displayName: displayName,
     taskSummary: taskSummary,
+    isAcp: backend == 'acp',
     outcomeSummary: parseTimelineOutcome(outcome),
     formattedJson: formattedJson,
   );

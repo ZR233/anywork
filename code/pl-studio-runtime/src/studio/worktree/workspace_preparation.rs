@@ -257,6 +257,15 @@ pub(in crate::studio) async fn prepare_workspace(
                 )
                 .into());
             }
+            let (site, registered) = manager.removal_site(&handle).await?;
+            anyhow::ensure!(registered, "new child worktree registration disappeared");
+            worktrees.record_created_site(
+                &durable,
+                super::worktree_lease::CreatedWorktreeSite {
+                    site: site.context("new child worktree physical site disappeared")?,
+                    pool_ignore_was_absent: !manager.has_session_pool_ignore(&handle).await?,
+                },
+            )?;
             let path_text = durable.path.clone();
 
             (
@@ -610,7 +619,7 @@ pub(in crate::studio) async fn cleanup_workspace(
     store: &crate::studio::StudioStore,
     leases: &WorktreeLeaseOwner,
     manager: &WorktreeManager,
-    mut lease: WorktreeLease,
+    lease: WorktreeLease,
     policy: WorktreeCleanupPolicy,
 ) -> Result<()> {
     anyhow::ensure!(
@@ -620,6 +629,20 @@ pub(in crate::studio) async fn cleanup_workspace(
     lease.validate_identity()?;
     let identity = cleanup_identity(store, &lease).await?;
     let removal = leases.begin_workspace_cleanup(&lease.owner_thread_id, &identity, None)?;
+    cleanup_worktree_checkout(leases, manager, lease, policy, None).await?;
+    removal.complete();
+    Ok(())
+}
+
+/// The caller holds the workspace removal permit and has established ownership.
+/// A private creation must additionally match the site captured at Git creation.
+pub(in crate::studio) async fn cleanup_worktree_checkout(
+    leases: &WorktreeLeaseOwner,
+    manager: &WorktreeManager,
+    mut lease: WorktreeLease,
+    policy: WorktreeCleanupPolicy,
+    original_site: Option<&str>,
+) -> Result<()> {
     let handle = WorktreeHandle {
         path: lease.path.clone().into(),
         base_commit: lease.base_commit.clone(),
@@ -631,11 +654,10 @@ pub(in crate::studio) async fn cleanup_workspace(
             "terminal cleanup refuses a replacement checkout or registration"
         );
         leases.record_durable(lease).await?;
-        removal.complete();
         return Ok(());
     }
     use pl_studio_storage::worktree_lease::LeaseGitPhase;
-    let (site, _) = match manager.removal_site(&handle).await {
+    let (site, registered) = match manager.removal_site(&handle).await {
         Ok(site) => site,
         Err(error) => {
             lease.transition(WorktreeLeaseState::Preserved);
@@ -647,6 +669,25 @@ pub(in crate::studio) async fn cleanup_workspace(
         anyhow::ensure!(
             site.is_none() || previous == &site,
             "replacement checkout preserved"
+        );
+    }
+    if let Some(original) = original_site {
+        // Only a previously recorded intent for this exact site can settle a
+        // removal whose checkout and registration have already disappeared.
+        if site.is_none()
+            && !registered
+            && matches!(
+                &lease.git_phase,
+                LeaseGitPhase::RemovalRequested { site: Some(previous) } if previous == original
+            )
+        {
+            lease.transition(WorktreeLeaseState::Cleaned);
+            leases.record_durable(lease).await?;
+            return Ok(());
+        }
+        anyhow::ensure!(
+            site.as_deref() == Some(original),
+            "original private checkout is missing or was replaced; current site preserved"
         );
     }
     lease.transition(WorktreeLeaseState::CleanupRequested);
@@ -662,7 +703,6 @@ pub(in crate::studio) async fn cleanup_workspace(
     }
     lease.transition(WorktreeLeaseState::Cleaned);
     leases.record_durable(lease).await?;
-    removal.complete();
     Ok(())
 }
 

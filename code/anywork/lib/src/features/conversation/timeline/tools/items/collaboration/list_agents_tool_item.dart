@@ -106,8 +106,14 @@ class ListAgentsToolItem extends StructuredTimelineToolAdapter {
           jsonStringValue(map['agentName']) ??
           compactAgentTargetLabel(jsonStringValue(map['id'])) ??
           jsonStringValue(map['id']);
-      if (name != null) {
-        values.add(ToolDetailText(l10n.timelineToolDetailAgent, name));
+      final acp = map['backend'] == 'acp' ? l10n.accountsAcp : null;
+      if (name != null || acp != null) {
+        values.add(
+          ToolDetailText(
+            l10n.timelineToolDetailAgent,
+            [?name, ?acp].join(' · '),
+          ),
+        );
       }
       final role =
           jsonStringValue(map['role']) ?? jsonStringValue(map['profileId']);

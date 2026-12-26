@@ -2407,6 +2407,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusSkillsSection => 'Skills';
 
   @override
+  String agentSwitcherRunningCount(int count) {
+    return '$count running';
+  }
+
+  @override
+  String agentSwitcherWaitingCount(int count) {
+    return '$count waiting for input';
+  }
+
+  @override
   String get statusMcpSection => 'MCP';
 
   @override
@@ -4042,6 +4052,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsAgentProfileAccountField => 'Account';
+
+  @override
+  String get agentBackendLabel => 'Backend';
+
+  @override
+  String get settingsAgentProfileAcpAccountField => 'ACP connection';
+
+  @override
+  String get settingsAgentProfileOpenAcpAccounts => 'Open ACP account settings';
+
+  @override
+  String settingsAgentProfileAcpAccountDisabled(String name, String id) {
+    return '$name ($id, disabled)';
+  }
+
+  @override
+  String settingsAgentProfileAcpAccountUnverified(String id) {
+    return '$id (not verified against account settings)';
+  }
 
   @override
   String get settingsAgentProfileEffortDefault => 'Use model default';
@@ -8043,6 +8072,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get timelineToolDetailProfile => 'Collaboration profile';
+
+  @override
+  String timelineToolAcpRequestedOptions(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count requested ACP options',
+      one: '1 requested ACP option',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String timelineToolAcpMoreOptions(int count) {
+    return '+$count more';
+  }
 
   @override
   String get timelineToolDetailTaskDescription => 'Task description';

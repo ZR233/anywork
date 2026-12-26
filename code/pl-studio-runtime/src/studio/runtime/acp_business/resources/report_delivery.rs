@@ -194,7 +194,11 @@ mod tests {
                         // for itself or allowing a recursive prompt.
                         assert!(matches!(
                             member
-                                .submit_collaboration_prompt(vec!["reentrant".into()], false)
+                                .submit_collaboration_prompt(
+                                    vec!["reentrant".into()],
+                                    false,
+                                    &Default::default()
+                                )
                                 .await,
                             Err(Error::Busy)
                         ));
@@ -212,8 +216,18 @@ mod tests {
                 }))
                 .await
                 .unwrap();
+            // On this current-thread runtime, one poll queues the command at
+            // the SDK's try_send and waits for its reply before the driver runs.
+            let call = tokio_util::sync::CancellationToken::new();
+            let queued = member.submit_collaboration_prompt(vec!["cancelled".into()], true, &call);
+            tokio::pin!(queued);
+            assert!(futures::poll!(&mut queued).is_pending());
+            call.cancel();
+            assert!(matches!(queued.await, Err(Error::Cancelled)));
+            assert!(session.snapshot().await.unwrap().active_run.is_none());
+
             let first = member
-                .submit_collaboration_prompt(vec!["first".into()], true)
+                .submit_collaboration_prompt(vec!["first".into()], true, &Default::default())
                 .await
                 .unwrap();
             let finish_first = prompts.recv().await.unwrap();
@@ -236,7 +250,11 @@ mod tests {
             assert!(member.delivery_error().is_some());
             assert!(matches!(
                 member
-                    .submit_collaboration_prompt(vec!["not admitted".into()], false)
+                    .submit_collaboration_prompt(
+                        vec!["not admitted".into()],
+                        false,
+                        &Default::default()
+                    )
                     .await,
                 Err(Error::Busy)
             ));
@@ -244,7 +262,11 @@ mod tests {
             assert!(member.delivery_error().is_none());
 
             let second = member
-                .submit_collaboration_prompt(vec!["after acknowledgement".into()], false)
+                .submit_collaboration_prompt(
+                    vec!["after acknowledgement".into()],
+                    false,
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             assert_ne!(first, second);

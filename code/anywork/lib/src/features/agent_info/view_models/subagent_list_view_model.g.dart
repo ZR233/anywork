@@ -65,7 +65,7 @@ final class SubagentListViewModelProvider
 }
 
 String _$subagentListViewModelHash() =>
-    r'f871928eb8a5d317584a6a26024c1c138afda9fb';
+    r'13da4a8d2b391aa0f52939998eb22554ed41ef12';
 
 /// The visible conversation owns the observations. Never open a child or
 /// request its timeline just to display a row in the sidebar.

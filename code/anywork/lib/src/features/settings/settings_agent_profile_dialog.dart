@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_client/model_directory.dart';
 
 import '../../l10n/studio_l10n.dart';
 import '../../shared/model_route_selector.dart';
+import 'agent_profile_acp_accounts.dart';
 import 'agent_workspace_mode_label.dart';
 import 'settings_common.dart';
 
@@ -14,11 +16,15 @@ class AgentProfileDialog extends StatefulWidget {
     this.profile,
     required this.accounts,
     required this.onSave,
+    this.acpAccounts,
+    this.onOpenAcpAccounts,
   });
 
   final Future<void> Function(AgentProfileDraft) onSave;
   final AgentProfileView? profile;
   final List<ModelSelectionAccount> accounts;
+  final AccountsState? acpAccounts;
+  final VoidCallback? onOpenAcpAccounts;
 
   @override
   State<AgentProfileDialog> createState() => _AgentProfileDialogState();
@@ -35,9 +41,26 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
   late final TextEditingController _instructions;
   late String _accountId;
   late String _model;
+  late bool _acp;
+  String? _acpAccountId;
   String? _effort;
   late bool _enabled;
-  late AgentWorkspaceMode _workspaceMode;
+  AgentWorkspaceMode _nativeWorkspaceMode = AgentWorkspaceMode.directory;
+  AgentWorkspaceMode _acpWorkspaceMode = AgentWorkspaceMode.directory;
+
+  AgentWorkspaceMode get _workspaceMode =>
+      _acp ? _acpWorkspaceMode : _nativeWorkspaceMode;
+
+  void _selectWorkspaceMode(AgentWorkspaceMode? mode) {
+    final selected = mode ?? AgentWorkspaceMode.directory;
+    setState(() {
+      if (_acp) {
+        if (selected != AgentWorkspaceMode.review) _acpWorkspaceMode = selected;
+      } else {
+        _nativeWorkspaceMode = selected;
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -47,29 +70,32 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
     _displayName = TextEditingController(text: profile?.definition.displayName);
     _description = TextEditingController(text: profile?.definition.description);
     _whenToUse = TextEditingController(text: profile?.definition.whenToUse);
+    final binding = profile?.binding;
+    _acp = binding is AcpAgentBindingView;
+    if (binding is AcpAgentBindingView) _acpAccountId = binding.accountId;
+    final native = binding is NativeAgentBindingView ? binding : null;
+    _instructions = TextEditingController(text: native?.systemInstructions);
     if (profile == null) {
       final route = ModelRouteQueries.newAgentProfileRoute(widget.accounts);
       _accountId = route.accountId;
       _model = route.modelId;
       _effort = route.effort;
     } else {
-      final binding = profile.binding;
-      if (binding is! NativeAgentBindingView ||
-          binding.route == null ||
-          binding.systemInstructions == null) {
-        throw ArgumentError('Only executable Native Profiles can be edited');
-      }
-      _instructions = TextEditingController(text: binding.systemInstructions);
       // 保留 canonical account/model/effort；不可解析时只在展示层标记
       // unavailable，不静默改为 options.first 或模型默认 effort，也不阻断
       // 其他字段的保存。
-      _accountId = binding.route!.accountId;
-      _model = binding.route!.modelId;
-      _effort = binding.route!.effort;
+      _accountId = native?.route?.accountId ?? '';
+      _model = native?.route?.modelId ?? '';
+      _effort = native?.route?.effort;
     }
-    if (profile == null) _instructions = TextEditingController();
     _enabled = profile?.enabled ?? true;
-    _workspaceMode = profile?.workspaceMode ?? AgentWorkspaceMode.directory;
+    final workspaceMode =
+        profile?.workspaceMode ?? AgentWorkspaceMode.directory;
+    if (!_acp) {
+      _nativeWorkspaceMode = workspaceMode;
+    } else if (workspaceMode != AgentWorkspaceMode.review) {
+      _acpWorkspaceMode = workspaceMode;
+    }
   }
 
   @override
@@ -99,7 +125,10 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
         width: 560,
         child: Form(
           key: _formKey,
-          child: SingleChildScrollView(child: _buildFormFields(context)),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(top: 6),
+            child: _buildFormFields(context),
+          ),
         ),
       ),
       actions: [
@@ -135,14 +164,33 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
         _field(_displayName, l10n.settingsAgentProfileDisplayNameField),
         _field(_description, l10n.settingsAgentProfileDescriptionField),
         _field(_whenToUse, l10n.settingsAgentProfileWhenToUseField),
-        _field(
-          _instructions,
-          l10n.settingsAgentProfileInstructionsField,
-          maxLines: 6,
+        DropdownMenu<bool>(
+          key: const ValueKey('agent-profile-backend'),
+          initialSelection: _acp,
+          expandedInsets: EdgeInsets.zero,
+          label: Text(l10n.agentBackendLabel),
+          dropdownMenuEntries: [
+            DropdownMenuEntry(value: false, label: l10n.acpBackendNativeLabel),
+            DropdownMenuEntry(value: true, label: l10n.accountsAcp),
+          ],
+          onSelected: (value) {
+            if (value == null || value == _acp) return;
+            setState(() => _acp = value);
+          },
         ),
-        _buildModelField(context),
         const SizedBox(height: 10),
-        _buildEffortField(context),
+        if (_acp)
+          _buildAcpAccountField(context)
+        else ...[
+          _field(
+            _instructions,
+            l10n.settingsAgentProfileInstructionsField,
+            maxLines: 6,
+          ),
+          _buildModelField(context),
+          const SizedBox(height: 10),
+          _buildEffortField(context),
+        ],
         const SizedBox(height: 12),
         _buildWorkspaceFields(context),
         SwitchListTile(
@@ -153,6 +201,70 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
           value: _enabled,
           onChanged: (value) => setState(() => _enabled = value),
         ),
+      ],
+    );
+  }
+
+  Widget _buildAcpAccountField(BuildContext context) {
+    final l10n = context.l10n;
+    final state = widget.acpAccounts;
+    final accounts =
+        state?.accounts.where(
+          (account) => account.identity is AcpAccountIdentity,
+        ) ??
+        const <AccountSummary>[];
+    final current = _acpAccountId;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DropdownButtonFormField<String>(
+          key: const ValueKey('agent-profile-acp-account'),
+          initialValue: current,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: l10n.settingsAgentProfileAcpAccountField,
+          ),
+          items: [
+            if (current != null &&
+                !accounts.any(
+                  (account) => account.identity.accountId == current,
+                ))
+              DropdownMenuItem(
+                value: current,
+                enabled: false,
+                child: Text(
+                  agentProfileAcpAccountLabel(context, state, current),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            for (final account in accounts)
+              DropdownMenuItem(
+                value: account.identity.accountId,
+                child: Text(
+                  agentProfileAcpAccountLabel(
+                    context,
+                    state,
+                    account.identity.accountId,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+          // Executability is not form validation. In particular, keep an
+          // existing unavailable reference and let the save command apply CAS
+          // and canonical reference validation.
+          validator: (value) => value == null || value.isEmpty
+              ? l10n.settingsAgentProfileRequired
+              : null,
+          onChanged: (value) => setState(() => _acpAccountId = value),
+        ),
+        if (accounts.isEmpty &&
+            state?.loaded == true &&
+            widget.onOpenAcpAccounts != null)
+          TextButton(
+            onPressed: widget.onOpenAcpAccounts,
+            child: Text(l10n.settingsAgentProfileOpenAcpAccounts),
+          ),
       ],
     );
   }
@@ -186,23 +298,25 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DropdownMenu<AgentWorkspaceMode>(
-          key: const ValueKey('agent-profile-workspace-mode'),
-          initialSelection: _workspaceMode,
-          label: Text(l10n.settingsAgentProfileWorkspaceModeField),
-          expandedInsets: EdgeInsets.zero,
-          dropdownMenuEntries: [
-            for (final mode in AgentWorkspaceMode.values)
-              DropdownMenuEntry<AgentWorkspaceMode>(
-                value: mode,
-                label: agentWorkspaceModeLabel(context, mode),
-              ),
-          ],
-          onSelected: (mode) => setState(
-            () => _workspaceMode = mode ?? AgentWorkspaceMode.directory,
+        KeyedSubtree(
+          key: ValueKey(_acp),
+          child: DropdownMenu<AgentWorkspaceMode>(
+            key: const ValueKey('agent-profile-workspace-mode'),
+            initialSelection: _workspaceMode,
+            label: Text(l10n.settingsAgentProfileWorkspaceModeField),
+            expandedInsets: EdgeInsets.zero,
+            dropdownMenuEntries: [
+              for (final mode in AgentWorkspaceMode.values)
+                if (!_acp || mode != AgentWorkspaceMode.review)
+                  DropdownMenuEntry<AgentWorkspaceMode>(
+                    value: mode,
+                    label: agentWorkspaceModeLabel(context, mode),
+                  ),
+            ],
+            onSelected: _selectWorkspaceMode,
           ),
         ),
-        if (_workspaceMode == AgentWorkspaceMode.directory)
+        if (!_acp && _workspaceMode == AgentWorkspaceMode.directory)
           Padding(
             padding: const EdgeInsets.only(top: 8, bottom: 10),
             child: Text(l10n.settingsAgentProfileWorkspaceDirectoryHint),
@@ -326,14 +440,16 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
             revision: widget.profile?.definition.revision ?? '',
             contentHash: widget.profile?.definition.contentHash ?? '',
           ),
-          binding: NativeAgentBindingView(
-            route: NewThreadModelRoute(
-              accountId: _accountId,
-              modelId: _model,
-              effort: _effort,
-            ),
-            systemInstructions: _instructions.text.trim(),
-          ),
+          binding: _acp
+              ? AcpAgentBindingView(accountId: _acpAccountId!)
+              : NativeAgentBindingView(
+                  route: NewThreadModelRoute(
+                    accountId: _accountId,
+                    modelId: _model,
+                    effort: _effort,
+                  ),
+                  systemInstructions: _instructions.text.trim(),
+                ),
           enabled: _enabled,
           workspaceMode: _workspaceMode,
         ),

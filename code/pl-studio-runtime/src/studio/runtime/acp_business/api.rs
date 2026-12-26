@@ -1137,7 +1137,6 @@ fn validate_existing_member<'a>(
     ensure!(
         session.workspace_id == request.workspace_id
             && !session.archived
-            && !agent.explicitly_closed
             && (agent.parent_agent_id.is_some() || session.root_agent_id == agent.agent_id),
         "ACP product membership is not executable"
     );
@@ -1148,6 +1147,9 @@ fn validate_existing_member<'a>(
         reference.account_id == request.account_id,
         "ACP account binding differs"
     );
+    if agent.explicitly_closed {
+        return Err(projection::failure(sdk::Error::Closed).into());
+    }
     Ok(reference)
 }
 

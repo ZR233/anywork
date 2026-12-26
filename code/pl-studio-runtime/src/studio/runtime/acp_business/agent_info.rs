@@ -13,7 +13,8 @@ use crate::{
 };
 
 impl super::StudioAcpHandle<'_> {
-    /// Reads a known ACP member or a matching live draft, without opening a connection.
+    /// Reads a published ACP member (instance zero) or an exact ACP instance,
+    /// without opening a connection.
     pub async fn read_agent_info(self, target: AcpSessionTarget) -> Result<AcpAgentInfoSnapshot> {
         self.runtime
             .session_commands
@@ -53,7 +54,8 @@ impl super::super::SessionReadOwner {
             let resources = owner.resident_acp(&target.thread_id)?;
             if let Some(resources) = &resources {
                 ensure!(
-                    resources.instance == target.instance
+                    (resources.instance == target.instance
+                        || (target.instance == 0 && member.is_some()))
                         && owner
                             .acp_identity(&target.thread_id)
                             .is_some_and(|identity| {

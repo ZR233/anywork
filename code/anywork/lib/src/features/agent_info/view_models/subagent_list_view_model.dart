@@ -35,6 +35,14 @@ class SubagentListViewModel extends _$SubagentListViewModel {
       current: directory.sync.isReady,
       interactions: _existingInteractions(threadId),
       models: ref.watch(modelDirectoryStateProvider),
+      // This observes only the published directory row, not the ACP connection.
+      acpRow: (id) => ref.watch(
+        threadMetadataStoreProvider(id).select(
+          (state) => state.isLoading || state.closed || state.error != null
+              ? null
+              : state.frame?.row,
+        ),
+      ),
     );
   }
 
@@ -62,6 +70,7 @@ SubagentListData subagentListData({
   bool current = true,
   List<ChildInteractionSummary> interactions = const [],
   ModelDirectoryState? models,
+  SessionDirectoryRow? Function(String threadId)? acpRow,
 }) {
   final host = agents.where((a) => a.threadId == threadId).firstOrNull;
   if (host == null) return const SubagentListData.empty();
@@ -96,10 +105,12 @@ SubagentListData subagentListData({
         summary: summary == task || summary == '' ? null : summary,
         updatedAt: agent.updatedAt,
         status: switch (agent.activity) {
-          AcpStudioAgentActivity(:final explicitlyClosed) =>
-            explicitlyClosed
-                ? SubagentStatus.closeRequested
-                : SubagentStatus.unknown,
+          // A durable close request bars execution but does not confirm cleanup.
+          AcpStudioAgentActivity(explicitlyClosed: true) =>
+            SubagentStatus.closeRequested,
+          AcpStudioAgentActivity() => _acpStatus(
+            current ? acpRow?.call(agent.threadId) : null,
+          ),
           NativeStudioAgentActivity activity => _nativeStatus(
             activity,
             agent.threadId,
@@ -111,6 +122,17 @@ SubagentListData subagentListData({
     );
   }
   return SubagentListData(rows);
+}
+
+SubagentStatus _acpStatus(SessionDirectoryRow? row) {
+  if (row?.backend is! AcpAgentBackendView) return SubagentStatus.unknown;
+  return switch (row!.acpActivity) {
+    AcpDirectoryActivity.running => SubagentStatus.running,
+    AcpDirectoryActivity.waitingInteraction => SubagentStatus.waiting,
+    AcpDirectoryActivity.parked => SubagentStatus.parked,
+    AcpDirectoryActivity.cancelling => SubagentStatus.stopping,
+    null => SubagentStatus.idle,
+  };
 }
 
 String? _modelName(StudioAgentView agent, ModelDirectoryState? models) {

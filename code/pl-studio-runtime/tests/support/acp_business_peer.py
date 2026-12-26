@@ -1,5 +1,5 @@
 
-import json, os, pathlib, subprocess, sys, threading, time
+import json, os, pathlib, socket, subprocess, sys, threading, time
 import urllib.request
 root = pathlib.Path(os.environ['ACP_FIXTURE_ROOT'])
 pid = os.getpid()
@@ -16,7 +16,15 @@ stdio_endpoints = set()
 stdio_capabilities = set()
 stdio_sessions = 0
 permission_prompts = {}
-mcp_http_sessions = {}
+mcp_sessions = {}
+mcp_stdio_processes = {}
+config_formats = {}
+config_styles = {}
+gated_prompts = {}
+gated_prompt_lock = threading.Lock()
+guest_configs = {'child-config', 'child-config-mismatch', 'child-config-overwrite',
+                 'child-config-gated'}
+
 def format_config(current):
     return [{'id':'format','name':'Output format','type':'select',
         'currentValue':current,'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
@@ -37,7 +45,38 @@ def interaction_echo(sid):
         emit({'jsonrpc':'2.0','method':'session/update','params':{
             'sessionId':sid, **notification}})
 
-def run_mcp_program(server):
+def child_config(sid):
+    return format_config(config_formats[sid]) + [
+        {'id':'explain', 'name':'Explain', 'type':'boolean', 'currentValue':config_styles[sid]}]
+
+def gate_signal(file, sid):
+    # The runner decides exactly when the original peer reply can proceed. EOF
+    # from a failed test also releases the peer worker without inventing a reply.
+    port = int((root / file).read_text())
+    with socket.create_connection(('127.0.0.1', port), timeout=20) as gate:
+        gate.sendall((sid + '\n').encode())
+        return gate.recv(1)
+
+def gated_reply(file, sid, rid, result, is_error=False):
+    if gate_signal(file, sid) == b'1':
+        emit({'jsonrpc':'2.0','id':rid,'error' if is_error else 'result':result})
+
+def release_prompt(sid, stop_reason):
+    with gated_prompt_lock:
+        rid = gated_prompts.pop(sid, None)
+    if rid is not None:
+        if stop_reason == 'end_turn':
+            update(sid, 'actual answer')
+        emit({'jsonrpc':'2.0','id':rid,'result':{'stopReason':stop_reason}})
+
+def gated_prompt(sid):
+    signal = gate_signal('prompt-gate-port', sid)
+    if signal == b'x':
+        os._exit(86)  # Original request observed; no response ever reached Studio.
+    if signal == b'1':
+        release_prompt(sid, 'end_turn')
+
+def http_mcp_request(server):
     headers = {entry['name']: entry['value'] for entry in server['headers']}
     headers.update({'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
 
@@ -48,7 +87,7 @@ def run_mcp_program(server):
         if request_id is not None:
             body['id'] = request_id
         req = urllib.request.Request(server['url'], json.dumps(body).encode(), headers)
-        with urllib.request.urlopen(req, timeout=5) as response:
+        with urllib.request.urlopen(req, timeout=15) as response:
             if session_id := response.headers.get('mcp-session-id'):
                 headers['mcp-session-id'] = session_id
             if request_id is None:
@@ -68,9 +107,16 @@ def run_mcp_program(server):
             assert result['id'] == request_id and 'error' not in result, method
             return result['result']
 
+    return request
+
+def initialize_mcp(request):
     request('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
                            'clientInfo': {'name': 'acp-program-fixture', 'version': '1'}}, 1)
     request('notifications/initialized')
+
+def run_mcp_program(server):
+    request = http_mcp_request(server)
+    initialize_mcp(request)
     receipt = request('tools/call', {'name': 'anywork_run_code', 'arguments': {
         'input': "return 'ACP original Program result'",
         'clientRequestId': 'first-acp-program',
@@ -84,6 +130,197 @@ def run_mcp_program(server):
     assert len(events) == 1 and events[0]['type'] == 'task_completed', events
     assert events[0]['id'] == task_id and events[0]['status'] == 'succeeded', events
     return task_id
+
+def launch_stdio_mcp(server):
+    env = os.environ.copy()
+    env.update((item['name'], item['value']) for item in server['env'])
+    return subprocess.Popen([server['command'], *server['args']], env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+
+def with_collaboration_mcp(sid, server, action):
+    if server.get('type') == 'http':
+        request = http_mcp_request(server)
+        initialize_mcp(request)
+        return action(request)
+
+    child = mcp_stdio_processes.pop(sid)
+
+    def request(method, params=None, request_id=None):
+        body = {'jsonrpc': '2.0', 'method': method}
+        if params is not None:
+            body['params'] = params
+        if request_id is not None:
+            body['id'] = request_id
+        child.stdin.write(json.dumps(body) + '\n')
+        child.stdin.flush()
+        if request_id is not None:
+            for line in child.stdout:
+                message = json.loads(line)
+                if message.get('id') == request_id:
+                    assert 'error' not in message, method
+                    return message['result']
+            raise AssertionError(f'Missing stdio MCP response for {method}')
+
+    try:
+        initialize_mcp(request)
+        result = action(request)
+        child.stdin.close()
+        assert child.wait(timeout=10) == 0, 'stdio Host MCP did not exit cleanly on EOF'
+        with (root / 'stdio-joined.jsonl').open('a') as log:
+            log.write(json.dumps({'sessionId': sid, 'pid': child.pid}) + '\n')
+        return result
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        child.stdout.close()
+        child.stdin.close()
+
+def collaboration_tool(request):
+    next_id = 1
+
+    def call(name, arguments):
+        nonlocal next_id
+        next_id += 1
+        result = request('tools/call', {'name': name, 'arguments': arguments}, next_id)
+        assert not result.get('isError'), name
+        return result['structuredContent']
+
+    return call
+
+def program_output(result):
+    assert result['status'] == 'succeeded', 'collaboration Program did not succeed'
+    return json.loads(result['result']['data']['output'])
+
+def is_child_report(event):
+    # Program completion shares the Inbox's Report message kind, but is a
+    # task_completed event, not a child terminal message.
+    return event.get('type') == 'message' and event.get('messageKind') == 'report'
+
+def collaboration_root(request):
+    call = collaboration_tool(request)
+    spawn = '''
+local acp = tools.spawn_agent{
+    profileId="acp-child", taskSummary="ACP report", message="collaboration-acp-child"
+}
+local native = tools.spawn_agent{
+    profileId="host-mcp-native", taskSummary="Native report", message="collaboration-native-child"
+}
+return json.encode({acp, native})
+'''
+    offered = call('anywork_run_code', {'input': spawn, 'clientRequestId': 'collaboration-spawn',
+                                       'timeoutMs': 10000})
+    receipts = program_output(offered)
+    assert [receipt['backend'] for receipt in receipts] == ['acp', 'native']
+    refs = [receipt['runRef'] for receipt in receipts]
+    assert len(set(refs)) == 2 and refs[0].startswith('run.acp.v1.')
+    assert all(receipt['messageAccepted'] and 'observationError' not in receipt for receipt in receipts)
+    assert 'model' not in receipts[0] and 'messageSequence' not in receipts[0]
+    assert 'model' in receipts[1] and 'messageSequence' in receipts[1]
+    # Start without ACKing even if auto returned a ready report. The exact join
+    # must replay it until we acknowledge its cursor, not count it twice.
+    cursor = None
+    report_events = []
+    observed = {}
+    for _ in range(8):
+        args = {'cursor': cursor, 'runRefs': refs, 'until': 'all', 'timeoutMs': 10000}
+        batch = call('anywork_wait', args)
+        assert batch['reason'] != 'observationDeadline', 'exact child join timed out'
+        replay = call('anywork_wait', args)
+        assert (batch['events'], batch['cursor']) == (replay['events'], replay['cursor']), (
+            'unacknowledged batch changed on replay'
+        )
+        for event in batch['events']:
+            if is_child_report(event):
+                report_events.append(event['messageId'])
+        for item in batch.get('settledTargets', []):
+            observed[item['runRef']] = item
+        cursor = batch['cursor']
+        if set(refs) == observed.keys() and all(
+            item['reportRef'] in report_events for item in observed.values()
+        ):
+            break
+    assert set(refs) == observed.keys(), 'child settlement missing'
+    for event in offered['events']:
+        if is_child_report(event):
+            assert event['messageId'] in report_events, 'early report lost before ACK'
+    expected = {item['reportRef'] for item in observed.values()}
+    assert len(expected) == len(report_events) == 2 and set(report_events) == expected
+    for item in observed.values():
+        assert item['status'] == 'succeeded'
+    after_ack = call('anywork_wait', {'cursor': cursor, 'runRefs': refs, 'until': 'all',
+                                     'timeoutMs': 10000})
+    assert after_ack['events'] == [], 'ACK reinjected a report'
+    assert {item['runRef']: item for item in after_ack['settledTargets']} == observed
+    evidence = []
+    cursor = after_ack['cursor']
+    for receipt, text in zip(receipts, ('actual answer', 'Native fixture answer')):
+        report_ref = observed[receipt['runRef']]['reportRef']
+        target = json.dumps(receipt['agentId'])
+        reference = json.dumps(report_ref)
+        read = call('anywork_run_code', {
+            'input': f'return json.encode(tools.read_agent_session{{target={target},reportRef={reference}}})',
+            'clientRequestId': f'read-{receipt["backend"]}', 'cursor': cursor,
+        })
+        detail = program_output(read)
+        assert detail['status'] == 'available' and detail['reportRef'] == report_ref
+        assert text in detail['content'], 'exact child report content did not match'
+        assert not any(is_child_report(event) for event in read['events'])
+        cursor = read['cursor']
+        evidence.append({'agentId': receipt['agentId'], 'backend': receipt['backend'],
+                         'runRef': receipt['runRef'], 'reportRef': report_ref,
+                         'businessReportCount': report_events.count(report_ref)})
+    return evidence
+
+def collaboration_child(request):
+    call = collaboration_tool(request)
+    result = call('anywork_run_code', {
+        'input': '''
+local ok = pcall(function()
+    tools.spawn_agent{
+        profileId="acp-child", taskSummary="Forbidden grandchild", message="must not run"
+    }
+end)
+return json.encode(not ok)
+''',
+        'clientRequestId': 'try-recursive-spawn',
+    })
+    assert program_output(result) is True, 'child Host MCP unexpectedly allowed spawn'
+
+def collaboration_prompt(sid, rid, server, role):
+    try:
+        action = collaboration_root if role == 'root' else collaboration_child
+        result = with_collaboration_mcp(sid, server, action)
+        if role == 'root':
+            (root / 'collaboration-closed-loop.json').write_text(json.dumps(result))
+        else:
+            (root / 'collaboration-child-denied').write_text(sid)
+        update(sid, 'collaboration complete' if role == 'root' else 'actual answer')
+        emit({'jsonrpc':'2.0','id':rid,'result':{'stopReason':'end_turn'}})
+    except Exception as error:
+        # Neither assertion payloads nor protocol/transport errors are safe to echo.
+        # The source line is enough to locate the fixture assertion without exposing credentials.
+        frame = error.__traceback__
+        while frame.tb_next:
+            frame = frame.tb_next
+        emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32603,
+              'message':f'Host MCP {role} fixture failed at line {frame.tb_lineno}: {type(error).__name__}'}})
+
+def collaboration_wait_prompt(sid, rid, server):
+    def wait(request):
+        call = collaboration_tool(request)
+        run_ref = (root / 'wait-run-ref').read_text()
+        return call('anywork_wait', {'runRefs': [run_ref], 'cursor': None, 'timeoutMs': 15000})
+
+    try:
+        response = with_collaboration_mcp(sid, server, wait)
+        (root / 'wait-result.json').write_text(json.dumps(response))
+        update(sid, 'wait complete')
+        emit({'jsonrpc':'2.0','id':rid,'result':{'stopReason':'end_turn'}})
+    except Exception as error:
+        emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32603,
+              'message':f'Host MCP wait fixture failed: {type(error).__name__}'}})
 
 for line in sys.stdin:
     msg=json.loads(line)
@@ -104,6 +341,7 @@ for line in sys.stdin:
             log.write(method + '\n')
     if 'id' not in msg:
         assert method == 'session/cancel', method
+        release_prompt(msg['params']['sessionId'], 'cancelled')
         continue
     rid=msg['id']
     if method == 'initialize':
@@ -118,7 +356,7 @@ for line in sys.stdin:
             mode=(root / 'mode').read_text()
         # Ordinary lifecycle cases use HTTP so they do not require the separately
         # packaged stdio executable. Dedicated stdio cases exercise that transport.
-        capabilities={'loadSession':True, 'mcpCapabilities':{'http': mode != 'mcp-stdio'}, 'sessionCapabilities':{'close':{}}}
+        capabilities={'loadSession':True, 'mcpCapabilities':{'http': mode not in ['mcp-stdio', 'collaboration-stdio']}, 'sessionCapabilities':{'close':{}}}
         if mode == 'resume-only':
             capabilities['loadSession'] = False
             capabilities['sessionCapabilities']['resume'] = {}
@@ -166,7 +404,7 @@ for line in sys.stdin:
                 result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
             emit({'jsonrpc':'2.0','id':rid,'result':result})
             continue
-        if mode in ['mcp-http', 'mcp-http-program']:
+        if mode in ['mcp-http', 'mcp-http-program', 'collaboration-http', 'collaboration-wait']:
             servers=msg['params'].get('mcpServers', [])
             http_servers=[server for server in servers if server.get('type') == 'http']
             valid=(len(http_servers) == 1
@@ -185,7 +423,7 @@ for line in sys.stdin:
                 emit({'jsonrpc':'2.0','id':rid,'error':{
                     'code':-32602,'message':'Expected host HTTP MCP setup was not received'}})
                 continue
-        if mode == 'mcp-stdio':
+        if mode in ['mcp-stdio', 'collaboration-stdio']:
             servers=msg['params'].get('mcpServers', [])
             assert len(servers) == 1 and servers[0].get('name') == 'anywork'
             server=servers[0]
@@ -203,8 +441,11 @@ for line in sys.stdin:
         if method == 'session/new':
             next_session += 1
         sid=msg['params'].get('sessionId', 'remote-one' if next_session == 1 else 'remote-' + str(next_session))
-        if mode == 'mcp-http-program':
-            mcp_http_sessions[sid] = http_servers[0]
+        if mode in ['mcp-http-program', 'collaboration-http', 'collaboration-wait']:
+            mcp_sessions[sid] = http_servers[0]
+        if mode == 'collaboration-stdio':
+            mcp_sessions[sid] = server
+            mcp_stdio_processes[sid] = launch_stdio_mcp(server)
         with (root / 'sessions').open('a') as log:
             log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':bool(msg['params'].get('mcpServers', []))}) + '\n')
         if mode == 'session-tools-recovery-rejected' and method != 'session/new':
@@ -276,16 +517,76 @@ for line in sys.stdin:
         if mode == 'config':
             default = root / 'business-format'
             result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
+        if mode in guest_configs:
+            config_formats[sid] = 'plain'
+            config_styles[sid] = False
+            result['configOptions'] = child_config(sid)
+        if mode in ['child-open-gated', 'child-open-rejection-gated'] and sid != 'remote-one':
+            rejected = mode == 'child-open-rejection-gated'
+            reply = {'code':-32602, 'message':'fixture rejected gated child open'} if rejected else result
+            threading.Thread(target=gated_reply, args=('open-gate-port', sid, rid, reply, rejected),
+                             daemon=True).start()
+            continue
     elif method == 'session/set_config_option':
-        assert msg['params']['configId'] == 'format'
-        result={'configOptions':format_config(msg['params']['value'])}
+        params = msg['params']
+        sid = params['sessionId']
+        option = params['configId']
+        value = params['value']
+        mode = (root / 'mode').read_text()
+        if mode in guest_configs:
+            if option == 'format':
+                assert value in ('plain', 'json')
+                if not (mode == 'child-config-mismatch' and sid != 'remote-one' and value == 'plain'):
+                    config_formats[sid] = value
+            elif option == 'explain':
+                assert isinstance(value, bool)
+                config_styles[sid] = value
+                if mode == 'child-config-overwrite':
+                    config_formats[sid] = 'json'
+            else:
+                raise AssertionError('unsupported config ID reached the peer')
+            result = {'configOptions':child_config(sid)}
+            if mode == 'child-config-gated' and sid != 'remote-one' and value == 'plain':
+                threading.Thread(target=gated_reply, args=('config-gate-port', sid, rid, result),
+                                 daemon=True).start()
+                continue
+        else:
+            assert option == 'format'
+            result={'configOptions':format_config(value)}
     elif method == 'session/prompt':
         sid=msg['params']['sessionId']
         assert sid
         if sid not in probe_sessions:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
+            with (root / 'business-prompt-sessions.jsonl').open('a') as log:
+                log.write(json.dumps(sid) + '\n')
+            if sid in config_formats:
+                with (root / 'business-prompt-configs.jsonl').open('a') as log:
+                    log.write(json.dumps({'sessionId':sid, 'format':config_formats[sid],
+                                          'explain':config_styles[sid]}) + '\n')
         prompt_mode = (root / 'mode').read_text()
+        if prompt_mode in ['child-prompt-gated', 'collaboration-wait']:
+            text = ' '.join(part.get('text', '') for part in msg['params']['prompt'])
+            if 'first child task' in text:
+                with gated_prompt_lock:
+                    gated_prompts[sid] = rid
+                threading.Thread(target=gated_prompt, args=(sid,), daemon=True).start()
+                continue
+            if prompt_mode == 'collaboration-wait' and 'collaboration-wait-root' in text:
+                threading.Thread(target=collaboration_wait_prompt, args=(sid, rid, mcp_sessions[sid]),
+                                 daemon=True).start()
+                continue
+        if prompt_mode in ['collaboration-http', 'collaboration-stdio'] and sid in mcp_sessions:
+            text = ' '.join(part.get('text', '') for part in msg['params']['prompt'])
+            role = 'root' if sid == 'remote-one' else 'child'
+            expected = 'collaboration-acp-root' if role == 'root' else 'collaboration-acp-child'
+            assert expected in text
+            # The parent will synchronously call Host MCP, which opens and prompts
+            # more sessions on this very connection. Keep stdin dispatch available.
+            threading.Thread(target=collaboration_prompt,
+                             args=(sid, rid, mcp_sessions[sid], role), daemon=True).start()
+            continue
         if prompt_mode == 'mixed-report-join':
             text = ' '.join(part.get('text', '') for part in msg['params']['prompt'])
             marker = next(name for name in ('join-acp-0', 'join-acp-2', 'join-acp-4') if name in text)
@@ -303,7 +604,7 @@ for line in sys.stdin:
             continue
         if prompt_mode == 'mcp-http-program':
             try:
-                task_id = run_mcp_program(mcp_http_sessions[sid])
+                task_id = run_mcp_program(mcp_sessions[sid])
                 (root / 'program-task-id').write_text(task_id)
             except (AssertionError, KeyError, OSError, TypeError, ValueError) as error:
                 emit({'jsonrpc':'2.0','id':rid,'error':{
@@ -371,6 +672,7 @@ for line in sys.stdin:
         (root / 'mode').write_text('replay')
         result={}
     elif method == 'session/close':
+        release_prompt(msg['params']['sessionId'], 'cancelled')
         if (root / 'mode').read_text() == 'session-titles' and msg['params']['sessionId'] not in probe_sessions:
             title_update(msg['params']['sessionId'], {'title':'Late title after close'})
         result={}

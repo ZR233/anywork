@@ -254,7 +254,7 @@ impl QueryKind {
                 const { pl_agent_tool::checked_tool_description("list_agent_profiles") },
                 const {
                     pl_agent_tool::checked_tool_description(
-                        "Read the current delegation mode and compact executable child role metadata.\nCall tools.list_agent_profiles{} and use its result directly (role instruction bodies are omitted). In automatic mode, compare Native models before supplying modelSelection. ACP roles use acpConfig or service defaults.",
+                        "Read the current delegation mode and compact executable child role metadata.\nCall tools.list_agent_profiles{} and use its result directly (role instruction bodies are omitted). In automatic mode, compare Native models before supplying modelSelection. ACP profiles always use their bound account, even in automatic mode; use acpConfig, never modelSelection.",
                     )
                 },
                 pl_agent_tool::typed::input_schema_for::<Empty>(),

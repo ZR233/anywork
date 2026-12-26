@@ -117,8 +117,8 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
           threadMetadataStoreProvider(threadId).select((state) {
             final row = state.frame?.row;
             if (row == null) return null;
-            // The read API accepts directory identity when there is no resident
-            // materialization. A live read must carry the original instance.
+            // A read can use a published directory identity; commands still
+            // require the exact observed instance.
             return AcpSessionTargetView(
               sessionId: row.sessionId,
               agentId: row.agentId,

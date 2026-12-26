@@ -37,6 +37,7 @@ enum SubagentStatus {
   waiting,
   approval,
   input,
+  parked,
   idle,
   closing,
   closeFailed,
@@ -88,6 +89,7 @@ final class SubagentRowData {
     SubagentStatus.scheduled ||
     SubagentStatus.stopping ||
     SubagentStatus.closing => CatAction.wait,
+    SubagentStatus.parked ||
     SubagentStatus.idle ||
     SubagentStatus.closeFailed ||
     SubagentStatus.closed ||

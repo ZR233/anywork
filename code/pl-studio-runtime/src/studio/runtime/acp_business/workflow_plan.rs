@@ -131,7 +131,9 @@ pub(crate) struct AcpWorkflowPlanOwner {
     #[cfg(all(test, target_os = "linux"))]
     busy_question_observation: OnceLock<String>,
     updates: watch::Sender<Option<AcpWorkflowStateSnapshot>>,
-    interaction_wakes: watch::Sender<u64>,
+    // Retain the activity cut alongside its invalidation. SDK observation
+    // must never wait for the interaction StateCell while holding its lock.
+    interaction_wakes: watch::Sender<(bool, bool)>,
     session: OnceLock<pl_acp::session::Session>,
 }
 
@@ -196,18 +198,20 @@ impl AcpWorkflowPlanOwner {
         };
 
         let (updates, _) = watch::channel(None);
+        let state = AcpWorkflowStateInner {
+            workflow,
+            plan,
+            interactions,
+            wake_claim: None,
+            unconfirmed_write: None,
+        };
+        let interaction_wakes = watch::channel(state.interaction_activity()).0;
         let owner = Arc::new(Self {
             thread_id,
             is_root,
             resources_dir,
             thread_modes,
-            inner: Arc::new(StateCell::new(AcpWorkflowStateInner {
-                workflow,
-                plan,
-                interactions,
-                wake_claim: None,
-                unconfirmed_write: None,
-            })),
+            inner: Arc::new(StateCell::new(state)),
             persist_gate: Arc::new(AsyncMutex::new(())),
             persistence_closed: CancellationToken::new(),
             #[cfg(test)]
@@ -217,7 +221,7 @@ impl AcpWorkflowPlanOwner {
             #[cfg(all(test, target_os = "linux"))]
             busy_question_observation: OnceLock::new(),
             updates,
-            interaction_wakes: watch::channel(0).0,
+            interaction_wakes,
             session: OnceLock::new(),
         });
         if initial_workflow_created {
@@ -621,7 +625,7 @@ impl AcpWorkflowPlanOwner {
                         Some(Box::new(UnconfirmedWrite { record, previous }));
                     // A subscriber can now repair the candidate even when no tool or UI
                     // caller returns. This is not an admitted ACP reminder.
-                    interaction_wakes.send_modify(|version| *version += 1);
+                    interaction_wakes.send_modify(|_| {});
                     Err(error)
                 }
             }
@@ -792,16 +796,18 @@ impl PreparedInstall {
         self,
         guard: &mut AcpWorkflowStateInner,
         updates: &watch::Sender<Option<AcpWorkflowStateSnapshot>>,
-        wakes: &watch::Sender<u64>,
+        wakes: &watch::Sender<(bool, bool)>,
     ) {
-        let was_pending = guard.active_interaction().is_some();
         self.install.commit(guard);
+        let activity = guard.interaction_activity();
+        wakes.send_if_modified(|previous| {
+            let changed = *previous != activity;
+            *previous = activity;
+            changed
+        });
         if let Some(mut snapshot) = self.snapshot {
             snapshot.pending_interaction = guard.pending_interaction();
             updates.send_replace(Some(snapshot));
-        }
-        if was_pending && guard.active_interaction().is_none() {
-            wakes.send_modify(|version| *version += 1);
         }
     }
 }

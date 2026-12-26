@@ -76,7 +76,7 @@ impl SessionRuntime {
     ) -> Result<Registration, ThreadAssemblyError> {
         let description = const {
             pl_agent_tool::checked_tool_description(
-                "Record a final evaluation for a direct child after accepting its completed work.\nUse close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.",
+                "Record a final evaluation for a direct Native child only after accepting its completed work.\nACP children cannot be evaluated. Use close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.",
             )
         };
         let mut definition = ToolDefinition::json(

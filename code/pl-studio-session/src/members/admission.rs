@@ -202,21 +202,4 @@ impl MemberAdmission {
         native.ready = true;
         Ok(())
     }
-
-    pub fn check_acp_child_publication<B: SessionBackends>(
-        &self,
-        members: &EntryRegistry<B>,
-        id: &str,
-        cancelled: bool,
-    ) -> Result<(), ThreadAssemblyError> {
-        if self.publication_blocked(id) || cancelled {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        if !members.get(id).is_some_and(
-            |entry| matches!(&entry.runtime, AgentRuntime::Acp(acp) if !acp.is_cancelled()),
-        ) {
-            return Err(ThreadAssemblyError::Identity(id.into()));
-        }
-        Ok(())
-    }
 }

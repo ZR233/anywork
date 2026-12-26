@@ -3,16 +3,19 @@ import 'package:anywork_client/studio_client.dart'
     show DomainSyncStatus, DomainSyncPhase;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/routing/app_route.dart';
 import '../../presentation/providers/client_provider.dart';
 import '../../presentation/providers/account_domains.dart';
 import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
+import 'agent_profile_acp_accounts.dart';
 import 'agent_workspace_mode_label.dart';
 import 'settings_agent_profile_dialog.dart';
 import 'settings_agent_routes.dart';
 import 'settings_common.dart';
 import 'settings_scope.dart';
+import 'settings_section.dart';
 import '../../presentation/providers/typed_observation.dart';
 
 String _systemAgentName(BuildContext context, AgentProfileView profile) {
@@ -49,7 +52,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
   }
 
   Future<void> _editProfile([AgentProfileView? profile]) async {
-    await showDialog<void>(
+    final openAccounts = await showDialog<bool>(
       context: context,
       builder: (context) => Consumer(
         builder: (context, ref, child) => AgentProfileDialog(
@@ -59,9 +62,14 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
               .settingsCommands
               .saveUserAgentProfile,
           accounts: ref.watch(modelSelectionAccountsProvider),
+          acpAccounts: ref.watch(agentProfileAcpAccountsProvider),
+          onOpenAcpAccounts: () => Navigator.pop(context, true),
         ),
       ),
     );
+    if (openAccounts == true && mounted) {
+      const SettingsRoute(section: SettingsSection.accounts).go(context);
+    }
   }
 
   @override
@@ -76,6 +84,11 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
         ? const DomainSyncStatus()
         : DomainSyncStatus.fromObservation(observation);
     final profiles = profilesState?.data.profiles ?? const <AgentProfileView>[];
+    final acpAccounts =
+        visible &&
+            profiles.any((profile) => profile.binding is AcpAgentBindingView)
+        ? ref.watch(agentProfileAcpAccountsProvider)
+        : null;
     final filtered = profiles.where((profile) {
       final name = profile.system
           ? _systemAgentName(context, profile)
@@ -169,8 +182,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
                                     onChanged: (enabled) =>
                                         _setSystemEnabled(profile, enabled),
                                   )
-                                else if (profile.binding
-                                    is NativeAgentBindingView)
+                                else
                                   TextButton.icon(
                                     key: ValueKey(
                                       'agent-profile-edit-${profile.id}',
@@ -183,11 +195,18 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
                                     label: Text(
                                       context.l10n.settingsAgentsEditTooltip,
                                     ),
-                                  )
-                                else
-                                  const Text('ACP · not executable'),
+                                  ),
                               ],
                               children: [
+                                if (profile.binding case AcpAgentBindingView(
+                                  :final accountId,
+                                ))
+                                  Text(
+                                    '${context.l10n.accountsAcp} · ${agentProfileAcpAccountLabel(context, acpAccounts, accountId)}',
+                                    style: context.text.bodySmall?.copyWith(
+                                      color: context.colors.onSurfaceVariant,
+                                    ),
+                                  ),
                                 if (profile.system)
                                   AgentRouteConnector(role: profile.id),
                               ],
