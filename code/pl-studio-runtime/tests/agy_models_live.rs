@@ -5,7 +5,7 @@
 //!   --test agy_models_live -- --ignored --nocapture
 #![cfg(target_os = "linux")]
 
-#[path = "support/mod.rs"]
+#[expect(dead_code, reason = "shared isolated runtime fixtures")]
 mod support;
 
 use anyhow::{Context, Result, ensure};
