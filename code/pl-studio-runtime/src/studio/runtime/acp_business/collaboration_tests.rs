@@ -3103,6 +3103,14 @@ fn acp_spawn_request(profile: &str, options: serde_json::Value) -> Result<AgentS
     }))?)
 }
 
+fn host_mcp_native_spawn_request(message: &str) -> Result<AgentSpawn> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "profileId": "host-mcp-native",
+        "taskSummary": "Verify Native child publication",
+        "message": message,
+    }))?)
+}
+
 #[tokio::test]
 async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_model_options()
 -> Result<()> {
@@ -4968,8 +4976,7 @@ async fn closed_parent_observer_cannot_retract_accepted_native_or_acp_send() -> 
             spawn_child(&fixture, &owner, &caller, &host, false).await?;
         let (cursor, _, _) = acp_parent_report(&owner, &caller, None).await?;
         wait_for_acknowledged_report(&resources, first.completion_sequence).await?;
-        let mut request = acp_spawn_request("host-mcp-native", json!([]))?;
-        request.message = "bootstrap".into();
+        let request = host_mcp_native_spawn_request("bootstrap")?;
         let spawned = host
             .spawn(call(&host, &caller, "bootstrap"), request)
             .await?;
@@ -5092,7 +5099,7 @@ async fn closed_parent_observer_cannot_retract_accepted_native_or_acp_spawn() ->
         let native_spawn = host
             .spawn(
                 call(&host, &caller, "native-acceptance"),
-                acp_spawn_request("host-mcp-native", json!([]))?,
+                host_mcp_native_spawn_request("first child task")?,
             )
             .await?;
         for spawned in [&acp, &native_spawn] {
