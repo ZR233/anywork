@@ -62,8 +62,9 @@ class AccountsListView extends StatelessWidget {
     );
 
     final actions = Wrap(
-      spacing: 10,
+      spacing: 8,
       runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         FilledButton.tonalIcon(
           style: accountActionButtonStyle(context),
@@ -137,11 +138,15 @@ class AccountsListView extends StatelessWidget {
                   constraints.maxWidth >=
                       760 * MediaQuery.textScalerOf(context).scale(1)
                   ? Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: heading),
                         const SizedBox(width: 16),
-                        actions,
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: actions,
+                          ),
+                        ),
                       ],
                     )
                   : Column(
@@ -149,21 +154,20 @@ class AccountsListView extends StatelessWidget {
                       children: [heading, const SizedBox(height: 16), actions],
                     ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             LayoutBuilder(
               builder: (context, constraints) {
-                final compact = constraints.maxWidth < 680;
-                final searchBox = SizedBox(
-                  width: compact ? constraints.maxWidth : 280,
-                  child: AccountRawTextField(
-                    key: const ValueKey<String>('accounts-search'),
-                    value: AccountTextPresentation(raw: value.search),
-                    label: l10n.settingsSearchAccounts,
-                    prefixIcon: const Icon(Icons.search),
-                    onChanged: onSearchChanged,
-                  ),
+                final textScale = MediaQuery.textScalerOf(context).scale(1);
+                final compact = constraints.maxWidth < 680 * textScale;
+                final searchBox = AccountRawTextField(
+                  key: const ValueKey<String>('accounts-search'),
+                  value: AccountTextPresentation(raw: value.search),
+                  label: l10n.settingsSearchAccounts,
+                  prefixIcon: const Icon(Icons.search),
+                  onChanged: onSearchChanged,
                 );
-                final rightGroup = Wrap(
+                final filters = Wrap(
+                  alignment: compact ? WrapAlignment.start : WrapAlignment.end,
                   spacing: 8,
                   runSpacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
@@ -216,16 +220,18 @@ class AccountsListView extends StatelessWidget {
                               color: scheme.primary,
                             ),
                             const SizedBox(width: 6),
-                            Text(
-                              l10n.accountsUpgradableCount(
-                                value.upgradableCount,
-                              ),
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: scheme.primary,
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
+                            Flexible(
+                              child: Text(
+                                l10n.accountsUpgradableCount(
+                                  value.upgradableCount,
+                                ),
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
                             ),
                           ],
@@ -233,24 +239,44 @@ class AccountsListView extends StatelessWidget {
                       ),
                     if (value.phase == AccountListPhase.ready &&
                         value.search.trim().isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 4),
-                        child: Text(
-                          l10n.accountsVisibleCount(value.members.length),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                      Text(
+                        l10n.accountsVisibleCount(value.members.length),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                   ],
                 );
-                return Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 16,
-                  runSpacing: 12,
-                  children: [searchBox, rightGroup],
+                const gap = 16.0;
+                // Let the filters use their natural width while reserving
+                // enough room to type before they need to wrap.
+                final minSearchWidth = 176 * textScale;
+                return Flex(
+                  direction: compact ? Axis.vertical : Axis.horizontal,
+                  spacing: gap,
+                  children: [
+                    Flexible(
+                      flex: compact ? 0 : 1,
+                      fit: FlexFit.tight,
+                      child: SizedBox(
+                        width: compact ? constraints.maxWidth : null,
+                        child: searchBox,
+                      ),
+                    ),
+                    if (filters.children.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: compact
+                            ? BoxConstraints.tightFor(
+                                width: constraints.maxWidth,
+                              )
+                            : BoxConstraints(
+                                maxWidth:
+                                    constraints.maxWidth - gap - minSearchWidth,
+                              ),
+                        child: filters,
+                      ),
+                  ],
                 );
               },
             ),
@@ -331,7 +357,7 @@ class AccountsListView extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       for (var i = 0; i < value.members.length; i++) ...[
-                        if (i > 0) const SizedBox(height: 12),
+                        if (i > 0) const SizedBox(height: 10),
                         cardBuilder(
                           context,
                           value.members[i],

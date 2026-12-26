@@ -106,17 +106,15 @@ class AccountStatusBadge extends StatelessWidget {
                   ],
                   Flexible(
                     fit: FlexFit.loose,
-                    child: RichText(
-                      text: TextSpan(
-                        text: label,
-                        style: DefaultTextStyle.of(labelContext).style,
+                    // Keep the chip's label style, without inheriting a
+                    // surrounding single-line limit.
+                    child: DefaultTextStyle(
+                      style: DefaultTextStyle.of(labelContext).style,
+                      child: Text(
+                        label,
+                        softWrap: true,
+                        overflow: TextOverflow.clip,
                       ),
-                      maxLines: null,
-                      softWrap: true,
-                      overflow: TextOverflow.clip,
-                      textScaler: MediaQuery.textScalerOf(labelContext),
-                      locale: Localizations.localeOf(labelContext),
-                      textDirection: Directionality.of(labelContext),
                     ),
                   ),
                 ],
@@ -150,22 +148,49 @@ class AccountUsageView extends StatelessWidget {
   final bool showUpdated;
   final bool showHealth;
 
+  /// A list row can display the bare credential prompt alongside its statuses.
+  /// Anything with retained query details still belongs in the usage section.
+  static String? standaloneMissingCredentialLabel(
+    AppLocalizations l10n,
+    AccountUsagePresentation value,
+  ) {
+    if (value.phase != AccountQueryPhase.missingCredential ||
+        _hasContent(value) ||
+        value.balanceHealth != AccountBalanceHealth.unknown ||
+        value.hasLastGood ||
+        value.updatedLabel != null ||
+        value.error != null ||
+        value.canRetry) {
+      return null;
+    }
+    return _missingCredentialLabel(l10n, value);
+  }
+
+  static bool _hasContent(AccountUsagePresentation value) =>
+      value.balances.isNotEmpty ||
+      value.quotas.isNotEmpty ||
+      value.levelLabel != null ||
+      value.emptyLabel != null;
+
+  static String _missingCredentialLabel(
+    AppLocalizations l10n,
+    AccountUsagePresentation value,
+  ) => value.missingCredentialLabel ?? l10n.settingsUsageApiKeyMissing;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final refreshing = value.phase == AccountQueryPhase.loading;
-    final hasContent =
-        value.balances.isNotEmpty ||
-        value.quotas.isNotEmpty ||
-        value.levelLabel != null ||
-        value.emptyLabel != null;
+    final hasContent = _hasContent(value);
     final phaseLabel = switch (value.phase) {
       AccountQueryPhase.idle => l10n.accountsQueryIdle,
       AccountQueryPhase.loading =>
         hasContent ? null : l10n.settingsUsageRefreshing,
       AccountQueryPhase.unsupported => l10n.accountsQueryUnsupported,
-      AccountQueryPhase.missingCredential =>
-        value.missingCredentialLabel ?? l10n.settingsUsageApiKeyMissing,
+      AccountQueryPhase.missingCredential => _missingCredentialLabel(
+        l10n,
+        value,
+      ),
       AccountQueryPhase.failed => l10n.accountsQueryFailed,
       AccountQueryPhase.ready => null,
     };

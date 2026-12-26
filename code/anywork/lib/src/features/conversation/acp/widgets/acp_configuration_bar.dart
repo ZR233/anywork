@@ -201,20 +201,21 @@ class AcpConfigurationBar extends StatelessWidget {
     final isModel =
         control is AcpSelectConfigControl &&
         control.category == AcpConfigCategoryKind.model;
-    final contentWidth = (MediaQuery.sizeOf(context).width - 144).clamp(
-      160.0,
-      420.0,
-    );
-    bool hasPrice(Iterable<AcpSelectChoicePresentation> options) =>
-        isModel &&
-        options.any((option) {
-          final reference = references[option.value];
-          return reference?.quote != null ||
-              reference?.planner != null ||
-              reference?.executor != null;
-        });
-    Widget choice(AcpSelectChoicePresentation option, bool showPrices) =>
-        Tooltip(
+    List<Widget> items(List<AcpSelectChoicePresentation> options) {
+      final showPrices =
+          isModel &&
+          options.any((option) {
+            final reference = references[option.value];
+            return reference?.quote != null ||
+                reference?.planner != null ||
+                reference?.executor != null;
+          });
+      final layout = showPrices ? _ModelPriceLayout(context) : null;
+
+      Widget choice(AcpSelectChoicePresentation option) {
+        final reference = showPrices ? references[option.value] : null;
+        final selected = option.value == current;
+        return Tooltip(
           message: option.description ?? option.name,
           child: MenuItemButton(
             key: ValueKey(
@@ -225,168 +226,198 @@ class AcpConfigurationBar extends StatelessWidget {
                       ? onSelectLegacyMode(option.value)
                       : onSelectValue(control.id, option.value)
                 : null,
-            style: showPrices
-                ? MenuItemButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    visualDensity: VisualDensity.standard,
-                  )
+            style: layout == null ? null : _ModelPriceLayout.itemStyle,
+            leadingIcon: layout == null
+                ? Icon(selected ? Icons.check_rounded : null, size: 16)
                 : null,
-            leadingIcon: Icon(
-              option.value == current ? Icons.check_rounded : null,
-              size: 16,
-            ),
-            child: _choiceLabel(
-              context,
-              option.name,
-              isModel ? references[option.value] : null,
-              showPrices ? contentWidth : null,
-            ),
+            child:
+                layout?.choice(context, option.name, reference, selected) ??
+                Text(option.name),
           ),
         );
+      }
+
+      return [
+        if (layout != null) layout.header(context),
+        for (final option in options) choice(option),
+      ];
+    }
+
     return [
-      if (hasPrice(flat)) _priceHeader(context, contentWidth),
-      for (final option in flat) choice(option, hasPrice(flat)),
+      ...items(flat),
       for (final group in groups)
         SubmenuButton(
           key: ValueKey(('acp-config-group', control.id, group.id)),
-          menuChildren: [
-            if (hasPrice(group.options)) _priceHeader(context, contentWidth),
-            for (final option in group.options)
-              choice(option, hasPrice(group.options)),
-          ],
+          menuChildren: items(group.options),
           child: Text(group.name),
         ),
     ];
   }
 }
 
-Widget _choiceLabel(
-  BuildContext context,
-  String name,
-  AcpModelReferencePresentation? reference,
-  double? width,
-) {
-  if (width == null) return Text(name);
-  final l10n = context.l10n;
-  final columnWidth = _priceColumnWidth(width);
-  final style = Theme.of(context).textTheme.bodySmall;
-  Widget priceCell(String value) => SizedBox(
-    width: columnWidth,
-    child: Align(
-      alignment: Alignment.centerRight,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text('\$$value', textAlign: TextAlign.end, style: style),
+class _ModelPriceLayout {
+  _ModelPriceLayout(BuildContext context)
+    : width =
+          (MediaQuery.sizeOf(context).width -
+                  MediaQuery.paddingOf(context).horizontal -
+                  24)
+              .clamp(0.0, 420.0);
+
+  static const _inset = 12.0;
+  static const _checkWidth = 16.0;
+  static const _gap = 8.0;
+  static const _roleWidth = 98.0;
+
+  // Both header and choice own the same padding and check slot; no alignment
+  // depends on Material's automatic leading-icon spacing or theme density.
+  static const itemStyle = ButtonStyle(
+    padding: WidgetStatePropertyAll(EdgeInsets.zero),
+    minimumSize: WidgetStatePropertyAll(Size.zero),
+    visualDensity: VisualDensity.standard,
+  );
+
+  final double width;
+  bool get _stacked => width < 360;
+  double get _priceWidth => (width * .13).clamp(0.0, 54.0);
+
+  Widget _frame(Widget content, {bool selected = false}) => SizedBox(
+    width: width,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: _inset),
+      child: Row(
+        children: [
+          SizedBox(
+            width: _checkWidth,
+            child: selected
+                ? const Icon(Icons.check_rounded, size: _checkWidth)
+                : null,
+          ),
+          const SizedBox(width: _gap),
+          Expanded(child: content),
+        ],
       ),
     ),
   );
-  Widget line(
-    String label,
-    AcpReferenceRatePresentation? rate, {
-    bool isName = false,
-  }) => Row(
+
+  Widget _columns(Widget label, {Widget? input, Widget? output}) => Row(
     children: [
-      Expanded(
-        child: Text(
-          label,
-          maxLines: isName ? 2 : null,
-          overflow: isName ? TextOverflow.ellipsis : null,
-          style: isName ? null : style,
+      Expanded(child: label),
+      for (final cell in [input, output])
+        SizedBox(
+          width: _priceWidth,
+          child: Align(alignment: AlignmentDirectional.centerEnd, child: cell),
         ),
-      ),
-      if (rate != null) ...[
-        priceCell(rate.input),
-        priceCell(rate.output),
-      ] else
-        SizedBox(width: columnWidth * 2),
     ],
   );
-  final sources = <String>{
-    if (reference?.quote case final quote?) quote.source,
-    if (reference?.planner case final planner?) planner.source,
-    if (reference?.executor case final executor?) executor.source,
-  };
-  final rows = <Widget>[
-    if (reference?.quote case final quote?)
-      line(name, quote, isName: true)
-    else
-      line(name, null, isName: true),
-    if (reference?.planner case final planner?)
-      Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: line(l10n.acpModelPricePlanner, planner),
+
+  Widget header(BuildContext context) {
+    final l10n = context.l10n;
+    final style = Theme.of(context).textTheme.bodySmall;
+    return IgnorePointer(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _frame(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: _columns(
+                Text(
+                  '${l10n.acpModelPriceReferenceLabel} · ${l10n.acpModelPriceUnit}',
+                  style: style,
+                ),
+                input: Text(l10n.acpModelPriceInput, style: style),
+                output: Text(l10n.acpModelPriceOutput, style: style),
+              ),
+            ),
+          ),
+          SizedBox(
+            width: width,
+            child: const Divider(height: 5, indent: _inset, endIndent: _inset),
+          ),
+        ],
       ),
-    if (reference?.executor case final executor?)
-      Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: line(l10n.acpModelPriceExecutor, executor),
-      ),
-  ];
-  final content = SizedBox(
-    width: width,
-    child: Column(
+    );
+  }
+
+  Widget choice(
+    BuildContext context,
+    String name,
+    AcpModelReferencePresentation? reference,
+    bool selected,
+  ) {
+    final l10n = context.l10n;
+    final style = Theme.of(context).textTheme.bodySmall;
+    final digits = style?.copyWith(
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    Widget amount(String value) => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text('\$$value', style: digits),
+    );
+    Widget rateRow(Widget label, AcpReferenceRatePresentation? rate) =>
+        _columns(
+          label,
+          input: rate == null ? null : amount(rate.input),
+          output: rate == null ? null : amount(rate.output),
+        );
+
+    final nameLabel = Text(name, maxLines: 2, overflow: TextOverflow.ellipsis);
+    final quote = reference?.quote;
+    final planner = reference?.planner;
+    final executor = reference?.executor;
+    final combined = planner != null || executor != null;
+    final roles = Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: rows,
-    ),
-  );
-  if (sources.isEmpty) return content;
-  return Tooltip(
-    message: '${l10n.acpModelPriceReference}\n${sources.join('\n')}',
-    child: content,
-  );
-}
-
-double _priceColumnWidth(double width) => (width * .22).clamp(52.0, 74.0);
-
-Widget _priceHeader(BuildContext context, double width) {
-  final l10n = context.l10n;
-  final columnWidth = _priceColumnWidth(width);
-  final style = Theme.of(context).textTheme.bodySmall;
-  Widget heading(String text) => SizedBox(
-    width: columnWidth,
-    child: Align(
-      alignment: Alignment.centerRight,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(text, style: style),
-      ),
-    ),
-  );
-  return IgnorePointer(
-    child: Padding(
-      padding: EdgeInsets.fromLTRB(
-        28 +
-            (12 + Theme.of(context).visualDensity.horizontal * 2).clamp(
-              4.0,
-              20.0,
-            ),
-        8,
-        12,
-        4,
-      ),
-      child: SizedBox(
-        width: width,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '${l10n.acpModelPriceReferenceLabel} · ${l10n.acpModelPriceUnit}',
-              style: style,
-            ),
-            Row(
-              children: [
-                const Expanded(child: SizedBox()),
-                heading(l10n.acpModelPriceInput),
-                heading(l10n.acpModelPriceOutput),
-              ],
-            ),
-          ],
+      children: [
+        if (planner != null)
+          rateRow(Text(l10n.acpModelPricePlanner, style: style), planner),
+        if (planner != null && executor != null) const SizedBox(height: 4),
+        if (executor != null)
+          rateRow(Text(l10n.acpModelPriceExecutor, style: style), executor),
+      ],
+    );
+    final Widget details;
+    if (!combined) {
+      details = rateRow(nameLabel, quote);
+    } else if (_stacked || quote != null) {
+      details = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [rateRow(nameLabel, quote), const SizedBox(height: 4), roles],
+      );
+    } else {
+      details = Row(
+        children: [
+          Expanded(child: nameLabel),
+          const SizedBox(width: _gap),
+          SizedBox(width: _roleWidth + _priceWidth * 2, child: roles),
+        ],
+      );
+    }
+    final content = _frame(
+      ConstrainedBox(
+        constraints: BoxConstraints(minHeight: combined ? 60 : 40),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: details,
+          ),
         ),
       ),
-    ),
-  );
+      selected: selected,
+    );
+    final sources = {
+      if (quote != null) quote.source,
+      if (planner != null) planner.source,
+      if (executor != null) executor.source,
+    };
+    return sources.isEmpty
+        ? content
+        : Tooltip(
+            message: '${l10n.acpModelPriceReference}\n${sources.join('\n')}',
+            child: content,
+          );
+  }
 }
 
 StudioMenuLabel _inlineLabel(
