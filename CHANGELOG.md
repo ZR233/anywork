@@ -22,6 +22,30 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.118.0](https://github.com/ZR233/anywork/compare/v6.117.0...v6.118.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 自动分发改用返回的账号标识、profileIds 和统一 modelSelection；自动模式不再接受 acpConfig。既有 ChatGPT 显式计费设置将对后续估算生效。
+
+### Features
+
+* **model:** 重构供应商模拟服务并支持协议校验与故障回放 ([#1014](https://github.com/ZR233/anywork/issues/1014)) ([8a55c63](https://github.com/ZR233/anywork/commit/8a55c63e39a6ee6858de54774ecc04476c00140a))
+* **studio:** 支持拖放与 @ 引用会话并按需查阅历史 ([#1016](https://github.com/ZR233/anywork/issues/1016)) ([0521d81](https://github.com/ZR233/anywork/commit/0521d81b2de3905703095bc118209c340651f046))
+* **studio:** 统一账号计费和自动选模，接入 agy 全系列参考价 ([#1015](https://github.com/ZR233/anywork/issues/1015)) ([eef6407](https://github.com/ZR233/anywork/commit/eef6407db2fb75c584255fc376f9df0d5989ddb8))
+
+
+### Bug Fixes
+
+* **studio:** 统一 ACP 与普通会话的工作组条目和活动标题 ([#1011](https://github.com/ZR233/anywork/issues/1011)) ([5a35141](https://github.com/ZR233/anywork/commit/5a35141b4b4f9f997d07da8caf5b5b957090fd01))
+* **studio:** 顶栏直达智能体列表并从底栏查看当前详情 ([#1013](https://github.com/ZR233/anywork/issues/1013)) ([c6ae0f0](https://github.com/ZR233/anywork/commit/c6ae0f07a036b867cdfbbcd38e0da888cdaeeb2b))
+
+
+### Refactoring
+
+* **model:** 分离模型目录、协议能力与账号计价 ([#1010](https://github.com/ZR233/anywork/issues/1010)) ([8bc7f69](https://github.com/ZR233/anywork/commit/8bc7f69978902c20b9009e6c7c2d61d0549f3726))
+
 ## [6.117.0](https://github.com/ZR233/anywork/compare/v6.116.0...v6.117.0) (2026-12-26)
 
 
