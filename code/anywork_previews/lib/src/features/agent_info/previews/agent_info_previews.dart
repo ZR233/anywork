@@ -514,7 +514,7 @@ SubagentList _members() {
       member(4, 'worktree_executor', '接入搜索快捷键', 'Kimi K2'),
       member(15, 'reviewer', '核对回归用例', 'GPT-5.4'),
       member(1, '测试者', '确认索引更新方式', 'Kimi K2', status: SubagentStatus.input),
-      member(11, '文档作者', '编写使用说明', 'GLM-5'),
+      member(11, '文档作者', '编写使用说明', 'GLM-5', status: SubagentStatus.idle),
       member(18, 'explorer', '检查索引缓存', 'GLM-5', status: SubagentStatus.closed),
     ]),
   );
@@ -540,7 +540,7 @@ Widget _sidebar(bool dark) => _host(
       ConversationSidebarPanelEntry(
         kind: ConversationSidebarPanelKind.agentInfo,
         icon: Icons.smart_toy_outlined,
-        label: '智能体信息',
+        label: '智能体',
         builder: (_) => _members(),
       ),
     ],
