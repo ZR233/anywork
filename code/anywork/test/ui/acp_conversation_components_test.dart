@@ -1550,8 +1550,40 @@ void main() {
         harness.scope(const AcpTimelineConnector(threadId: 'thread')),
       );
       await tester.pumpAndSettle();
+      harness.emit(
+        AcpHostToolsUpdatedEventView([
+          AcpToolCallView(
+            toolCallId: const AcpToolCallId('owner-display-not-peer-id'),
+            name: 'anywork_show_files',
+            title: 'anywork_show_files',
+            kind: AcpToolKindView.execute,
+            status: AcpToolCallStatusView.completed,
+            rawOutput: AcpJsonObject({
+              'displayId': const AcpJsonString('disp-acp-1'),
+            }),
+          ),
+        ]),
+      );
+      await pumpClientUntil(
+        tester,
+        () =>
+            harness.owner.state.content
+                .whereType<AcpConversationToolItem>()
+                .length ==
+            2,
+        'peer and owner both report the stored delivery',
+      );
+      await tester.pumpAndSettle();
 
       expect(find.byType(TimelineAttachmentsView), findsOneWidget);
+      expect(
+        tester
+            .widget<AcpConversationContentView>(
+              find.byType(AcpConversationContentView),
+            )
+            .rows,
+        hasLength(1),
+      );
       expect(find.text('生成产物'), findsOneWidget);
       expect(find.text('report.md'), findsOneWidget);
       expect(find.text('summary.pdf'), findsOneWidget);

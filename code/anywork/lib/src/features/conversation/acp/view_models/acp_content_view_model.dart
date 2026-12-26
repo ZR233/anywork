@@ -268,6 +268,7 @@ TimelineToolPresentation mapAcpToolPresentation(
         _firstNonBlank(fields.title, fields.name) ??
         id.value,
     acpHostToolName: hostName,
+    acpTitleToolName: identity.titleToolName,
     acpProgram: hostName == 'anywork_run_code'
         ? (ownerObservation: isHostExecution, source: source)
         : null,
@@ -304,7 +305,10 @@ TimelineToolPresentation mapAcpToolPresentation(
         'acpTitle': title,
     },
     acpResult:
-        fields.kind == AcpToolKindView.execute || hostName == 'anywork_run_code'
+        fields.kind == AcpToolKindView.execute ||
+            hostName == 'anywork_run_code' ||
+            hostName == 'anywork_exec' ||
+            hostName == 'anywork_exec_command'
         ? _projectAcpExecutionResult(
             fields.rawOutput,
             isHostMcp: hostName != null && !isHostExecution,
@@ -600,11 +604,25 @@ String formatCompactBigIntTokens(BigInt value) {
   return '${thousands.toStringAsFixed(thousands >= 100 ? 0 : 1)}k';
 }
 
+bool hasVisibleAcpThought(AcpConversationMessagePart part) => part.chunks.any(
+  (chunk) => switch (chunk.content) {
+    AcpTextContentView(:final text) => text.trim().isNotEmpty,
+    _ => true,
+  },
+);
+
 bool hasConversationalAcpContent(List<AcpConversationContentItem> content) {
   for (final item in content) {
     switch (item) {
-      case AcpConversationMessageItem():
-        return true;
+      case AcpConversationMessageItem(:final parts, :final operationId):
+        if (operationId != null ||
+            parts.any(
+              (part) =>
+                  part.kind != AcpEntryKindView.thought ||
+                  hasVisibleAcpThought(part),
+            )) {
+          return true;
+        }
       case AcpConversationToolItem():
         return true;
       case AcpConversationUpdateItem(:final update):
@@ -713,11 +731,13 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
   required bool isLastAndRunning,
   List<AcpContentBlockView> extraSummaryBlocks = const [],
 }) {
-  final itemId = item is AcpConversationMessageItem && item.operationId != null
-      ? '$threadId:composer:${item.targetInstance}:${item.operationId}'
-      : partIndex == 0
-      ? '$threadId:$index'
-      : '$threadId:$index:$partIndex';
+  final itemId = switch (item) {
+    AcpConversationMessageItem(:final targetInstance, operationId: final op?) =>
+      '$threadId:composer:$targetInstance:$op',
+    AcpConversationToolItem(:final toolCallId, :final isHostExecution) =>
+      '$threadId:${isHostExecution ? 'host' : 'peer'}:${toolCallId.value}',
+    _ => partIndex == 0 ? '$threadId:$index' : '$threadId:$index:$partIndex',
+  };
   return switch (item) {
     AcpConversationMessageItem(operationId: _?) =>
       AcpTimelineItemPresentation.userMessage(
@@ -744,6 +764,11 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
         final terminals = <String>[];
         final diffs = <TimelinePatchDocument>[];
         final contentBlocks = <AcpContentBlockPresentation>[];
+        final displayId = extractAcpFileDisplayId(
+          fields,
+          meta: meta,
+          isHostExecution: isHostExecution,
+        );
         final toolContents = fields.content ?? const <AcpToolCallContentView>[];
         for (var i = 0; i < toolContents.length; i++) {
           switch (toolContents[i]) {
@@ -761,7 +786,7 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
           }
         }
         return AcpTimelineItemPresentation.toolCall(
-          id: itemId,
+          id: displayId == null ? itemId : '$threadId:display:$displayId',
           toolCallId: toolCallId.value,
           tool: mapAcpToolPresentation(
             toolCallId,
@@ -772,11 +797,7 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
           status: mapAcpToolStatus(fields.status),
           kindLabel: fields.kind?.name,
           rawName: fields.name,
-          fileDisplayId: extractAcpFileDisplayId(
-            fields,
-            meta: meta,
-            isHostExecution: isHostExecution,
-          ),
+          fileDisplayId: displayId,
           locations: locations,
           terminals: terminals,
           diffs: diffs,

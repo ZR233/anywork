@@ -2,13 +2,15 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 
 import 'package:anywork/src/features/conversation/acp/view_models/acp_tool_display_identity.dart';
+import 'package:anywork/src/features/conversation/acp/view_models/acp_timeline_view_model.dart';
+import 'package:anywork/src/features/conversation/acp/state/acp_timeline_row.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expandable_item.dart';
-import 'package:gpt_markdown/custom_widgets/code_field.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/support/run_code_detail_body.dart';
-import 'package:anywork/src/features/conversation/acp/widgets/acp_tool_card.dart';
+import 'package:anywork/src/features/conversation/acp/widgets/acp_work_group_member_view.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_registry.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork_client/acp_sessions.dart';
@@ -53,12 +55,200 @@ AcpTimelineToolCallItem _card({
 }
 
 void main() {
+  testWidgets('only the receipt for the same owner Program is coalesced', (
+    tester,
+  ) async {
+    const source = AcpJsonString('return 42');
+    const diagnostic = AcpJsonString('peer 独有信息');
+    AcpToolEntryChangeView receipt(
+      int index,
+      String id,
+      String program, {
+      Map<String, AcpJsonValue> extraOutput = const {},
+      Map<String, AcpJsonValue> extraInput = const {},
+      AcpJsonString input = source,
+      bool structured = false,
+      bool error = false,
+      List<AcpToolCallContentView> content = const [],
+      AcpJsonObject? meta,
+    }) {
+      final payload = AcpJsonObject({
+        'id': AcpJsonString(program),
+        'reason': const AcpJsonString('detached'),
+        'status': const AcpJsonString('running'),
+        'cursor': const AcpJsonString('cursor'),
+        ...extraOutput,
+      });
+      return AcpToolEntryChangeView(
+        index: index,
+        call: AcpToolCallView(
+          toolCallId: AcpToolCallId(id),
+          title: 'Run program',
+          name: 'mcp_anywork_anywork_run_code',
+          kind: AcpToolKindView.execute,
+          status: AcpToolCallStatusView.completed,
+          rawInput: AcpJsonObject({'input': input, ...extraInput}),
+          rawOutput: structured
+              ? AcpJsonObject({
+                  'structuredContent': payload,
+                  'isError': AcpJsonBool(error),
+                })
+              : payload,
+          content: content,
+          meta: meta,
+        ),
+      );
+    }
+
+    AcpToolCallView owner(String id) => AcpToolCallView(
+      toolCallId: AcpToolCallId(id),
+      title: 'anywork_run_code',
+      name: 'anywork_run_code',
+      kind: AcpToolKindView.execute,
+      status: AcpToolCallStatusView.completed,
+      rawInput: source,
+    );
+    final harness = await AcpComponentHarness.create(
+      entries: [
+        receipt(0, 'provider-echo', 'owner-program'),
+        receipt(1, 'independent-call', 'other-program'),
+        receipt(
+          2,
+          'plain-diagnostic',
+          'owner-program',
+          extraOutput: {'diagnostic': diagnostic},
+        ),
+        receipt(
+          3,
+          'structured-diagnostic',
+          'owner-program',
+          structured: true,
+          extraOutput: {'diagnostic': diagnostic},
+        ),
+        receipt(
+          4,
+          'peer-parameters',
+          'owner-program',
+          extraInput: {'toolSummary': diagnostic},
+        ),
+        receipt(
+          5,
+          'source-conflict',
+          'owner-program',
+          input: const AcpJsonString('return 12'),
+        ),
+        receipt(
+          6,
+          'error-envelope',
+          'owner-program',
+          structured: true,
+          error: true,
+        ),
+        receipt(
+          7,
+          'rich-content',
+          'owner-program',
+          content: const [
+            AcpToolContentView(
+              content: AcpTextContentView(text: 'rich detail'),
+            ),
+          ],
+        ),
+        receipt(
+          8,
+          'identity-conflict',
+          'owner-program',
+          meta: AcpJsonObject({
+            'mcp': AcpJsonObject({
+              'server': const AcpJsonString('other'),
+              'tool': const AcpJsonString('anywork_run_code'),
+            }),
+          }),
+        ),
+        receipt(9, 'same-target-1', 'second-owner'),
+        receipt(10, 'same-target-2', 'second-owner'),
+      ],
+    );
+    addTearDown(() => harness.close(tester));
+    harness.emit(
+      AcpHostToolsUpdatedEventView([
+        owner('owner-program'),
+        owner('second-owner'),
+      ]),
+    );
+    await pumpClientUntil(
+      tester,
+      () => harness.owner.state.content.length == 13,
+      'owner observations and all peer calls',
+    );
+    final row =
+        mapAcpTimelineRows(
+              threadId: 'thread',
+              content: harness.owner.state.content,
+              running: false,
+            ).single
+            as AcpTimelineProcessRow;
+    final tools = {
+      for (final tool in row.items.whereType<AcpTimelineToolCallItem>())
+        tool.toolCallId: tool,
+    };
+    expect(tools.keys, [
+      'independent-call',
+      'plain-diagnostic',
+      'structured-diagnostic',
+      'peer-parameters',
+      'source-conflict',
+      'error-envelope',
+      'rich-content',
+      'identity-conflict',
+      'same-target-1',
+      'same-target-2',
+      'owner-program',
+      'second-owner',
+    ]);
+    for (final id in ['plain-diagnostic', 'structured-diagnostic']) {
+      expect(tools[id]!.tool.output, contains(diagnostic.value));
+    }
+    expect(
+      tools['peer-parameters']!.tool.arguments,
+      contains(diagnostic.value),
+    );
+    expect(tools['rich-content']!.contentBlocks, [
+      const AcpTextBlockPresentation(text: 'rich detail'),
+    ]);
+  });
+
+  testWidgets('exact MCP title aliases never override structured identity', (
+    tester,
+  ) async {
+    const title = 'MCP Tool anywork_run_code';
+    final conflicting = AcpJsonObject({
+      'mcp': AcpJsonObject({
+        'server': const AcpJsonString('different-server'),
+        'tool': const AcpJsonString('anywork_run_code'),
+      }),
+    });
+    for (final (text, meta, expected) in [
+      (title, null, '运行代码'),
+      (title, conflicting, title),
+      ('$title details', null, '$title details'),
+      ('MCP Tool anywork_unknown', null, 'MCP Tool anywork_unknown'),
+    ]) {
+      final item = _card(title: text, meta: meta);
+      await tester.pumpWidget(acpTestApp(AcpWorkGroupMemberView(item: item)));
+      expect(find.text(expected), findsOneWidget);
+      expect(item.tool.acpHostToolName, isNull);
+      expect(item.tool.acpProgram, isNull);
+      expect(find.text('已受理'), findsNothing);
+    }
+  });
+
   testWidgets(
     'run_code lifecycle titles are localized without ACP category metadata',
     (tester) async {
       for (final (locale, label, queued, running, succeeded, failed) in [
-        ('zh', '运行代码', '排队中', '运行中', null, '失败'),
-        ('en', 'Run code', 'Queued', 'Running', null, 'Failed'),
+        ('zh', '运行代码', '排队中', '运行中', null, null),
+        ('en', 'Run code', 'Queued', 'Running', null, null),
       ]) {
         for (final (status, expected) in [
           (AcpToolCallStatusView.pending, queued),
@@ -95,6 +285,9 @@ void main() {
           expect(row.label, label);
           expect(row.icon, Icons.code);
           expect(row.meta, expected);
+          if (status == AcpToolCallStatusView.failed) {
+            expect(row.trailingSemantics, locale == 'zh' ? '已失败' : 'Failed');
+          }
         }
       }
     },
@@ -166,7 +359,7 @@ void main() {
         await tester.pumpWidget(
           acpTestApp(
             SingleChildScrollView(
-              child: AcpToolCard(
+              child: AcpWorkGroupMemberView(
                 key: ValueKey(structured),
                 item: card,
                 initiallyExpanded: true,
@@ -178,7 +371,7 @@ void main() {
         expect(find.textContaining('已受理'), findsOneWidget);
         expect(find.textContaining('退出码'), findsNothing);
         final raw = formatAcpJsonText(output);
-        expect(find.text(raw), findsNothing);
+        expect(find.text(raw), findsOneWidget);
         if (structured) {
           expect(find.text('path'), findsOneWidget);
           expect(find.text('/workspace/result.txt'), findsOneWidget);
@@ -188,11 +381,7 @@ void main() {
           expect(find.text(literal), findsOneWidget);
           expect(find.text('17'), findsNothing);
         }
-        await tester.tap(find.text('展开全部'));
-        await tester.pumpAndSettle();
-        expect(find.text(raw), findsOneWidget);
-        await tester.tap(find.byType(TextButton).last);
-        await tester.pumpAndSettle();
+        expect(find.text('展开全部'), findsNothing);
         expect(tester.takeException(), isNull);
       }
     },
@@ -223,7 +412,7 @@ void main() {
       await tester.pumpWidget(
         acpTestApp(
           SingleChildScrollView(
-            child: AcpToolCard(item: card, initiallyExpanded: true),
+            child: AcpWorkGroupMemberView(item: card, initiallyExpanded: true),
           ),
         ),
       );
@@ -236,10 +425,10 @@ void main() {
       expect(row.icon, Icons.code);
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
       final blocks = tester
-          .widgetList<CodeField>(find.byType(CodeField))
+          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
           .toList();
-      expect(blocks.first.name, 'lua');
-      expect(blocks.first.codes, lua);
+      expect(blocks.first.language, 'lua');
+      expect(blocks.first.text, lua);
       expect(blocks, hasLength(1));
       expect(find.text('{"output":{"ok":true}}'), findsOneWidget);
       expect(
@@ -330,7 +519,11 @@ void main() {
         ) as AcpTimelineToolCallItem;
         await tester.pumpWidget(
           acpTestApp(
-            AcpToolCard(key: ValueKey(id), item: view, initiallyExpanded: true),
+            AcpWorkGroupMemberView(
+              key: ValueKey(id),
+              item: view,
+              initiallyExpanded: true,
+            ),
           ),
         );
         final row = tester.widget<TimelineActivityRow>(
@@ -339,7 +532,10 @@ void main() {
         expect(row.label, '运行代码');
         expect(row.meta, status);
         expect(find.text('lua'), findsOneWidget);
-        expect(tester.widget<CodeField>(find.byType(CodeField)).codes, source);
+        expect(
+          tester.widget<StudioCodeBlock>(find.byType(StudioCodeBlock)).text,
+          source,
+        );
         expect(find.text(value), findsOneWidget);
       }
     },
@@ -356,7 +552,7 @@ void main() {
           '{"exitCode":17,"cwd":"/peer","output":"literal"}',
         ),
       );
-      await tester.pumpWidget(acpTestApp(AcpToolCard(item: card)));
+      await tester.pumpWidget(acpTestApp(AcpWorkGroupMemberView(item: card)));
       await tester.tap(find.byType(TimelineActivityRow));
       await tester.pumpAndSettle();
       final row = tester.widget<TimelineActivityRow>(
@@ -390,7 +586,7 @@ void main() {
           'acp.tool',
         );
         await tester.pumpWidget(
-          acpTestApp(AcpToolCard(key: ValueKey(tool), item: card)),
+          acpTestApp(AcpWorkGroupMemberView(key: ValueKey(tool), item: card)),
         );
         expect(
           tester
@@ -427,7 +623,7 @@ void main() {
       ]) {
         await tester.pumpWidget(
           acpTestApp(
-            AcpToolCard(
+            AcpWorkGroupMemberView(
               item: _card(name: name, title: title),
             ),
           ),
@@ -549,7 +745,7 @@ void main() {
           meta: spec.meta,
         );
         await tester.pumpWidget(
-          acpTestApp(AcpToolCard(key: ValueKey(index), item: card)),
+          acpTestApp(AcpWorkGroupMemberView(key: ValueKey(index), item: card)),
         );
         expect(
           tester
@@ -626,7 +822,7 @@ void main() {
       ]) {
         await tester.pumpWidget(
           acpTestApp(
-            AcpToolCard(
+            AcpWorkGroupMemberView(
               item: _card(name: name, title: title, meta: meta),
             ),
           ),
@@ -645,35 +841,41 @@ void main() {
   testWidgets(
     'host styling keeps ACP failure, details and peer output instead of Native acceptance',
     (tester) async {
+      const peerOutput = 'peer result, not a Native workflow envelope';
       final card = _card(
         name: 'mcp_anywork_anywork_workflow_transition',
         status: AcpToolCallStatusView.failed,
-        output: const AcpJsonString(
-          'peer result, not a Native workflow envelope',
-        ),
+        output: const AcpJsonString(peerOutput),
       ).copyWith(locations: ['lib/main.dart:7'], terminals: ['peer-terminal']);
-      await tester.pumpWidget(acpTestApp(AcpToolCard(item: card)));
+      await tester.pumpWidget(acpTestApp(AcpWorkGroupMemberView(item: card)));
       final row = tester.widget<TimelineActivityRow>(
         find.byType(TimelineActivityRow),
       );
       expect(row.label, '推进工作流');
       expect(row.isIssue, isTrue);
-      expect(row.essentialMeta, '失败');
-      expect(find.byIcon(Icons.error_outline), findsOneWidget);
-      expect(
-        find.text('peer result, not a Native workflow envelope'),
-        findsNothing,
-      );
+      expect(row.essentialMeta, isNull);
+      expect(find.byIcon(Icons.route_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline), findsNothing);
+      final semantics = tester.ensureSemantics();
+      try {
+        await tester.pump();
+        expect(
+          find.bySemanticsLabel(RegExp(r'推进工作流.*已失败', dotAll: true)),
+          findsOneWidget,
+        );
+      } finally {
+        semantics.dispose();
+      }
+      final output = find.text(peerOutput, findRichText: true);
+      expect(output, findsNothing);
       await tester.tap(find.byType(TimelineActivityRow));
       await tester.pumpAndSettle();
-      expect(
-        find.textContaining('peer result, not a Native workflow envelope'),
-        findsWidgets,
-      );
+      expect(output, findsOneWidget);
       expect(find.text('lib/main.dart:7'), findsOneWidget);
       expect(find.textContaining('peer-terminal'), findsOneWidget);
       expect(find.textContaining('不可用'), findsNothing);
       expect(find.textContaining('待确认'), findsNothing);
+      expect(find.textContaining('未接纳'), findsNothing);
     },
   );
 
@@ -713,7 +915,9 @@ void main() {
         item: harness.owner.state.content.single,
         isLastAndRunning: false,
       ) as AcpTimelineToolCallItem;
-      await tester.pumpWidget(acpTestApp(AcpToolCard(item: mapped())));
+      await tester.pumpWidget(
+        acpTestApp(AcpWorkGroupMemberView(item: mapped())),
+      );
       expect(
         tester
             .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
@@ -756,7 +960,9 @@ void main() {
       expect(source.fields.name, 'mcp_anywork_anywork_plan_current');
       expect(source.fields.title, 'Peer completed title');
       expect(source.meta, same(meta));
-      await tester.pumpWidget(acpTestApp(AcpToolCard(item: mapped())));
+      await tester.pumpWidget(
+        acpTestApp(AcpWorkGroupMemberView(item: mapped())),
+      );
       expect(
         tester
             .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))

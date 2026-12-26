@@ -20,11 +20,10 @@ import '../../timeline/widgets/message_actions.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/timeline_expandable_item.dart';
 import '../../timeline/widgets/timeline_prompt_bubble.dart';
-import '../../timeline/widgets/timeline_reasoning_view.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
 import '../widgets/acp_content_block_view.dart';
-import '../widgets/acp_tool_card.dart';
+import '../widgets/acp_work_group_member_view.dart';
 
 typedef AcpFileDisplayWidgetBuilder = Widget Function(
   AcpTimelineToolCallItem item,
@@ -778,6 +777,7 @@ class AcpTimelineEntryView extends StatelessWidget {
   const AcpTimelineEntryView({
     super.key,
     required this.item,
+    this.storageScope,
     this.isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
@@ -786,11 +786,10 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.onOpenMarkdownResource,
     this.fileDisplayBuilder,
     this.padding = const EdgeInsets.only(bottom: 12),
-    this.workGroupMember = false,
-    this.initiallyExpanded = false,
   });
 
   final AcpTimelineItemPresentation item;
+  final String? storageScope;
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
@@ -799,8 +798,6 @@ class AcpTimelineEntryView extends StatelessWidget {
   final void Function(String uri, String text)? onOpenMarkdownResource;
   final AcpFileDisplayWidgetBuilder? fileDisplayBuilder;
   final EdgeInsetsGeometry padding;
-  final bool workGroupMember;
-  final bool initiallyExpanded;
 
   @override
   Widget build(BuildContext context) {
@@ -820,15 +817,19 @@ class AcpTimelineEntryView extends StatelessWidget {
         imageBuilder: imageBuilder,
         onOpenMarkdownResource: onOpenMarkdownResource,
       ),
-      final AcpTimelineThoughtItem thought => _buildThoughtView(
-        context,
-        thought,
+      final AcpTimelineThoughtItem thought => AcpWorkGroupMemberView(
+        item: thought,
+        activityHeader: true,
+        storageScope: storageScope,
+        isSafeLink: isSafeLink,
+        onOpenLink: onOpenLink,
+        imageBuilder: imageBuilder,
+        onOpenMarkdownResource: onOpenMarkdownResource,
       ),
       final AcpTimelineToolCallItem tool => () {
-        final fallback = AcpToolCard(
+        final fallback = AcpWorkGroupMemberView(
           item: tool,
-          workGroupMember: workGroupMember,
-          initiallyExpanded: initiallyExpanded,
+          storageScope: storageScope,
           isSafeLink: isSafeLink,
           onOpenLink: onOpenLink,
           imageBuilder: imageBuilder,
@@ -850,39 +851,6 @@ class AcpTimelineEntryView extends StatelessWidget {
       ),
     };
     return Padding(padding: padding, child: child);
-  }
-
-  Widget _buildThoughtView(BuildContext context, AcpTimelineThoughtItem item) {
-    final summary = item.summary.trim().isNotEmpty ? item.summary : null;
-    final textStyle = context.text.bodySmall?.copyWith(
-      color: context.colors.onSurfaceVariant,
-      height: 1.55,
-    );
-    final body = item.blocks.isEmpty
-        ? null
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < item.blocks.length; i++) ...[
-                if (i > 0) const SizedBox(height: 8),
-                AcpContentBlockView(
-                  id: '${item.id}:$i',
-                  block: item.blocks[i],
-                  isSafeLink: isSafeLink ?? _defaultSafeLink,
-                  onOpenLink: onOpenLink,
-                  imageBuilder: imageBuilder,
-                  onOpenMarkdownResource: onOpenMarkdownResource,
-                  textStyle: textStyle,
-                ),
-              ],
-            ],
-          );
-    return TimelineReasoningView(
-      summary: summary,
-      running: item.active,
-      body: body,
-    );
   }
 }
 

@@ -3084,6 +3084,32 @@
       }
     }
   },
+  "acpProcessGroupPartRunCode": "运行代码 {count} 次",
+  "@acpProcessGroupPartRunCode": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartTask": "{count} 项任务操作",
+  "@acpProcessGroupPartTask": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartWait": "等待 {count} 次",
+  "@acpProcessGroupPartWait": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpToolDiscoverTools": "查找工具",
+  "acpToolManageTasks": "管理任务",
   "acpProcessGroupPartOtherTools": "{count} 个工具",
   "@acpProcessGroupPartOtherTools": {
     "placeholders": {

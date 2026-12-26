@@ -7,25 +7,19 @@ import '../../../state/patch_presentation.dart';
 /// 以纯数据作用域注入 [TimelineToolItemView]，避免 `timeline/` 反向依赖 `acp/`。
 class AcpToolDetailsScope extends InheritedWidget {
   const AcpToolDetailsScope({
-    this.kind,
-    this.rawName,
     this.cardKey,
     this.locations = const [],
     this.terminals = const [],
     this.diffs = const [],
-    this.contentBlocksIdentity = const [],
     this.contentBlocksBuilder,
     required super.child,
     super.key,
   });
 
-  final String? kind;
-  final String? rawName;
   final Key? cardKey;
   final List<String> locations;
   final List<String> terminals;
   final List<TimelinePatchDocument> diffs;
-  final List<Object?> contentBlocksIdentity;
   final List<Widget> Function(BuildContext context)? contentBlocksBuilder;
 
   static AcpToolDetailsScope? maybeOf(BuildContext context) =>
@@ -33,13 +27,9 @@ class AcpToolDetailsScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(covariant AcpToolDetailsScope oldWidget) =>
-      kind != oldWidget.kind ||
-      rawName != oldWidget.rawName ||
       cardKey != oldWidget.cardKey ||
       !listEquals(locations, oldWidget.locations) ||
       !listEquals(terminals, oldWidget.terminals) ||
       !listEquals(diffs, oldWidget.diffs) ||
-      !listEquals(contentBlocksIdentity, oldWidget.contentBlocksIdentity) ||
-      (contentBlocksBuilder != null) !=
-          (oldWidget.contentBlocksBuilder != null);
+      contentBlocksBuilder != oldWidget.contentBlocksBuilder;
 }

@@ -2467,7 +2467,6 @@ return [=[雪\n"quoted"]=]''';
       await tester.pumpWidget(
         _host(
           AcpToolDetailsScope(
-            kind: spec.kind,
             locations: const ['lib/main.dart:10'],
             child: TimelineToolItemView(
               item: _tool(
@@ -2481,14 +2480,11 @@ return [=[雪\n"quoted"]=]''';
           ),
         ),
       );
-      expect(
-        find.byIcon(spec.kind == 'edit' ? Icons.error_outline : spec.icon),
-        findsOneWidget,
-        reason: spec.kind,
-      );
+      expect(find.byIcon(spec.icon), findsOneWidget, reason: spec.kind);
       final row = _row(tester);
       if (spec.kind == 'edit') {
-        expect(row.essentialMeta, '失败');
+        expect(row.essentialMeta, isNull);
+        expect(row.trailingSemantics, '已失败');
         expect(row.isIssue, isTrue);
       } else {
         expect(row.meta, isNull);
@@ -2498,7 +2494,6 @@ return [=[雪\n"quoted"]=]''';
         _host(
           locale: const Locale('en'),
           AcpToolDetailsScope(
-            kind: spec.kind,
             child: TimelineToolItemView(
               item: _tool(
                 'acp.tool.${spec.kind}',

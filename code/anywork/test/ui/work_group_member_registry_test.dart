@@ -18,7 +18,8 @@ import 'package:anywork/src/features/conversation/timeline/work_group/items/skil
 import 'package:anywork/src/features/conversation/timeline/work_group/items/tool_member_item.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_adapter.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_registry.dart';
-import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/historical_work_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_badges.dart';
 import 'package:anywork_client/models.dart';

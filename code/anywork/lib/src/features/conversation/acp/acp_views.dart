@@ -10,5 +10,5 @@ export 'widgets/acp_content_block_view.dart';
 export 'widgets/acp_permission_dock.dart';
 export 'widgets/acp_plan_card.dart';
 export 'widgets/acp_slash_command_menu.dart';
-export 'widgets/acp_tool_card.dart';
+export 'widgets/acp_work_group_member_view.dart';
 export 'widgets/acp_timeline_process_group_view.dart';

@@ -7,7 +7,7 @@ import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../state/timeline_display_diagnostics.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_image_resources.dart';
-import '../work_group/work_group_member_view.dart';
+import '../work_group/historical_work_member_view.dart';
 import '../work_group/work_group_presentation.dart';
 import '../widgets/timeline_expanded_items.dart';
 import 'timeline_media_connector.dart';

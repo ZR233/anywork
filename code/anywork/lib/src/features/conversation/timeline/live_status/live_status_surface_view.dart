@@ -19,6 +19,7 @@ import '../widgets/timeline_connection_strip.dart';
 import '../widgets/timeline_reasoning_view.dart';
 import '../widgets/timeline_work_group_shell.dart';
 import '../work_group/work_group_members_view.dart';
+import '../widgets/work_group_activity_header.dart';
 import 'live_status_header_spec.dart';
 import 'live_status_state.dart';
 
@@ -189,7 +190,6 @@ class _WorkingCard extends StatelessWidget {
     required bool expanded,
     required bool expandable,
   }) {
-    final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     return TimelineActivityClock(
       startedAtMillis: working.startedAtMs,
       running: true,
@@ -219,48 +219,27 @@ class _WorkingCard extends StatelessWidget {
         final hasSummary = preview != null && preview.isNotEmpty;
         final fallbackTitle =
             phaseTitle ?? context.l10n.timelineReasoningActive;
-        final titleStyle = context.text.bodySmall!.copyWith(
-          color: context.colors.onSurface,
-          fontSize: TimelineActivityRow.headerFontSize,
-          fontWeight: FontWeight.w500,
-          height: 1.36,
-        );
-
-        final String label;
-        final Widget? labelWidget;
-        if (hasSummary) {
-          final plain = timelineMarkdownPlainText(preview);
-          label = plain.isEmpty ? fallbackTitle : plain;
-          labelWidget = TimelineReasoningSummary(
-            key: ValueKey('live-work-summary:${working.threadId}'),
-            id: 'live-work-summary',
-            text: preview,
-            style: titleStyle,
-            strutStyle: TimelineActivityRow.headerStrutStyle,
-            inlineCodeBackgroundColor: context.colors.surfaceContainerHigh
-                .withValues(alpha: .75),
-          );
-        } else {
-          label = fallbackTitle;
-          labelWidget = null;
-        }
-
-        return TimelineActivityRow(
+        final plain = hasSummary ? timelineMarkdownPlainText(preview) : '';
+        final label = plain.isEmpty ? fallbackTitle : plain;
+        return WorkGroupActivityHeader(
           key: ValueKey('live-work-header:${working.threadId}'),
           label: label,
-          labelWidget: labelWidget,
-          labelColor: titleStyle.color,
+          labelWidget: hasSummary
+              ? TimelineReasoningSummary(
+                  key: ValueKey('live-work-summary:${working.threadId}'),
+                  id: 'live-work-summary',
+                  text: preview,
+                  style: TimelineActivityRow.headerLabelStyle(context),
+                  strutStyle: TimelineActivityRow.headerStrutStyle,
+                )
+              : null,
+          semanticsLabel: duration == null ? label : '$label，$duration',
           icon: Icons.psychology_outlined,
           iconColor: StudioTone.active.indicator(context),
-          indicatorStyle: TimelineActivityIndicatorStyle.restingCat,
-          active: !reducedMotion,
-          emphasized: true,
-          header: true,
           expandable: expandable,
           expanded: expanded,
           meta: duration,
           metaKey: const ValueKey('conversation-activity-trailing-meta'),
-          semanticsLabel: duration == null ? label : '$label，$duration',
         );
       },
     );

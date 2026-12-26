@@ -1,12 +1,20 @@
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/timeline_views.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resting_cat.dart';
-import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_chrome.dart';
 import 'package:anywork_client/models.dart' as feed;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+TimelineActivityRow _workingHeader(WidgetTester tester) =>
+    tester.widget<TimelineActivityRow>(
+      find.descendant(
+        of: find.byKey(const ValueKey('live-work-header:thread-1')),
+        matching: find.byType(TimelineActivityRow),
+      ),
+    );
 
 Widget _host(
   LiveStatusState state, {
@@ -246,9 +254,7 @@ void main() {
       );
       expect(find.text('思考中'), findsOneWidget);
       expect(find.byType(TimelineRestingCat), findsOneWidget);
-      final emptyHeader = tester.widget<TimelineActivityRow>(
-        find.byKey(const ValueKey('live-work-header:thread-1')),
-      );
+      final emptyHeader = _workingHeader(tester);
       expect(emptyHeader.expandable, isFalse);
       expect(
         find.descendant(
@@ -315,9 +321,7 @@ void main() {
         findsNothing,
       );
 
-      final headerRow = tester.widget<TimelineActivityRow>(
-        find.byKey(const ValueKey('live-work-header:thread-1')),
-      );
+      final headerRow = _workingHeader(tester);
       expect(
         headerRow.indicatorStyle,
         TimelineActivityIndicatorStyle.restingCat,
@@ -355,9 +359,7 @@ void main() {
           expanded: false,
         ),
       );
-      final headerRow = tester.widget<TimelineActivityRow>(
-        find.byKey(const ValueKey('live-work-header:thread-1')),
-      );
+      final headerRow = _workingHeader(tester);
       expect(headerRow.label, '思考中');
       expect(
         headerRow.indicatorStyle,
@@ -408,9 +410,7 @@ void main() {
         ),
       );
       expect(find.text('等待中'), findsOneWidget);
-      final header = tester.widget<TimelineActivityRow>(
-        find.byKey(const ValueKey('live-work-header:thread-1')),
-      );
+      final header = _workingHeader(tester);
       expect(header.expandable, isFalse);
     },
   );
@@ -439,9 +439,7 @@ void main() {
         now: () => DateTime.fromMillisecondsSinceEpoch(115000),
       ),
     );
-    TimelineActivityRow header() => tester.widget<TimelineActivityRow>(
-      find.byKey(const ValueKey('live-work-header:thread-1')),
-    );
+    TimelineActivityRow header() => _workingHeader(tester);
     await show(false);
     final original = header();
     expect(original.label, '整理结果');

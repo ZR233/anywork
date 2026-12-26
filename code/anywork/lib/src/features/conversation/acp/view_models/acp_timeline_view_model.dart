@@ -256,61 +256,62 @@ typedef _PresentedItem = ({
 
 List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
   final rows = <_RowRange>[];
+  final displayedFiles = <String>{};
   var boundary = (entry: -1, part: 0);
   var process = <_ItemPosition>[];
 
   void flushProcess() {
     if (process.isEmpty) return;
-    final hasSharedProgram = process.any(
-      (position) => switch (content[position.entry]) {
-        AcpConversationToolItem(isHostExecution: true, :final fields) =>
-          fields.name == 'anywork_run_code',
-        _ => false,
-      },
-    );
-    if (hasSharedProgram) {
-      process.removeWhere((position) {
-        if (content[position.entry] case AcpConversationToolItem(
-          isHostExecution: false,
-          :final fields,
-          :final meta,
-        )) {
-          final identity = acpToolDisplayIdentity(
-            name: fields.name,
-            title: fields.title,
-            meta: meta,
-          );
-          // Host transport activity is still present in the original ACP
-          // entries. The matching work group presents the shared owner once.
-          final literal = identity.literalTitle;
-          final control =
-              identity.hostToolName ??
-              (literal?.startsWith('Run ') == true
-                  ? literal!.substring(4)
-                  : null);
-          return const {
-            'anywork_api',
-            'anywork_run_code',
-            'anywork_task',
-            'anywork_wait',
-          }.contains(control);
+    final ownerPrograms = {
+      for (final position in process)
+        if (content[position.entry] case final AcpConversationToolItem owner)
+          if (owner
+              case AcpConversationToolItem(
+                isHostExecution: true,
+                :final toolCallId,
+                :final fields,
+              )
+              when fields.name == 'anywork_run_code' &&
+                  acpToolDisplayIdentity(
+                        name: fields.name,
+                        title: fields.title,
+                        meta: owner.meta,
+                        isHostExecution: true,
+                      ).hostToolName ==
+                      'anywork_run_code')
+            toolCallId.value: fields,
+    };
+    if (ownerPrograms.isNotEmpty) {
+      final echoesByProgram = <String, List<_ItemPosition>>{};
+      for (final position in process) {
+        final entry = content[position.entry];
+        if (entry is! AcpConversationToolItem) continue;
+        final receipt = acpProgramReceipt(entry);
+        if (receipt == null) continue;
+        final owner = ownerPrograms[receipt.id];
+        if (owner == null) continue;
+        final sameSource = switch (owner.rawInput) {
+          null => receipt.source == null,
+          AcpJsonString(:final value) => value == receipt.source,
+          _ => false,
+        };
+        final compatibleStatus =
+            owner.status == AcpToolCallStatusView.completed ||
+            (!receipt.succeeded &&
+                owner.status == AcpToolCallStatusView.inProgress);
+        if (sameSource && compatibleStatus) {
+          (echoesByProgram[receipt.id] ??= []).add(position);
         }
-        return false;
-      });
+      }
+      // More than one peer call claiming the same Program can be an
+      // intentional second submission/observation; do not collapse either.
+      final echoes = {
+        for (final candidates in echoesByProgram.values)
+          if (candidates.length == 1) candidates.single,
+      };
+      process.removeWhere(echoes.contains);
     }
     if (process.isEmpty) return;
-    // A single standalone thought needs no outer "思考了 1 段" wrapper; render
-    // it directly with TimelineReasoningView.
-    if (process.length == 1) {
-      final single = process.single;
-      if (content[single.entry] case AcpConversationMessageItem(:final parts)
-          when parts[single.part].kind == AcpEntryKindView.thought) {
-        rows.add((boundary: single, items: const [], isMessage: true));
-        boundary = single;
-        process = [];
-        return;
-      }
-    }
     rows.add((boundary: boundary, items: process, isMessage: false));
     process = [];
   }
@@ -320,19 +321,35 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
       for (final (partIndex, part) in parts.indexed) {
         final position = (entry: index, part: partIndex);
         if (part.kind == AcpEntryKindView.thought) {
-          process.add(position);
+          if (hasVisibleAcpThought(part)) {
+            process.add(position);
+          }
         } else {
           flushProcess();
           rows.add((boundary: position, items: const [], isMessage: true));
           boundary = position;
         }
       }
-    } else if (source case AcpConversationToolItem(:final fields, :final meta)
-        when extractAcpFileDisplayId(fields, meta: meta) != null) {
-      flushProcess();
+    } else if (source case AcpConversationToolItem(
+      :final fields,
+      :final meta,
+      :final isHostExecution,
+    )) {
       final position = (entry: index, part: 0);
-      rows.add((boundary: position, items: const [], isMessage: true));
-      boundary = position;
+      final displayId = extractAcpFileDisplayId(
+        fields,
+        meta: meta,
+        isHostExecution: isHostExecution,
+      );
+      if (displayId == null) {
+        process.add(position);
+      } else if (displayedFiles.add(displayId)) {
+        // The owner projection and the peer echo can carry the same stored
+        // file delivery. Collapse the delivery, never a matching title.
+        flushProcess();
+        rows.add((boundary: position, items: const [], isMessage: true));
+        boundary = position;
+      }
     } else if (source case AcpConversationUpdateItem(:final update)) {
       if (!isAcpTimelineUpdate(update)) {
         continue;
@@ -382,6 +399,16 @@ List<AcpTimelineRow> _projectRows(
   Map<_ItemPosition, _PresentedItem> presented,
 ) {
   final nextPresented = <_ItemPosition, _PresentedItem>{};
+  // The Client inserts host-owned observations between protocol entries.
+  // Count only protocol positions when deriving IDs for protocol messages.
+  var providerIndex = 0;
+  final messageIndices = [
+    for (final source in history.content)
+      if (source case AcpConversationToolItem(isHostExecution: true))
+        -1
+      else
+        providerIndex++,
+  ];
   AcpTimelineItemPresentation project(
     _ItemPosition position, {
     List<_ItemPosition> extraPositions = const [],
@@ -417,7 +444,7 @@ List<AcpTimelineRow> _projectRows(
     ];
     final item = mapAcpTimelineItem(
       threadId: history.threadId,
-      index: position.entry,
+      index: messageIndices[position.entry],
       partIndex: position.part,
       item: source,
       isLastAndRunning: active,
@@ -444,20 +471,20 @@ List<AcpTimelineRow> _projectRows(
         AcpTimelineMessageRow(project(row.boundary, extraPositions: row.items)),
       );
     } else {
-      final (entry: entry, part: part) = row.boundary;
-      final boundary = entry < 0
+      final boundary = row.boundary.entry < 0
           ? 'start'
-          : part == 0
-          ? '$entry'
-          : '$entry:$part';
-      // The process shell persists expansion using its row ID. Keep the same
-      // key throughout paging and reattachment, while qualifying a new replay.
-      rows.add(
-        AcpTimelineProcessRow(
-          id: '$processScope:$boundary:process',
-          items: row.items.map(project).toList(),
+          : project(row.boundary).id;
+      final id = '$processScope:$boundary:process';
+      final items = row.items.map(project).toList();
+      // Keep the same reading anchor as a later tool turns the thought into a
+      // group, but do not wrap a genuinely standalone thought in a group.
+      rows.add(switch (items) {
+        [final AcpTimelineThoughtItem thought] => AcpTimelineMessageRow(
+          thought,
+          processId: id,
         ),
-      );
+        _ => AcpTimelineProcessRow(id: id, items: items),
+      });
     }
   }
   presented

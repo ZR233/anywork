@@ -13617,6 +13617,36 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 search} other{{count} searches}}'**
   String acpProcessGroupPartSearch(int count);
 
+  /// No description provided for @acpProcessGroupPartRunCode.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Ran code once} other{Ran code {count} times}}'**
+  String acpProcessGroupPartRunCode(int count);
+
+  /// No description provided for @acpProcessGroupPartTask.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 task operation} other{{count} task operations}}'**
+  String acpProcessGroupPartTask(int count);
+
+  /// No description provided for @acpProcessGroupPartWait.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 wait} other{{count} waits}}'**
+  String acpProcessGroupPartWait(int count);
+
+  /// No description provided for @acpToolDiscoverTools.
+  ///
+  /// In en, this message translates to:
+  /// **'Discover tools'**
+  String get acpToolDiscoverTools;
+
+  /// No description provided for @acpToolManageTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage tasks'**
+  String get acpToolManageTasks;
+
   /// No description provided for @acpProcessGroupPartOtherTools.
   ///
   /// In en, this message translates to:

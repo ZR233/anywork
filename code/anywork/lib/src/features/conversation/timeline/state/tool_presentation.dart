@@ -15,6 +15,7 @@ final class TimelineToolPresentation {
     required this.arguments,
     required this.output,
     this.acpHostToolName,
+    this.acpTitleToolName,
     this.acpProgram,
     this.acpResult,
     this.createdAt,
@@ -41,6 +42,9 @@ final class TimelineToolPresentation {
   /// Presentation-only Host MCP identity. Never changes the ACP contract,
   /// execution routing, result decoding or acceptance policy.
   final String? acpHostToolName;
+
+  /// Exact title spelling only. It cannot identify the tool or its result.
+  final String? acpTitleToolName;
 
   /// Lua source and observation provenance for the identified ACP host Program.
   /// The peer call may complete with a receipt; only the owner observes the Program.
@@ -82,3 +86,9 @@ final class TimelineToolPresentation {
 }
 
 enum TimelineToolOutcome { succeeded, failed, rejected, cancelled, interrupted }
+
+bool acpToolIsActive(TimelineToolPresentation item) =>
+    switch (item.statusString) {
+      'pending' || 'running' || 'inProgress' => true,
+      _ => false,
+    };

@@ -209,12 +209,12 @@ void main() {
         final native = find.byType(CompletionRunView);
         expect(native, findsOneWidget);
         expect(find.byType(TimelineExpandedItems), findsNWidgets(2));
-        final allBlocks = tester.widgetList<CodeField>(find.byType(CodeField));
-        expect(allBlocks.map((block) => block.name), ['lua', 'lua', 'lua']);
-        expect(allBlocks.take(2).map((block) => block.codes), [
-          'return "已检查 3 个文件；无更改。"',
-          'return "已检查 3 个文件；无更改。"',
-        ]);
+        final source = find.text('return "已检查 3 个文件；无更改。"', findRichText: true);
+        const failedSource = 'print("已检查 2 个文件")\nerror("缺少核验清单")';
+        expect(find.text('lua', findRichText: true), findsNWidgets(3));
+        expect(source, findsNWidgets(2));
+        expect(find.descendant(of: native, matching: source), findsOneWidget);
+        expect(find.text(failedSource, findRichText: true), findsOneWidget);
         final success = find.text('已检查 3 个文件；无更改。');
         final partial = find.text('已检查 2 个文件\n');
         expect(success, findsNWidgets(2));

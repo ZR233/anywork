@@ -16,12 +16,14 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_chrome.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:flutter/rendering.dart';
 import 'package:anywork_previews/src/features/conversation/acp/previews/acp_process_group_previews.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
+import '../support/pump_client_future.dart';
 
 Finder get _reading => find.descendant(
   of: find.byType(AcpConversationContentView),
@@ -95,7 +97,249 @@ AcpTimelineToolCallItem _tool({
       : const [],
 );
 
+AcpToolEntryChangeView _reportedTool(
+  int index,
+  String id, {
+  String? title,
+  String? name,
+  AcpToolCallStatusView status = AcpToolCallStatusView.completed,
+  String? output,
+}) => AcpToolEntryChangeView(
+  index: index,
+  call: AcpToolCallView(
+    toolCallId: AcpToolCallId(id),
+    kind: AcpToolKindView.execute,
+    status: status,
+    title: title ?? name ?? id,
+    name: name,
+    rawOutput: output == null ? null : AcpJsonString(output),
+  ),
+);
+
 void main() {
+  testWidgets('回放混合工具按真实分类计数，精确标题只改显示', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      entries: [
+        acpTextEntry(0, '\n  ', kind: AcpEntryKindView.thought),
+        _reportedTool(1, 'title-1', title: 'MCP Tool anywork_run_code'),
+        _reportedTool(2, 'title-2', title: 'MCP Tool anywork_run_code'),
+        _reportedTool(
+          3,
+          'program-error',
+          name: 'mcp_anywork_0127d502_anywork_run_code',
+          status: AcpToolCallStatusView.failed,
+          output: '原始程序错误',
+        ),
+        _reportedTool(4, 'title-wait', title: 'MCP Tool anywork_wait'),
+        _reportedTool(5, 'command', name: 'anywork__anywork_exec_command'),
+        _reportedTool(6, 'task', name: 'mcp_anywork_anywork_task'),
+        _reportedTool(7, 'wait', name: 'mcp_anywork_anywork_wait'),
+      ],
+    );
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    const summary = '运行 1 条命令 · 运行代码 1 次 · 1 项任务操作 · 等待 1 次 · 3 个工具';
+    expect(find.text(summary), findsOneWidget);
+    expect(find.text('1 项失败'), findsOneWidget);
+    await tester.tap(find.text(summary));
+    await tester.pumpAndSettle();
+    expect(find.byType(TimelineReasoningView), findsNothing);
+    expect(find.text('运行代码'), findsNWidgets(3));
+    expect(find.text('等待任务'), findsNWidgets(2));
+    expect(find.text('管理任务'), findsOneWidget);
+    expect(find.text('执行命令'), findsOneWidget);
+    expect(find.text('失败'), findsNothing);
+    expect(find.byIcon(Icons.error_outline), findsNothing);
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      expect(
+        find.bySemanticsLabel(RegExp(r'运行代码.*已失败', dotAll: true)),
+        findsOneWidget,
+      );
+    } finally {
+      semantics.dispose();
+    }
+    final children = tester.widgetList<TimelineToolItemView>(
+      find.byType(TimelineToolItemView),
+    );
+    expect(children.map((view) => view.item.toolCallId), [
+      'title-1',
+      'title-2',
+      'program-error',
+      'title-wait',
+      'command',
+      'task',
+      'wait',
+    ]);
+    for (final title in children.where(
+      (view) => view.item.toolCallId.startsWith('title-'),
+    )) {
+      expect(title.item.acpHostToolName, isNull);
+      expect(title.item.acpProgram, isNull);
+    }
+    final failed = find.byKey(const ValueKey(('acp-tool', 'program-error')));
+    await tester.tap(find.descendant(of: failed, matching: find.text('运行代码')));
+    await tester.pumpAndSettle();
+    expect(find.text('原始程序错误'), findsOneWidget);
+  });
+
+  testWidgets('窄窗独立思考、工具执行和等待使用相同实际顶行几何', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      entries: [
+        acpTextEntry(
+          0,
+          '正在检查依赖和项目设置，确认此前的修改不会影响现有工作，'
+          '再逐个核对可见状态和文件的完整路径。',
+          kind: AcpEntryKindView.thought,
+        ),
+      ],
+    );
+    addTearDown(() => harness.close(tester));
+    await pumpClientUntil(tester, () {
+      final state = harness.owner.state;
+      final entry = state.content.singleOrNull;
+      return state.ready &&
+          entry is AcpConversationMessageItem &&
+          entry.parts.singleOrNull?.kind == AcpEntryKindView.thought;
+    }, 'the owner publishes the initial thought entry');
+
+    Future<String> pump(bool running) async {
+      final rows = mapAcpTimelineRows(
+        threadId: 'thread',
+        content: harness.owner.state.content,
+        running: running,
+      );
+      expect(rows, hasLength(1), reason: '这段活动保持同一个时间线位置');
+      final row = rows.single;
+      await tester.pumpWidget(
+        _app(
+          SizedBox(
+            width: 248,
+            child: switch (row) {
+              AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(
+                item: item,
+              ),
+              AcpTimelineProcessRow() => AcpTimelineProcessGroupView(row: row),
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      return row.id;
+    }
+
+    ({double height, double x, double baseline, Rect slot, double font})
+    measure() {
+      final rowFinder = find.byType(TimelineActivityRow);
+      final row = tester.widget<TimelineActivityRow>(rowFinder);
+      expect(row.header, isTrue);
+      final label = find.descendant(
+        of: rowFinder,
+        matching: find.text(row.label),
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(label);
+      final rowRect = tester.getRect(rowFinder);
+      final indicator = find.descendant(
+        of: rowFinder,
+        matching: find.byType(TimelineActivityIndicator),
+      );
+      // The nearest sized ancestor owns the slot, not the animated glyph.
+      final leading = find
+          .ancestor(of: indicator, matching: find.byType(SizedBox))
+          .first;
+      final slot = tester.getRect(leading).shift(-rowRect.topLeft);
+      final font = paragraph.text.style?.fontSize;
+      // Outside parent layout, calculate the baseline at the rendered width.
+      final baseline = paragraph.getDryBaseline(
+        paragraph.constraints,
+        TextBaseline.alphabetic,
+      );
+      expect(slot.isEmpty, isFalse);
+      expect(font, isNotNull);
+      return (
+        height: rowRect.height,
+        x: tester.getTopLeft(label).dx,
+        baseline: tester.getTopLeft(label).dy - rowRect.top + baseline!,
+        slot: slot,
+        font: font!,
+      );
+    }
+
+    await pump(false);
+    expect(find.byType(TimelineWorkGroupShell), findsNothing);
+    expect(
+      tester
+          .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+          .header,
+      isFalse,
+    );
+    final id = await pump(true);
+    expect(find.byType(TimelineWorkGroupShell), findsNothing);
+    final thought = measure();
+    final thoughtLabel = tester
+        .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+        .label;
+    expect(
+      tester
+          .renderObject<RenderParagraph>(find.text(thoughtLabel))
+          .didExceedMaxLines,
+      isTrue,
+    );
+
+    harness.entry(
+      _reportedTool(
+        1,
+        'program',
+        name: 'anywork_anywork_run_code',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(tester, () {
+      final content = harness.owner.state.content;
+      final entry = content.lastOrNull;
+      return content.length == 2 &&
+          entry is AcpConversationToolItem &&
+          entry.toolCallId.value == 'program' &&
+          entry.fields.status == AcpToolCallStatusView.inProgress;
+    }, 'the owner publishes the running program after the thought');
+    expect(await pump(true), id);
+    expect(find.text('运行代码'), findsOneWidget);
+    expect(measure(), thought);
+
+    harness.entry(
+      _reportedTool(1, 'program', name: 'anywork_anywork_run_code'),
+    );
+    harness.entry(
+      _reportedTool(
+        2,
+        'wait',
+        name: 'anywork_anywork_wait',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(tester, () {
+      final content = harness.owner.state.content;
+      if (content.length != 3) return false;
+      final program = content[1];
+      final wait = content[2];
+      return program is AcpConversationToolItem &&
+          program.toolCallId.value == 'program' &&
+          program.fields.status == AcpToolCallStatusView.completed &&
+          wait is AcpConversationToolItem &&
+          wait.toolCallId.value == 'wait' &&
+          wait.fields.status == AcpToolCallStatusView.inProgress;
+    }, 'the owner publishes the completed program and running wait');
+    expect(await pump(true), id);
+    expect(find.text('等待任务'), findsOneWidget);
+    expect(measure(), thought);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'active Host code group localizes its header and uses shared member disclosure',
     (tester) async {
@@ -144,12 +388,14 @@ void main() {
             .workGroupMember,
         isTrue,
       );
-      expect(find.byType(CodeField), findsNothing);
+      expect(find.byType(StudioCodeBlock), findsNothing);
       await tester.tap(find.byType(TimelineActivityRow).last);
       await tester.pump(const Duration(milliseconds: 300));
-      final source = tester.widget<CodeField>(find.byType(CodeField));
-      expect(source.name, 'lua');
-      expect(source.codes, 'return 42');
+      final source = tester.widget<StudioCodeBlock>(
+        find.byType(StudioCodeBlock),
+      );
+      expect(source.language, 'lua');
+      expect(source.text, 'return 42');
       expect(find.byType(TimelineExpandedItems), findsOneWidget);
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
       expect(find.byType(SelectionArea), findsOneWidget);
@@ -220,7 +466,7 @@ void main() {
       checkHeaderTextColor();
 
       final innerTiles = find.descendant(
-        of: find.byType(AcpToolCard),
+        of: find.byType(AcpWorkGroupMemberView),
         matching: find.byType(ListTile),
       );
       expect(innerTiles, findsWidgets);
@@ -378,7 +624,7 @@ void main() {
     testWidgets('展开工具完整展示参数及输出，含补丁=$patch', (tester) async {
       await tester.pumpWidget(
         _app(
-          AcpToolCard(
+          AcpWorkGroupMemberView(
             item: _tool(patch: patch, kindLabel: patch ? 'edit' : 'execute'),
             initiallyExpanded: true,
           ),
@@ -401,11 +647,17 @@ void main() {
     });
   }
 
-  testWidgets('ACP run_code 源码保留 Lua 原文并进入共享 Markdown 代码块', (tester) async {
-    const source = '  local text = "`*_# [x]"\n  return text  ';
+  testWidgets('ACP run_code 在窄窗内自然换行并保留完整 Lua 原文', (tester) async {
+    final source =
+        '  local text = "`*_# [x]${'很长的文字' * 80}"\n'
+        '${List.filled(18, '  -- 保留这行\n').join()}  return text  ';
+    tester.view.physicalSize = const Size(340, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       _app(
-        AcpToolCard(
+        AcpWorkGroupMemberView(
           item: _tool(
             kindLabel: 'execute',
             name: 'run_code',
@@ -417,16 +669,19 @@ void main() {
         ),
       ),
     );
-    final field = tester.widget<CodeField>(find.byType(CodeField));
-    expect(field.name, 'lua');
-    expect(field.codes, source);
-    expect(find.byType(CodeField), findsOneWidget);
+    final field = tester.widget<StudioCodeBlock>(find.byType(StudioCodeBlock));
+    expect(field.language, 'lua');
+    expect(field.text, source);
+    expect(field.horizontalScroll, isFalse);
+    expect(field.maxHeight, isNull);
+    expect(find.text('展开全部'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('无详情轻量工具不可展开且不显示箭头', (tester) async {
     await tester.pumpWidget(
       _app(
-        AcpToolCard(
+        AcpWorkGroupMemberView(
           item: _tool(kindLabel: 'think', arguments: '', output: ''),
         ),
       ),
@@ -450,7 +705,7 @@ void main() {
           LiveStatusMotionHost(child: AcpTimelineProcessGroupView(row: row)),
         ),
       );
-      expect(find.byType(AcpToolCard), findsNothing);
+      expect(find.byType(TimelineToolItemView), findsNothing);
       expect(find.text('编辑 1 项'), findsOneWidget);
       expect(
         find.text('1 项失败'),
@@ -464,9 +719,7 @@ void main() {
 
       expect(find.byType(TimelineActivityRail), findsWidgets);
       expect(find.byType(TimelineReasoningView), findsOneWidget);
-      expect(find.byType(AcpToolCard), findsOneWidget);
       expect(find.byType(TimelineToolItemView), findsOneWidget);
-      expect(find.text('检查记录已保存'), findsOneWidget);
 
       // 含 Diff 的编辑工具默认展开
       expect(find.byType(TimelinePatchDiffView), findsOneWidget);
@@ -478,10 +731,8 @@ void main() {
       );
       expect(find.text('audio/wav'), findsOneWidget);
       expect(find.text('官方验证参考资料'), findsOneWidget);
-      expect(
-        find.text('失败'),
-        status == AcpToolStatusKind.failed ? findsOneWidget : findsNothing,
-      );
+      expect(find.text('失败'), findsNothing);
+      expect(find.byIcon(Icons.error_outline), findsNothing);
 
       // 思考条默认折叠，点击后可在同一过程组内单独展开与收起
       expect(find.textContaining('思考正文：'), findsNothing);
@@ -612,7 +863,7 @@ void main() {
     expect(activeRow.header, isTrue);
     expect(activeRow.indicatorStyle, TimelineActivityIndicatorStyle.restingCat);
 
-    // 3. 已完成：纯思考、纯工具、纯更新分别展示诚实文案且无秒数
+    // 3. 已完成：多段思考使用紧凑历史组。
     final thoughtsDone = AcpTimelineProcessRow(
       id: 'done-thoughts',
       items: const [
@@ -633,37 +884,39 @@ void main() {
     );
     expect(find.text('思考了 2 段'), findsOneWidget);
     expect(find.byIcon(Icons.psychology_alt_outlined), findsOneWidget);
-
-    final updatesDone = AcpTimelineProcessRow(
-      id: 'done-updates',
-      items: const [
-        AcpTimelineSessionUpdateItem(
-          id: 'u1',
-          update: AcpCompactionUpdatePresentation(
-            status: AcpCompactionStatusKind.completed,
-          ),
-        ),
-      ],
-    );
-    await tester.pumpWidget(
-      _app(AcpTimelineProcessGroupView(row: updatesDone)),
-    );
-    expect(find.text('过程 · 1 项活动'), findsOneWidget);
   });
 
-  testWidgets('失败工具使用异常图标、显示本地化失败状态且保留失败输出', (tester) async {
+  testWidgets('失败保留类别图标、可访问状态与原始输出', (tester) async {
+    const output = '验证失败：权限不足，原文件未改动。';
+    final renderedOutput = find.text(output, findRichText: true);
     final tool = sampleAcpProcessRow(status: AcpToolStatusKind.failed).items
         .whereType<AcpTimelineToolCallItem>()
         .single
         .copyWith(diffs: const []);
-    await tester.pumpWidget(_app(AcpToolCard(item: tool)));
-    expect(find.text('验证失败：权限不足，原文件未改动。'), findsNothing);
-    expect(find.byIcon(Icons.edit_note_rounded), findsNothing);
-    expect(find.byIcon(Icons.error_outline), findsOneWidget);
-    expect(find.text('失败'), findsOneWidget);
+    await tester.pumpWidget(_app(AcpWorkGroupMemberView(item: tool)));
+    expect(renderedOutput, findsNothing);
+    expect(find.byIcon(Icons.edit_note_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.error_outline), findsNothing);
+    expect(find.text('失败'), findsNothing);
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      expect(
+        find.bySemanticsLabel(RegExp(r'更新过程展示.*已失败', dotAll: true)),
+        findsOneWidget,
+      );
+    } finally {
+      semantics.dispose();
+    }
     await tester.tap(find.byType(TimelineActivityRow));
     await tester.pumpAndSettle();
-    expect(find.text('验证失败：权限不足，原文件未改动。'), findsOneWidget);
+    expect(find.text('resource://verification/details'), findsOneWidget);
+    expect(renderedOutput, findsNothing);
+    final raw = find.text('原始参数与输出').hitTestable();
+    expect(raw, findsOneWidget);
+    await tester.tap(raw);
+    await tester.pumpAndSettle();
+    expect(renderedOutput, findsOneWidget);
   });
 
   testWidgets('原位状态更新、成员追加和组身份替换不串展开状态', (tester) async {
@@ -685,31 +938,32 @@ void main() {
     expect(find.text('更新过程展示'), findsOneWidget);
     expect(find.text('1 个工具'), findsOneWidget);
     expect(find.text('执行中'), findsNothing);
-    expect(find.byType(AcpToolCard), findsNothing);
+    expect(find.byType(TimelineToolItemView), findsNothing);
     await tester.tap(find.byType(TimelineActivityRow).first);
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byType(AcpToolCard), findsOneWidget);
+    expect(find.byType(TimelineToolItemView), findsOneWidget);
     final completed = sampleAcpProcessRow();
     source.value = AcpTimelineProcessRow(
       id: completed.id,
       items: [
         ...completed.items,
-        const AcpTimelineSessionUpdateItem(
-          id: 'extra',
-          update: AcpNoticeUpdatePresentation(title: '追加通知'),
-        ),
+        const AcpTimelineThoughtItem(id: 'extra', summary: '追加思考', blocks: []),
       ],
     );
     await tester.pumpAndSettle();
     expect(find.text('编辑 1 项'), findsOneWidget);
-    expect(find.text('追加通知'), findsOneWidget);
+    expect(find.text('追加思考'), findsOneWidget);
     source.value = sampleAcpProcessRow(id: 'different:process');
     await tester.pumpAndSettle();
-    expect(find.byType(AcpToolCard), findsNothing, reason: '新组不能继承旧组的展开选择');
+    expect(
+      find.byType(TimelineToolItemView),
+      findsNothing,
+      reason: '新组不能继承旧组的展开选择',
+    );
     source.value = completed;
     await tester.pumpAndSettle();
     expect(
-      find.byType(AcpToolCard),
+      find.byType(TimelineToolItemView),
       findsOneWidget,
       reason: '原组恢复时使用自己的 PageStorage 状态',
     );
@@ -748,12 +1002,32 @@ void main() {
       ),
     );
     final list = _reading;
+    Future<Finder> reveal(Finder target) async {
+      await _readingPosition(tester)
+          .ensureVisible(tester.renderObject(target), alignment: .5);
+      await tester.pumpAndSettle();
+      final hittable = target.hitTestable();
+      expect(hittable, findsOneWidget);
+      return hittable;
+    }
+
     await tester.pumpAndSettle();
     await tester.drag(list, const Offset(0, 6000));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(TimelineActivityRow).first);
+    final header = find
+        .descendant(
+          of: find.byType(AcpTimelineProcessGroupView),
+          matching: find.byType(TimelineActivityRow),
+        )
+        .first;
+    await tester.tap(await reveal(header));
     await tester.pumpAndSettle();
-    expect(find.byType(AcpToolCard), findsOneWidget);
+    expect(find.byType(TimelineToolItemView), findsOneWidget);
+    final toolTitle = find.text('更新过程展示');
+    expect(find.byType(TimelinePatchDiffView), findsOneWidget);
+    await tester.tap(await reveal(toolTitle));
+    await tester.pumpAndSettle();
+    expect(find.byType(TimelinePatchDiffView), findsNothing);
     await tester.drag(list, const Offset(0, -6000));
     await tester.pumpAndSettle();
     expect(
@@ -763,19 +1037,24 @@ void main() {
     );
     await tester.drag(list, const Offset(0, 6000));
     await tester.pumpAndSettle();
-    expect(find.byType(AcpToolCard), findsOneWidget);
-    final header = find.byType(TimelineActivityRow).first;
-    await tester.ensureVisible(header);
+    expect(find.byType(TimelineToolItemView), findsOneWidget);
+    expect(
+      find.byType(TimelinePatchDiffView),
+      findsNothing,
+      reason: '逐项收起的选择应覆盖 Diff 默认展开',
+    );
+    await tester.tap(await reveal(header));
     await tester.pumpAndSettle();
-    expect(header.hitTestable(), findsOneWidget);
-    await tester.tap(header);
-    await tester.pumpAndSettle();
-    expect(find.byType(AcpToolCard), findsNothing);
+    expect(find.byType(TimelineToolItemView), findsNothing);
     await tester.drag(list, const Offset(0, -6000));
     await tester.pumpAndSettle();
     await tester.drag(list, const Offset(0, 6000));
     await tester.pumpAndSettle();
-    expect(find.byType(AcpToolCard), findsNothing, reason: '明确收起后也不能被滚动重新展开');
+    expect(
+      find.byType(TimelineToolItemView),
+      findsNothing,
+      reason: '明确收起后也不能被滚动重新展开',
+    );
   });
 
   testWidgets('切换 ACP 会话后从新会话的最新位置开始跟随', (tester) async {
@@ -842,7 +1121,7 @@ void main() {
     expect(find.text('可见阶段进展一'), findsOneWidget);
     expect(find.text('可见阶段进展二'), findsOneWidget);
     expect(find.byType(AcpTimelineProcessGroupView), findsNWidgets(2));
-    expect(find.byType(AcpToolCard), findsNothing);
+    expect(find.byType(TimelineToolItemView), findsNothing);
     final firstGroup = find.byWidgetPredicate(
       (widget) =>
           widget is AcpTimelineProcessGroupView &&

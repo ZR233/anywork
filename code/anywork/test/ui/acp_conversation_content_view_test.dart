@@ -6,7 +6,7 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_acti
 import 'package:anywork/src/features/conversation/timeline/tools/support/tool_detail_panel.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../support/pump_client_future.dart';
@@ -62,18 +62,42 @@ void main() {
       );
       final luaBlock = find.byWidgetPredicate(
         (widget) =>
-            widget is StudioMarkdownCodeBlock &&
+            widget is StudioCodeBlock &&
             widget.language == 'lua' &&
-            widget.code == lua,
+            widget.text == lua,
+      );
+      final toolHeader = find.descendant(
+        of: find.byKey(ValueKey('timeline-tool-details:${item.tool.id}')),
+        matching: find.text('运行代码'),
       );
       expect(find.text('运行代码'), findsOneWidget);
       expect(find.textContaining('已完成'), findsNothing);
       expect(luaBlock, findsNothing);
       expect(find.text(result), findsNothing);
-      await tester.tap(find.byType(TimelineActivityRow));
+      expect(toolHeader.hitTestable(), findsOneWidget);
+      await tester.tap(toolHeader.hitTestable());
       await tester.pumpAndSettle();
-      expect(find.byType(TimelineExpandableItem), findsOneWidget);
+      expect(find.byType(TimelineExpandableItem), findsNWidgets(2));
       expect(find.byType(TimelineToolDetailPanel), findsOneWidget);
+      expect(luaBlock, findsNothing);
+      expect(find.text(result), findsNothing);
+      final location = find.text('/workspace/main.dart:4');
+      final primary = find.textContaining('ACP note', findRichText: true);
+      final raw = find.descendant(
+        of: find.byKey(ValueKey('acp-tool-raw-payload:${item.tool.id}')),
+        matching: find.text('原始参数与输出'),
+      );
+      expect(
+        tester.getTopLeft(location).dy,
+        lessThan(tester.getTopLeft(primary).dy),
+      );
+      expect(
+        tester.getTopLeft(primary).dy,
+        lessThan(tester.getTopLeft(raw).dy),
+      );
+      expect(raw.hitTestable(), findsOneWidget);
+      await tester.tap(raw.hitTestable());
+      await tester.pumpAndSettle();
       expect(luaBlock, findsOneWidget);
       expect(find.text('结果'), findsOneWidget);
       expect(find.text(result), findsOneWidget);
@@ -83,7 +107,10 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('退出码'), findsNothing);
-      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.ensureVisible(toolHeader);
+      await tester.pumpAndSettle();
+      expect(toolHeader.hitTestable(), findsOneWidget);
+      await tester.tap(toolHeader.hitTestable());
       await tester.pumpAndSettle();
       expect(luaBlock, findsNothing);
       expect(find.text(result), findsNothing);

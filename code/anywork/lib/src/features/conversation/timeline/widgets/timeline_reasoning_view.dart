@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_markdown.dart';
+import 'work_group_activity_header.dart';
 import 'timeline_activity_clock.dart';
 import 'timeline_activity_row.dart';
 
@@ -37,6 +38,7 @@ class TimelineReasoningView extends StatelessWidget {
     this.finishedAtMs,
     this.now,
     this.running = false,
+    this.activityHeader = false,
     this.outcome,
     this.diagnostic,
     this.initiallyExpanded = false,
@@ -53,6 +55,7 @@ class TimelineReasoningView extends StatelessWidget {
   final int? finishedAtMs;
   final DateTime Function()? now;
   final bool running;
+  final bool activityHeader;
   final String? outcome;
   final String? diagnostic;
   final bool initiallyExpanded;
@@ -111,25 +114,32 @@ class TimelineReasoningView extends StatelessWidget {
           meta == null ? label : '$label，$meta',
           ?diagnostic,
         ].join('\n');
-        Widget title(BuildContext context, bool expanded) =>
-            TimelineActivityRow(
-              icon: outcome == 'cancelled'
-                  ? Icons.stop_circle_outlined
-                  : Icons.psychology_alt_outlined,
-              isIssue: failed,
-              active: isRunning && !reducedMotion,
-              indicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
+        Widget title(BuildContext context, bool expanded) {
+          if (activityHeader && isRunning) {
+            return WorkGroupActivityHeader(
+              icon: Icons.psychology_alt_outlined,
               label: label,
-              labelWidget:
-                  summaryBuilder?.call(fallback) ??
-                  (hasSummary
-                      ? TimelineReasoningSummary(text: summary!)
-                      : null),
-              meta: meta,
-              semanticsLabel: semantics,
               expanded: expanded,
               expandable: body != null,
             );
+          }
+          return TimelineActivityRow(
+            icon: outcome == 'cancelled'
+                ? Icons.stop_circle_outlined
+                : Icons.psychology_alt_outlined,
+            isIssue: failed,
+            active: isRunning && !reducedMotion,
+            indicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
+            label: label,
+            labelWidget:
+                summaryBuilder?.call(fallback) ??
+                (hasSummary ? TimelineReasoningSummary(text: summary!) : null),
+            meta: meta,
+            semanticsLabel: semantics,
+            expanded: expanded,
+            expandable: body != null,
+          );
+        }
 
         if (body == null) return title(context, false);
         return TimelineActivityDisclosure(

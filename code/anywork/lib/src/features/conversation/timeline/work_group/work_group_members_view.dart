@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../state/chat_item_presentation.dart';
 import '../widgets/timeline_expanded_items.dart';
-import 'work_group_member_view.dart';
+import '../widgets/work_group_member_view.dart';
 import 'work_group_presentation.dart';
 
 /// Live groups reconcile via [AnimatedList] and per-item [ValueNotifier]s so

@@ -9,7 +9,6 @@ import '../../../../../../shared/typed_json.dart';
 import '../../../state/patch_presentation.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
-import '../../../widgets/timeline_copy_path_button.dart';
 import '../../../widgets/timeline_expandable_item.dart';
 import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../support/structured_tool_adapter.dart';
@@ -18,7 +17,6 @@ import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 import '../command/exec_tool_item.dart';
-import '../command/run_code_tool_item.dart';
 import 'acp_tool_details_scope.dart';
 
 /// Mapping from ACP protocol `ToolKind` strings to uniform icons and
@@ -51,6 +49,18 @@ String? acpToolKindLocalizedLabel(AppLocalizations l10n, String? kind) =>
       _ => null,
     };
 
+enum AcpToolCategory { read, edit, command, program, task, wait, search, other }
+
+typedef AcpToolDisplay = ({
+  AcpToolCategory category,
+  String Function() label,
+  IconData Function(BuildContext) icon,
+  bool active,
+  bool failed,
+  int additions,
+  int deletions,
+});
+
 /// Adapter for ACP protocol peer-reported tool calls (`acp.tool` / `acp.tool.*`).
 ///
 /// Intentionally does NOT extend [StructuredTimelineToolAdapter]: ACP `rawInput`
@@ -65,27 +75,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
 
   static const String contractPrefix = 'acp.tool';
 
-  /// Pure static icon resolver for process group headers (avoids creating and
-  /// disposing a temporary [TimelineToolItemController] during build).
-  static IconData resolveHeaderIcon(
-    TimelineToolPresentation item, {
-    String? kind,
-  }) {
-    if (item.acpProgram != null || item.acpHostToolName == 'anywork_run_code') {
-      return Icons.code;
-    }
-    final trimmedKind = kind?.trim();
-    if (trimmedKind != null && trimmedKind.isNotEmpty) {
-      return acpToolKindIcon(trimmedKind);
-    }
-    final contract = item.presentationContract;
-    if (contract.startsWith('$contractPrefix.')) {
-      final suffix = contract.substring(contractPrefix.length + 1).trim();
-      if (suffix.isNotEmpty) return acpToolKindIcon(suffix);
-    }
-    return acpToolKindIcon(null);
-  }
-
   @override
   String get id => contractPrefix;
 
@@ -99,33 +88,136 @@ class AcpToolItem extends TimelineToolItemAdapter {
     readsStructuredOutput: false,
   );
 
-  String? _resolveKind(
-    AcpToolDetailsScope? scope,
-    TimelineToolPresentation item,
-  ) {
-    final fromScope = scope?.kind?.trim();
-    if (fromScope != null && fromScope.isNotEmpty) return fromScope;
+  String? _kind(TimelineToolPresentation item) {
     final contract = item.presentationContract;
-    if (contract.startsWith('$contractPrefix.')) {
-      final suffix = contract.substring(contractPrefix.length + 1).trim();
-      if (suffix.isNotEmpty) return suffix;
-    }
-    return null;
+    return contract.startsWith('$contractPrefix.')
+        ? contract.substring(contractPrefix.length + 1)
+        : null;
   }
 
+  // A known title borrows only a label and a glyph, never a category or logic
+  // for interpreting raw input/output. An unknown title remains peer text.
+  String? _titleAlias(TimelineToolPresentation item) =>
+      switch (item.acpTitleToolName) {
+        'anywork_run_code' ||
+        'anywork_task' ||
+        'anywork_wait' ||
+        'anywork_api' ||
+        'anywork_exec' ||
+        'anywork_exec_command' ||
+        'anywork_show_files' => item.acpTitleToolName,
+        _ => null,
+      };
+
   TimelineToolItemAdapter? _hostStyle(TimelineToolPresentation item) {
-    final name = item.acpHostToolName;
+    final name = item.acpHostToolName ?? _titleAlias(item);
     return name == null
         ? null
         : hostStyleLookup?.call(name.substring('anywork_'.length));
   }
 
-  bool _isExecution(String? kind, TimelineToolItemAdapter? host) =>
-      kind == 'execute' || host is ExecToolItem || host is RunCodeToolItem;
+  AcpToolCategory _category(TimelineToolPresentation item) {
+    if (_titleAlias(item) != null) return AcpToolCategory.other;
+    if (item.acpProgram != null) return AcpToolCategory.program;
+    final host = item.acpHostToolName;
+    return switch (host) {
+      'anywork_exec' || 'anywork_exec_command' => AcpToolCategory.command,
+      'anywork_run_code' => AcpToolCategory.program,
+      'anywork_task' => AcpToolCategory.task,
+      'anywork_wait' || 'anywork_wait_agent' => AcpToolCategory.wait,
+      'anywork_api' => AcpToolCategory.other,
+      _ => switch (_kind(item)) {
+        'read' => AcpToolCategory.read,
+        'edit' || 'delete' || 'move' => AcpToolCategory.edit,
+        'execute' when host == null => AcpToolCategory.command,
+        'search' || 'fetch' => AcpToolCategory.search,
+        _ => AcpToolCategory.other,
+      },
+    };
+  }
+
+  String? _namedControl(AppLocalizations l10n, String? name) => switch (name) {
+    'anywork_api' => l10n.acpToolDiscoverTools,
+    'anywork_task' => l10n.acpToolManageTasks,
+    _ => null,
+  };
+
+  AcpToolDisplay describe(
+    AppLocalizations l10n,
+    TimelineToolPresentation item,
+    List<TimelinePatchDocument> diffs,
+  ) {
+    final category = _category(item);
+    var additions = 0;
+    var deletions = 0;
+    for (final doc in diffs) {
+      for (final file in doc.files) {
+        additions += file.additions;
+        deletions += file.deletions;
+      }
+    }
+    return (
+      category: category,
+      label: () => _displayName(l10n, item, category),
+      icon: (context) => _displayIcon(context, l10n, item),
+      active: acpToolIsActive(item),
+      failed: item.statusString == 'failed',
+      additions: additions,
+      deletions: deletions,
+    );
+  }
+
+  IconData _displayIcon(
+    BuildContext context,
+    AppLocalizations l10n,
+    TimelineToolPresentation item,
+  ) {
+    final name = item.acpHostToolName ?? _titleAlias(item);
+    if (item.acpProgram != null) return Icons.code;
+    if (name == 'anywork_api') return Icons.manage_search;
+    if (name == 'anywork_task') return Icons.task_alt;
+    final style = _hostStyle(item);
+    if (style is StructuredTimelineToolAdapter) {
+      // Borrow just the registered icon glyph; the ACP row owns motion.
+      final controller = TimelineToolItemController(item);
+      try {
+        return switch (style.buildIcon(
+          TimelineToolItemContext(
+            buildContext: context,
+            l10n: l10n,
+            item: item,
+            controller: controller,
+          ),
+        )) {
+          TimelineToolIconData(:final icon) => icon,
+          TimelineToolIconWidget(:final fallbackIcon) => fallbackIcon,
+        };
+      } finally {
+        controller.dispose();
+      }
+    }
+    return acpToolKindIcon(_titleAlias(item) == null ? _kind(item) : null);
+  }
 
   @override
-  String displayName(AppLocalizations l10n, TimelineToolPresentation item) {
+  String displayName(AppLocalizations l10n, TimelineToolPresentation item) =>
+      _displayName(l10n, item, _category(item));
+
+  String _displayName(
+    AppLocalizations l10n,
+    TimelineToolPresentation item,
+    AcpToolCategory category,
+  ) {
+    final titleAlias = _titleAlias(item);
     final style = _hostStyle(item);
+    if (titleAlias != null) {
+      return _namedControl(l10n, titleAlias) ??
+          style?.displayName(l10n, item) ??
+          item.name;
+    }
+    if (item.acpProgram != null) return l10n.timelineToolNameRunCode;
+    final control = _namedControl(l10n, item.acpHostToolName);
+    if (control != null) return control;
     final input = item.payload['acpInputIsObject'] == true
         ? decodeJsonObject(item.arguments)
         : <String, dynamic>{};
@@ -133,8 +225,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
     String? field(String key) =>
         toolFirstLine(jsonStringValue(input[key])) ??
         toolFirstLine(jsonStringValue(args[key]));
-    final kind = _resolveKind(null, item);
-    if (style is ExecToolItem || kind == 'execute') {
+    final kind = _kind(item);
+    final isCommand = category == AcpToolCategory.command;
+    if (isCommand) {
       final purpose = field('purpose');
       if (purpose != null) return purpose;
     }
@@ -146,7 +239,7 @@ class AcpToolItem extends TimelineToolItemAdapter {
       'read' || 'edit' || 'delete' || 'move' => const ['path', 'filePath'],
       'search' => const ['query', 'pattern', 'symbol'],
       'fetch' => const ['url'],
-      'execute' => const ['command'],
+      _ when isCommand => const ['command'],
       _ => const <String>[],
     };
     for (final key in keys) {
@@ -177,82 +270,50 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final l10n = context.l10n;
     final item = context.item;
     final scope = AcpToolDetailsScope.maybeOf(context.buildContext);
-    final kind = _resolveKind(scope, item);
-    final kindLabel = acpToolKindLocalizedLabel(l10n, kind);
-    final style = _hostStyle(item);
-    final label = item.acpProgram != null
-        ? l10n.timelineToolNameRunCode
-        : item.name.trim().isNotEmpty
-        ? displayName(l10n, item)
-        : (kindLabel ?? l10n.acpToolKindOther);
-
-    final active =
-        item.statusString == 'running' ||
-        item.statusString == 'pending' ||
-        item.statusString == 'inProgress';
-    final isIssue = item.statusString == 'failed';
-
-    final execution = item.acpProgram != null || _isExecution(kind, style);
-    final state = execution
-        ? switch (item.statusString) {
-            'pending' => l10n.timelineToolStateQueued,
-            'running' || 'inProgress' => l10n.timelineToolStateRunning,
-            'succeeded' when item.acpProgram?.ownerObservation == false =>
-              l10n.promptAccepted,
-            'succeeded' => null,
-            'failed' => toolRowState(l10n, item),
-            _ => null,
-          }
-        : null;
-
-    var additions = 0;
-    var deletions = 0;
-    for (final doc in scope?.diffs ?? const <TimelinePatchDocument>[]) {
-      for (final file in doc.files) {
-        additions += file.additions;
-        deletions += file.deletions;
-      }
-    }
-    final hasDiffStats = additions > 0 || deletions > 0;
-
-    final cardKey =
-        scope?.cardKey ??
-        (item.toolCallId.trim().isNotEmpty
-            ? ValueKey('acp-tool-${item.toolCallId}')
-            : null);
+    final display = describe(l10n, item, scope?.diffs ?? const []);
+    final state = switch (item.statusString) {
+      'failed' => null, // Failure is the tinted category glyph and a11y state.
+      'pending' => l10n.timelineToolStateQueued,
+      'running' || 'inProgress' when display.category == AcpToolCategory.wait =>
+        l10n.timelineToolStateWaiting,
+      'running' || 'inProgress' => l10n.timelineToolStateRunning,
+      'succeeded' when item.acpProgram?.ownerObservation == false =>
+        l10n.promptAccepted,
+      _ => toolRowState(l10n, item),
+    };
+    final hasDiffStats = display.additions > 0 || display.deletions > 0;
+    final trailingSemantics = [
+      if (display.failed) l10n.timelineToolStateFailed,
+      if (hasDiffStats)
+        l10n.timelineDiffStatLabel(display.additions, display.deletions),
+    ];
 
     return TimelineToolRowSummary(
-      icon: _rowIcon(context, style, kind),
-      label: label,
-      essentialMeta: execution ? state : toolRowState(l10n, item),
-      keepEssentialMetaExpanded: execution || isIssue,
+      icon: TimelineToolIcon.data(
+        display.icon(context.buildContext),
+        activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
+        preserveWhenIssue: true,
+      ),
+      label: display.label(),
+      essentialMeta: state,
+      keepEssentialMetaExpanded: state != null,
       trailing: hasDiffStats
-          ? TimelineDiffStatBadge(additions: additions, deletions: deletions)
+          ? TimelineDiffStatBadge(
+              additions: display.additions,
+              deletions: display.deletions,
+            )
           : null,
-      trailingSemantics: hasDiffStats
-          ? l10n.timelineDiffStatLabel(additions, deletions)
-          : null,
-      active: active,
-      isIssue: isIssue,
-      cardKey: cardKey,
+      trailingSemantics: trailingSemantics.isEmpty
+          ? null
+          : trailingSemantics.join(' · '),
+      active: display.active,
+      isIssue: display.failed,
+      cardKey:
+          scope?.cardKey ??
+          (item.toolCallId.trim().isEmpty
+              ? null
+              : ValueKey('acp-tool-${item.toolCallId}')),
       disclosureKey: ValueKey('timeline-tool-details:${item.id}'),
-    );
-  }
-
-  TimelineToolIcon _rowIcon(
-    TimelineToolItemContext context,
-    TimelineToolItemAdapter? style,
-    String? kind,
-  ) {
-    final shared = style is StructuredTimelineToolAdapter
-        ? style.buildIcon(context)
-        : null;
-    // ACP owns status semantics. Borrow the category glyph, never the Native
-    // body policy; the shared row supplies a distinct failure shape.
-    if (shared is TimelineToolIconWidget) return shared;
-    return TimelineToolIcon.data(
-      shared is TimelineToolIconData ? shared.icon : acpToolKindIcon(kind),
-      activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
     );
   }
 
@@ -278,10 +339,10 @@ class AcpToolItem extends TimelineToolItemAdapter {
         scope?.contentBlocksBuilder?.call(buildContext) ?? const <Widget>[];
     final hasArguments = item.arguments.trim().isNotEmpty;
     final hasOutput = item.output.trim().isNotEmpty;
-    final host = _hostStyle(item);
+    final category = _category(item);
     final execution =
-        item.acpProgram != null ||
-        _isExecution(_resolveKind(scope, item), host);
+        category == AcpToolCategory.command ||
+        category == AcpToolCategory.program;
     final programSource = item.acpProgram?.source;
     // The owner publishes at most 4096 UTF-8 bytes without a completeness bit.
     // A four-byte character can leave the last three bytes of that cap unused.
@@ -289,11 +350,13 @@ class AcpToolItem extends TimelineToolItemAdapter {
         item.acpProgram?.ownerObservation == true &&
         programSource != null &&
         utf8.encode(programSource).length >= 4093;
-    final arguments = switch (host) {
+    final arguments = switch (category == AcpToolCategory.command
+        ? _hostStyle(item)
+        : null) {
       _ when programSource != null && programSource.trim().isNotEmpty => [
         ToolDetailText(luaSourceLabel, programSource, code: true),
       ],
-      ExecToolItem()
+      final ExecToolItem host
           when hasArguments && item.payload['acpInputIsObject'] == true =>
         host.commandValues(l10n, item.arguments),
       _ => const <ToolDetailValue>[],
@@ -329,10 +392,21 @@ class AcpToolItem extends TimelineToolItemAdapter {
 
     final nestedCardColor = buildContext.colors.surfaceContainerLowest;
     final nestedBorder = Border.all(color: buildContext.colors.outlineVariant);
-    final isFailed = item.statusString == 'failed';
     final hasPrimaryOutput = diffs.isNotEmpty || contentBlocks.isNotEmpty;
-    final foldRawPayload = hasPrimaryOutput && !isFailed;
     final rawPayloadBlocks = <Widget>[
+      if (execution && (executionValues.isNotEmpty || result != null))
+        TerminalDetailBody(
+          values: executionValues,
+          fullInline: true,
+          copySource: !mayBeClipped,
+          copyResult: !outputMayBeClipped,
+          resultFields: [
+            if (result != null)
+              for (final MapEntry(:key, :value) in result.fields.entries)
+                ToolDetailText(key, value),
+          ],
+          rawResult: result == null ? null : item.output,
+        ),
       if (!execution && hasArguments)
         StudioCodeBlock(
           text: item.arguments,
@@ -354,28 +428,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
       mainAxisSize: MainAxisSize.min,
       spacing: 8,
       children: [
-        if (execution && (executionValues.isNotEmpty || result != null))
-          TerminalDetailBody(
-            values: executionValues,
-            wrap: item.acpProgram != null,
-            copySource: !mayBeClipped,
-            copyResult: !outputMayBeClipped,
-            resultFields: [
-              if (result != null)
-                for (final MapEntry(:key, :value) in result.fields.entries)
-                  ToolDetailText(key, value),
-            ],
-            rawResult: result == null ? null : item.output,
-          ),
-        for (final diff in diffs)
-          TimelinePatchDiffView(
-            document: diff,
-            softWrap: true,
-            margin: EdgeInsets.zero,
-            backgroundColor: nestedCardColor,
-            border: nestedBorder,
-          ),
-        ...contentBlocks,
         if (locations.isNotEmpty || terminals.isNotEmpty)
           Wrap(
             spacing: 6,
@@ -391,10 +443,20 @@ class AcpToolItem extends TimelineToolItemAdapter {
                 _AcpToolMetaChip(
                   icon: Icons.terminal_rounded,
                   text: l10n.acpToolTerminalPrefix(terminal),
+                  copyText: terminal,
                 ),
             ],
           ),
-        if (rawPayloadBlocks.isNotEmpty && foldRawPayload)
+        for (final diff in diffs)
+          TimelinePatchDiffView(
+            document: diff,
+            softWrap: true,
+            margin: EdgeInsets.zero,
+            backgroundColor: nestedCardColor,
+            border: nestedBorder,
+          ),
+        ...contentBlocks,
+        if (rawPayloadBlocks.isNotEmpty && hasPrimaryOutput)
           TimelineExpandableItem(
             disclosureKey: ValueKey('acp-tool-raw-payload:${item.id}'),
             titleBuilder: (_, expanded) => TimelineActivityRow(
@@ -453,7 +515,13 @@ class _AcpToolMetaChip extends StatelessWidget {
             ),
             if (copyValue != null && copyValue.trim().isNotEmpty) ...[
               const SizedBox(width: 4),
-              TimelineCopyPathButton(path: copyValue, padding: 2),
+              StudioCopyIconButton(
+                text: copyValue,
+                tooltip: MaterialLocalizations.of(context).copyButtonLabel,
+                iconSize: 13,
+                padding: const EdgeInsets.all(2),
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              ),
             ],
           ],
         ),
