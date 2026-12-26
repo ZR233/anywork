@@ -285,7 +285,7 @@ Widget acpPermissionDockPreview() => _acpPreviewShell(
 
 @Preview(name: 'ACP 工具调用与补丁行', group: 'ACP', size: Size(680, 260))
 Widget acpToolCardPreview() => _acpPreviewShell(
-  const AcpToolCard(
+  const AcpWorkGroupMemberView(
     initiallyExpanded: true,
     item: AcpTimelineToolCallItem(
       id: 'tool-1',

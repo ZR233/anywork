@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/features/conversation/acp/views/acp_conversation_content_view.dart';
+import 'package:anywork/src/features/conversation/acp/widgets/acp_timeline_process_group_view.dart';
+import 'package:anywork_previews/src/features/conversation/acp/previews/acp_work_activity_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_component_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/conversation_live_status_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/plan_detail_previews.dart';
@@ -16,7 +19,7 @@ import 'package:anywork/src/features/conversation/timeline/widgets/completion_ru
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_children_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_range_view.dart';
-import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/work_group_member_view.dart';
 import 'package:anywork/src/shared/studio_badges.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork/src/shared/latest_scroll.dart';
@@ -29,6 +32,30 @@ import 'package:gpt_markdown/custom_widgets/custom_divider.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 
 void main() {
+  testWidgets('ACP 工作活动预览用生产组件显示四个阶段', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(760, 720);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(acpWorkActivityComparisonPreview());
+    // Three live indicators keep animating; one more frame lays out the rows.
+    await tester.pump();
+
+    expect(find.byType(AcpTimelineEntryView), findsOneWidget);
+    expect(find.byType(AcpTimelineProcessGroupView), findsNWidgets(3));
+    final headers = tester
+        .widgetList<TimelineActivityRow>(find.byType(TimelineActivityRow))
+        .where((row) => row.header && row.active);
+    expect(
+      headers.map((row) => row.label),
+      unorderedEquals(['我会先检查上传失败的请求，再验证重试流程。', '运行代码', '等待任务']),
+    );
+    expect(find.textContaining('运行代码 1 次'), findsOneWidget);
+    expect(find.text('管理任务'), findsOneWidget, reason: '完成组已展开');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('one latest action resumes both conversation viewports', (
     tester,
   ) async {

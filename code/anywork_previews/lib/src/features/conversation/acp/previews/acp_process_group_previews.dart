@@ -141,13 +141,6 @@ AcpTimelineProcessRow sampleAcpProcessRow({
           ],
         ],
       ),
-      AcpTimelineSessionUpdateItem(
-        id: '$id:notice',
-        update: const AcpNoticeUpdatePresentation(
-          title: '检查记录已保存',
-          description: '本组包含思考、工具与会话通知。',
-        ),
-      ),
     ],
   );
 }
@@ -159,7 +152,7 @@ AcpTimelineProcessRow sampleAcpRichExpandedRow({
   items: [
     AcpTimelineThoughtItem(
       id: '$id:thought',
-      summary: '先排查 **acp_tool_card** 与 `AcpTimelineProcessGroupView` 的复用边界',
+      summary: '先排查 **acp_work_group_member_view** 与 `AcpTimelineProcessGroupView` 的复用边界',
       blocks: const [
         AcpTextBlockPresentation(
           text: '确认两点：\n1. 组标题复用单行 `TimelineActivityRow`；\n2. 工具成员统一走 `TimelineToolItemView`。',
@@ -173,16 +166,16 @@ AcpTimelineProcessRow sampleAcpRichExpandedRow({
       kindLabel: 'read',
       rawName: 'read_file',
       locations: const [
-        'code/anywork/lib/src/features/conversation/acp/widgets/acp_tool_card.dart:1',
+        'code/anywork/lib/src/features/conversation/acp/widgets/acp_work_group_member_view.dart:1',
       ],
       tool: TimelineToolPresentation(
         id: '$id:read',
         toolCallId: '$id:call-read',
-        name: '读取 acp_tool_card.dart',
+        name: '读取 acp_work_group_member_view.dart',
         presentationContract: 'acp.tool.read',
         statusString: 'succeeded',
-        arguments: '{\n  "path": "acp_tool_card.dart",\n  "lines": "1-120"\n}',
-        output: 'class AcpToolCard extends StatelessWidget { ... }',
+        arguments: '{\n  "path": "acp_work_group_member_view.dart",\n  "lines": "1-120"\n}',
+        output: 'class WorkGroupMemberView extends StatelessWidget { ... }',
       ),
     ),
     AcpTimelineToolCallItem(
@@ -280,38 +273,24 @@ Widget _runningStatesBody() => Column(
       ),
     ),
     _labeledSection(
-      '3. 运行中 · 思考流（摆尾猫 + Markdown 单行摘要）',
-      AcpTimelineProcessGroupView(
-        row: AcpTimelineProcessRow(
-          id: 'run:thought',
-          items: const [
-            AcpTimelineThoughtItem(
-              id: 'run:thought:item',
-              summary: '正在比对 `CompletionRunView` 与 **AcpToolCard** 的行高契约',
-              active: true,
-              blocks: [
-                AcpTextBlockPresentation(
-                  text: '正在比对 `CompletionRunView` 与 **AcpToolCard** 的行高契约\n补充思考详情。',
-                ),
-              ],
-            ),
-          ],
+      '3. 运行中 · 独立思考',
+      const AcpTimelineEntryView(
+        item: AcpTimelineThoughtItem(
+          id: 'run:thought:item',
+          summary: '正在核对思考与执行状态切换的行高',
+          active: true,
+          blocks: [AcpTextBlockPresentation(text: '正在核对思考与执行状态切换的行高\n补充思考详情。')],
         ),
       ),
     ),
     _labeledSection(
-      '4. 运行中 · 上下文压缩（拉链动效）',
-      AcpTimelineProcessGroupView(
-        row: AcpTimelineProcessRow(
-          id: 'run:compact',
-          items: const [
-            AcpTimelineSessionUpdateItem(
-              id: 'run:compact:item',
-              update: AcpCompactionUpdatePresentation(
-                status: AcpCompactionStatusKind.inProgress,
-              ),
-            ),
-          ],
+      '4. 运行中 · 上下文压缩',
+      const AcpTimelineEntryView(
+        item: AcpTimelineSessionUpdateItem(
+          id: 'run:compact:item',
+          update: AcpCompactionUpdatePresentation(
+            status: AcpCompactionStatusKind.inProgress,
+          ),
         ),
       ),
     ),

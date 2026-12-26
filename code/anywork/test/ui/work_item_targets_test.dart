@@ -2,12 +2,13 @@ import 'dart:convert';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
-import 'package:anywork/src/features/conversation/acp/widgets/acp_tool_card.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
-import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/historical_work_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/exec_purpose_previews.dart';
@@ -68,8 +69,8 @@ void main() {
       const command =
           'cargo flutter test --no-pub test/ui/order_summary_test.dart --plain-name "订单汇总保留金额与状态"';
       final calls = tester
-          .widgetList<AcpToolCard>(find.byType(AcpToolCard))
-          .map((card) => card.item.tool)
+          .widgetList<TimelineToolItemView>(find.byType(TimelineToolItemView))
+          .map((card) => card.item)
           .where((tool) => tool.acpHostToolName == 'anywork_exec')
           .toList();
       expect(calls, hasLength(2));
@@ -86,13 +87,13 @@ void main() {
             .any((row) => row.label.startsWith('host · ')),
         isFalse,
       );
-      expect(find.byType(CodeField), findsNothing);
+      expect(find.byType(StudioCodeBlock), findsNothing);
       await tester.tap(find.text(purpose));
       await tester.pump(const Duration(milliseconds: 300));
       expect(
         tester
-            .widgetList<CodeField>(find.byType(CodeField))
-            .map((field) => field.codes),
+            .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+            .map((field) => field.text),
         contains(command),
       );
       expect(find.text('/workspace/星河工作台'), findsOneWidget);

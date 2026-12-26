@@ -7,6 +7,14 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_feed_projection.dart';
+import '../state/tool_presentation.dart';
+
+typedef WorkGroupReasoningContent = ({
+  String summary,
+  Widget? body,
+  bool active,
+  bool activityHeader,
+});
 
 /// 实时与历史工作组共享的成员分类。
 enum WorkGroupMemberKind {
@@ -32,13 +40,13 @@ WorkGroupMemberKind workGroupMemberKindOf(WorkGroupMember member) =>
 @immutable
 class WorkGroupMemberMatchContext {
   const WorkGroupMemberMatchContext({
-    required this.member,
+    WorkGroupMember? member,
     required this.kind,
     this.isLive = false,
     this.toolName,
     this.presentationContract,
     this.presentsFiles = false,
-  });
+  }) : _nativeMember = member;
 
   factory WorkGroupMemberMatchContext.fromMember(
     WorkGroupMember member, {
@@ -64,7 +72,8 @@ class WorkGroupMemberMatchContext {
     );
   }
 
-  final WorkGroupMember member;
+  final WorkGroupMember? _nativeMember;
+  WorkGroupMember? get member => _nativeMember;
   final WorkGroupMemberKind kind;
   final bool isLive;
   final String? toolName;
@@ -151,7 +160,9 @@ final class _CustomMemberMatcher extends WorkGroupMemberMatcher {
 class WorkGroupMemberContext {
   const WorkGroupMemberContext({
     required this.buildContext,
-    required this.member,
+    WorkGroupMember? member,
+    this.presentedTool,
+    this.presentedReasoning,
     this.startData,
     this.latestData,
     this.toolPresentation,
@@ -166,10 +177,13 @@ class WorkGroupMemberContext {
     this.initiallyExpanded = false,
     this.onExpansionChanged,
     this.additionalContentBuilder,
-  });
+  }) : _nativeMember = member;
 
   final BuildContext buildContext;
-  final WorkGroupMember member;
+  final WorkGroupMember? _nativeMember;
+  WorkGroupMember get member => _nativeMember!;
+  final TimelineToolPresentation? presentedTool;
+  final WorkGroupReasoningContent? presentedReasoning;
   final Map<String, Object?>? startData;
   final Map<String, Object?>? latestData;
   final ChatItemPresentation? toolPresentation;

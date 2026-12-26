@@ -22,6 +22,16 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
 
   @override
   Widget build(WorkGroupMemberContext context) {
+    if (context.presentedReasoning case final reasoning?) {
+      return TimelineReasoningView(
+        summary: reasoning.summary,
+        body: reasoning.body,
+        running: reasoning.active,
+        activityHeader: reasoning.activityHeader,
+        initiallyExpanded: context.initiallyExpanded,
+        onExpansionChanged: context.onExpansionChanged,
+      );
+    }
     final member = context.member as WorkGroupReasoning;
     final fields = timelineFeedMember(member).bodies
         .where((body) => body.byteLength > 0);

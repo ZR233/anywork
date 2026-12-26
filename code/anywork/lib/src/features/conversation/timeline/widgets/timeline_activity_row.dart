@@ -82,6 +82,14 @@ class TimelineActivityRow extends StatelessWidget {
     forceStrutHeight: true,
   );
 
+  static TextStyle headerLabelStyle(BuildContext context, {Color? color}) =>
+      context.text.bodySmall!.copyWith(
+        color: color ?? context.colors.onSurface,
+        fontSize: headerFontSize,
+        fontWeight: FontWeight.w500,
+        height: 1.36,
+      );
+
   /// 类目语义图标；为空且无 [leading] / [isIssue] 时不渲染前导图标列（例如活动组总折叠行）。
   final IconData? icon;
 
@@ -134,20 +142,22 @@ class TimelineActivityRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = context.colors.onSurfaceVariant;
-    final textStyle = context.text.bodySmall!.copyWith(
-      color:
-          labelColor ??
-          (header
-              ? (active
-                    ? (emphasized
-                          ? context.colors.onSurface
-                          : context.colors.onSurface.withValues(alpha: .92))
-                    : color)
-              : color),
-      fontSize: header ? headerFontSize : null,
-      fontWeight: header || emphasized ? FontWeight.w500 : FontWeight.w400,
-      height: header ? 1.36 : 1.5,
-    );
+    final textStyle = header
+        ? headerLabelStyle(
+            context,
+            color:
+                labelColor ??
+                (!active
+                    ? color
+                    : emphasized
+                    ? context.colors.onSurface
+                    : context.colors.onSurface.withValues(alpha: .92)),
+          )
+        : context.text.bodySmall!.copyWith(
+            color: labelColor ?? color,
+            fontWeight: emphasized ? FontWeight.w500 : FontWeight.w400,
+            height: 1.5,
+          );
     final metaStyle = context.text.labelSmall!.copyWith(
       color: color.withValues(alpha: header ? .85 : .78),
       fontSize: header ? headerMetaFontSize : 10.5,

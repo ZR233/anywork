@@ -10,7 +10,8 @@ import 'package:anywork/src/features/conversation/timeline/tools/support/tool_de
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
-import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/historical_work_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/models.dart';

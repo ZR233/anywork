@@ -28,6 +28,8 @@ String? _stripSeparator(String value) {
 }
 
 String? _hostToolFromName(String value) {
+  // agy's server layer can include its eight-hex alias between the server
+  // name and the registered tool; keep the entire registered name intact.
   final agy = _agyHostAlias.firstMatch(value);
   if (agy != null && agy.end == value.length) return agy.group(1);
   var rest = value;
@@ -43,13 +45,18 @@ String? _hostToolFromName(String value) {
 
 /// Uses the Client's merged name and metadata without changing either. A title
 /// can only be shortened literally; it never supplies a semantic tool identity.
-({String? hostToolName, String? literalTitle}) acpToolDisplayIdentity({
+({String? hostToolName, String? literalTitle, String? titleToolName})
+acpToolDisplayIdentity({
   required String? name,
   required String? title,
   required AcpJsonObject? meta,
   bool isHostExecution = false,
 }) {
-  const unchanged = (hostToolName: null, literalTitle: null);
+  const unchanged = (
+    hostToolName: null,
+    literalTitle: null,
+    titleToolName: null,
+  );
   final flag = meta?.values['is_mcp_tool_call'];
   if (flag != null && (flag is! AcpJsonBool || !flag.value)) {
     return unchanged;
@@ -68,23 +75,114 @@ String? _hostToolFromName(String value) {
         (hasName && name != tool.value && fromName != tool.value)) {
       return unchanged;
     }
-    return (hostToolName: tool.value, literalTitle: null);
+    return (hostToolName: tool.value, literalTitle: null, titleToolName: null);
   }
   if (hasName) {
     final hostName = isHostExecution && _isToolName(name.trim())
         ? name.trim()
         : fromName;
-    return (hostToolName: hostName, literalTitle: null);
+    return (hostToolName: hostName, literalTitle: null, titleToolName: null);
   }
   if (title == null) return unchanged;
   // agy emits "Run <programmatic name>". Do not search within arbitrary prose
   // or infer Native styling from a title, even when its spelling is familiar.
-  final runPrefix = title.startsWith('Run ') ? 'Run ' : '';
-  final literal = _hostToolFromName(title.substring(runPrefix.length));
+  final prefix = title.startsWith('Run ')
+      ? 'Run '
+      : title.startsWith('MCP Tool ')
+      ? 'MCP Tool '
+      : '';
+  final nameInTitle = title.substring(prefix.length);
+  final literal = _hostToolFromName(nameInTitle);
   return (
     hostToolName: null,
-    literalTitle: literal == null ? null : '$runPrefix$literal',
+    literalTitle: literal == null ? null : '$prefix$literal',
+    titleToolName: prefix == 'MCP Tool ' && _isToolName(nameInTitle)
+        ? nameInTitle
+        : null,
   );
+}
+
+/// An exact receipt-only Host Program echo can use the owner's existing row.
+/// A peer result, rich content or merely matching title is not such a receipt.
+({String id, String? source, bool succeeded})? acpProgramReceipt(
+  AcpConversationToolItem entry,
+) {
+  final fields = entry.fields;
+  final meta = entry.meta?.values;
+  final mcp = meta?['mcp'];
+  if (entry.isHostExecution ||
+      fields.status != AcpToolCallStatusView.completed ||
+      fields.content?.isNotEmpty == true ||
+      fields.locations?.isNotEmpty == true ||
+      (meta != null &&
+          !meta.keys.every(const {'mcp', 'is_mcp_tool_call'}.contains)) ||
+      (mcp is AcpJsonObject &&
+          !mcp.values.keys.every(const {'server', 'tool'}.contains)) ||
+      acpToolDisplayIdentity(
+            name: fields.name,
+            title: fields.title,
+            meta: entry.meta,
+          ).hostToolName !=
+          'anywork_run_code') {
+    return null;
+  }
+  // The owner exposes the submitted Lua source, not the peer's envelope.
+  // Extra parameters (including control fields) have no equivalent there.
+  final String? source;
+  switch (fields.rawInput) {
+    case null:
+      source = null;
+    case AcpJsonObject(values: final input)
+        when input.length == 1 && input['input'] is AcpJsonString:
+      source = (input['input']! as AcpJsonString).value;
+    default:
+      return null;
+  }
+  final output = fields.rawOutput;
+  if (output is! AcpJsonObject) return null;
+  var values = output.values;
+  if (values.containsKey('structuredContent')) {
+    final structured = values['structuredContent'];
+    final isError = values['isError'];
+    if (structured is! AcpJsonObject ||
+        !values.keys.every(const {'structuredContent', 'isError'}.contains) ||
+        (isError != null && (isError is! AcpJsonBool || isError.value))) {
+      return null;
+    }
+    values = structured.values;
+  }
+  // The runtime's receipt carries no delivery, events, target state or
+  // diagnostics. Unknown keys, even inside structuredContent, are content.
+  final events = values['events'];
+  final hasMore = values['hasMore'];
+  if (!values.keys.every(
+        const {
+          'id',
+          'status',
+          'reason',
+          'cursor',
+          'events',
+          'hasMore',
+        }.contains,
+      ) ||
+      (events != null &&
+          (events is! AcpJsonArray || events.values.isNotEmpty)) ||
+      (hasMore != null && (hasMore is! AcpJsonBool || hasMore.value))) {
+    return null;
+  }
+  return switch (values) {
+    {
+      'id': AcpJsonString(value: final id),
+      'status': AcpJsonString(value: final status),
+      'reason': AcpJsonString(value: 'detached' || 'observationDeadline'),
+      'cursor': AcpJsonString(value: final cursor),
+    }
+        when id.trim().isNotEmpty &&
+            cursor.isNotEmpty &&
+            const {'queued', 'running', 'succeeded'}.contains(status) =>
+      (id: id, source: source, succeeded: status == 'succeeded'),
+    _ => null,
+  };
 }
 
 final RegExp _acpDisplayIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,392}$');

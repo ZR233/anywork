@@ -102,6 +102,9 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
 
   @override
   Widget build(WorkGroupMemberContext context) {
+    if (context.presentedTool case final tool?) {
+      return _buildView(context, tool);
+    }
     final member = context.member as WorkGroupToolCall;
     final item = context.toolPresentation!;
     final tool = workGroupToolPresentationFromMember(
@@ -128,17 +131,11 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
       );
     }
 
-    return TimelineToolItemView(
-      key: ValueKey(member.id),
-      item: tool,
-      workGroupMember: true,
-      detailsOnly: context.detailsOnly,
-      now: context.now,
-      initiallyExpanded: context.initiallyExpanded,
-      onExpansionChanged: context.onExpansionChanged,
-      markdownBuilder: context.bodyBuilder,
-      contentWitness: witness,
-      additionalContentBuilder: !hasAttachments && additional == null
+    return _buildView(
+      context,
+      tool,
+      witness: witness,
+      additionalContent: !hasAttachments && additional == null
           ? null
           : (_) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -147,6 +144,26 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
                 if (hasAttachments) attachments(item),
               ],
             ),
+    );
+  }
+
+  Widget _buildView(
+    WorkGroupMemberContext context,
+    TimelineToolPresentation tool, {
+    Widget Function(String, Widget)? witness,
+    WidgetBuilder? additionalContent,
+  }) {
+    return TimelineToolItemView(
+      key: ValueKey(tool.id),
+      item: tool,
+      workGroupMember: true,
+      detailsOnly: context.detailsOnly,
+      now: context.now,
+      initiallyExpanded: context.initiallyExpanded,
+      onExpansionChanged: context.onExpansionChanged,
+      markdownBuilder: context.bodyBuilder,
+      contentWitness: witness,
+      additionalContentBuilder: additionalContent,
     );
   }
 }

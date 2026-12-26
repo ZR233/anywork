@@ -152,6 +152,7 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
     return switch (row) {
       AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(
         item: item,
+        storageScope: row.id,
         userImageBuilder: (filename, payload) => AttachmentImage(
           filename: filename,
           lightboxDecodeLimit: acpImageLightboxDecodeLimit,

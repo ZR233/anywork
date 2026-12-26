@@ -7681,6 +7681,45 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String acpProcessGroupPartRunCode(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Ran code $count times',
+      one: 'Ran code once',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String acpProcessGroupPartTask(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count task operations',
+      one: '1 task operation',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String acpProcessGroupPartWait(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count waits',
+      one: '1 wait',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get acpToolDiscoverTools => 'Discover tools';
+
+  @override
+  String get acpToolManageTasks => 'Manage tasks';
+
+  @override
   String acpProcessGroupPartOtherTools(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,

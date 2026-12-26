@@ -198,9 +198,11 @@ final TimelineToolItemRegistry timelineToolItemRegistry =
         DeepseekWebFetchToolItem(),
 
         // ACP protocol peer tools
-        AcpToolItem(hostStyleLookup: _lookupHostToolStyle),
+        acpToolItem,
       ],
     );
+
+const acpToolItem = AcpToolItem(hostStyleLookup: _lookupHostToolStyle);
 
 // The ACP adapter borrows styling from this same registry through a narrow
 // callback; it does not depend on the registry or maintain a second catalog.

@@ -12,7 +12,7 @@ import 'package:anywork/src/features/conversation/timeline/state/tool_data_value
 import 'package:anywork/src/features/conversation/timeline/timeline_views.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_display_unit_view.dart';
-import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/work_group_member_view.dart';
 
 import 'timeline_preview_fixtures.dart';
 
@@ -1367,12 +1367,12 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
   WorkGroupFileChange(
     id: 'matrix-file-change',
     seq: 11,
-    summary: 'work_group/work_group_member_view.dart',
+    summary: 'widgets/work_group_member_view.dart',
     payloadJson: jsonEncode({
       'contract': 'anywork.event/3',
       'type': 'fileChange',
       'data': {
-        'path': 'work_group/work_group_member_view.dart',
+        'path': 'widgets/work_group_member_view.dart',
         'action': 'modified',
       },
     }),

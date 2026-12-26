@@ -1,6 +1,6 @@
+import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_timeline_connector.dart';
 import 'package:anywork/src/features/conversation/acp/views/acp_conversation_content_view.dart';
-import 'package:anywork/src/features/conversation/acp/widgets/acp_tool_card.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter/gestures.dart';
@@ -294,7 +294,7 @@ void main() {
     await tester.pumpAndSettle();
     final originalId = _rowIds(tester).single;
     final header = find.byType(TimelineActivityRow);
-    final tool = find.byType(AcpToolCard);
+    final tool = find.byType(TimelineToolItemView);
     await tester.tap(header);
     await tester.pumpAndSettle();
     expect(tool, findsOneWidget);
@@ -383,6 +383,6 @@ void main() {
     expect(tool, findsNothing);
     await tester.tap(header);
     await tester.pumpAndSettle();
-    expect(tester.widget<AcpToolCard>(tool).item.tool.name, '新工具');
+    expect(tester.widget<TimelineToolItemView>(tool).item.name, '新工具');
   });
 }

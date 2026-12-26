@@ -19,6 +19,7 @@ class TerminalDetailBody extends StatelessWidget {
   const TerminalDetailBody({
     required this.values,
     this.wrap = false,
+    this.fullInline = false,
     this.copySource = true,
     this.copyResult = true,
     this.resultFields = const [],
@@ -28,6 +29,9 @@ class TerminalDetailBody extends StatelessWidget {
 
   final List<ToolDetailValue> values;
   final bool wrap;
+
+  /// The enclosing reading surface provides scrolling for the full payload.
+  final bool fullInline;
   final bool copySource;
   final bool copyResult;
 
@@ -49,7 +53,11 @@ class TerminalDetailBody extends StatelessWidget {
             Text(context.l10n.timelineToolExitCode(int.parse(text))),
           ToolDetailText(:final title, :final text, code: false)
               when title == context.l10n.timelineToolDetailResult =>
-            TerminalResultText(text: text, copy: copyResult),
+            TerminalResultText(
+              text: text,
+              bounded: !fullInline,
+              copy: copyResult,
+            ),
           ToolDetailText(:final title, :final text, code: true) => _codeBlock(
             context,
             title,
@@ -60,12 +68,20 @@ class TerminalDetailBody extends StatelessWidget {
       if (resultFields.isNotEmpty)
         TimelineToolSemanticBody(values: resultFields),
       if (rawResult case final raw?)
-        _showFullText(
-          context,
-          context.l10n.timelineToolDetailResult,
-          raw,
-          (text) => SelectableText(text),
-        ),
+        if (fullInline)
+          StudioCodeBlock(
+            text: raw,
+            language: context.l10n.timelineToolOutput,
+            horizontalScroll: false,
+            showCopyButton: copyResult,
+          )
+        else
+          _showFullText(
+            context,
+            context.l10n.timelineToolDetailResult,
+            raw,
+            (text) => SelectableText(text),
+          ),
     ],
   );
 
@@ -89,10 +105,11 @@ class TerminalDetailBody extends StatelessWidget {
           ? Color.alphaBlend(colors.error.withValues(alpha: .07), background)
           : null,
       borderColor: isDiagnostic ? colors.error.withValues(alpha: .35) : null,
-      showCopyButton: copyResult && content == text,
-      horizontalScroll: !wrap,
-      showHorizontalScrollbar: !wrap,
+      showCopyButton: (isCommand ? copySource : copyResult) && content == text,
+      horizontalScroll: !wrap && !fullInline,
+      showHorizontalScrollbar: !wrap && !fullInline,
     );
+    if (fullInline) return block(text);
     if (isCommand) {
       return StudioMarkdownCodeBlock(
         code: text,

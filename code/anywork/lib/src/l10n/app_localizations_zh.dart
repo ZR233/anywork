@@ -7235,6 +7235,27 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String acpProcessGroupPartRunCode(int count) {
+    return '运行代码 $count 次';
+  }
+
+  @override
+  String acpProcessGroupPartTask(int count) {
+    return '$count 项任务操作';
+  }
+
+  @override
+  String acpProcessGroupPartWait(int count) {
+    return '等待 $count 次';
+  }
+
+  @override
+  String get acpToolDiscoverTools => '查找工具';
+
+  @override
+  String get acpToolManageTasks => '管理任务';
+
+  @override
   String acpProcessGroupPartOtherTools(int count) {
     return '$count 个工具';
   }
