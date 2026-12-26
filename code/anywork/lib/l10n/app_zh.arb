@@ -4173,8 +4173,6 @@
   "agentInfoBackgroundTasks": "后台任务",
   "agentInfoCurrent": "当前智能体",
   "agentInfoBackToList": "返回列表",
-  "agentInfoPauseCats": "暂停猫咪动画",
-  "agentInfoResumeCats": "播放猫咪动画",
   "agentInfoAwaitingStorage": "等待保存",
   "agentInfoClosing": "关闭中",
   "agentInfoCloseRequested": "已请求关闭",

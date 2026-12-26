@@ -4980,8 +4980,6 @@
   "agentInfoBackgroundTasks": "Background tasks",
   "agentInfoCurrent": "Current agent",
   "agentInfoBackToList": "Back to list",
-  "agentInfoPauseCats": "Pause cat animations",
-  "agentInfoResumeCats": "Play cat animations",
   "agentInfoAwaitingStorage": "Awaiting save",
   "agentInfoClosing": "Closing",
   "agentInfoCloseRequested": "Close requested",

@@ -46,7 +46,6 @@ class _SubagentListState extends State<SubagentList> {
   ).resolve(ImageConfiguration.empty);
   late final _listener = ImageStreamListener(_loaded);
   ImageInfo? _sheet;
-  bool _paused = false;
   bool _showClosed = false;
   final _scrollPosition = PageStorageBucket();
 
@@ -93,16 +92,10 @@ class _SubagentListState extends State<SubagentList> {
     final allowMotion =
         TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context);
-    final clock = allowMotion && !_paused ? _clock : null;
+    final clock = allowMotion ? _clock : null;
     if (selected != null) {
       return _details(context, selected, clock);
     }
-    final motion =
-        allowMotion &&
-        data.members.any((row) => !row.root && row.action != CatAction.rest);
-    final motionLabel = _paused
-        ? context.l10n.agentInfoResumeCats
-        : context.l10n.agentInfoPauseCats;
     return Material(
       key: StudioDriverKeys.agentInfoPanel,
       color: context.colors.surface,
@@ -113,29 +106,10 @@ class _SubagentListState extends State<SubagentList> {
           scrollCacheExtent: const ScrollCacheExtent.pixels(0),
           slivers: [
             _rows(data.members, clock),
-            if (data.closed.isNotEmpty || motion)
-              SliverToBoxAdapter(
-                child: Row(
-                  children: [
-                    if (data.closed.isNotEmpty)
-                      Expanded(child: _closedGroup(context))
-                    else
-                      const Spacer(),
-                    if (motion)
-                      Flexible(
-                        child: TextButton.icon(
-                          onPressed: () => setState(() => _paused = !_paused),
-                          icon: Icon(
-                            _paused ? Icons.play_arrow_outlined : Icons.pause,
-                            size: 16,
-                          ),
-                          label: Text(motionLabel),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            if (_showClosed && data.closed.isNotEmpty) _rows(data.closed, null),
+            if (data.closed.isNotEmpty) ...[
+              SliverToBoxAdapter(child: _closedGroup(context)),
+              if (_showClosed) _rows(data.closed, null),
+            ],
           ],
         ),
       ),

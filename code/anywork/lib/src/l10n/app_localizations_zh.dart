@@ -9441,12 +9441,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentInfoBackToList => '返回列表';
 
   @override
-  String get agentInfoPauseCats => '暂停猫咪动画';
-
-  @override
-  String get agentInfoResumeCats => '播放猫咪动画';
-
-  @override
   String get agentInfoAwaitingStorage => '等待保存';
 
   @override

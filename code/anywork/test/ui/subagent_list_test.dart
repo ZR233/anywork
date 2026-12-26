@@ -263,7 +263,7 @@ void main() {
   });
 
   testWidgets(
-    'list and individual detail are exclusive, history and pause survive back',
+    'list and individual detail are exclusive, history stays expanded on return',
     (tester) async {
       final active = _agent('work', state: const RunningStudioAgent('t'));
       final idle = _agent('idle');
@@ -285,9 +285,6 @@ void main() {
       expect(find.text('摘要 idle'), findsOneWidget);
       await tester.tap(find.text('返回列表'));
       await tester.pump();
-      await tester.tap(find.text('暂停猫咪动画'));
-      await tester.pump();
-      expect(find.text('播放猫咪动画'), findsOneWidget);
       expect(find.text('运行中'), findsOneWidget);
       await tester.tap(find.text('已关闭'));
       await tester.pump();
@@ -297,12 +294,10 @@ void main() {
       expect(find.text('任务 work'), findsNothing);
       await tester.tap(find.text('返回列表'));
       await tester.pump();
-      expect(find.text('播放猫咪动画'), findsOneWidget);
       expect(find.text('任务 closed'), findsOneWidget);
       await tester.tap(find.text('任务 idle'));
       await tester.pump();
       await tester.pumpWidget(_view(_list([closed])));
-      expect(find.text('播放猫咪动画'), findsNothing);
       expect(find.text('任务 closed'), findsOneWidget);
     },
   );
@@ -364,7 +359,6 @@ void main() {
         phase: AgentExecutionPhase.running,
       );
       await tester.pumpWidget(_view(_list([member]), compact: true));
-      expect(find.text('暂停猫咪动画'), findsNothing);
       expect(
         tester.widget<SubagentCat>(find.byType(SubagentCat)).clock,
         isNull,

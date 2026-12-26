@@ -10006,12 +10006,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentInfoBackToList => 'Back to list';
 
   @override
-  String get agentInfoPauseCats => 'Pause cat animations';
-
-  @override
-  String get agentInfoResumeCats => 'Play cat animations';
-
-  @override
   String get agentInfoAwaitingStorage => 'Awaiting save';
 
   @override

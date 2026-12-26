@@ -17709,18 +17709,6 @@ abstract class AppLocalizations {
   /// **'Back to list'**
   String get agentInfoBackToList;
 
-  /// No description provided for @agentInfoPauseCats.
-  ///
-  /// In en, this message translates to:
-  /// **'Pause cat animations'**
-  String get agentInfoPauseCats;
-
-  /// No description provided for @agentInfoResumeCats.
-  ///
-  /// In en, this message translates to:
-  /// **'Play cat animations'**
-  String get agentInfoResumeCats;
-
   /// No description provided for @agentInfoAwaitingStorage.
   ///
   /// In en, this message translates to:
