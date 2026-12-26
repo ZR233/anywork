@@ -128,6 +128,8 @@ pub(crate) struct AcpWorkflowPlanOwner {
     fail_after_install: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     block_install_confirmation: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(all(test, target_os = "linux"))]
+    busy_question_observation: OnceLock<String>,
     updates: watch::Sender<Option<AcpWorkflowStateSnapshot>>,
     // Retain the activity cut alongside its invalidation. SDK observation
     // must never wait for the interaction StateCell while holding its lock.
@@ -216,6 +218,8 @@ impl AcpWorkflowPlanOwner {
             fail_after_install: Arc::default(),
             #[cfg(test)]
             block_install_confirmation: Arc::default(),
+            #[cfg(all(test, target_os = "linux"))]
+            busy_question_observation: OnceLock::new(),
             updates,
             interaction_wakes,
             session: OnceLock::new(),

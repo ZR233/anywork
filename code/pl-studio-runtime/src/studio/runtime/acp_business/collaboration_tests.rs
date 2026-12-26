@@ -1243,6 +1243,22 @@ async fn open_session_rejects_explicitly_closed_acp_child() -> Result<()> {
             let (child, resources, first) =
                 spawn_child(fixture, &owner, &caller, &host, false).await?;
             wait_for_acknowledged_report(&resources, first.completion_sequence).await?;
+            let directory_target = crate::AcpSessionTarget {
+                session_id: caller.session_id.to_string(),
+                agent_id: child.agent_id.to_string(),
+                thread_id: child.thread_id.to_string(),
+                instance: 0,
+            };
+            let live = fixture
+                .runtime
+                .acp()
+                .read_agent_info(directory_target.clone())
+                .await?;
+            assert!(live.is_child && live.is_live);
+            assert_eq!(
+                live.agent_id.as_deref(),
+                Some(directory_target.agent_id.as_str())
+            );
             drop(resources);
 
             let result = host
@@ -1254,6 +1270,15 @@ async fn open_session_rejects_explicitly_closed_acp_child() -> Result<()> {
                 .await?;
             assert!(result.error.is_none(), "{result:?}");
             assert!(result.agents[0].execution_closed);
+
+            let closed = fixture
+                .runtime
+                .acp()
+                .read_agent_info(directory_target)
+                .await?;
+            assert!(closed.is_child);
+            assert_eq!(closed.connection_status, "cold");
+            assert!(!closed.is_live);
 
             let opened = fixture
                 .runtime
@@ -1843,9 +1868,17 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     );
     assert!(owner.observed_thread(caller.thread_id.as_str()).is_none());
     assert_eq!(owner.resident_acp(caller.thread_id.as_str())?.unwrap().instance, parent_instance);
-    assert!(host.send(call(&host, &caller, "closed-native-send"), AgentMessage {
+    let refused = host.send(call(&host, &caller, "closed-native-send"), AgentMessage {
         id: "after-close".into(), target: agent.to_string(), message: "must not run".into(),
-    }).await.is_err());
+    }).await.expect_err("explicitly closed child must reject new input");
+    let failure = anyhow::Error::new(refused);
+    let conflict = failure.chain()
+        .find_map(|cause| cause.downcast_ref::<crate::StudioError>())
+        .with_context(|| format!("missing permanent-close diagnostic: {failure:#}"))?;
+    assert_eq!(conflict.code, crate::StudioErrorCode::Conflict);
+    assert!(!conflict.retryable);
+    assert!(!conflict.correlation_id.is_empty());
+    assert_eq!(conflict.message, "Permanently closed agent cannot execute or receive a new evaluation");
     parent_resources.cancel();
     anyhow::ensure!(
         owner

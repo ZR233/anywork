@@ -17,7 +17,8 @@ struct Route {
 #[serde(rename_all = "camelCase")]
 struct Evaluation {
     agent_id: String,
-    parent_agent_id: String,
+    #[serde(rename = "parentAgentId")]
+    parent_thread_id: String,
     model: Route,
     profile_id: String,
     mode: String,
@@ -41,6 +42,7 @@ struct Child {
     message_sequence: u64,
     turn_id: String,
     commit_sequence: u64,
+    report_history_seq: u64,
     evaluation: Evaluation,
 }
 
@@ -209,18 +211,20 @@ fn receipt<T: DeserializeOwned>(state: &LiveState, note: &str) -> Result<T> {
     .context("decode recovery stage receipt")
 }
 
-fn child(state: &LiveState, root: &str, child: &Child, note: &str) -> Result<()> {
+fn child(state: &LiveState, parent_thread: &str, child: &Child, note: &str) -> Result<()> {
     ensure!(
         !child.agent_id.trim().is_empty()
             && !child.turn_id.trim().is_empty()
             && child.message_sequence > 0
-            && child.commit_sequence > 0,
+            && child.commit_sequence > 0
+            && child.report_history_seq > 0,
         "recovery child lacks real accepted/committed identity"
     );
     let evaluation = &child.evaluation;
     ensure!(
         evaluation.agent_id == child.agent_id
-            && evaluation.parent_agent_id == root
+            && !parent_thread.trim().is_empty()
+            && evaluation.parent_thread_id == parent_thread
             && evaluation.model == child.model
             && evaluation.profile_id == child.profile_id
             && evaluation.turn_id == child.turn_id
@@ -261,13 +265,13 @@ pub(super) fn check_first(state: &LiveState) -> Result<()> {
     );
     child(
         state,
-        &first.root_agent_id,
+        &first.executor.evaluation.parent_thread_id,
         &first.executor,
         "recovery_child_initial",
     )?;
     child(
         state,
-        &first.root_agent_id,
+        &first.executor.evaluation.parent_thread_id,
         &first.reviewer,
         "recovery_child_review_initial",
     )?;
@@ -320,18 +324,19 @@ pub(super) fn check_reopened(first_state: &LiveState, state: &LiveState) -> Resu
             && reopened.executor.model == first.executor.model
             && reopened.executor.message_sequence == first.executor.message_sequence
             && reopened.executor.turn_id != first.executor.turn_id
-            && reopened.executor.commit_sequence > first.executor.commit_sequence,
+            // Runtime commit counters restart. Order reports by the same child's durable history.
+            && reopened.executor.report_history_seq > first.executor.report_history_seq,
         "recovery did not continue the original root/child/frozen route with a new committed Turn"
     );
     child(
         state,
-        &first.root_agent_id,
+        &first.executor.evaluation.parent_thread_id,
         &reopened.executor,
         "recovery_child_repair",
     )?;
     child(
         state,
-        &first.root_agent_id,
+        &first.executor.evaluation.parent_thread_id,
         &reopened.reviewer,
         "recovery_child_review_resumed",
     )?;

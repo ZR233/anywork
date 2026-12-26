@@ -17673,11 +17673,77 @@ abstract class AppLocalizations {
   /// **'Background tasks'**
   String get agentInfoBackgroundTasks;
 
-  /// No description provided for @agentInfoRunningChildThreads.
+  /// No description provided for @agentInfoCurrent.
   ///
   /// In en, this message translates to:
-  /// **'Running sub-threads'**
-  String get agentInfoRunningChildThreads;
+  /// **'Current agent'**
+  String get agentInfoCurrent;
+
+  /// No description provided for @agentInfoBackToList.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to list'**
+  String get agentInfoBackToList;
+
+  /// No description provided for @agentInfoSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Subagents'**
+  String get agentInfoSubagents;
+
+  /// No description provided for @agentInfoOpenChild.
+  ///
+  /// In en, this message translates to:
+  /// **'Open conversation'**
+  String get agentInfoOpenChild;
+
+  /// No description provided for @agentInfoPauseCats.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause cat animations'**
+  String get agentInfoPauseCats;
+
+  /// No description provided for @agentInfoResumeCats.
+  ///
+  /// In en, this message translates to:
+  /// **'Play cat animations'**
+  String get agentInfoResumeCats;
+
+  /// No description provided for @agentInfoAwaitingStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting save'**
+  String get agentInfoAwaitingStorage;
+
+  /// No description provided for @agentInfoClosing.
+  ///
+  /// In en, this message translates to:
+  /// **'Closing'**
+  String get agentInfoClosing;
+
+  /// No description provided for @agentInfoCloseRequested.
+  ///
+  /// In en, this message translates to:
+  /// **'Close requested'**
+  String get agentInfoCloseRequested;
+
+  /// No description provided for @rightSidebarSwitch.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch panel'**
+  String get rightSidebarSwitch;
+
+  /// No description provided for @agentInfoParentTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Parent task'**
+  String get agentInfoParentTask;
+
+  /// No description provided for @agentInfoUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated'**
+  String get agentInfoUpdated;
 
   /// No description provided for @agentInfoChildStatusRunning.
   ///

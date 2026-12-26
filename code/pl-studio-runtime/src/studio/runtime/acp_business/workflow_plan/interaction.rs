@@ -659,6 +659,12 @@ impl AcpWorkflowPlanOwner {
         &self,
         id: &str,
     ) -> Option<serde_json::Value> {
+        #[cfg(all(test, target_os = "linux"))]
+        let _contention = self
+            .busy_question_observation
+            .get()
+            .filter(|question| question.as_str() == id)
+            .map(|_| self.inner.lock());
         let state = self.inner.try_lock()?;
         state.ensure_confirmed().ok()?;
         let record = state.interactions.iter().find(|record| record.id() == id)?;
@@ -666,6 +672,13 @@ impl AcpWorkflowPlanOwner {
             return None;
         }
         serde_json::to_value(record.reply(false)).ok()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::studio::runtime::acp_business) fn contend_question_observation(&self, id: &str) {
+        self.busy_question_observation
+            .set(id.to_owned())
+            .expect("question observation contention already configured");
     }
 
     #[cfg(all(test, target_os = "linux"))]

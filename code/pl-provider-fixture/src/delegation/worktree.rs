@@ -40,16 +40,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
         ],
     )?;
     let rows: Vec<AgentRow> = flow.read("worktree-root-identity", "list_agents", json!({}))?;
-    let roots: Vec<_> = rows.iter().filter(|row| row.parent_id.is_none()).collect();
-    require(
-        roots.len() == 1,
-        "worktree journey requires exactly one actual caller root",
-    )?;
-    let root = roots[0];
-    require(
-        root.lifecycle == Lifecycle::Open && !root.id.is_empty(),
-        "directory caller root must be Open with a nonempty identity",
-    )?;
+    let root = directory_root(&rows)?;
     require(
         flow.request.model == SHARED_MODEL
             && flow
@@ -61,10 +52,10 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
         "worktree root provider request must use the configured shared model without effort",
     )?;
     let evidence = match phase {
-        "directory" | "nested" => baseline(flow, &root.id, phase)?,
-        "dirty" => admission::run(flow, &root.id)?,
-        "guards" => guards::run(flow, &root.id, environment)?,
-        "reopen" => reopen::run(flow, environment, &root.id)?,
+        "directory" | "nested" => baseline(flow, root, phase)?,
+        "dirty" => admission::run(flow, root)?,
+        "guards" => guards::run(flow, root, environment)?,
+        "reopen" => reopen::run(flow, environment, root)?,
         _ => return Err(anyhow::anyhow!("unrecognized worktree phase").into()),
     };
     let note = match phase {
@@ -78,7 +69,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     let mut decision = Decision::answer(note, note);
     decision.receipt = Some(
         serde_json::to_value(Receipt {
-            root_agent_id: root.id.clone(),
+            root_agent_id: root.to_owned(),
             phase: phase.into(),
             evidence,
         })
@@ -185,8 +176,14 @@ fn child_report(flow: &Flow<'_>, label: &str, child: &Spawn) -> Progress<(Report
 
 fn observe_child(flow: &Flow<'_>, label: &str, root: &str, child: Spawn) -> Progress<Child> {
     let (report, git) = child_report(flow, label, &child)?;
+    let evaluation_label = format!("{label}-evaluation");
+    let rows = flow.evaluation_directory(&evaluation_label)?;
+    require(
+        directory_root(&rows)? == root,
+        "worktree evaluation changed root",
+    )?;
     let evaluation = flow.evaluate(
-        &format!("{label}-evaluation"),
+        &evaluation_label,
         &child,
         &report,
         0,
@@ -194,12 +191,11 @@ fn observe_child(flow: &Flow<'_>, label: &str, root: &str, child: Spawn) -> Prog
         "notRated",
     )?;
     require(
-        evaluation.evaluation.parent_agent_id == root
-            && evaluation.evaluation.revision == 1
+        evaluation.evaluation.revision == 1
             && evaluation.write == "created"
             && evaluation.evaluation.quality.is_none()
             && evaluation.evaluation.instruction_following.is_none(),
-        "worktree evaluation lost actual parent or invented a quality score",
+        "worktree evaluation was not created or invented a quality score",
     )?;
     let fact = flow.parent_report_fact(
         &format!("{label}-parent-report-fact"),

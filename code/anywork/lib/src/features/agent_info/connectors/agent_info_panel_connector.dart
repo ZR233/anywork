@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/models.dart' show CostSummary, StudioAgentView;
+import 'package:anywork_client/models.dart' show CostSummary;
 import 'package:anywork_client/statistics.dart'
     show AgentStatisticsFound, AgentStatisticsPage, HistoryQuery, UsageCosts;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,7 +14,6 @@ import '../../../presentation/providers/client_provider.dart';
 import '../../../presentation/providers/mcp_store.dart';
 import '../../../shared/resource_labels.dart';
 import '../../../shared/billing/cost_overview.dart';
-import '../../../presentation/providers/project_store.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
 import '../../../presentation/providers/thread_session_store.dart';
 import '../../../shared/studio_markdown.dart';
@@ -24,6 +23,7 @@ import '../../conversation/timeline/connectors/timeline_media_connector.dart';
 import '../agent_info_views.dart';
 import '../view_models/agent_info_view_model.dart';
 import '../widgets/agent_statistics_history_dialog.dart';
+import 'subagent_list_connector.dart';
 
 typedef AgentInfoStopAction = Future<void> Function();
 
@@ -43,10 +43,40 @@ AgentInfoStopAction? acpAgentInfoStopOperation({
   return () => interrupt(AcpInterruptRequestView(target: target, run: run));
 }
 
-class NativeAgentInfoPanelConnector extends ConsumerWidget {
+class NativeAgentInfoPanelConnector extends StatelessWidget {
   const NativeAgentInfoPanelConnector({required this.threadId, super.key});
 
   final String threadId;
+
+  @override
+  Widget build(BuildContext context) => SubagentListConnector(
+    threadId: threadId,
+    currentDetails: _NativeDetails(threadId: threadId),
+    childDetails: _childDetails,
+  );
+}
+
+Widget _childDetails(SubagentRowData row, Widget overview) {
+  final identity = row.acpIdentity;
+  if (identity == null) {
+    return _NativeDetails(threadId: row.threadId, overview: overview);
+  }
+  return _AcpDetails(
+    target: AcpSessionTargetView(
+      sessionId: identity.sessionId,
+      agentId: identity.agentId,
+      threadId: row.threadId,
+      instance: BigInt.zero,
+    ),
+    overview: overview,
+  );
+}
+
+class _NativeDetails extends ConsumerWidget {
+  const _NativeDetails({required this.threadId, this.overview});
+
+  final String threadId;
+  final Widget? overview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -57,26 +87,14 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
     final activity = ref.watch(
       threadSessionStoreProvider(threadId).select((state) => state.activity),
     );
-    final sessionId = ref.watch(
-      threadMetadataStoreProvider(threadId)
-          .select((state) => state.frame?.row?.sessionId),
-    );
-    final agents = sessionId == null
-        ? null
-        : ref.watch(sessionAgentsProvider(sessionId))?.value;
     return _AgentInfoQuery(
       threadId: threadId,
       request: (client, threadId, metadata),
+      overview: overview,
       read: () => client.readThreadAgentInfo(threadId),
       costDetails: _AgentCostDetails(threadId: threadId, native: true),
       present: (snapshot) => nativeAgentInfoViewData(snapshot, context.l10n),
       backgroundTasks: nativeAgentBackgroundTasks(activity),
-      runningChildThreads: nativeAgentRunningChildThreads(
-        threadId: threadId,
-        agents: agents?.values ?? const <StudioAgentView>[],
-      ),
-      onSelectChildThread: (targetThreadId) =>
-          unawaited(client.directoryCommands.selectThread(targetThreadId)),
     );
   }
 }
@@ -99,8 +117,8 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
           threadMetadataStoreProvider(threadId).select((state) {
             final row = state.frame?.row;
             if (row == null) return null;
-            // The read API accepts directory identity when there is no resident
-            // materialization. A live read must carry the original instance.
+            // A read can use a published directory identity; commands still
+            // require the exact observed instance.
             return AcpSessionTargetView(
               sessionId: row.sessionId,
               agentId: row.agentId,
@@ -110,15 +128,34 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
           }),
         );
     if (target == null) return const AgentInfoPanelView();
+    return SubagentListConnector(
+      threadId: threadId,
+      currentDetails: _AcpDetails(target: target, metadata: metadata),
+      childDetails: _childDetails,
+    );
+  }
+}
+
+class _AcpDetails extends ConsumerWidget {
+  const _AcpDetails({required this.target, this.metadata, this.overview});
+
+  final AcpSessionTargetView target;
+  final AcpAgentInfoMetadata? metadata;
+  final Widget? overview;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final threadId = target.threadId;
     final client = ref.watch(anyworkClientProvider);
     return _AgentInfoQuery(
       threadId: threadId,
       request: (client, target, metadata),
+      overview: overview,
       read: () => client.acpSessions.readAgentInfo(target),
       stop: (snapshot) => acpAgentInfoStopOperation(
         snapshot: snapshot,
         target: target,
-        observedTarget: metadata.target ?? target,
+        observedTarget: metadata?.target ?? target,
         interrupt: client.acpSessions.interrupt,
       ),
       costDetails: _AgentCostDetails(threadId: threadId),
@@ -133,13 +170,13 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
     required this.request,
     required this.read,
     required this.present,
+    this.overview,
     this.stop,
     this.backgroundTasks = const [],
-    this.runningChildThreads = const [],
-    this.onSelectChildThread,
     this.costDetails,
   });
 
+  final Widget? overview;
   final Widget? costDetails;
   final String threadId;
   final Object request;
@@ -147,9 +184,6 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
   final AgentInfoStopAction? Function(T snapshot)? stop;
   final AgentInfoViewData Function(T) present;
   final List<AgentBackgroundTaskViewData> backgroundTasks;
-  final List<AgentRunningChildThreadViewData> runningChildThreads;
-  final ValueChanged<String>? onSelectChildThread;
-
   @override
   ConsumerState<_AgentInfoQuery<T>> createState() => _AgentInfoQueryState<T>();
 }
@@ -211,8 +245,7 @@ class _AgentInfoQueryState<T extends Object>
         if (result.connectionState != ConnectionState.done) {
           return AgentInfoPanelView(
             backgroundTasks: widget.backgroundTasks,
-            runningChildThreads: widget.runningChildThreads,
-            onSelectChildThread: widget.onSelectChildThread,
+            memberOverview: widget.overview,
           );
         }
         if (result.error case final error?) {
@@ -220,8 +253,7 @@ class _AgentInfoQueryState<T extends Object>
             errorMessage: formatAcpError(error),
             onRetry: _reload,
             backgroundTasks: widget.backgroundTasks,
-            runningChildThreads: widget.runningChildThreads,
-            onSelectChildThread: widget.onSelectChildThread,
+            memberOverview: widget.overview,
           );
         }
         final snapshot = result.requireData;
@@ -242,8 +274,7 @@ class _AgentInfoQueryState<T extends Object>
           stopInProgress: _stopInProgress,
           onRefresh: _reload,
           backgroundTasks: widget.backgroundTasks,
-          runningChildThreads: widget.runningChildThreads,
-          onSelectChildThread: widget.onSelectChildThread,
+          memberOverview: widget.overview,
           isSafeLink: (url) => safeExternalWebUrl(url) != null,
           onOpenLink: (raw) => openSafeExternalWebUrl(
             context,

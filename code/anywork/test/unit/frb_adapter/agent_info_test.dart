@@ -201,13 +201,13 @@ wire.BridgeAcpAgentInfoSnapshot _acp({
   List<wire.BridgeAcpConfigOptionDetail>? options,
   BigInt? contextSize,
 }) => wire.BridgeAcpAgentInfoSnapshot(
+  activity: const acp.BridgeAcpSessionActivity.idle(),
   threadId: 'product-thread',
   role: 'root',
   isChild: false,
   accountId: 'account',
   connectionStatus: 'ready',
   isLive: true,
-  activity: const acp.BridgeAcpSessionActivity.idle(),
   configOptions: options,
   contextSize: contextSize,
   hostInstructions: wire.BridgeAcpHostInstructionsInfo(

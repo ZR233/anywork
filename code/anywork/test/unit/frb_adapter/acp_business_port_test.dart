@@ -112,12 +112,12 @@ final class _BusinessApi implements RustLibApi {
   final calls = <({String name, Object request})>[];
   Object? failure;
   late b.BridgeAcpBusinessSnapshot state = b.BridgeAcpBusinessSnapshot(
+    activity: b.BridgeAcpSessionActivity.running(run: _wireRun),
     target: _wireTarget,
     ready: true,
     closing: false,
     configPending: false,
     activeRun: _wireRun,
-    activity: b.BridgeAcpSessionActivity.running(run: _wireRun),
     authMethods: const [],
     activeSkills: const [],
   );
@@ -424,10 +424,10 @@ void main() {
     final handle = _Observation()
       ..frames.addAll([
         b.BridgeAcpSessionFrame.accepted(
+          activity: const b.BridgeAcpSessionActivity.idle(),
           target: _wireTarget,
           hasObservation: true,
           historyIncomplete: false,
-          activity: const b.BridgeAcpSessionActivity.idle(),
           activeSkills: const [],
         ),
         const b.BridgeAcpSessionFrame.event(
@@ -479,10 +479,10 @@ void main() {
     final handle = _Observation()
       ..frames.addAll([
         b.BridgeAcpSessionFrame.accepted(
+          activity: const b.BridgeAcpSessionActivity.idle(),
           target: _wireTarget,
           hasObservation: false,
           historyIncomplete: false,
-          activity: const b.BridgeAcpSessionActivity.idle(),
           activeSkills: const [],
         ),
         const b.BridgeAcpSessionFrame.settled(

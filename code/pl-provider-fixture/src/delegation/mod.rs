@@ -73,11 +73,8 @@ const PERMANENTLY_CLOSED_SEND_PREFIX: &str = "Agent service failed: Permanently 
 /// Identifies the persisted permanent-close rejection without interpreting its opaque correlation ID.
 pub fn is_permanently_closed_send_error(error: &str) -> bool {
     error.lines().any(|line| {
-        let diagnostic = line
-            .strip_prefix("Lua execution failed: runtime error: ")
-            .unwrap_or(line);
-        diagnostic
-            .strip_prefix(PERMANENTLY_CLOSED_SEND_PREFIX)
+        line.strip_prefix("Tool send_message (execution_failed): ")
+            .and_then(|diagnostic| diagnostic.strip_prefix(PERMANENTLY_CLOSED_SEND_PREFIX))
             .and_then(|value| value.strip_suffix(')'))
             .is_some_and(|correlation_id| {
                 !correlation_id.trim().is_empty() && !correlation_id.chars().any(char::is_control)
@@ -214,8 +211,43 @@ pub(super) fn routes(app: Router<AppState>) -> Router<AppState> {
         "/v1/delegation-b/responses",
         post(responses).fallback(unexpected_route),
     )
+    .route(
+        "/v1/delegation-a/models",
+        get(models).fallback(unexpected_route),
+    )
+    .route(
+        "/v1/delegation-b/models",
+        get(models).fallback(unexpected_route),
+    )
     .route(STATE_PATH, get(live_state).fallback(unexpected_route))
     .route(RELEASE_PATH, post(release).fallback(unexpected_route))
+}
+
+/// Background catalog refreshes are independent of scripted completions.
+/// Both endpoints advertise the same model ID. Account overrides stay local.
+async fn models(State(state): State<AppState>, request: axum::extract::Request) -> Response {
+    if request.method() != axum::http::Method::GET
+        || request.headers().contains_key(header::AUTHORIZATION)
+    {
+        return unexpected_route(State(state), request).await;
+    }
+    state
+        .script
+        .lock()
+        .expect("fixture state poisoned")
+        .requests
+        .push(RecordedRequest {
+            method: request.method().to_string(),
+            path: request.uri().path().to_owned(),
+            body: Value::Null,
+            accepted: true,
+            diagnostic: None,
+        });
+    Json(model_catalog::list_body(
+        "delegation",
+        &[SHARED_MODEL.to_owned()],
+    ))
+    .into_response()
 }
 
 async fn live_state(State(state): State<AppState>) -> Response {
@@ -643,4 +675,65 @@ pub fn verify_requests(scenario: Scenario, requests: &[RecordedRequest]) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_send_requires_the_send_diagnostic_and_correlation_id() {
+        let prefix =
+            format!("Tool send_message (execution_failed): {PERMANENTLY_CLOSED_SEND_PREFIX}");
+        assert!(is_permanently_closed_send_error(&format!(
+            "Lua runtime error\n{prefix}studio-42)\nInspect the failure."
+        )));
+        for invalid in [
+            format!("{prefix})"),
+            format!("{prefix}studio-42)").replace("send_message", "spawn_agent"),
+            "Tool send_message (execution_failed): Agent service failed: agent session is archived"
+                .into(),
+        ] {
+            assert!(!is_permanently_closed_send_error(&invalid));
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_refresh_is_recorded_without_advancing_delegation() -> Result<()> {
+        let server = FixtureServer::start_with_options(
+            vec![],
+            FixtureOptions {
+                delegation: Some(Scenario::Recovery),
+                ..Default::default()
+            },
+        )
+        .await?;
+        let client = reqwest::Client::new();
+        for account in ["a", "b"] {
+            let url = format!("{}/delegation-{account}/models", server.base_url());
+            let response = client.get(&url).send().await?.error_for_status()?;
+            let body: Value = serde_json::from_slice(&response.bytes().await?)?;
+            assert_eq!(body["data"][0]["id"], SHARED_MODEL);
+            assert!(
+                !client
+                    .get(&url)
+                    .bearer_auth("synthetic")
+                    .send()
+                    .await?
+                    .status()
+                    .is_success()
+            );
+        }
+        let report = server.shutdown().await?;
+        assert_eq!(report.requests.len(), 4);
+        assert_eq!(report.requests.iter().filter(|r| r.accepted).count(), 2);
+        assert!(
+            report
+                .requests
+                .iter()
+                .all(|r| r.method == "GET" && r.body.is_null())
+        );
+        assert!(verify_requests(Scenario::Recovery, &report.requests[..1]).is_err());
+        Ok(())
+    }
 }

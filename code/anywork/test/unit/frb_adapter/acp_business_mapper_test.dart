@@ -67,13 +67,13 @@ AcpBusinessSnapshotView snapshot({
   List<b.BridgeAcpConfigOption>? configOptions,
 }) => acpSnapshotFromFrb(
   b.BridgeAcpBusinessSnapshot(
+    activity: const b.BridgeAcpSessionActivity.idle(),
     target: target,
     ready: true,
     closing: false,
     configPending: true,
     configOptions: configOptions,
     authMethods: const [],
-    activity: const b.BridgeAcpSessionActivity.idle(),
     activeSkills: const [],
   ),
 );
@@ -590,10 +590,10 @@ void main() {
     () {
       final accepted = acpFrameFromFrb(
         b.BridgeAcpSessionFrame.accepted(
+          activity: const b.BridgeAcpSessionActivity.idle(),
           target: target,
           hasObservation: false,
           historyIncomplete: false,
-          activity: const b.BridgeAcpSessionActivity.idle(),
           activeSkills: const [('project-communication', 'project')],
         ),
       ) as AcpAcceptedFrameView;
@@ -1043,6 +1043,7 @@ void main() {
     expect(close.ownerFailures.single.message, 'owner');
     final state = acpSnapshotFromFrb(
       b.BridgeAcpBusinessSnapshot(
+        activity: b.BridgeAcpSessionActivity.running(run: run),
         target: target,
         acpSessionId: const b.BridgeAcpRemoteSessionId(value: 'remote'),
         ready: false,
@@ -1050,7 +1051,6 @@ void main() {
         configPending: true,
         configOptions: const [booleanOption],
         activeRun: run,
-        activity: b.BridgeAcpSessionActivity.running(run: run),
         lastCompleted: completed,
         observationGap: b.BridgeAcpObservationGap.encoding,
         authMethods: failure.authMethods,
@@ -1161,13 +1161,13 @@ void main() {
 
     final mappedSnapshot = acpSnapshotFromFrb(
       b.BridgeAcpBusinessSnapshot(
+        activity: const b.BridgeAcpSessionActivity.idle(),
         target: target,
         acpSessionId: const b.BridgeAcpRemoteSessionId(value: 'remote'),
         ready: true,
         closing: false,
         configPending: false,
         authMethods: const [],
-        activity: const b.BridgeAcpSessionActivity.idle(),
         activeSkills: const [('project-communication', 'project')],
         infoSnapshot: wireSnapshot,
       ),
@@ -1194,11 +1194,11 @@ void main() {
 
     final acceptedFrame = acpFrameFromFrb(
       b.BridgeAcpSessionFrame.accepted(
+        activity: b.BridgeAcpSessionActivity.running(run: run),
         target: target,
         hasObservation: true,
         historyIncomplete: true,
         activeRun: run,
-        activity: b.BridgeAcpSessionActivity.running(run: run),
         infoSnapshot: wireSnapshot,
         activeSkills: const [('project-communication', 'project')],
       ),

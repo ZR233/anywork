@@ -455,7 +455,6 @@ pub(crate) struct TurnReportFact {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Turn {
-    #[serde(deserialize_with = "super::review_wire::required_option")]
     pub input_id: Option<String>,
     pub turn_id: String,
     pub state: TurnState,
@@ -739,7 +738,8 @@ pub(super) struct Performance {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Evaluation {
     pub agent_id: String,
-    pub parent_agent_id: String,
+    #[serde(rename = "parentAgentId")]
+    pub parent_thread_id: String,
     pub model: Route,
     pub profile_id: String,
     pub mode: String,
@@ -794,7 +794,6 @@ pub(super) struct AgentRow {
     pub lifecycle: Lifecycle,
     pub pending_inputs: usize,
     pub running_tasks: usize,
-    #[serde(deserialize_with = "super::review_wire::required_option")]
     pub last_turn: Option<Turn>,
 }
 

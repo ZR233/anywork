@@ -360,50 +360,18 @@ fn check_evaluations(detail: &Detail, expected: &[&Evaluation]) -> anyhow::Resul
     )
 }
 
-fn historical<T: serde::de::DeserializeOwned>(
-    flow: &Flow<'_>,
-    label: &str,
-    tool: &str,
-) -> Progress<T> {
-    let suffix = format!("-{label}");
-    let call = flow
-        .request
-        .input
-        .iter()
-        .rfind(|item| {
-            item.is_call()
-                && item.name.as_deref() == Some(tool)
-                && item
-                    .call_id
-                    .as_ref()
-                    .is_some_and(|id| id.ends_with(&suffix))
-        })
-        .context("cold root did not restore original tool history")?;
-    let call_id = call
-        .call_id
-        .as_deref()
-        .context("historical call has no identity")?;
-    let arguments: serde_json::Value = serde_json::from_str(
-        call.wire_arguments()
-            .as_deref()
-            .context("historical call has no arguments")?,
-    )
-    .context("decode historical call arguments")?;
-    flow.read_call(call_id, tool, arguments, &format!("cold-history-{label}"))
-}
-
 fn cold(flow: &Flow<'_>) -> Progress<Decision> {
-    let executor: Spawn = historical(flow, "executor", "spawn_agent")?;
-    let initial_reviewer: Spawn = historical(flow, "reviewer-initial", "spawn_agent")?;
-    let repair_reviewer: Spawn = historical(flow, "reviewer-repair", "spawn_agent")?;
-    let late_reviewer: Spawn = historical(flow, "reviewer-late", "spawn_agent")?;
-    let evaluation: EvaluationReceipt = historical(flow, "updated-evaluation", "evaluate_agent")?;
+    let executor: Spawn = flow.historical("executor", "spawn_agent")?;
+    let initial_reviewer: Spawn = flow.historical("reviewer-initial", "spawn_agent")?;
+    let repair_reviewer: Spawn = flow.historical("reviewer-repair", "spawn_agent")?;
+    let late_reviewer: Spawn = flow.historical("reviewer-late", "spawn_agent")?;
+    let evaluation: EvaluationReceipt = flow.historical("updated-evaluation", "evaluate_agent")?;
     let initial_review_eval: EvaluationReceipt =
-        historical(flow, "initial-review-evaluation", "evaluate_agent")?;
+        flow.historical("initial-review-evaluation", "evaluate_agent")?;
     let repair_review_eval: EvaluationReceipt =
-        historical(flow, "repair-review-evaluation", "evaluate_agent")?;
+        flow.historical("repair-review-evaluation", "evaluate_agent")?;
     let late_review_eval: EvaluationReceipt =
-        historical(flow, "late-review-evaluation", "evaluate_agent")?;
+        flow.historical("late-review-evaluation", "evaluate_agent")?;
     let rows: Vec<AgentRow> = flow.read("cold-list", "list_agents", json!({}))?;
     check_rows(
         &rows,
@@ -447,7 +415,7 @@ fn cold(flow: &Flow<'_>) -> Progress<Decision> {
         label: "closed-send",
         child: &executor,
         close: &executor_close,
-        root: &evaluation.evaluation.parent_agent_id,
+        root: directory_root(&rows)?,
         turn_id: &evaluation.evaluation.turn_id,
         marker: "[[delegation:child:sample]]",
     })?;

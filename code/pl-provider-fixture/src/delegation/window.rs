@@ -184,36 +184,8 @@ fn check_details(
 fn reopened(flow: &Flow<'_>) -> Progress<Decision> {
     let mut records = Vec::new();
     for index in 0..12 {
-        let suffix = format!("-sample-eval-{index}");
-        let call = flow
-            .request
-            .input
-            .iter()
-            .find(|item| {
-                item.is_call()
-                    && item.name.as_deref() == Some("evaluate_agent")
-                    && item
-                        .call_id
-                        .as_ref()
-                        .is_some_and(|id| id.ends_with(&suffix))
-            })
-            .context("restored window root lost original evaluation calls")?;
-        let call_id = call
-            .call_id
-            .as_deref()
-            .context("evaluation has no call id")?;
-        let arguments: serde_json::Value = serde_json::from_str(
-            call.wire_arguments()
-                .as_deref()
-                .context("evaluation call has no arguments")?,
-        )
-        .context("decode original evaluation arguments")?;
-        let receipt: EvaluationReceipt = flow.read_call(
-            call_id,
-            "evaluate_agent",
-            arguments,
-            &format!("window-history-evaluation-{index}"),
-        )?;
+        let receipt: EvaluationReceipt =
+            flow.historical(&format!("sample-eval-{index}"), "evaluate_agent")?;
         records.push(receipt.evaluation);
     }
     require(

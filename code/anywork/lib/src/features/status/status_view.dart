@@ -348,10 +348,9 @@ T? _observeSession<T>(
   T Function(ThreadSessionState session) project, {
   bool Function(T left, T right)? equals,
 }) {
-  final owner = ref
-      .read(anyworkClientProvider)
-      .conversations
-      .existingSession(threadId);
+  final client = ref.read(anyworkClientProvider);
+  if (client.isClosed) return null;
+  final owner = client.conversations.existingSession(threadId);
   if (owner == null) {
     observeClientDemand(
       ref,
@@ -359,6 +358,8 @@ T? _observeSession<T>(
     );
     return null;
   }
+  // Shutdown can retain a session after its display observation has closed.
+  if (owner.isClosed) return null;
   late final T current;
   current = project(
     observeClient(ref, owner.source, (next) {
