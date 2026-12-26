@@ -564,6 +564,7 @@ mod tests {
             closing: false,
             config_pending: false,
             config_options: None,
+            legacy_available_models: Vec::new(),
             modes: None,
             active_run: None,
             stopping_run: None,

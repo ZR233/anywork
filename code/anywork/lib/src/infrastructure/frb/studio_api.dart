@@ -62,6 +62,8 @@ import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp_ports.dart';
+import 'package:anywork_client/acp.dart'
+    show AcpModelReference, AcpReferenceRate;
 import 'package:anywork_client/acp_sessions.dart' as acp_business;
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
     show BaseHandler, PanicException, AnyhowException;

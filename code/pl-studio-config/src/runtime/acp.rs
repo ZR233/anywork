@@ -7,6 +7,11 @@ impl ConfigRuntime {
         self.acp.read()
     }
 
+    /// Wakes automatic dispatch catalogs on definition changes, not on probes.
+    pub fn subscribe_acp_definitions(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.acp.subscribe()
+    }
+
     pub fn resolve_acp_definition(
         &self,
         id: &str,

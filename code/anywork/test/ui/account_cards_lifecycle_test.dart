@@ -60,6 +60,18 @@ void main() {
       await tester.pumpWidget(app());
       await tester.pumpAndSettle();
       expect(find.byType(AccountListItem), findsNWidgets(3));
+      final lastFilter = find.byKey(
+        ValueKey(AccountViewKeyValues.categoryChip('unknown')),
+      );
+      final add = find.byKey(const ValueKey('account-add'));
+      expect(
+        tester.getTopRight(lastFilter).dx,
+        closeTo(tester.getTopRight(add).dx, 1),
+      );
+      expect(
+        tester.getTopRight(lastFilter).dx,
+        closeTo(tester.getTopRight(find.byType(AccountListItem).first).dx, 1),
+      );
       expect(h.acp.usageRefreshRequests, hasLength(1));
       final initialAcp = h.acp.usageRefreshRequests.single;
       expect(h.usage.refreshes.map((identity) => identity.accountId), [
@@ -245,6 +257,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(AccountListItem), findsNWidgets(2));
+      final search = find.byKey(const ValueKey('accounts-search'));
+      final allFilter = find.byKey(
+        ValueKey(AccountViewKeyValues.categoryChip('all')),
+      );
+      expect(
+        tester.getTopLeft(allFilter).dx - tester.getTopRight(search).dx,
+        closeTo(16, 1),
+      );
       final title = find.text('Gamma');
       final subtitle = find.text('Managed · Antigravity · v1.4.5');
       final card = find.ancestor(
@@ -255,7 +275,40 @@ void main() {
         of: card,
         matching: find.byType(AccountBrandMark),
       );
+      final gammaMenu = find.byKey(
+        ValueKey(AccountViewKeyValues.rowMenu('acp', 'gamma')),
+      );
+      final alphaMenu = find.byKey(
+        ValueKey(AccountViewKeyValues.rowMenu('native', 'alpha')),
+      );
+      final alphaCard = find.ancestor(
+        of: alphaMenu,
+        matching: find.byType(AccountListItem),
+      );
+      Finder billingChip(Finder row) => find.descendant(
+        of: find.descendant(
+          of: row,
+          matching: find.byType(AccountBillingBadge),
+        ),
+        matching: find.byType(Chip),
+      );
+      final gammaBilling = billingChip(card);
+      expect(gammaBilling, findsOneWidget);
+      expect(
+        find.descendant(of: card, matching: find.byType(AccountStatusBadge)),
+        findsNWidgets(2),
+      );
       expect(tester.getTopLeft(subtitle).dx, tester.getTopLeft(title).dx);
+      expect(
+        tester.getTopLeft(gammaBilling).dx,
+        closeTo(tester.getTopLeft(billingChip(alphaCard)).dx, 1),
+      );
+      expect(
+        tester.getCenter(gammaBilling).dy,
+        closeTo(tester.getCenter(logo).dy, 1),
+      );
+      expect(tester.getCenter(gammaMenu).dx, tester.getCenter(alphaMenu).dx);
+      expect(tester.getCenter(gammaMenu).dy, tester.getCenter(logo).dy);
       expect(
         tester.getTopLeft(title).dx,
         greaterThan(tester.getTopRight(logo).dx),
@@ -269,9 +322,9 @@ void main() {
         findsOneWidget,
       );
 
-      // Filter to Native only, then back to ACP.
+      // Filter by effective billing, independently of account protocol.
       await tester.tap(
-        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('native'))),
+        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('metered'))),
       );
       await tester.pumpAndSettle();
       expect(find.byType(AccountListItem), findsOneWidget);
@@ -279,7 +332,7 @@ void main() {
       expect(find.text('Gamma'), findsNothing);
 
       await tester.tap(
-        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('acp'))),
+        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('unknown'))),
       );
       await tester.pumpAndSettle();
       expect(find.byType(AccountListItem), findsOneWidget);

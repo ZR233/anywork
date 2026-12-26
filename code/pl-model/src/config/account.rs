@@ -815,9 +815,6 @@ impl AccountConfig {
 
     /// The sole effective actual-billing policy. Explicit Unknown remains an override.
     pub fn billing_policy(&self) -> Result<crate::model::BillingPolicy> {
-        if self.uses_chatgpt_subscription() {
-            return self.inferred_billing_policy();
-        }
         self.billing_policy
             .clone()
             .map(Ok)

@@ -16,6 +16,7 @@ use anyhow::Result;
 
 use super::super::acp_worker::PROCESS_CLEANUP_LIMIT;
 use super::mapping::{acp_error, ensure_operation_id, ledger_rejection};
+use super::model_choices::{AcpModelChoice, choices, is_agy_account};
 use super::operation::{self, OperationPlan};
 use super::registry::{
     AcceptedAction, AcceptedIntent, AcpAccountInner, ConnectionIdentity, Operation,
@@ -109,12 +110,108 @@ impl AcpAccountRuntime {
                 config,
                 request,
                 true,
-                Some(force_refresh),
+                Some(ConfigurationRefresh::Settings {
+                    force: force_refresh,
+                }),
             )
         })??;
         let registry = self.inner.lock();
         let slot = configuration_slot(&registry, account_id, expected_connection_revision)?;
         Ok(configuration_state(slot))
+    }
+
+    /// Read the model catalog without opening a real project or sending a
+    /// prompt. Cold reads and explicit refreshes share the account's Check slot.
+    pub(crate) async fn delegation_model_choices(
+        &self,
+        account_id: &str,
+        revision: u64,
+        refresh: bool,
+    ) -> Result<Vec<AcpModelChoice>> {
+        let previous = {
+            let registry = self.inner.lock();
+            let slot = configuration_slot(&registry, account_id, revision)?;
+            refresh.then(|| {
+                slot.initial_configuration
+                    .as_ref()
+                    .and_then(|entry| entry.probe_generation)
+            })
+        };
+        let definition = self
+            .inner
+            .config
+            .resolve_acp_definition(account_id, revision)?;
+        let agy = is_agy_account(&definition);
+        self.load_configuration_cache(account_id, revision).await?;
+        let mut updates = self.subscribe_state();
+        let mut checked = false;
+        loop {
+            updates.borrow_and_update();
+            let busy = {
+                let registry = self.inner.lock();
+                let slot = configuration_slot(&registry, account_id, revision)?;
+                if let Some(observation) = fresh_model_observation(slot, previous) {
+                    return Ok(choices(observation, agy));
+                }
+                match &slot.state {
+                    AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. } => {
+                        anyhow::bail!("ACP account requires authentication");
+                    }
+                    _ => {}
+                }
+                if let Some(operation) = &slot.operation {
+                    checked |= operation.connection_revision == revision
+                        && matches!(operation.action, crate::AcpAuthAction::Check);
+                    true
+                } else {
+                    if checked
+                        || (!refresh && slot.configuration_retry_at > crate::studio::unix_seconds())
+                    {
+                        if let AcpAuthState::Failed { failure } = &slot.state {
+                            anyhow::bail!(
+                                "ACP model probe failed: {:?} ({:?})",
+                                failure.code,
+                                failure.stage
+                            );
+                        }
+                        anyhow::bail!("ACP model observation is unavailable");
+                    }
+                    false
+                }
+            };
+            if busy {
+                updates.changed().await?;
+                continue;
+            }
+            let request = StartAcpAuthRequest {
+                operation_id: format!("configuration-{}", uuid::Uuid::new_v4()),
+                account_id: account_id.into(),
+                expected_connection_revision: revision,
+                action: crate::AcpAuthAction::Check,
+            };
+            let owner = self.inner.clone();
+            let accepted =
+                self.inner
+                    .config
+                    .with_acp_snapshot(|settings_revision, config| {
+                        AcpAccountInner::admit_operation(
+                            owner,
+                            settings_revision,
+                            config,
+                            request,
+                            true,
+                            Some(ConfigurationRefresh::Models { previous }),
+                        )
+                    })??;
+            checked |= accepted.changed
+                || accepted.snapshot.accounts.iter().any(|account| {
+                    account.account_id == account_id
+                        && account.active_operation.as_ref().is_some_and(|operation| {
+                            operation.connection_revision == revision
+                                && matches!(operation.action, crate::AcpAuthAction::Check)
+                        })
+                });
+        }
     }
 
     async fn load_configuration_cache(
@@ -188,44 +285,46 @@ impl AcpAccountRuntime {
             .map(|entry| (entry.observation_id, entry.snapshot.clone())))
     }
 
-    pub(in crate::studio::runtime) async fn expire_initial_configuration(
+    pub(in crate::studio) async fn expire_initial_configuration(
         &self,
         account_id: &str,
         revision: u64,
         observation_id: uuid::Uuid,
     ) {
-        {
-            let mut registry = self.inner.lock();
-            let Some(slot) = registry
-                .slots
-                .get_mut(account_id)
-                .filter(|slot| !slot.retired && slot.revision == revision)
-            else {
-                return;
-            };
-            if slot.configuration_stale
-                || slot
-                    .initial_configuration
-                    .as_ref()
-                    .is_none_or(|entry| entry.observation_id != observation_id)
-            {
-                return;
-            }
-            slot.configuration_stale = true;
-            registry.bump();
-        }
-        self.inner.notify();
-        let Ok(definition) = self
-            .inner
-            .config
-            .resolve_acp_definition(account_id, revision)
-        else {
-            return;
-        };
         let inner = self.inner.clone();
+        let account_id = account_id.to_owned();
         let result = tokio::task::spawn_blocking(move || {
-            inner.config.with_acp_snapshot(|_, _| {
-                super::config_cache::expire(&inner.paths, &definition, observation_id)
+            inner.config.with_acp_snapshot(|_, config| {
+                let Some(account) = config
+                    .definitions
+                    .get(&account_id)
+                    .filter(|account| account.connection_revision == revision)
+                else {
+                    return Ok(());
+                };
+                {
+                    let mut registry = inner.lock();
+                    let Some(slot) = registry
+                        .slots
+                        .get_mut(&account_id)
+                        .filter(|slot| !slot.retired && slot.revision == revision)
+                    else {
+                        return Ok(());
+                    };
+                    if slot.configuration_stale
+                        || self::observation_id(slot) != Some(observation_id)
+                    {
+                        return Ok(());
+                    }
+                    slot.configuration_stale = true;
+                    slot.discard_configuration_from = slot
+                        .operation
+                        .as_ref()
+                        .map(|operation| operation.generation);
+                    registry.bump();
+                }
+                inner.notify();
+                super::config_cache::expire(&inner.paths, &account.definition, observation_id)
             })?
         })
         .await;
@@ -494,10 +593,53 @@ fn configuration_slot<'a>(
 
 fn configuration_fresh(slot: &super::registry::Slot) -> bool {
     !slot.configuration_stale
-        && slot.initial_configuration.as_ref().is_some_and(|snapshot| {
-            let age = crate::studio::unix_seconds().saturating_sub(snapshot.snapshot.fetched_at);
-            (0..super::config_cache::FRESH_SECONDS).contains(&age)
+        && slot.initial_configuration.as_ref().is_some_and(|entry| {
+            entry.is_fresh_at(
+                crate::studio::unix_seconds(),
+                super::config_cache::FRESH_SECONDS,
+            )
         })
+}
+
+fn observation_id(slot: &super::registry::Slot) -> Option<uuid::Uuid> {
+    slot.initial_configuration
+        .as_ref()
+        .map(|entry| entry.observation_id)
+}
+
+fn fresh_model_observation(
+    slot: &super::registry::Slot,
+    previous: Option<Option<u64>>,
+) -> Option<&super::config_cache::ConfigurationObservation> {
+    slot.initial_configuration.as_ref().filter(|entry| {
+        !slot.configuration_stale
+            && entry.models_are_fresh_at(crate::studio::unix_seconds())
+            && previous.is_none_or(|previous| previous != entry.probe_generation)
+    })
+}
+
+enum ConfigurationRefresh {
+    Settings {
+        force: bool,
+    },
+    /// `Some` carries the observation at explicit refresh, including a cold
+    /// cache; it lets another caller's completed probe satisfy this refresh.
+    Models {
+        previous: Option<Option<u64>>,
+    },
+}
+
+impl ConfigurationRefresh {
+    fn probe_needed(&self, slot: &super::registry::Slot) -> bool {
+        let backing_off = slot.configuration_retry_at > crate::studio::unix_seconds();
+        match *self {
+            Self::Settings { force } => force || (!configuration_fresh(slot) && !backing_off),
+            Self::Models { previous } => {
+                fresh_model_observation(slot, previous).is_none()
+                    && (previous.is_some() || !backing_off)
+            }
+        }
+    }
 }
 
 fn configuration_state(slot: &super::registry::Slot) -> crate::AcpConfigCacheState {
@@ -567,7 +709,7 @@ impl AcpAccountInner {
         config: &AcpDefinitionsSnapshot,
         request: StartAcpAuthRequest,
         background: bool,
-        configuration_refresh: Option<bool>,
+        configuration_refresh: Option<ConfigurationRefresh>,
     ) -> Result<AcpAccountAcceptance> {
         let Some(account) = config.definitions.get(&request.account_id).cloned() else {
             return Err(acp_error(
@@ -658,11 +800,8 @@ impl AcpAccountInner {
                     changed: false,
                 });
             }
-            if let Some(force) = configuration_refresh
-                && (slot.operation.is_some()
-                    || (!force
-                        && (configuration_fresh(slot)
-                            || slot.configuration_retry_at > crate::studio::unix_seconds())))
+            if let Some(refresh) = configuration_refresh
+                && (slot.operation.is_some() || !refresh.probe_needed(slot))
             {
                 return Ok(AcpAccountAcceptance {
                     snapshot: registry.snapshot(),

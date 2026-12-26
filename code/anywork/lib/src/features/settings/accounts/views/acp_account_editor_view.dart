@@ -5,6 +5,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import '../widgets/account_editor_fields.dart';
+import '../widgets/account_editor_grid.dart';
 import '../widgets/account_sections.dart';
 import '../widgets/acp_account_panel.dart';
 
@@ -77,89 +78,54 @@ class AcpAccountEditorView extends StatelessWidget {
           templateSelector!,
           const SizedBox(height: 24),
         ],
+        AccountEditorGrid(
+          fields: [
+            DropdownButtonFormField<AcpAccountSource>(
+              key: ValueKey(
+                'acp-source:${value.editorId}:${value.source.name}',
+              ),
+              initialValue: value.source,
+              isExpanded: true,
+              decoration: InputDecoration(labelText: l10n.acpAccountSource),
+              items: [
+                DropdownMenuItem(
+                  value: AcpAccountSource.local,
+                  child: Text(l10n.acpSourceLocal),
+                ),
+                DropdownMenuItem(
+                  value: AcpAccountSource.command,
+                  child: Text(l10n.acpSourceCommand),
+                ),
+                DropdownMenuItem(
+                  value: AcpAccountSource.managed,
+                  child: Text(l10n.acpSourceManaged),
+                ),
+              ],
+              onChanged: editable && onSourceChanged != null
+                  ? (source) {
+                      if (source != null) onSourceChanged!(source);
+                    }
+                  : null,
+            ),
+            AccountRawTextField(
+              key: ValueKey(
+                AccountViewKeyValues.editorField(value.editorId, 'name'),
+              ),
+              value: value.name,
+              label: l10n.settingsDisplayName,
+              enabled: editable,
+              onChanged: onNameChanged,
+            ),
+          ],
+        ),
         if (onBillingChanged case final edit?) ...[
+          const SizedBox(height: 16),
           AccountBillingControl(
             value: value.billing,
             onChanged: edit,
             onReset: () => edit(null),
+            fieldLayout: true,
           ),
-          const SizedBox(height: 16),
-        ],
-        DropdownButtonFormField<AcpAccountSource>(
-          key: ValueKey('acp-source:${value.editorId}:${value.source.name}'),
-          initialValue: value.source,
-          decoration: InputDecoration(labelText: l10n.acpAccountSource),
-          items: [
-            DropdownMenuItem(
-              value: AcpAccountSource.local,
-              child: Text(l10n.acpSourceLocal),
-            ),
-            DropdownMenuItem(
-              value: AcpAccountSource.command,
-              child: Text(l10n.acpSourceCommand),
-            ),
-            DropdownMenuItem(
-              value: AcpAccountSource.managed,
-              child: Text(l10n.acpSourceManaged),
-            ),
-          ],
-          onChanged: editable && onSourceChanged != null
-              ? (source) {
-                  if (source != null) onSourceChanged!(source);
-                }
-              : null,
-        ),
-        const SizedBox(height: 20),
-        AccountRawTextField(
-          key: ValueKey(
-            AccountViewKeyValues.editorField(value.editorId, 'name'),
-          ),
-          value: value.name,
-          label: l10n.settingsDisplayName,
-          enabled: editable,
-          onChanged: onNameChanged,
-        ),
-        if (local) ...[
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              if (detecting) ...[
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: status == null
-                    ? const SizedBox.shrink()
-                    : Tooltip(
-                        message: status,
-                        child: Text(
-                          status,
-                          maxLines: 1,
-                          softWrap: false,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-              ),
-              if (value.detectedVersion case final version?
-                  when value.detectionPhase == AcpDetectionPhase.available &&
-                      version.trim().isNotEmpty) ...[
-                const SizedBox(width: 12),
-                Text(version, maxLines: 1, softWrap: false),
-              ],
-              IconButton(
-                tooltip: l10n.acpDetectionRefresh,
-                onPressed: detecting ? null : onRefreshDetection,
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-          if (value.detectionError != null &&
-              value.detectionPhase != AcpDetectionPhase.failed)
-            AccountInlineError(message: value.detectionError!),
         ],
         if (!managed) ...[
           const SizedBox(height: 16),
@@ -172,6 +138,67 @@ class AcpAccountEditorView extends StatelessWidget {
             enabled: editable,
             onChanged: (raw) => onCommandChanged?.call(raw),
           ),
+        ],
+        if (local) ...[
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                if (detecting) ...[
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                if (status != null)
+                  Flexible(
+                    child: Tooltip(
+                      message: status,
+                      child: Text(
+                        status,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                if (value.detectedVersion case final version?
+                    when value.detectionPhase == AcpDetectionPhase.available &&
+                        version.trim().isNotEmpty) ...[
+                  const SizedBox(width: 12),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth / 3,
+                    ),
+                    child: Text(
+                      version,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                IconButton.outlined(
+                  tooltip: l10n.acpDetectionRefresh,
+                  onPressed: detecting ? null : onRefreshDetection,
+                  style: IconButton.styleFrom(
+                    side: BorderSide(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+          ),
+          if (value.detectionError != null &&
+              value.detectionPhase != AcpDetectionPhase.failed)
+            AccountInlineError(message: value.detectionError!),
+        ],
+        if (!managed) ...[
           const SizedBox(height: 16),
           Text(
             l10n.acpArgsLabel,
@@ -222,6 +249,7 @@ class AcpAccountEditorView extends StatelessWidget {
             ),
           ),
         ],
+        const SizedBox(height: 16),
         ExpansionTile(
           key: PageStorageKey('acp-env:${value.editorId}'),
           tilePadding: EdgeInsets.zero,

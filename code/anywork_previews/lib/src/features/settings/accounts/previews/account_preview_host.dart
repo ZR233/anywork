@@ -184,11 +184,13 @@ class _ListScenarioState extends State<_ListScenario> {
   @override
   Widget build(BuildContext context) {
     final rows = widget.initial.rows.where((row) {
-      final matchesCategory = switch (_category) {
-        AccountListCategory.all => true,
-        AccountListCategory.acp => row.key.kind == AccountKind.acp,
-        AccountListCategory.native => row.key.kind == AccountKind.native,
+      final billing = switch (row.content) {
+        NativeAccountRowContent(:final billing) => billing,
+        AcpAccountRowContent(:final billing) => billing,
       };
+      final matchesCategory =
+          _category == AccountListCategory.all ||
+          _category.name == billing.name;
       if (!matchesCategory) {
         return false;
       }

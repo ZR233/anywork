@@ -1255,7 +1255,8 @@ mod tests {
         let snapshot = runtime.config_runtime.read()?;
         let account = &snapshot.config.models.accounts[&AccountId::new(account_id)?];
         assert_eq!(account.authentication, AccountAuthenticationMethod::ChatGpt);
-        assert_eq!(account.billing_kind()?, crate::BillingKind::Subscription);
+        assert_eq!(account.billing_kind()?, crate::BillingKind::NoCharge);
+        assert_eq!(account.billing_policy, Some(crate::BillingPolicy::NoCharge));
         assert!(account.bearer_token.is_none());
         let session = account.chatgpt_session.clone().unwrap();
         assert_eq!(session.access_token().await?, "fixture-private-access");
@@ -1285,6 +1286,8 @@ mod tests {
         let api = runtime.config_runtime.read()?;
         let account = &api.config.models.accounts[&AccountId::new(account_id)?];
         assert_eq!(account.authentication, AccountAuthenticationMethod::ApiKey);
+        assert_eq!(account.billing_policy, Some(crate::BillingPolicy::NoCharge));
+        assert_eq!(account.billing_kind()?, crate::BillingKind::NoCharge);
         assert!(account.bearer_token.is_none());
         assert!(account.chatgpt_account.is_none());
         assert_eq!(session.access_token().await, Err(ChatGptAuthError::Revoked));

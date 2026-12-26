@@ -26,6 +26,7 @@ import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/acp_ports.dart';
+import 'package:anywork_client/acp.dart' show AcpModelReference;
 import 'package:anywork_client/conversation_ports.dart';
 import 'package:anywork_client/drafts_ports.dart';
 import 'package:anywork_client/models.dart';
@@ -2592,6 +2593,12 @@ class DemoStudioTransport extends StudioTransport
   @override
   Future<AcpAccountCatalogView> loadAcpAccountCatalog() async =>
       demoAcpAccountCatalogFixture;
+
+  @override
+  Future<List<AcpModelReference>> readAcpModelReferences({
+    required String accountId,
+    required List<String> modelIds,
+  }) async => const [];
 
   AcpAccountSettingsView _demoAcpAccount(String accountId) {
     final account = _acpAccounts

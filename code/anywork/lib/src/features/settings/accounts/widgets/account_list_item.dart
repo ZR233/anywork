@@ -4,12 +4,12 @@ import '../../../../l10n/app_localizations.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import 'account_identity.dart';
-import 'account_sections.dart';
+import 'account_menu_button.dart';
+import 'account_sections.dart' show AccountInlineError;
 import 'account_usage_metrics.dart';
-import 'account_usage_view.dart';
 import 'account_usage_refresh_frame.dart';
+import 'account_usage_view.dart';
 import 'acp_upgrade_banner.dart';
-
 import 'chatgpt_connection_labels.dart';
 
 class AccountListItem extends StatelessWidget {
@@ -57,22 +57,24 @@ class AccountListItem extends StatelessWidget {
       ].join(' · '),
     };
 
-    final detailTarget = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      child: AccountIdentity(
-        name: value.name,
-        iconKey: value.iconKey,
-        isDefault: value.isDefault,
-        subtitle: subtitle,
-        subtitleLayout: AccountIdentitySubtitleLayout.singleLine,
-      ),
+    final identity = AccountIdentity(
+      name: value.name,
+      iconKey: value.iconKey,
+      isDefault: value.isDefault,
+      subtitle: subtitle,
+      subtitleLayout: AccountIdentitySubtitleLayout.singleLine,
     );
 
-    final statusBadge = value.enabled == false
+    final billing = switch (value.content) {
+      NativeAccountRowContent(:final billing) => billing,
+      AcpAccountRowContent(:final billing) => billing,
+    };
+    final connectionBadge = value.enabled == false
         ? AccountStatusBadge(
             label: l10n.accountsDisabled,
             background: scheme.surfaceContainerHighest,
             indicator: scheme.onSurfaceVariant,
+            labelLayout: AccountStatusLabelLayout.wrap,
           )
         : switch (value.content) {
             NativeAccountRowContent(:final chatGptConnection?) =>
@@ -80,12 +82,9 @@ class AccountListItem extends StatelessWidget {
                 label: chatGptConnectionLabel(l10n, chatGptConnection),
                 background: scheme.surfaceContainerHighest,
                 indicator: scheme.onSurfaceVariant,
-                labelLayout: AccountStatusLabelLayout.singleLine,
+                labelLayout: AccountStatusLabelLayout.wrap,
               ),
-            NativeAccountRowContent(:final billing) => AccountBillingBadge(
-              billing: billing,
-              labelLayout: AccountStatusLabelLayout.singleLine,
-            ),
+            NativeAccountRowContent() => null,
             AcpAccountRowContent(:final status, :final phase) => () {
               final style = acpPhaseStyle(context, phase);
               return AccountStatusBadge(
@@ -93,10 +92,30 @@ class AccountListItem extends StatelessWidget {
                 foreground: style.accent,
                 background: style.background,
                 indicator: style.accent,
-                labelLayout: AccountStatusLabelLayout.singleLine,
+                labelLayout: AccountStatusLabelLayout.wrap,
               );
             }(),
           };
+    final missingCredentialLabel = switch (value.content) {
+      NativeAccountRowContent(:final usage) =>
+        AccountUsageView.standaloneMissingCredentialLabel(l10n, usage),
+      AcpAccountRowContent() => null,
+    };
+    final wide = layout == AccountItemLayout.columns;
+    final billingBadge = AccountBillingBadge(
+      billing: billing,
+      labelLayout: AccountStatusLabelLayout.wrap,
+    );
+    final statuses = [
+      ?connectionBadge,
+      if (missingCredentialLabel != null)
+        AccountStatusBadge(
+          label: missingCredentialLabel,
+          background: scheme.surfaceContainerHighest,
+          labelLayout: AccountStatusLabelLayout.wrap,
+        ),
+    ];
+    final columnScale = MediaQuery.textScalerOf(context).scale(1).clamp(1, 1.3);
 
     final actions = value.actions;
     final canToggle =
@@ -184,7 +203,8 @@ class AccountListItem extends StatelessWidget {
 
     final hasUsage = switch (value.content) {
       NativeAccountRowContent(:final usage) =>
-        usage.phase != AccountQueryPhase.unsupported,
+        usage.phase != AccountQueryPhase.unsupported &&
+            missingCredentialLabel == null,
       AcpAccountRowContent(:final usage) => usage != null,
     };
 
@@ -223,45 +243,39 @@ class AccountListItem extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         onTap: onOpen,
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: layout == AccountItemLayout.columns ? 20 : 16,
-            vertical: 16,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: layout == AccountItemLayout.columns
-                        ? Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(child: detailTarget),
-                              const SizedBox(width: 12),
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: statusBadge,
-                              ),
-                            ],
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              detailTarget,
-                              const SizedBox(height: 8),
-                              Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: statusBadge,
-                              ),
-                            ],
-                          ),
-                  ),
+                  Expanded(child: identity),
+                  if (wide) ...[
+                    const SizedBox(width: 16),
+                    SizedBox(width: 128.0 * columnScale, child: billingBadge),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 152.0 * columnScale,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 4,
+                        children: statuses,
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 8),
                   menu,
                 ],
               ),
+              if (!wide) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [billingBadge, ...statuses],
+                ),
+              ],
               if (value.operationError case final error?) ...[
                 const SizedBox(height: 10),
                 AccountInlineError(message: error),

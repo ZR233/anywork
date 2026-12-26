@@ -74,6 +74,8 @@ pub struct AgentSpawnProfile {
     pub profile_id: String,
     pub workspace_mode: AgentWorkspaceMode,
     pub backend: pl_protocol::AgentBackendKind,
+    /// This ACP entry has no default launch path. Native selection is mode-driven.
+    pub requires_model_selection: bool,
 }
 
 /// A malformed declaration is a catalog failure, never permission to expose a generic schema.
@@ -103,11 +105,12 @@ pub struct AgentSpawn {
     #[serde(default)]
     pub parallel: bool,
     pub profile_id: String,
-    /// ACP 的有序会话选项，在首条消息前应用。
+    /// ACP 固定模式的有序会话选项，在首条消息前应用。
     /// 使用服务声明的选项 ID，以及字符串值 ID 或布尔值。
-    #[serde(default)]
-    pub acp_config: Vec<AcpSessionConfig>,
-    /// 仅在自动分发的 Native 目标中必填；ACP 始终拒绝路由覆盖。
+    #[serde(default, deserialize_with = "deserialize_acp_config")]
+    #[schemars(with = "Vec<AcpSessionConfig>")]
+    pub acp_config: Option<Vec<AcpSessionConfig>>,
+    /// 自动分发使用候选目录中的同组账号、模型和档位。固定模式禁用。
     #[serde(default)]
     pub model_selection: Option<NewThreadModelRoute>,
     /// 子会话列表显示的简短任务说明；必填、非空，最多 80 个 Unicode 字符。
@@ -128,6 +131,15 @@ pub struct AgentSpawn {
     #[serde(default)]
     #[schemars(skip)]
     pub metadata: serde_json::Value,
+}
+
+fn deserialize_acp_config<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<AcpSessionConfig>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Vec<AcpSessionConfig> as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]

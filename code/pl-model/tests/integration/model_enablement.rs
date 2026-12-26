@@ -472,6 +472,33 @@ fn billing_kind_follows_template_and_canonical_endpoint() {
     );
 }
 
+#[test]
+fn chatgpt_billing_override_survives_reload_and_authentication_changes() {
+    use pl_model::config::AccountAuthenticationMethod;
+    use pl_model::model::{BillingPolicy, OveragePolicy};
+
+    let mut account = openai_account();
+    account.authentication = AccountAuthenticationMethod::ChatGpt;
+    let automatic = BillingPolicy::Subscription {
+        overage: OveragePolicy::Unknown,
+    };
+    assert_eq!(account.billing_policy().unwrap(), automatic);
+    for policy in [BillingPolicy::Unknown, BillingPolicy::NoCharge] {
+        account.billing_policy = Some(policy.clone());
+        let encoded = serde_json::to_vec(&account).unwrap();
+        let mut reopened: AccountConfig = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(reopened.billing_policy().unwrap(), policy);
+        assert_eq!(reopened.billing_policy, Some(policy.clone()));
+        reopened.authentication = AccountAuthenticationMethod::ApiKey;
+        reopened.base_url = "https://gateway.example/v1".into();
+        assert_eq!(reopened.billing_policy().unwrap(), policy);
+        reopened.authentication = AccountAuthenticationMethod::ChatGpt;
+        assert_eq!(reopened.billing_policy().unwrap(), policy);
+        reopened.billing_policy = None;
+        assert_eq!(reopened.billing_policy().unwrap(), automatic);
+    }
+}
+
 /// 计费意图只改变请求冻结策略，不改写参考价或历史账单。
 #[test]
 fn billing_kind_freezes_accounting_without_erasing_reference_prices() {

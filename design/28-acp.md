@@ -246,6 +246,10 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 配置快照保留协议原有类型。存在但为空的选项列表表示没有动态控件，只有选项列表缺失时才回退到旧协议的模式清单。账号所有者负责缓存刷新、代次和错误，页面保存用户明确选择的值。页面看到的默认值随缓存更新，首次真实打开仍采用对端当次默认值。应用用户选择前，以正式首建响应中的选项和模式核对当次读取的缓存。出现差异时只标记同一观察过期，下一次读取共享临时探测，不把项目选项写回账号快照。快照按账号启动身份与有效期使用，认证变化撤销原快照。读取不到配置时继续保留草稿。
 
+账号所有者复用同一探测及磁盘缓存，普通配置有效期 24 小时，模型及其已证实的档位单独有效 30 天，可跨重启。目录读取不在启动时遍历拉起服务；候选查询仅按需探测可派发且命中过滤的账号，用户可主动刷新单个账号。同账号并发请求合并，失败退避，单账号失败不阻断其他账号。认证代次、启动身份变化和删除撤销原观察；正式会话发现模型声明冲突则使相应观察过期，不用项目配置反写账号默认值。价格按查询时目录解析，模型缓存不延长认证、额度或其他动态配置有效期。
+
+模型和思考档位来自对端声明，保留正式选项和值 ID。`session/new` 的官方响应类型没有保留 `models.availableModels` 时，在同一次 SDK 响应回调中额外提取其中的 `modelId`，正式响应仍交给 SDK 解码，不另建接收通道。仅对已识别的 agy CLI 将这些值与正式候选关联以补足其他型号的思考档位；不能把当前模型的档位复制给其他模型，也不能将额外清单作为可执行配置。模型菜单和选模工具使用[相同价格依据](./06-model.md)，菜单展示输入、输出参考价，复合报价区分规划与执行，未知价不当作零。价格信息不改变设置协议。
+
 ACP 复用 [15.5](./15-session-storage.md#155-新会话草稿与首次提交) 的本地准备，临时配置探测不能代替正式打开。首建在最终工作目录调用真实 `session/new`，记录返回的远端身份，按模式、模型、推理强度及其他选项的依赖顺序逐项读取、应用和验证用户选择。发布正式关联后才通过原 Composer 提交首条输入。已经发布的正式会话仍持有明确未发的输入；远端创建或输入结果未知时，通过既有身份与回执对账，不能自动重建或重发。
 
 通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。
@@ -374,7 +378,7 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 
 外部历史接管（`session/list` 与 `Load` / `Resume`）以及新建/恢复打开在目录索引层维护 `(account_id, acp_session_id)` 与 Studio 线程的原子 1:1 唯一绑定（预留态 `Reserved` -> 提交态 `Bound`，未提交退出时由 RAII claim 自动释放）：`list_acp_sessions` 在更新已有线程标题后过滤已绑定的远端会话 ID，`begin_acp_open` 在 `Load` / `Resume` 准备前原子预留并在打开返回远端 ID 时校验唯一归属，杜绝并发竞态下多条线程共享同一远端上下文。
 
-ACP 配置栏与配置持久化完全动态、不做任何选项类别或值语义特判：统一配置协调器同时承接严格模式（新建首配 `Strict`）与尽力重放模式（`Load` / `Resume` / `Recover` 与子会话继承 `BestEffort`），支持多轮依赖收敛（先应用当前已支持的更高优先级选项、每次变更后重读对端 `snapshot()` 校验 `current_matches`，并在终态执行复核 pass 识别后继选项回滚）。用户期望意图（`DesiredConfig`）经按线程串行化的 Windows 安全原子写持久化在 `data/acp-session-config/<thread_id>.json`（持久化与加载错误显式传播或记录日志，永久删除线程时同步清理），与对端观测快照严格分离：重放失败或不兼容不覆写磁盘意图；新建同账号 ACP 子智能体时，父线程已保存的用户期望意图可尽力（`BestEffort`）作为初始默认继承（无论父线程在内存常驻还是已冷回收，都不把未修改的对端默认值固化为子线程意图），但若 `spawn_agent` 显式传入 `acpConfig` 且通过顺序设置与全量回读核验，则将该组显式确认的条目持久化写入该子成员自身的 `DesiredConfig`（不从整份 snapshot 反推），确保后续冷恢复保持子成员显式配置而不漂移回父级意图。
+ACP 配置栏与配置持久化完全动态、不做任何选项类别或值语义特判：统一配置协调器同时承接严格模式（新建首配 `Strict`）与尽力重放模式（`Load` / `Resume` / `Recover` 与子会话继承 `BestEffort`），支持多轮依赖收敛（先应用当前已支持的更高优先级选项、每次变更后重读对端 `snapshot()` 校验 `current_matches`，并在终态执行复核 pass 识别后继选项回滚）。用户期望意图（`DesiredConfig`）经按线程串行化的 Windows 安全原子写持久化在 `data/acp-session-config/<thread_id>.json`（持久化与加载错误显式传播或记录日志，永久删除线程时同步清理），与对端观测快照严格分离：重放失败或不兼容不覆写磁盘意图；新建同账号 ACP 子智能体时，父线程已保存的用户期望意图可尽力（`BestEffort`）作为初始默认继承（无论父线程在内存常驻还是已冷回收，都不把未修改的对端默认值固化为子线程意图），但若 `spawn_agent` 显式指定首配（含自动选模转换的条目）且通过顺序设置与全量回读核验，则将该组显式确认的条目持久化写入该子成员自身的 `DesiredConfig`（不从整份 snapshot 反推），确保后续冷恢复保持子成员显式配置而不漂移回父级意图。
 
 对端工具通知不必回显 HostResult。隔离验收需要核对原返回值时，按 [24](./24-testing.md) 使用原 handler 的定向 TRACE 诊断；它不新增执行通路或产品结果镜像，不修改 ACP 更新，不把宿主 call ID 伪装为 MCP／ACP ID，也不改变任务的受理、取消和关闭语义。普通会话不依赖或读取该日志。
 
@@ -392,7 +396,7 @@ IPC 在 Linux/macOS 使用私有短路径 Unix socket，在 Windows 使用拒绝
 
 桌面安装包分发并校验当前 Linux/Windows/macOS 宿主原生 `pl-studio-mcp`，资源在 `data/host-mcp/<target>/`，由显式 `HostMcpSource` 解析。bundled 缺失或校验不符明确失败，不回退 PATH；非打包入口使用显式 external 来源。复用原工程的摘要、压缩及映像租约能力，传给 Agent 的绝对命令路径必须可跨进程使用，原实例持有映像直至进程树回收。ACP 本机进程沿统一 native Executor 创建和回收；SSH helper 的两种 Linux 前台 server 资产保持独立职责，不代替 MCP 服务程序，也不承担本地监督 worker 角色；不在业务会话下载代理或复制临时凭据到资源包。
 
-成员管理、报告查询、等待子成员与模型选择都经同一套协作作者进入 Lua 目录。目录按根／子成员、派发模式和有效授权裁剪。固定模式使用 Profile 路由，自动模式下按实际提供的 Native 模型选择账号、模型及受支持的推理强度；ACP Profile 使用可用的 `acpConfig`。用户交互及计划操作保留专有入口。 [协作参数与授权](./12-collaboration.md#123-子智能体派生spawn_agent与动态参数模式)
+成员管理、报告查询、等待子成员与模型选择都经同一套协作作者进入 Lua 目录。目录按根／子成员、派发模式和有效授权裁剪。固定模式使用 Profile 路由，自动模式按候选给出的账号、模型及合法档位选择，由宿主转换为相应的首配，模型工具不要求识别后端。用户交互及计划操作保留专有入口。 [协作参数与授权](./12-collaboration.md#123-子智能体派生spawn_agent与动态参数模式)
 
 ACP 根会话在规划阶段可以发出结构化提问，并为当前 Plan 请求用户决定。宿主在交接受理的调用前固定原轮次资格。业务 owner 以该资格创建交互，并在显示卡片前保存原会话、交互身份和对应计划修订。若原轮已结束，后继轮的开始不会重新授权旧调用创建卡片。已受理的交互在原轮结束、MCP 回包丢失或观察取消后仍可查询。重复提交同一待决请求复用原卡。用户取消计划确认时回到起草。子会话维护各自独立的 Plan，需要用户参与的决定由根会话主持。计划状态与持久化见 [13](./13-plan.md)。
 
@@ -452,6 +456,6 @@ ACP 智能体作为直接子智能体接入既有协作架构，不建立伪 Nat
   1. **预约与受管清理**：`spawn_owned` 对 Native 与 ACP 共用预约与准备守卫；预约之后、交接之前的任何失败或取消都必须进入按后端分派的未发布清理路径（ACP 未发布清理不得调用 Native 专属的 `thread_snapshot`），保证目录、工作区租约与 `unpublished_children` 容量无泄漏。
   2. **私有准备与投递闸门**：`AcpBusinessOwner::open_child` 使用 `AcpOpenIntent::New` 与 `headless=true` 打开无头远端会话，先完成远端关联落定，再**严格早于成员发布**安装父级报告投递闸门（`bind_acp_result_delivery`）。
   3. **单锁原子提交**：`AcpPreparation` 在同一把 Session 状态锁内校验身份、取消与关闭资格，并原子完成 ACP 成员注册与未发布工作区资源移交，锁外释放旧准备所有者；区分新建子成员与无预约的冷恢复。已落定远端关联后的成员保留冻结身份交接，不再退回纯私有资源删除。
-  4. **有序首配与受理分离**：成员发布后，宿主按调用顺序逐项执行 `acpConfig` 设置、立即回读 `snapshot()` 并全量复核无覆盖，确认通过后才持久化该组显式条目为子成员 `DesiredConfig`、获取子操作许可、校验取消并提交首条 prompt。首配失败或提交前取消保留已发布成员与 `messageAccepted=false` 且绝不提交首条 prompt；一旦 prompt 已受理并生成 `runRef`（`run.acp.v1.<len>:<generation>:<instance>:<sequence>`），固定保留 `messageAccepted=true` 与真实 `runRef`，后续父级观察登记失败单独报告，绝不误报未受理或诱导自动重放。
+  4. **有序首配与受理分离**：成员发布后，宿主按顺序逐项执行首配（包括由 `modelSelection` 转换的配置，先模型后档位）、立即回读 `snapshot()` 并全量复核无覆盖，确认通过后才持久化该组显式条目为子成员 `DesiredConfig`、获取子操作许可、校验取消并提交首条 prompt。首配失败或提交前取消保留已发布成员与 `messageAccepted=false` 且绝不提交首条 prompt；一旦 prompt 已受理并生成 `runRef`（`run.acp.v1.<len>:<generation>:<instance>:<sequence>`），固定保留 `messageAccepted=true` 与真实 `runRef`，后续父级观察登记失败单独报告，绝不误报未受理或诱导自动重放。
 - **报告投递、唤醒与双通道等价**：ACP 子向 Native 父投递复用统一 pending-delivery marker 与 `ChildWakeLeases`（按 `AcpRunKey` 绑定，不适用 Native→Native automatic 的 `receipt_wake` 回执合并）；ACP 子向 ACP 父经父级 External AgentHost 事件流与 `anywork_wait` 观察，按 `(runRef, reportRef)` 唯一结算、ACK 后不重投。HTTP capability 与本地 IPC 支撑的 stdio `pl-studio-mcp` 共用同一 `HostMcpService` handler，对 ACP 根调用 `anywork_run_code(tools.spawn_agent)`、`anywork_wait` 与 `tools.read_agent_session` 提供等价契约。`read_agent_session` 读取 ACP 子成员必须携带精确 `reportRef`，报告已不可用时返回不可用、不得以最新报告替代。
 - **冷恢复与关闭等待图**：未显式关闭的 ACP 子成员在运行时重建或冷回收后通过 `AcpOpenIntent::Load` 恢复原远端会话并沿用已保存的工作区分配与自身 `DesiredConfig`。关闭 ACP 子成员复用持久关闭意图、工作树保护与 `skipEvaluation=true` 契约；显式关闭根会话时先封闭准入并向在途准备发出取消，再等待操作许可，避免外部对端挂起在打开阶段时阻塞根关闭。

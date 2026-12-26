@@ -338,15 +338,26 @@ impl HostMcp {
         if let Some(resources) = &resources {
             program_owner.set_resources(resources.clone()).await?;
         }
+        let dispatch_config = self.host.automatic_acp_config();
         let installer = workspace.as_ref().and_then(|workspace| {
             super::acp_tool_catalog::AcpCatalogInstaller::subscribe(
                 workspace,
                 &self.host,
                 &program_owner,
                 &self.domain_closed,
+                dispatch_config.as_ref(),
             )
         });
-        let registrations = program_catalog(self.host.clone(), workspace.as_ref()).await?;
+        let program_host = match &dispatch_config {
+            Some(config) => Arc::new(
+                self.host
+                    .as_ref()
+                    .clone()
+                    .with_latest_automatic_acp(config)?,
+            ),
+            None => self.host.clone(),
+        };
+        let registrations = program_catalog(program_host, workspace.as_ref()).await?;
         self.program.mcp_enabled = registrations
             .iter()
             .any(|entry| entry.tool_id() == "refresh_mcp");

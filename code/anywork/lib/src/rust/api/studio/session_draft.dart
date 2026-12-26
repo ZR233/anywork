@@ -18,8 +18,18 @@ import 'types/thread_preparation.dart';
 import 'types/thread_stream.dart';
 part 'session_draft.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `draft_selection`, `draft_view`, `start_state`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `draft_selection`, `draft_view`, `project_acp_model_references`, `start_state`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `try_from`, `try_from`
+
+/// Project only requested model choices for a currently identified ACP account.
+/// Reads the existing account directory; it neither starts ACP nor mutates configuration.
+Future<List<BridgeAcpModelReference>> studioAcpModelReferences({
+  required String accountId,
+  required List<String> modelIds,
+}) => RustLib.instance.api.crateApiStudioSessionDraftStudioAcpModelReferences(
+  accountId: accountId,
+  modelIds: modelIds,
+);
 
 Stream<BridgeDraftStartEvent> studioSubmitSessionDraft({
   required BridgeDraftStartRequest request,
@@ -182,6 +192,59 @@ class BridgeAcpDraftConfiguration {
           fetchedAt == other.fetchedAt &&
           options == other.options &&
           modes == other.modes;
+}
+
+class BridgeAcpModelReference {
+  final String modelId;
+  final BridgeAcpReferenceRate? quote;
+  final BridgeAcpReferenceRate? planner;
+  final BridgeAcpReferenceRate? executor;
+
+  const BridgeAcpModelReference({
+    required this.modelId,
+    this.quote,
+    this.planner,
+    this.executor,
+  });
+
+  @override
+  int get hashCode =>
+      modelId.hashCode ^ quote.hashCode ^ planner.hashCode ^ executor.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeAcpModelReference &&
+          runtimeType == other.runtimeType &&
+          modelId == other.modelId &&
+          quote == other.quote &&
+          planner == other.planner &&
+          executor == other.executor;
+}
+
+/// Display-only official API unit rates. They do not represent an ACP charge.
+class BridgeAcpReferenceRate {
+  final String input;
+  final String output;
+  final String source;
+
+  const BridgeAcpReferenceRate({
+    required this.input,
+    required this.output,
+    required this.source,
+  });
+
+  @override
+  int get hashCode => input.hashCode ^ output.hashCode ^ source.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeAcpReferenceRate &&
+          runtimeType == other.runtimeType &&
+          input == other.input &&
+          output == other.output &&
+          source == other.source;
 }
 
 class BridgeDraftAcpSelection {

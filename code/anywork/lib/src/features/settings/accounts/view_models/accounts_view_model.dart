@@ -801,8 +801,14 @@ class AccountsViewModel extends _$AccountsViewModel {
     for (final account in source.accounts) {
       final matchesCategory = switch (_category) {
         AccountListCategory.all => true,
-        AccountListCategory.acp => account.identity is AcpAccountIdentity,
-        AccountListCategory.native => account.identity is NativeAccountIdentity,
+        AccountListCategory.subscription =>
+          displayBilling(account.billingKind) == AccountBilling.subscription,
+        AccountListCategory.metered =>
+          displayBilling(account.billingKind) == AccountBilling.metered,
+        AccountListCategory.noCharge =>
+          displayBilling(account.billingKind) == AccountBilling.noCharge,
+        AccountListCategory.unknown =>
+          displayBilling(account.billingKind) == AccountBilling.unknown,
       };
       if (!matchesCategory) continue;
       if (query.isNotEmpty &&

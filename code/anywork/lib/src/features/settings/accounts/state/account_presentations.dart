@@ -33,7 +33,7 @@ enum AccountRowAction {
   checkUpdate,
 }
 
-enum AccountListCategory { all, acp, native }
+enum AccountListCategory { all, subscription, metered, noCharge, unknown }
 
 enum AcpUpgradePhase {
   idle,
@@ -354,6 +354,7 @@ sealed class AccountRowContent with _$AccountRowContent {
   }) = NativeAccountRowContent;
   const factory AccountRowContent.acp({
     required String status,
+    @Default(AccountBilling.unknown) AccountBilling billing,
     @Default(AcpPresentationPhase.idle) AcpPresentationPhase phase,
     String? sourceLabel,
     String? versionLabel,

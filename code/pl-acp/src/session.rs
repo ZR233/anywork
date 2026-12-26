@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::ConnectionTo;
-use agent_client_protocol::{Agent, JsonRpcMessage};
+use agent_client_protocol::{Agent, JsonRpcMessage, JsonRpcResponse};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -837,6 +837,7 @@ fn make_channel<O>(
         initialized: None,
         capabilities: AgentCapabilities::default(),
         config_options: None,
+        legacy_available_models: Vec::new(),
         modes: None,
         active: None,
         last_completed: None,
@@ -1085,6 +1086,7 @@ pub(crate) struct State {
     initialized: Option<Result<InitializeResponse, agent_client_protocol::Error>>,
     capabilities: AgentCapabilities,
     config_options: Option<Vec<SessionConfigOption>>,
+    legacy_available_models: Vec<String>,
     modes: Option<SessionModeState>,
     active: Option<Active>,
     last_completed: Option<Completed>,
@@ -1294,6 +1296,7 @@ impl State {
             closing: self.closing,
             config_pending: self.config_pending,
             config_options: self.config_options.clone(),
+            legacy_available_models: self.legacy_available_models.clone(),
             modes: self.modes.clone(),
             active_run: self.active.as_ref().map(|run| run.id),
             stopping_run: self.stopping_run,
@@ -1916,6 +1919,22 @@ fn publish_open(opened: &watch::Sender<Option<OpenOutcome>>, result: OpenOutcome
     });
 }
 
+fn decode_new_session(
+    value: serde_json::Value,
+) -> Result<(NewSessionResponse, Vec<String>), agent_client_protocol::Error> {
+    let legacy_available_models = value
+        .pointer("/models/availableModels")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model.get("modelId")?.as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let response = NewSessionResponse::from_json("session/new", value)?;
+    Ok((response, legacy_available_models))
+}
+
 /// New is the only open whose remote identity is assigned by the response.
 /// If local shutdown beats delivery, retain the confirmed side effect and
 /// close that exact remote session, without entering the retired State.
@@ -2384,12 +2403,19 @@ impl Driver {
                 let account = self.connection.clone().expect("registered connection");
                 let instance = owner.instance;
                 let opened = owner.opened.clone();
-                let request = connection.prepare_request(
-                    NewSessionRequest::new(cwd)
-                        .mcp_servers(setup.mcp_servers)
-                        .system_prompt(system_prompt)
-                        .meta(meta),
-                );
+                let request = NewSessionRequest::new(cwd)
+                    .mcp_servers(setup.mcp_servers)
+                    .system_prompt(system_prompt)
+                    .meta(meta);
+                // The current SDK schema omits legacy `models`, but its untyped
+                // request adapter preserves the same ordered dispatch and wire method.
+                let request = match request.to_untyped_message() {
+                    Ok(request) => connection.prepare_request(request),
+                    Err(error) => {
+                        owner.fail_open(error.into());
+                        return;
+                    }
+                };
                 owner.open_request = Some(request.raw_id().clone());
                 account.register_new(
                     instance,
@@ -2397,19 +2423,24 @@ impl Driver {
                     owner.open_rejection.clone(),
                 );
                 let result = request.on_receiving_result(async move |result| {
-                    match result {
-                        Ok(response) => match account.bind_new(instance, &response.session_id) {
-                            Ok(()) => {
-                                let mut received = NewResult {
-                                    result: Some(response),
-                                    account,
-                                    instance,
-                                    opened,
-                                };
-                                inbox.control(move |owner| owner.setup(Ok(received.take())));
+                    match result.and_then(decode_new_session) {
+                        Ok((response, legacy_available_models)) => {
+                            match account.bind_new(instance, &response.session_id) {
+                                Ok(()) => {
+                                    let mut received = NewResult {
+                                        result: Some(response),
+                                        account,
+                                        instance,
+                                        opened,
+                                    };
+                                    inbox.control(move |owner| {
+                                        owner.legacy_available_models = legacy_available_models;
+                                        owner.setup(Ok(received.take()));
+                                    });
+                                }
+                                Err(error) => inbox.control(move |owner| owner.fail_open(error)),
                             }
-                            Err(error) => inbox.control(move |owner| owner.fail_open(error)),
-                        },
+                        }
                         Err(error) => inbox.control(move |owner| owner.setup(Err(error))),
                     }
                     Ok(())

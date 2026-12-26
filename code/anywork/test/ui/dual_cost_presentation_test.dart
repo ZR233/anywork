@@ -71,6 +71,15 @@ Widget _host(Widget view, {double width = 760, String locale = 'en'}) =>
       ),
     );
 
+void _expectBillingMenuWidth(WidgetTester tester, Finder trigger, Finder item) {
+  final panel = find.ancestor(of: item, matching: find.byType(Material)).first;
+  final triggerRect = tester.getRect(trigger);
+  final panelRect = tester.getRect(panel);
+  expect(panelRect.left, closeTo(triggerRect.left, 1));
+  expect(panelRect.right, closeTo(triggerRect.right, 1));
+  expect(tester.getSize(item).width, closeTo(panelRect.width, 1));
+}
+
 CostTotals _priced(String amount, {String currency = 'USD'}) => CostTotals(
   amounts: [
     CurrencyTotal(
@@ -326,22 +335,32 @@ void main() {
             ),
             onChanged: events.add,
             onReset: () => events.add(null),
+            fieldLayout: true,
           ),
           width: 320,
         ),
       );
       final menu = find.byKey(const ValueKey('account-billing-menu'));
+      final overageMenu = find.byKey(
+        const ValueKey('account-billing-options-OveragePolicyKind'),
+      );
+      expect(
+        tester.getTopLeft(overageMenu).dy,
+        greaterThan(tester.getBottomLeft(menu).dy),
+      );
       await tester.tap(menu);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('account-billing-unknown')));
+      final unknown = find.byKey(const ValueKey('account-billing-unknown'));
+      _expectBillingMenuWidth(tester, menu, unknown);
+      await tester.tap(unknown);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Subscription overage: Unknown'));
+      await tester.tap(overageMenu);
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(
-          const ValueKey('account-billing-option-OveragePolicyKind-included'),
-        ),
+      final included = find.byKey(
+        const ValueKey('account-billing-option-OveragePolicyKind-included'),
       );
+      _expectBillingMenuWidth(tester, overageMenu, included);
+      await tester.tap(included);
       await tester.pumpAndSettle();
       await tester.tap(menu);
       await tester.pumpAndSettle();
@@ -352,8 +371,47 @@ void main() {
         const BillingPolicy.subscription(OveragePolicy.included()),
         null,
       ]);
+      expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('billing fields share an equal desktop grid', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        AccountBillingControl(
+          value: const AccountBillingPresentation(
+            effective: BillingPolicy.metered(AccountTariff.standard()),
+            allowedOverrides: AccountBilling.values,
+          ),
+          onChanged: (_) {},
+          onReset: () {},
+          fieldLayout: true,
+        ),
+      ),
+    );
+    final policy = find.byKey(const ValueKey('account-billing-menu'));
+    final rates = find.byKey(
+      const ValueKey('account-billing-options-AccountTariffKind'),
+    );
+    final policyRect = tester.getRect(policy);
+    final ratesRect = tester.getRect(rates);
+    expect(policyRect.top, ratesRect.top);
+    expect(policyRect.size, ratesRect.size);
+    expect(ratesRect.left, greaterThan(policyRect.right));
+    await tester.tap(policy);
+    await tester.pumpAndSettle();
+    final meterOption = find.byKey(const ValueKey('account-billing-metered'));
+    _expectBillingMenuWidth(tester, policy, meterOption);
+    await tester.tap(meterOption);
+    await tester.pumpAndSettle();
+    await tester.tap(rates);
+    await tester.pumpAndSettle();
+    final tariffOption = find.byKey(
+      const ValueKey('account-billing-option-AccountTariffKind-standard'),
+    );
+    _expectBillingMenuWidth(tester, rates, tariffOption);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('official rates and account rates are independently sourced', (
     tester,

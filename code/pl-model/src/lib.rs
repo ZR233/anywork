@@ -16,6 +16,7 @@
 pub use pl_model_wire::files::attachment_delivery;
 pub use pl_model_wire::{completion, files};
 pub mod config;
+pub mod external_pricing;
 pub mod model;
 pub mod protocol;
 pub mod runtime;

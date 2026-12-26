@@ -109,6 +109,13 @@ final class _AcpTransport extends AccountsTestTransport {
     await saveGate?.future;
     final failure = saveFailure;
     if (failure != null) throw failure;
+    BillingPolicy? previousBilling;
+    for (final existing in accounts) {
+      if (existing.accountId == account.accountId) {
+        previousBilling = existing.billingPolicy;
+        break;
+      }
+    }
     accounts = [
       AcpAccountSettingsView(
         accountId: account.accountId,
@@ -118,6 +125,9 @@ final class _AcpTransport extends AccountsTestTransport {
         args: account.args ?? const [],
         env: account.env,
         enabled: account.enabled,
+        billingPolicy: account.billingPolicy == null
+            ? previousBilling
+            : account.billingPolicy!.value,
         documentRevision: expectedDocumentRevision == null
             ? createdDocumentRevision
             : expectedDocumentRevision + BigInt.one,
@@ -352,6 +362,68 @@ const _update = AcpAccountUpdateView(
 );
 
 void main() {
+  test(
+    'ACP save sends set, preserve, explicit unknown and clear billing intents',
+    () async {
+      const subscription = BillingPolicy.subscription(OveragePolicy.unknown());
+      const metered = BillingPolicy.metered(AccountTariff.unknown());
+      final transport = _AcpTransport()
+        ..accounts = [
+          AcpAccountSettingsView(
+            accountId: 'acp-1',
+            name: 'Antigravity CLI',
+            command: 'agy',
+            args: const ['acp'],
+            billingPolicy: subscription,
+            documentRevision: BigInt.one,
+            connectionRevision: 7,
+          ),
+        ];
+      final client = _client(transport);
+      for (final (intent, expected) in [
+        ((value: metered), metered),
+        (null, metered),
+        ((value: const BillingPolicy.unknown()), const BillingPolicy.unknown()),
+        ((value: null), null),
+      ]) {
+        final revision = transport.accounts.single.documentRevision;
+        final result = await client.domains.acp.save(
+          AcpAccountUpdateView(
+            accountId: 'acp-1',
+            name: 'Antigravity CLI',
+            command: 'agy',
+            args: const ['acp'],
+            billingPolicy: intent,
+          ),
+          expectedDocumentRevision: revision,
+        );
+        expect(result.failurePhase, isNull);
+        expect(transport.lastSaved!.billingPolicy, intent);
+        expect(_saved(client, 'acp-1')!.billingPolicy, expected);
+      }
+    },
+  );
+
+  test('ACP saveAndConnect forwards initial billing intent', () async {
+    const policy = BillingPolicy.metered(AccountTariff.unknown());
+    final transport = _AcpTransport();
+    final client = _client(transport);
+    final result = await client.domains.acp.saveAndConnect(
+      const AcpAccountUpdateView(
+        accountId: 'acp-1',
+        name: 'Antigravity CLI',
+        command: 'agy',
+        args: ['acp'],
+        enabled: false,
+        billingPolicy: (value: policy),
+      ),
+      expectedDocumentRevision: null,
+    );
+    expect(transport.lastSaved!.billingPolicy, (value: policy));
+    expect(result.saved!.billingPolicy, policy);
+    expect(transport.startCalls, 0);
+  });
+
   test('generic command saves exact argv/env and document CAS without managed install or implicit check', () async {
     final transport = _AcpTransport()
       ..createdDocumentRevision = BigInt.parse('18446744073709551614');

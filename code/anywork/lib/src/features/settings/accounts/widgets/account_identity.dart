@@ -43,7 +43,7 @@ class AccountIdentity extends StatelessWidget {
               ? 48
               : layout == AccountIdentityLayout.compact
               ? 28
-              : 38,
+              : 36,
           active: isDefault,
         ),
         SizedBox(width: header ? 14 : 12),

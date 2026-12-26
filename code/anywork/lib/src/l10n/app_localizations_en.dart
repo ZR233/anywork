@@ -10533,6 +10533,28 @@ class AppLocalizationsEn extends AppLocalizations {
       'Enter a whole number from 15 to 3600 seconds.';
 
   @override
+  String get acpModelPriceInput => 'In';
+
+  @override
+  String get acpModelPriceOutput => 'Out';
+
+  @override
+  String get acpModelPricePlanner => 'Planner';
+
+  @override
+  String get acpModelPriceExecutor => 'Default executor';
+
+  @override
+  String get acpModelPriceUnit => 'USD / 1M tokens';
+
+  @override
+  String get acpModelPriceReferenceLabel => 'Reference';
+
+  @override
+  String get acpModelPriceReference =>
+      'Official API reference price, not an Antigravity charge. The default executor may change.';
+
+  @override
   String get sessionReferenceRemove => 'Remove session reference';
 
   @override

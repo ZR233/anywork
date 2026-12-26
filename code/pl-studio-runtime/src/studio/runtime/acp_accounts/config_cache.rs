@@ -7,6 +7,7 @@ use crate::{AcpConfigSnapshot, config::AcpServiceDefinition, studio::paths::Stud
 
 const SCHEMA_VERSION: u32 = 1;
 pub(super) const FRESH_SECONDS: i64 = 24 * 60 * 60;
+pub(super) const MODEL_FRESH_SECONDS: i64 = 30 * FRESH_SECONDS;
 pub(super) const FAILURE_BACKOFF_SECONDS: i64 = 30;
 
 /// The persisted launch identity contains only file metadata. The current
@@ -92,6 +93,25 @@ struct CachedConfiguration {
 pub(super) struct ConfigurationObservation {
     pub(super) observation_id: uuid::Uuid,
     pub(super) snapshot: AcpConfigSnapshot,
+    /// An explicit refresh can join another live probe, not a simultaneous
+    /// restoration of an older persisted observation.
+    #[serde(skip)]
+    pub(super) probe_generation: Option<u64>,
+    /// `None` is a pre-model-observation cache entry. `Some([])` is a valid
+    /// observation without legacy evidence, even when there are no models.
+    /// Selectable values remain in `snapshot.config_options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) legacy_available_models: Option<Vec<String>>,
+}
+
+impl ConfigurationObservation {
+    pub(super) fn is_fresh_at(&self, now: i64, lifetime: i64) -> bool {
+        (0..lifetime).contains(&now.saturating_sub(self.snapshot.fetched_at))
+    }
+
+    pub(super) fn models_are_fresh_at(&self, now: i64) -> bool {
+        self.legacy_available_models.is_some() && self.is_fresh_at(now, MODEL_FRESH_SECONDS)
+    }
 }
 
 impl Default for CacheDocument {
@@ -220,4 +240,48 @@ pub(in crate::studio::runtime) fn known_probe_ids(
     load(paths, account_id)
         .map(|cache| cache.probe_ids)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_cache_expires_at_thirty_days_and_a_new_observation_restarts_its_lifetime() {
+        let first_read = 1_780_000_000;
+        let seconds_per_day = 86_400;
+        let deadline = first_read + 30 * seconds_per_day;
+        let mut entry = ConfigurationObservation {
+            observation_id: uuid::Uuid::new_v4(),
+            snapshot: AcpConfigSnapshot {
+                account_id: "no-model-control".into(),
+                connection_revision: 12,
+                server_version: None,
+                fetched_at: first_read,
+                capabilities: None,
+                config_options: Some(Vec::new()),
+                modes: None,
+            },
+            probe_generation: Some(13),
+            legacy_available_models: Some(Vec::new()),
+        };
+        assert!(!entry.is_fresh_at(first_read + seconds_per_day, FRESH_SECONDS));
+        assert!(
+            entry.models_are_fresh_at(deadline - 1),
+            "an observed empty list is cacheable"
+        );
+        assert!(!entry.models_are_fresh_at(deadline));
+        assert!(!entry.models_are_fresh_at(deadline + 1));
+
+        let new_read = deadline + 1;
+        entry.snapshot.fetched_at = new_read;
+        assert!(entry.models_are_fresh_at(new_read));
+        assert!(entry.models_are_fresh_at(new_read + 30 * seconds_per_day - 1));
+        assert!(!entry.models_are_fresh_at(new_read + 30 * seconds_per_day));
+        entry.legacy_available_models = None;
+        assert!(
+            !entry.models_are_fresh_at(new_read),
+            "pre-model cache needs a probe"
+        );
+    }
 }

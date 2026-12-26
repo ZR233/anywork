@@ -81,18 +81,36 @@ class NativeAccountEditorView extends StatelessWidget {
     final usesChatGpt =
         offersChatGpt &&
         value.authentication == AccountAuthenticationMethod.chatGpt;
-    final templateSection =
-        templateSelector ??
-        AccountTemplateSelector(
-          templates: value.templates,
-          selected: value.templateKey,
-          enabled: value.canChangeTemplate && !value.saving,
-          onSelected: onTemplateChanged,
-        );
+    final showFixedIdentity =
+        offersChatGpt &&
+        value.accountKey != null &&
+        !value.canChangeTemplate &&
+        templateSelector == null;
+    final templateName = showFixedIdentity
+        ? value.templates
+                  .where((template) => template.key == value.templateKey)
+                  .firstOrNull
+                  ?.name ??
+              value.templateKey.id
+        : '';
     return AccountEditorScaffold(
       title: value.accountKey == null
           ? l10n.settingsAddAccount
           : l10n.settingsEditAccount,
+      titleTrailing: showFixedIdentity
+          ? Semantics(
+              excludeSemantics: true,
+              label: templateName.isEmpty
+                  ? l10n.accountsApi
+                  : '${l10n.accountsApi}, ${l10n.settingsAccountTemplate}: $templateName',
+              child: Text(
+                templateName.isEmpty
+                    ? l10n.accountsApi
+                    : '${l10n.accountsApi} · $templateName',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+            )
+          : null,
       scrollKey: PageStorageKey<String>(
         AccountViewKeyValues.editorScroll(
           AccountKind.native.name,
@@ -101,8 +119,16 @@ class NativeAccountEditorView extends StatelessWidget {
       ),
       scrollController: scrollController,
       children: [
-        templateSection,
-        const SizedBox(height: 24),
+        if (!showFixedIdentity) ...[
+          templateSelector ??
+              AccountTemplateSelector(
+                templates: value.templates,
+                selected: value.templateKey,
+                enabled: value.canChangeTemplate && !value.saving,
+                onSelected: onTemplateChanged,
+              ),
+          const SizedBox(height: 24),
+        ],
         if (value.error != null) AccountInlineError(message: value.error!),
         AccountSection(
           title: l10n.accountsConnectionBillingTitle,
@@ -130,7 +156,7 @@ class NativeAccountEditorView extends StatelessWidget {
                       : (selection) =>
                             onAuthenticationChanged!(selection.single),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
               ],
               if (usesChatGpt) ...[
                 _ChatGptConnection(
@@ -141,7 +167,7 @@ class NativeAccountEditorView extends StatelessWidget {
                   onDiscardPending: onDiscardChatGptPendingRegistration,
                   onSignOut: onSignOutChatGpt,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
               ],
               if (value.geminiConnection case final connection?) ...[
                 AccountGeminiConnectionPanel(
@@ -151,19 +177,18 @@ class NativeAccountEditorView extends StatelessWidget {
                   onEndpointPresetSelected: (endpoint) =>
                       onFieldChanged(NativeAccountField.endpoint, endpoint),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
               ],
               AccountNativeConnectionFields(
                 value: value,
                 onChanged: onFieldChanged,
                 hideApiCredentials: usesChatGpt,
-                billingControl: usesChatGpt
-                    ? null
-                    : AccountBillingControl(
-                        value: value.billing,
-                        onChanged: onBillingChanged,
-                        onReset: onResetBilling,
-                      ),
+                billingControl: AccountBillingControl(
+                  value: value.billing,
+                  onChanged: onBillingChanged,
+                  onReset: onResetBilling,
+                  fieldLayout: true,
+                ),
                 onRemoteCompactionPolicyChanged:
                     onRemoteCompactionPolicyChanged,
               ),
@@ -338,10 +363,66 @@ class _ChatGptConnection extends StatelessWidget {
         l10n.accountsChatGptReauthorize,
       _ => l10n.accountsChatGptLogin,
     };
+    final startButton =
+        !inLogin &&
+            !verified &&
+            login?.failure != ChatGptLoginFailureCode.invalidClient
+        ? OutlinedButton.icon(
+            key: const ValueKey('chatgpt-login-start'),
+            onPressed: canAct ? onStart : null,
+            icon: const AccountBrandMark(
+              fallbackName: 'ChatGPT',
+              iconKey: 'openai',
+              size: 18,
+            ),
+            label: Text(startLabel),
+          )
+        : null;
+    final inlineStart =
+        connection == ChatGptConnectionState.unregistered &&
+        startButton != null;
+    final status = Text(chatGptConnectionLabel(l10n, connection));
+    final actions = [
+      if (inLogin)
+        OutlinedButton(
+          key: const ValueKey('chatgpt-login-cancel'),
+          onPressed: onCancel,
+          child: Text(l10n.accountsChatGptCancel),
+        ),
+      if (!inlineStart) ?startButton,
+      if (!inLogin &&
+          !verified &&
+          canRequestChatGptPlanConsent(saved, login?.failure))
+        FilledButton(
+          key: const ValueKey('chatgpt-plan-consent'),
+          onPressed: canAct ? onRequestPlanConsent : null,
+          child: Text(l10n.accountsChatGptEnablePlanUsage),
+        ),
+      if (!inLogin && !verified && pending)
+        TextButton(
+          key: const ValueKey('chatgpt-discard-registration'),
+          onPressed: canAct ? onDiscardPending : null,
+          child: Text(l10n.accountsChatGptDiscardRegistration),
+        ),
+      if (!inLogin && !verified && canSignOutChatGpt(saved))
+        TextButton(
+          key: const ValueKey('chatgpt-sign-out'),
+          onPressed: canAct ? onSignOut : null,
+          child: Text(l10n.accountsChatGptSignOut),
+        ),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(chatGptConnectionLabel(l10n, connection)),
+        if (inlineStart)
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [status, startButton],
+          )
+        else
+          status,
         if (pending &&
             !verified &&
             !inLogin &&
@@ -350,52 +431,10 @@ class _ChatGptConnection extends StatelessWidget {
         if (email != null && email.isNotEmpty)
           Text(email, style: Theme.of(context).textTheme.bodySmall),
         if (notice != null) ...[const SizedBox(height: 4), Text(notice)],
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            if (inLogin)
-              OutlinedButton(
-                key: const ValueKey('chatgpt-login-cancel'),
-                onPressed: onCancel,
-                child: Text(l10n.accountsChatGptCancel),
-              ),
-            if (!inLogin &&
-                !verified &&
-                login?.failure != ChatGptLoginFailureCode.invalidClient)
-              OutlinedButton.icon(
-                key: const ValueKey('chatgpt-login-start'),
-                onPressed: canAct ? onStart : null,
-                icon: const AccountBrandMark(
-                  fallbackName: 'ChatGPT',
-                  iconKey: 'openai',
-                  size: 18,
-                ),
-                label: Text(startLabel),
-              ),
-            if (!inLogin &&
-                !verified &&
-                canRequestChatGptPlanConsent(saved, login?.failure))
-              FilledButton(
-                key: const ValueKey('chatgpt-plan-consent'),
-                onPressed: canAct ? onRequestPlanConsent : null,
-                child: Text(l10n.accountsChatGptEnablePlanUsage),
-              ),
-            if (!inLogin && !verified && pending)
-              TextButton(
-                key: const ValueKey('chatgpt-discard-registration'),
-                onPressed: canAct ? onDiscardPending : null,
-                child: Text(l10n.accountsChatGptDiscardRegistration),
-              ),
-            if (!inLogin && !verified && canSignOutChatGpt(saved))
-              TextButton(
-                key: const ValueKey('chatgpt-sign-out'),
-                onPressed: canAct ? onSignOut : null,
-                child: Text(l10n.accountsChatGptSignOut),
-              ),
-          ],
-        ),
+        if (actions.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: actions),
+        ],
       ],
     );
   }

@@ -20,6 +20,7 @@ import '../../observation/latest_value.dart';
 import '../../studio/commands/command_lane.dart';
 import '../../studio/stores/domain_sync.dart' show typedCommandFailure;
 import '../domain/acp_service.dart';
+import '../domain/acp_model_reference.dart';
 
 /// The single client-side ACP owner; runtime installation/auth owners are intact.
 final class AcpServiceImpl implements AcpService {
@@ -35,6 +36,23 @@ final class AcpServiceImpl implements AcpService {
   final AccountSettingsMutations mutations;
   final AccountsRepository accounts;
   final MutationBoard board;
+  @override
+  Future<List<AcpModelReference>> readModelReferences({
+    required AcpAccountIdentity account,
+    required List<String> modelIds,
+  }) async {
+    if (_closed) throw StateError('ACP owner closed');
+    final generation = observations.generation;
+    final result = await port.readAcpModelReferences(
+      accountId: account.accountId,
+      modelIds: List.unmodifiable(modelIds),
+    );
+    if (_closed || observations.generation != generation) {
+      throw StateError('ACP owner changed while reading model references');
+    }
+    return List.unmodifiable(result);
+  }
+
   final LatestValue<AcpAccountCatalogView> _templates = LatestValue(
     const AcpAccountCatalogView.empty(),
   );
@@ -441,6 +459,7 @@ final class AcpServiceImpl implements AcpService {
       args: account.args == null ? null : List.unmodifiable(account.args!),
       env: Map.unmodifiable(account.env),
       enabled: account.enabled,
+      billingPolicy: account.billingPolicy,
     );
     return mutations.run(
       key: 'account:acp:${account.accountId}',

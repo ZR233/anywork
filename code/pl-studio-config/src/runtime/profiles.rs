@@ -40,7 +40,7 @@ impl ConfigRuntime {
     pub fn resolve_acp_child_profile(
         &self,
         profile_id: &str,
-    ) -> ConfigRuntimeResult<(crate::AgentProfile, config::AcpServiceDefinition)> {
+    ) -> ConfigRuntimeResult<(crate::AgentProfile, config::AcpDefinitionEntry)> {
         let _command = self
             .command_lock
             .lock()
@@ -69,9 +69,10 @@ impl ConfigRuntime {
             .ok_or_else(|| {
                 PureError::ConfigError(format!("unknown ACP account `{}`", binding.account_id))
             })?;
-        let definition =
-            self.resolve_acp_definition(&binding.account_id, entry.connection_revision)?;
-        Ok((profile, definition))
+        if !entry.definition.enabled {
+            return Err(crate::AcpDefinitionError::Unavailable.into());
+        }
+        Ok((profile, entry.clone()))
     }
 
     /// Resolves role and model together, before allocating workspaces or provider resources.

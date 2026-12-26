@@ -23,7 +23,7 @@ routes remain frozen. These defaults do not require a new configuration key.
 Store each UTF-8 TOML file at `<studio-home>/agents/<profile-id>.toml`.
 The filename supplies the ID; use 1–64 lowercase ASCII letters, digits, `-` or `_`.
 Built-in child IDs and root IDs are reserved. Current schema is `3`.
-All four built-in child Profiles are Native. ACP Profiles are user-defined and can
+All four built-in child Profiles are Native. Custom ACP Profiles can
 be created and edited either in the GUI Agents settings or in these TOML files.
 
 ```toml
@@ -69,13 +69,20 @@ Native children. Non-root members have no dispatch tools such as `spawn_agent` o
 `agent_once` and cannot create grandchildren.
 
 In both `profile` and `automatic` modes an ACP child uses the account bound to its
-Profile. Only Native Profiles require `modelSelection` when spawned in `automatic`
-mode; Native Profiles in `profile` mode use their fixed route. For ACP, choose
+Profile. In `automatic` mode, select a compatible Profile from the candidate
+account's `profileIds`. Pass `modelSelection` using that account's `accountId`,
+`modelId` and a listed `effort` when available. Copy tool IDs verbatim; do not
+write them back to account files. In automatic mode an enabled ACP account
+can receive tasks through a host-provided `directory` entry without a saved
+Profile. That entry requires `modelSelection`. A custom Profile can use the
+default of a service without model selection. In `profile` mode the route stays
+fixed. For custom ACP Profiles, choose
 `unrestricted`, `directory`, or `worktree`, not `review`. Do not pass
-`modelSelection`, `writablePaths`, `parallel=true`, `reviewTargetAgentId`,
+`writablePaths`, `parallel=true`, `reviewTargetAgentId`,
 `reviewFeedback`, or Native workflow arguments to an ACP child.
 
-To set first-session options, use only the optional ordered `spawn_agent.acpConfig`
+Do not mix `modelSelection` and `acpConfig`. For explicit first-session options
+in fixed mode, use the optional ordered `spawn_agent.acpConfig`
 array, for example `[{"id":"model","value":"gemini-4-hydrogen"}]` if the service
 currently declares those IDs. Use a declared option ID and a declared value ID or
 boolean as appropriate. A new ACP child may inherit its parent's `DesiredConfig`

@@ -23,10 +23,11 @@ impl StudioDelegationHandle<'_> {
             config: self.runtime.config_runtime.clone(),
             store: self.runtime.store.clone(),
             statistics: self.runtime.statistics.clone(),
+            selection: None,
         }
     }
 
-    /// Reads the complete qualified candidate inventory without network I/O or settings mutations.
+    /// Unscoped management read of eligible Native models; never starts an ACP probe.
     pub async fn list_models(
         self,
         request: ListDelegationModelsRequest,
@@ -42,7 +43,7 @@ impl StudioDelegationHandle<'_> {
         self.models().get_delegation_model(request).await
     }
 
-    /// Reads candidate details and recent feedback together, preserving each item's failure.
+    /// Unscoped management read of Native details and recent feedback, with per-item failures.
     pub async fn get_models(
         self,
         request: GetDelegationModelsRequest,
@@ -156,6 +157,7 @@ mod projection {
                 config,
                 store,
                 statistics,
+                selection: None,
             },
             _home: home,
         })

@@ -10,6 +10,7 @@ import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp_ports.dart';
+import 'package:anywork_client/acp.dart' show AcpModelReference;
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/studio_client.dart';
 
@@ -24,6 +25,12 @@ abstract class AccountsTestTransport
         AccountModelsPort,
         AccountUsagePort,
         AcpPort {
+  @override
+  Future<List<AcpModelReference>> readAcpModelReferences({
+    required String accountId,
+    required List<String> modelIds,
+  }) async => const [];
+
   String epoch = 'owner';
   ClientScope? _lifecycleScope;
   ClientScope get lifecycleScope =>

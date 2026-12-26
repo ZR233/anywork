@@ -979,7 +979,7 @@ void main() {
       ),
     );
     final card = find.byType(AccountListItem);
-    await tester.tap(find.text('Connected'));
+    await tester.tap(find.text('Connected', findRichText: true));
     expect(opened, 1, reason: '点击状态徽章即可打开账号详情');
     final rect = tester.getRect(card);
     await tester.tapAt(Offset(rect.right - 6, rect.center.dy));
