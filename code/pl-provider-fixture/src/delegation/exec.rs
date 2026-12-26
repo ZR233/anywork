@@ -49,9 +49,8 @@ pub(super) fn exec<T: DeserializeOwned>(
 
 pub(super) fn read_stdout(flow: &Flow<'_>, label: &str, command: String) -> Progress<String> {
     let arguments = json!({"purpose":format!("读取委派任务信息：{label}"),"command":command,"cwd":".","timeoutMs":60000,"maxOutputBytes":12000});
-    let text = flow.raw(label, "exec", arguments)?;
-    let result: ProcessResult =
-        serde_json::from_str(&text).context("decode terminal Process result")?;
+    let text = flow.successful_output(label, "exec", arguments)?;
+    let result: ProcessResult = first(&text).context("decode terminal Process result")?;
     require(
         result.status == "exited" && result.code == Some(0),
         "synthetic process did not exit successfully",

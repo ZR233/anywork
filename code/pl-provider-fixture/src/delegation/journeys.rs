@@ -59,7 +59,7 @@ pub(super) fn decide(request: &Request, environment: &Environment) -> Result<Dec
     let flow = Flow::new(request, environment)?;
     let scenario = environment.scenario.context("delegation scenario absent")?;
     let result = if prompt.starts_with("[[delegation:child:") {
-        child(request, &prompt, environment)
+        child(&flow, &prompt, environment)
     } else {
         match scenario {
             Scenario::Routing => super::routing::run(&flow, &prompt),
@@ -89,29 +89,17 @@ pub(super) fn decide(request: &Request, environment: &Environment) -> Result<Dec
     }
 }
 
-fn child(request: &Request, prompt: &str, environment: &Environment) -> Progress<Decision> {
+fn child(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> Progress<Decision> {
+    let request = flow.request;
     require(
         ROOT_ONLY_TOOLS.iter().all(|tool| !request.declared(tool)),
         "child received a root-only delegation tool",
     )?;
-    let flow = Flow::new(request, environment)?;
-    for (index, tool) in ROOT_ONLY_TOOLS.iter().enumerate() {
-        let discovery = flow.discovered(&format!("child-root-surface-{index}"), tool)?;
-        // A valid per-name query with zero matches cannot hide a forbidden
-        // member behind the producer's twenty-result cap. Nonempty is not proof.
-        require(
-            discovery.tool_ids.is_empty(),
-            "child discovery returned matching root-only tools",
-        )?;
-        require(
-            ROOT_ONLY_TOOLS.iter().all(|tool| !request.declared(tool)),
-            "child discovery included root-only guidance",
-        )?;
-    }
-    if let Some(decision) = super::review_child::child(&flow, prompt, environment)? {
+    flow.verify_unavailable("child-root-surface", &ROOT_ONLY_TOOLS)?;
+    if let Some(decision) = super::review_child::child(flow, prompt, environment)? {
         return Ok(decision);
     }
-    if let Some(decision) = super::worktree::child_reply(&flow, prompt)? {
+    if let Some(decision) = super::worktree::child_reply(flow, prompt)? {
         return Ok(decision);
     }
     let (note, text) = if let Some(reply) = super::recovery::child_reply(request, prompt)? {
@@ -142,7 +130,7 @@ fn child(request: &Request, prompt: &str, environment: &Environment) -> Progress
         || prompt.starts_with("[[delegation:child:recovery-review-")
     {
         return super::review_child::finish_review(
-            &flow,
+            flow,
             note,
             text,
             if prompt.starts_with("[[delegation:child:review]]") {
@@ -199,35 +187,7 @@ fn enablement(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> Progr
     )?;
     if prompt.starts_with("[[delegation:inspect-disabled]]") {
         flow.discover()?;
-        let (start, _) = flow.request.prompt()?;
-        let old_call = flow.request.input[..start]
-            .iter()
-            .rfind(|item| {
-                item.is_call()
-                    && item.name.as_deref() == Some("list_delegation_models")
-                    && item
-                        .call_id
-                        .as_ref()
-                        .is_some_and(|id| id.ends_with("-models-0"))
-            })
-            .context("capture [[delegation:before-disable]] in this observer root first")?;
-        let old_call_id = old_call
-            .call_id
-            .as_deref()
-            .context("old query missing call id")?;
-        let old_arguments: Value = serde_json::from_str(
-            old_call
-                .wire_arguments()
-                .as_deref()
-                .context("old query missing arguments")?,
-        )
-        .context("decode old query arguments")?;
-        let old_page: ModelList = flow.read_call(
-            old_call_id,
-            "list_delegation_models",
-            old_arguments,
-            "disabled-old-query",
-        )?;
+        let old_page: ModelList = flow.historical("models-0", "list_delegation_models")?;
         let models = flow.models()?;
         let refreshed: ModelList = flow.read(
             "refreshed-after-disable",
@@ -400,35 +360,7 @@ fn original_enablement<T: DeserializeOwned>(
     label: &str,
     tool: &str,
 ) -> Progress<(T, Value)> {
-    let (start, _) = flow.request.prompt()?;
-    let suffix = format!("-{label}");
-    let call = flow.request.input[..start]
-        .iter()
-        .rfind(|item| {
-            item.is_call()
-                && item.name.as_deref() == Some(tool)
-                && item
-                    .call_id
-                    .as_ref()
-                    .is_some_and(|id| id.ends_with(&suffix))
-        })
-        .context("enablement observer lost its real before-disable tool history")?;
-    let arguments: Value = serde_json::from_str(
-        call.wire_arguments()
-            .as_deref()
-            .context("original query has no arguments")?,
-    )
-    .context("decode original before-disable arguments")?;
-    let call_id = call
-        .call_id
-        .as_deref()
-        .context("original query has no callId")?;
-    let result: Value = flow.read_call(
-        call_id,
-        tool,
-        arguments.clone(),
-        &format!("enablement-history-{label}"),
-    )?;
+    let (result, arguments): (Value, _) = flow.historical_with_arguments(label, tool)?;
     let result = if tool == "get_delegation_models" {
         super::flow::decode_model(result)?
     } else {
@@ -566,4 +498,48 @@ fn disabled_spawn(flow: &Flow<'_>, environment: &Environment) -> Progress<Decisi
         json!({"callId":call_id,"tool":"spawn_agent","arguments":arguments,"toolError":error,"model":b,"enabledBefore":enabled,"disabledAfter":disabled,"before":before,"after":after,"providerRequestsBefore":attempt.provider_requests_before,"providerRequestsAfter":provider_requests_after}),
     );
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_requires_exact_denial_of_every_root_tool() -> Result<()> {
+        let environment = Environment::new(Some(Scenario::Lifecycle));
+        let mut body = json!({
+            "model": "fixture",
+            "tools": [{"name": "api"}],
+            "input": [{"role": "user", "content": "[[delegation:child:initial]]"}]
+        });
+        let call = decide(&serde_json::from_value(body.clone())?, &environment)?
+            .call
+            .context("child skipped the permission check")?;
+        assert_eq!(call.name, "api");
+        assert_eq!(
+            call.arguments,
+            json!({"ids": ROOT_ONLY_TOOLS, "full": true})
+        );
+        body["input"].as_array_mut().unwrap().push(json!({
+            "type": "function_call", "name": call.name,
+            "call_id": call.id, "arguments": call.arguments.to_string()
+        }));
+        let replay = |output: Value| -> Result<Decision> {
+            let mut request = body.clone();
+            request["input"].as_array_mut().unwrap().push(json!({
+                "type": "function_call_output", "call_id": call.id, "output": output.to_string()
+            }));
+            decide(&serde_json::from_value(request)?, &environment)
+        };
+        let complete = replay(json!({"tools": [], "unavailableIds": ROOT_ONLY_TOOLS}))?;
+        assert_eq!(complete.note, "child_initial");
+        assert!(replay(json!({"tools": [], "unavailableIds": []})).is_err());
+        assert!(
+            replay(json!({
+                "tools": [{"id": "spawn_agent"}], "unavailableIds": ROOT_ONLY_TOOLS
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
 }

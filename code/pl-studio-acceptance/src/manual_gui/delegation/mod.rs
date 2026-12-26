@@ -283,6 +283,8 @@ fn run_phase(
     command
         .current_dir(context.workspace)
         .args(["xtask", "run-gui", "--capture"])
+        // Only the acceptance driver reads phase commands from the terminal.
+        .stdin(Stdio::null())
         .env("ANYWORK_HOME", context.home)
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));

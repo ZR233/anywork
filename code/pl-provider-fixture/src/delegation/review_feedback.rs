@@ -5,7 +5,7 @@ use super::{
     review_reopen, review_wire::*, wire::*,
 };
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -614,34 +614,6 @@ fn illegal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     ))
 }
 
-pub(super) fn original<T: DeserializeOwned>(
-    flow: &Flow<'_>,
-    label: &str,
-    tool: &str,
-) -> Progress<T> {
-    let (start, _) = flow.request.prompt()?;
-    let suffix = format!("-{label}");
-    let call = flow.request.input[..start]
-        .iter()
-        .rfind(|item| {
-            item.is_call()
-                && item.name.as_deref() == Some(tool)
-                && item
-                    .call_id
-                    .as_ref()
-                    .is_some_and(|id| id.ends_with(&suffix))
-        })
-        .context("original public tool history is missing")?;
-    let call_id = call.call_id.as_deref().context("original callId missing")?;
-    let arguments: serde_json::Value = serde_json::from_str(
-        call.wire_arguments()
-            .as_deref()
-            .context("original call arguments missing")?,
-    )
-    .context("decode original public tool arguments")?;
-    flow.read_call(call_id, tool, arguments, &format!("rf-history-{label}"))
-}
-
 fn first(environment: &Environment) -> Result<FirstEvidence> {
     environment
         .review_first
@@ -653,7 +625,7 @@ fn first(environment: &Environment) -> Result<FirstEvidence> {
 
 fn full(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     let first = first(environment)?;
-    let reviewer: Spawn = original(flow, "rf-reviewer", "spawn_agent")?;
+    let reviewer: Spawn = flow.historical("rf-reviewer", "spawn_agent")?;
     let report = flow
         .request
         .reports()?
@@ -749,7 +721,7 @@ fn full(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
 fn reopen(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     let exception_reopens = review_reopen::require_all(environment)?;
     let first = first(environment)?;
-    let child: Spawn = original(flow, "rf-executor", "spawn_agent")?;
+    let child: Spawn = flow.historical("rf-executor", "spawn_agent")?;
     let reports = flow.request.reports()?;
     let review = reports
         .iter()

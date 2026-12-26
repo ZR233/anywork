@@ -3,7 +3,7 @@
 
 use super::{Environment, SHARED_MODEL, flow::*, journeys::Decision, wire::*};
 use anyhow::{Context, Result};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 use serde_json::json;
 
 pub(super) const CHILD_FINAL_NOTES: [&str; 4] = [
@@ -29,6 +29,7 @@ struct ChildEvidence {
     message_sequence: u64,
     turn_id: String,
     commit_sequence: u64,
+    report_history_seq: u64,
     evaluation: Evaluation,
 }
 
@@ -57,7 +58,8 @@ impl ChildEvidence {
                 .context("recovery reviewer lacks typed conclusion")?
                 .require_legacy(APPROVED, report)?;
         }
-        let fact = flow.parent_report_fact(label, &child.agent_id, &report.turn_id)?;
+        let (report_history_seq, fact) =
+            flow.parent_report_entry(label, &child.agent_id, &report.turn_id)?;
         Ok(Self {
             agent_id: child.agent_id.clone(),
             profile_id: child.profile_id.clone(),
@@ -68,6 +70,7 @@ impl ChildEvidence {
                 .context("recovery spawn has no accepted delivery sequence")?,
             turn_id: report.turn_id.clone(),
             commit_sequence: fact.commit_sequence,
+            report_history_seq,
             evaluation: receipt.evaluation.clone(),
         })
     }
@@ -134,9 +137,9 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     require_created(&reviewed)?;
     let closed = flow.close("recovery-close-initial-reviewer", &reviewer)?;
     let rows: Vec<AgentRow> = flow.read("recovery-first-directory", "list_agents", json!({}))?;
-    let root = &first.evaluation.parent_agent_id;
+    let root = directory_root(&rows)?;
     require(
-        reviewed.evaluation.parent_agent_id == *root,
+        reviewed.evaluation.parent_thread_id == first.evaluation.parent_thread_id,
         "recovery reviewers changed root",
     )?;
     check_directory(
@@ -183,12 +186,13 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
 }
 
 fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
-    let executor: Spawn = original(flow, "recovery-executor", "spawn_agent")?;
-    let old_reviewer: Spawn = original(flow, "recovery-reviewer-initial", "spawn_agent")?;
-    let first: EvaluationReceipt = original(flow, "recovery-first-evaluation", "evaluate_agent")?;
+    let executor: Spawn = flow.historical("recovery-executor", "spawn_agent")?;
+    let old_reviewer: Spawn = flow.historical("recovery-reviewer-initial", "spawn_agent")?;
+    let first: EvaluationReceipt =
+        flow.historical("recovery-first-evaluation", "evaluate_agent")?;
     let old_review: EvaluationReceipt =
-        original(flow, "recovery-initial-review-evaluation", "evaluate_agent")?;
-    let old_close: Closed = original(flow, "recovery-close-initial-reviewer", "close_agent")?;
+        flow.historical("recovery-initial-review-evaluation", "evaluate_agent")?;
+    let old_close: Closed = flow.historical("recovery-close-initial-reviewer", "close_agent")?;
     require_created(&first)?;
     require_created(&old_review)?;
     require(
@@ -201,9 +205,11 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     )?;
     let delivery = saved_report(flow, &executor, &first)?;
     let review = saved_report(flow, &old_reviewer, &old_review)?;
-    let root = &first.evaluation.parent_agent_id;
+    let original_rows: Vec<AgentRow> =
+        flow.historical("recovery-first-directory", "list_agents")?;
+    let root = directory_root(&original_rows)?;
     require(
-        old_review.evaluation.parent_agent_id == *root,
+        old_review.evaluation.parent_thread_id == first.evaluation.parent_thread_id,
         "restored recovery changed root",
     )?;
     let rows: Vec<AgentRow> = flow.read("recovery-restored-directory", "list_agents", json!({}))?;
@@ -302,7 +308,7 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         updated.write == "updated"
             && updated.evaluation.revision == 2
             && updated.evaluation.created_at == first.evaluation.created_at
-            && updated.evaluation.parent_agent_id == *root,
+            && updated.evaluation.parent_thread_id == first.evaluation.parent_thread_id,
         "resumed executor did not update its original evaluation to revision two",
     )?;
     let reviewed = flow.evaluate(
@@ -314,6 +320,10 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         "passed",
     )?;
     require_created(&reviewed)?;
+    require(
+        reviewed.evaluation.parent_thread_id == first.evaluation.parent_thread_id,
+        "new reviewer changed parent Thread",
+    )?;
     let reviewer_close = flow.close("recovery-close-resumed-reviewer", &reviewer)?;
     let executor_close = flow.close("recovery-close-executor", &executor)?;
     require(
@@ -463,38 +473,6 @@ fn check_detail(
         "recovery detail did not preserve exactly the real evaluation receipts/content/timestamps",
     )?;
     Ok(())
-}
-
-fn original<T: DeserializeOwned>(flow: &Flow<'_>, label: &str, tool: &str) -> Progress<T> {
-    let (start, _) = flow.request.prompt()?;
-    let suffix = format!("-{label}");
-    let call = flow.request.input[..start]
-        .iter()
-        .rfind(|item| {
-            item.is_call()
-                && item.name.as_deref() == Some(tool)
-                && item
-                    .call_id
-                    .as_ref()
-                    .is_some_and(|id| id.ends_with(&suffix))
-        })
-        .context("reopened recovery root lost its original real tool history")?;
-    let call_id = call
-        .call_id
-        .as_deref()
-        .context("original recovery call lacks identity")?;
-    let arguments: serde_json::Value = serde_json::from_str(
-        call.wire_arguments()
-            .as_deref()
-            .context("original recovery call lacks arguments")?,
-    )
-    .context("decode original recovery call arguments")?;
-    flow.read_call(
-        call_id,
-        tool,
-        arguments,
-        &format!("recovery-history-{label}"),
-    )
 }
 
 fn saved_report(flow: &Flow<'_>, child: &Spawn, receipt: &EvaluationReceipt) -> Progress<Report> {
