@@ -188,7 +188,7 @@ fn agent_declaration_invariant_errors_are_internal_and_never_data_recovery_input
 async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread() -> Result<()> {
     use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
     use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
     use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 
     let temp = tempfile::tempdir()?;
@@ -213,7 +213,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
                 "Storage fixture",
                 endpoint.base_url(),
             ),
-            vec![ModelDefinition::compatible(&route.model_id)],
+            vec![CatalogModel::compatible(&route.model_id)],
         ),
     );
     for selected in config
@@ -844,6 +844,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     let mut value: toml::Value =
         toml::from_str(&std::fs::read_to_string(home.join("config.toml"))?)?;
     value["schema_version"] = 34.into();
+    crate::config::legacy_bundled_catalogs(&mut value);
     std::fs::write(home.join("config.toml"), toml::to_string(&value)?)?;
     let cold = cold_session(&paths)?.history_database();
     std::fs::write(&cold, b"intentionally invalid cold history")?;
@@ -941,12 +942,9 @@ async fn conflicting_model_id_migration_preserves_original_through_startup() -> 
         .accounts
         .get_mut(&pl_model::config::AccountId::new("deepseek")?)
         .expect("default provider");
-    if let pl_model::config::AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut provider.catalog
-    {
-        additional_models.push(pl_model::model::ModelDefinition::compatible("current-id").into());
-    }
+    provider
+        .catalog
+        .insert_manual(pl_model::model::CatalogModel::compatible("current-id"));
     crate::config::ConfigStore::new(
         paths.config_paths(),
         crate::config::test_config_environment(),
@@ -955,7 +953,7 @@ async fn conflicting_model_id_migration_preserves_original_through_startup() -> 
     let path = home.join("config.toml");
     let mut value: toml::Value = toml::from_str(&std::fs::read_to_string(&path)?)?;
     value["schema_version"] = 21.into();
-    value["models"]["accounts"]["deepseek"]["catalog"]["additional_models"][0]
+    value["models"]["accounts"]["deepseek"]["catalog"]["models"]["current-id"]
         .as_table_mut()
         .expect("model table")
         .insert("slug".into(), "conflicting-id".into());

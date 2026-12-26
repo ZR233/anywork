@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use pl_model_wire::model::{
-    BundledModelDefinition, CodexModel, ModelDefinition, ModelDefinitionError, TruncationPolicy,
+    BundledModelDefinition, CatalogModel, ModelDefinitionError, ModelMetadata, TruncationPolicy,
     capabilities::{
         ModelCapabilities, ModelInputCapability, ModelInputLimits, ModelInputSource, ModelModality,
         ToolCapabilities,
@@ -9,8 +9,8 @@ use pl_model_wire::model::{
     effort_parameter,
     family::{ModelFamily, ModelInstanceSpec},
     info::{
-        MediaRepresentation, MediaWireFormat, ModelMediaInputProfile, ModelProtocolOptions,
-        ModelRequestProfile, ModelTransportProfile, ResponsesRequestOptions, TruncationMode,
+        MediaRepresentation, MediaWireFormat, ModelMediaInputProfile, ModelRequestProfile,
+        ModelTransportProfile, ProtocolModel, ResponsesRequestOptions, TruncationMode,
     },
     pricing::{ModelPricing, TokenPriceTier},
 };
@@ -89,8 +89,9 @@ struct Definition {
 }
 
 impl Definition {
-    fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
+    fn instantiate(&self, family: &ModelFamily) -> CatalogModel {
         let mut model = family.instantiate(ModelInstanceSpec {
+            provider_id: "openai",
             model_id: self.id,
             display_name: self.name,
             description: self.description,
@@ -124,24 +125,24 @@ impl Definition {
         });
         if self.id == gpt_6_3_astra::MODEL.id {
             model
-                .extra
+                .spec
                 .capabilities
                 .input
                 .push(pl_model_wire::discovery::responses_audio_input());
             model
-                .extra
+                .spec
                 .binding
                 .request
                 .media
                 .push(pl_model_wire::discovery::responses_audio_profile());
         }
-        model.base.auto_compact_token_limit = self.auto_compact_token_limit;
-        model.extra.capabilities.prompt_cache.cache_write_tokens = self.cache_write_tokens;
-        model.set_parameters(vec![effort_parameter(
+        model.spec.metadata.auto_compact_token_limit = self.auto_compact_token_limit;
+        model.spec.capabilities.prompt_cache.cache_write_tokens = self.cache_write_tokens;
+        model.spec.parameters = vec![effort_parameter(
             "reasoning.effort",
             self.efforts,
             self.default_effort,
-        )]);
+        )];
         model
     }
 }
@@ -181,9 +182,9 @@ fn family() -> ModelFamily {
             },
             ..ModelCapabilities::text_only()
         },
-        base: CodexModel {
+        metadata: ModelMetadata {
             supports_parallel_tool_calls: Some(true),
-            support_verbosity: Some(true),
+
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,
                 limit: 10_000,
@@ -193,7 +194,8 @@ fn family() -> ModelFamily {
         parameters: Vec::new(),
         transport: ModelTransportProfile::responses_websocket(),
         request_profile: ModelRequestProfile {
-            protocol: ModelProtocolOptions::Responses(ResponsesRequestOptions {
+            protocol: ProtocolModel::Responses(ResponsesRequestOptions {
+                support_verbosity: Some(true),
                 programmatic_tool_calling: true,
                 include_encrypted_reasoning: true,
                 ..Default::default()

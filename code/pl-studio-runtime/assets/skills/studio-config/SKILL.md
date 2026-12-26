@@ -39,12 +39,10 @@ Any Native account can also override its LLM response idle timeout with
 `response_idle_timeout_secs` (`15..=3600`, default `300`). See
 [Response idle timeout](references/main-config.md#response-idle-timeout).
 
-An account model needs only `base.slug`. Set `base.supports_parallel_tool_calls`
-to override the catalog declaration for parallel tool calls.
-After a successful online catalog refresh, use the account's model switch or
-[`model_enabled_overrides`](references/main-config.md#native-account-enablement)
-to enable a bundled model that a non-ChatGPT provider omits. ChatGPT subscription
-models must be in the connected account's official catalog.
+账号按 `catalog.models."<型号>"` 保存显式字段，示例见[模型目录与账号补充资料](references/main-config.md#模型目录与账号补充资料)。只补价格或公开参考资料时省略 `manual`，
+新增手填型号时设 `manual = true`。使用 `supports_parallel_tool_calls` 声明并行工具能力。
+通过[模型启用设置](references/main-config.md#native-account-enablement)调整已有成员，
+ChatGPT 订阅仍要求当前官方目录授予访问资格。
 
 Gemini 的对象参数、单候选、输出上限及系统指令保留字段见
 [Gemini 请求限制](references/main-config.md#gemini-请求限制)，原生请求配置不能绕过这些边界。
@@ -84,7 +82,7 @@ configuration are different locations:
 
 | Configure | Current file/location | Read next |
 | --- | --- | --- |
-| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 39 | [Main configuration](references/main-config.md) |
+| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 40 | [Main configuration](references/main-config.md) |
 | Desktop diagnostic logging | Studio host process startup environment; no TOML key | [Diagnostic logging](references/main-config.md#desktop-diagnostic-logging) |
 | Noninteractive `anywk exec` | Default Studio home and saved accounts, optional `--no-user-config` direct provider parameters, runtime-only skill options and optional version-4 run export | [CLI execution](references/main-config.md#noninteractive-cli-execution) |
 | ACP definitions | `<studio-home>/acp/<id>.toml`, TOML schema 1 | [Main configuration](references/main-config.md#acp-accounts) |

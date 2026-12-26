@@ -13,7 +13,7 @@ use any_agent::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, Reply, Step, responses_text, responses_tool_calls,
 };
@@ -36,9 +36,9 @@ const START_COMMAND: &str = r#"
 
 async fn configure_provider(home: &std::path::Path) -> Result<FixtureServer> {
     let provider = FixtureServer::start(Vec::new()).await?;
-    let mut model = ModelDefinition::compatible(MODEL);
+    let mut model = CatalogModel::compatible(MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let config = test_support::standalone_config(provider.base_url(), model)?;

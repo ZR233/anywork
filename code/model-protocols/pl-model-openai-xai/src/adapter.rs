@@ -5,7 +5,6 @@ use pl_model_wire::{
 };
 
 pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy {
-    responses_effort: true,
     ..DiscoveryPolicy::COMPATIBLE
 };
 

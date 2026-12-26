@@ -27,7 +27,7 @@ fn wrong_minimax_key_blocks_execution_but_not_history_binding() -> Result<()> {
 
     let placeholder = unavailable_placeholder(&config, role, &selector)?;
     assert_eq!(placeholder.account_id, selector.account_id);
-    assert_eq!(placeholder.model.base.slug, selector.model_id);
+    assert_eq!(placeholder.model.spec.metadata.model_id, selector.model_id);
     assert_eq!(placeholder.endpoint.protocol.as_str(), "minimax");
     assert!(placeholder.endpoint.base_url.is_empty());
     assert!(placeholder.endpoint.bearer_token.is_none());

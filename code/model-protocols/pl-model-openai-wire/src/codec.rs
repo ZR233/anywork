@@ -1,6 +1,6 @@
 use pl_model_wire::completion::stream::event::ModelStreamEvent;
 use pl_model_wire::completion::{CompletionRequest, ModelContextItem, ToolSpec};
-use pl_model_wire::model::{ModelDefinition, UsageReport, reasoning_fields};
+use pl_model_wire::model::{ModelSpec, UsageReport, reasoning_fields};
 use pl_model_wire::protocol::{ProtocolEndpoint, WireApi};
 use pl_model_wire::provider_error::{ClassifiedProviderError, StreamFrameContext};
 use pl_model_wire::wire_codec::{
@@ -67,11 +67,11 @@ fn prepare_protected_chat(
 impl WireCodec for OpenAiWireCodec {
     fn foreign_call_id(
         &self,
-        model: &ModelDefinition,
+        model: &ModelSpec,
         source: WireApi,
         call: &crate::completion::ToolCall,
     ) -> String {
-        crate::openai::foreign_call_id(model.extra.binding.transport.protocol, source, call)
+        crate::openai::foreign_call_id(model.binding.api(), source, call)
     }
 
     fn supports_wire_api(&self, api: WireApi) -> bool {
@@ -102,14 +102,14 @@ impl WireCodec for OpenAiWireCodec {
     fn validate_context(
         &self,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &ModelSpec,
         isolation: &str,
         request: &CompletionRequest,
     ) -> Result<()> {
         if let Some(subscription) = endpoint.chatgpt_subscription() {
             endpoint.validate_chatgpt_binding(model)?;
             subscription.validate_model(
-                &model.base.slug,
+                &model.metadata.model_id,
                 request
                     .tools
                     .iter()
@@ -117,7 +117,7 @@ impl WireCodec for OpenAiWireCodec {
             )?;
             validate_chatgpt_request(request)?;
             if let Some(origin) = &request.checkpoint_origin
-                && (origin.isolation != isolation || origin.model_id != model.base.slug)
+                && (origin.isolation != isolation || origin.model_id != model.metadata.model_id)
             {
                 return Err(PureError::ConfigError(
                     "ChatGPT cannot replay a checkpoint from another account or model".into(),
@@ -135,11 +135,10 @@ impl WireCodec for OpenAiWireCodec {
                 ));
             }
         }
-        self.validate_context_items(model.extra.binding.transport.protocol, &request.input)?;
-        if model.extra.binding.transport.protocol == WireApi::ChatCompletions
-            && model
-                .extra
-                .capabilities
+        self.validate_context_items(model.binding.api(), &request.input)?;
+        if let pl_model_wire::model::ProtocolModel::ChatCompletions(options) =
+            &model.binding.request.protocol
+            && options
                 .interleaved
                 .as_ref()
                 .is_some_and(|capability| capability.field == reasoning_fields::REASONING_DETAILS)
@@ -179,7 +178,7 @@ impl WireCodec for OpenAiWireCodec {
     fn preflight(
         &self,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &ModelSpec,
         request: &CompletionRequest,
     ) -> Result<()> {
         if let Some(policy) = self.chat_only_body {
@@ -205,6 +204,18 @@ impl WireCodec for OpenAiWireCodec {
         Ok(())
     }
 
+    fn prepare_attempt(
+        &self,
+        input: EncodeHttpRequestInput<'_>,
+    ) -> Result<pl_model_wire::wire_codec::PreparedAttempt> {
+        let api = input.model.binding.api();
+        let request = self.encode_http_request(input)?;
+        let decoder = self.new_stream_decoder(api, &request.body);
+        Ok(pl_model_wire::wire_codec::PreparedAttempt { request, decoder })
+    }
+}
+
+impl OpenAiWireCodec {
     fn encode_http_request(
         &self,
         input: EncodeHttpRequestInput<'_>,
@@ -216,7 +227,7 @@ impl WireCodec for OpenAiWireCodec {
         prepare_http(&input, body, sent_model)
     }
 
-    fn new_stream_decoder(
+    pub fn new_stream_decoder(
         &self,
         api: WireApi,
         request_body: &serde_json::Map<String, Value>,
@@ -254,7 +265,7 @@ impl WireCodec for OpenAiWireCodec {
 
 impl OpenAiWireCodec {
     fn validate_request(&self, input: &EncodeHttpRequestInput<'_>) -> Result<()> {
-        let api = input.model.extra.binding.transport.protocol;
+        let api = input.model.binding.api();
         let subscription = input.endpoint.chatgpt_subscription();
         if subscription.is_some() {
             if input.compaction_body.is_some() {
@@ -275,7 +286,7 @@ impl OpenAiWireCodec {
         Ok(())
     }
     fn encode_body(&self, input: &EncodeHttpRequestInput<'_>) -> Result<OpenAiRequestBody> {
-        let api = input.model.extra.binding.transport.protocol;
+        let api = input.model.binding.api();
         let subscription = input.endpoint.chatgpt_subscription();
         let body = if let Some(policy) = self.chat_only_body {
             prepare_protected_chat(policy, input, false)?
@@ -306,7 +317,7 @@ impl OpenAiWireCodec {
 fn validate_sent_model(input: &EncodeHttpRequestInput<'_>, sent_model: &str) -> Result<()> {
     let subscription = input.endpoint.chatgpt_subscription();
     if let Some(subscription) = subscription {
-        if sent_model != input.model.base.slug {
+        if sent_model != input.model.metadata.model_id {
             return Err(PureError::ConfigError(
                 "ChatGPT request.model must match the selected official catalog slug".into(),
             ));
@@ -316,7 +327,7 @@ fn validate_sent_model(input: &EncodeHttpRequestInput<'_>, sent_model: &str) -> 
             .tools
             .iter()
             .any(|tool| matches!(tool, ToolSpec::WebSearch { .. }));
-        if web_search && !input.model.extra.capabilities.supports_web_search() {
+        if web_search && !input.model.capabilities.supports_web_search() {
             return Err(PureError::ConfigError(
                 "ChatGPT request.tools.web_search is not enabled for this model".into(),
             ));
@@ -332,7 +343,7 @@ fn prepare_http(
     body: OpenAiRequestBody,
     sent_model: String,
 ) -> Result<PreparedHttpRequest> {
-    let api = input.model.extra.binding.transport.protocol;
+    let api = input.model.binding.api();
     let (path_and_query, map, capture_protocol, close_on_terminal) = match body {
         OpenAiRequestBody::Responses(map) => ("/responses".to_owned(), map, "responsesHttp", true),
         OpenAiRequestBody::Chat(map) => (
@@ -362,7 +373,7 @@ fn prepare_native_compaction(
     input: &EncodeHttpRequestInput<'_>,
     request: &mut PreparedHttpRequest,
 ) -> Result<()> {
-    if input.model.extra.binding.transport.protocol != WireApi::Responses {
+    if input.model.binding.api() != WireApi::Responses {
         return Err(PureError::ConfigError(
             "native compaction requires Responses".into(),
         ));
@@ -386,7 +397,7 @@ fn prepare_native_compaction(
         .http_headers
         .iter()
         .flat_map(|h| h.iter())
-        .chain(input.model.extra.binding.request.headers.iter())
+        .chain(input.model.binding.request.headers.iter())
         .filter(|(key, _)| key.eq_ignore_ascii_case(HEADER))
         .flat_map(|(_, value)| value.split(','))
         .map(str::trim)
@@ -852,9 +863,8 @@ mod siwc_tests {
             availability,
             false,
         ));
-        let mut model = ModelDefinition::compatible("allowed");
+        let mut model = pl_model_wire::model::CatalogModel::compatible("allowed").spec;
         model
-            .extra
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let request = CompletionRequest::builder()
@@ -867,7 +877,7 @@ mod siwc_tests {
                 output_schema: None,
             }])
             .build();
-        let encode = |model: &ModelDefinition, request: &CompletionRequest| {
+        let encode = |model: &ModelSpec, request: &CompletionRequest| {
             OPENAI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
                 endpoint: &endpoint,
                 model,
@@ -916,17 +926,12 @@ mod siwc_tests {
             ("model", serde_json::json!("unlisted")),
         ] {
             let mut overridden = model.clone();
-            overridden
-                .extra
-                .binding
-                .request
-                .body
-                .insert(field.into(), value);
+            overridden.binding.request.body.insert(field.into(), value);
             let err = encode(&overridden, &request).unwrap_err();
             assert!(err.to_string().contains(field), "{field}: {err}");
         }
         let mut wrong_model = model.clone();
-        wrong_model.base.slug = "not-in-the-catalog".into();
+        wrong_model.metadata.model_id = "not-in-the-catalog".into();
         assert!(encode(&wrong_model, &request).is_err());
         let remote_tool = CompletionRequest::builder()
             .tools(vec![ToolSpec::ProgrammaticToolCalling])

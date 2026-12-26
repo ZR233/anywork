@@ -14,7 +14,7 @@ use any_agent::{
 use anyhow::{Context, Result};
 use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde_json::json;
@@ -174,13 +174,13 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     let mut config = crate::StudioConfig::default_config()?;
     config.models.accounts.clear();
     let account = AccountId::new("repair-fixture")?;
-    let mut model = ModelDefinition::compatible("repair-model");
+    let mut model = CatalogModel::compatible("repair-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    model.base.context_window = Some(128_000);
-    model.base.auto_compact_token_limit = Some(1);
+    model.spec.metadata.context_window = Some(128_000);
+    model.spec.metadata.auto_compact_token_limit = Some(1);
     config.models.accounts.insert(
         account.clone(),
         AccountConfig::from_explicit_models(
@@ -491,16 +491,16 @@ async fn larger_model_replays_history_directly_even_after_target_failure() -> Re
             "TARGET_BASE",
         ),
     ] {
-        let mut model = ModelDefinition::compatible(id);
+        let mut model = CatalogModel::compatible(id);
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
-        model.base.context_window = Some(window);
-        model.base.max_context_window = Some(window);
-        model.extra.max_output_tokens = Some(1024);
-        model.base.auto_compact_token_limit = Some(threshold);
-        model.base.model_messages.instructions_template = base.into();
+        model.spec.metadata.context_window = Some(window);
+        model.spec.metadata.max_context_window = Some(window);
+        model.spec.max_output_tokens = Some(1024);
+        model.spec.metadata.auto_compact_token_limit = Some(threshold);
+        model.spec.metadata.instructions = base.into();
         config.models.accounts.insert(
             AccountId::new(id)?,
             AccountConfig::from_explicit_models(
@@ -693,9 +693,9 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
         let mut config = crate::StudioConfig::default_config()?;
         config.models.accounts.clear();
         let account = AccountId::new("sdk-fixture")?;
-        let mut definition = ModelDefinition::compatible("sdk-fixture");
+        let mut definition = CatalogModel::compatible("sdk-fixture");
         definition
-            .extra
+            .spec
             .binding
             .set_transport(if protocol == Protocol::Chat {
                 ModelTransportProfile::chat_completions_http()
@@ -925,9 +925,9 @@ async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() 
         let fixture = FixtureServer::start(steps).await?;
         let mut config = crate::StudioConfig::default_config()?;
         let account = AccountId::new("program-fixture")?;
-        let mut definition = ModelDefinition::compatible("program-fixture");
+        let mut definition = CatalogModel::compatible("program-fixture");
         definition
-            .extra
+            .spec
             .binding
             .set_transport(if protocol == Protocol::Chat {
                 ModelTransportProfile::chat_completions_http()
@@ -1114,9 +1114,9 @@ async fn siwc_turn_with_checkpoint_but_no_retained_pair_stops_before_request() -
     let mut config = crate::StudioConfig::default_config()?;
     let account = AccountId::new("checkpoint-recovery")?;
     let model_id = "siwc-recovery-fixture";
-    let mut definition = ModelDefinition::compatible(model_id);
+    let mut definition = CatalogModel::compatible(model_id);
     definition
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let mut fixture_account = AccountConfig::from_explicit_models(
@@ -1292,12 +1292,12 @@ async fn switched_model_preserves_the_path_on_failure_then_reuses_the_accepted_s
     .await?;
     let mut config = crate::StudioConfig::default_config()?;
     let account = AccountId::new("target")?;
-    let mut definition = ModelDefinition::compatible("target");
+    let mut definition = CatalogModel::compatible("target");
     definition
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    definition.base.context_window = Some(128_000);
+    definition.spec.metadata.context_window = Some(128_000);
     config.models.accounts.insert(
         account.clone(),
         AccountConfig::from_explicit_models(

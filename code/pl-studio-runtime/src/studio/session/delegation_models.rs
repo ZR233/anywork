@@ -75,7 +75,7 @@ impl DelegationModels {
                 {
                     continue;
                 }
-                let model_id = &entry.model.base.slug;
+                let model_id = &entry.model.spec.metadata.model_id;
                 let guide = account.model_selection_guide(model_id)?;
                 let (official, reference) = selection_prices(&entry, at);
                 models.push(DelegationModelListItem {
@@ -83,7 +83,7 @@ impl DelegationModels {
                     display_name: descriptor.display_name,
                     summary: guide
                         .map(|value| value.summary)
-                        .or(entry.model.base.description.as_deref())
+                        .or(entry.model.spec.metadata.description.as_deref())
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
                         .map(|value| value.chars().take(240).collect()),
@@ -207,7 +207,7 @@ impl DelegationModels {
         let entry = account
             .effective_catalog(None)?
             .into_iter()
-            .find(|entry| entry.model.base.slug == request.model_id)
+            .find(|entry| entry.model.spec.metadata.model_id == request.model_id)
             .ok_or_else(|| crate::StudioError::not_found("Current account model"))?;
         if selection_tool && let Some(disabled) = account.selection_disabled(&entry) {
             return Err(crate::studio::delegation::disabled_selection_error(disabled).into());
@@ -302,7 +302,7 @@ fn admission(
         crate::AgentRoleId::new("executor".to_string())?,
         &ModelRouteConfig {
             account_id: account_id.clone(),
-            model_id: entry.model.base.slug.clone(),
+            model_id: entry.model.spec.metadata.model_id.clone(),
             effort: effort.map(ReasoningEffort::new),
         },
     )
@@ -341,7 +341,11 @@ fn selection_prices(
     Option<ModelPriceQuote>,
     Option<pl_model::config::ModelUsdRates>,
 ) {
-    match pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at) {
+    match pl_model::model::official_usd_quote(
+        entry.model.rates.identity.as_ref(),
+        &entry.model.rates.standard_tariffs,
+        at,
+    ) {
         Ok(quote) => (Some(quote), None),
         Err(_) => (None, entry.reference_usd_per_mtok),
     }

@@ -121,13 +121,13 @@ fn source_reply() -> Reply {
 
 fn responses(fixture: &FixtureServer, id: &str) -> ThreadModel {
     let mut info = model(id, ModelTransportProfile::responses_http());
-    info.extra.capabilities.native_context_family = Some("same-family".into());
-    info.extra.capabilities.instruction_snapshot_overrides = true;
+    info.spec.capabilities.native_context_family = Some("same-family".into());
+    info.spec.capabilities.instruction_snapshot_overrides = true;
     let mut endpoint = openai::compatible_endpoint("fixture", fixture.base_url());
     if id == "source" {
         endpoint.tool_wire_policy = pl_model::protocol::ToolWirePolicy::NativeCustomTools;
-        info.extra.capabilities.tools.custom_tools = true;
-        info.extra.capabilities.tools.freeform_tools = true;
+        info.spec.capabilities.tools.custom_tools = true;
+        info.spec.capabilities.tools.freeform_tools = true;
     }
     endpoint.service_capabilities.history_instruction_role = HistoryInstructionRole::Developer;
     ThreadModel::new(
@@ -170,9 +170,13 @@ async fn mixed_history_projects_each_frame_and_switching_back_recovers_native_re
     let source = responses(&fixture, "source");
     let chat = |account: &str| {
         let mut info = model("chat", ModelTransportProfile::chat_completions_http());
-        info.extra.capabilities.interleaved = Some(ReasoningInterleaved {
-            field: reasoning_fields::REASONING_CONTENT,
-        });
+        if let pl_model::model::ProtocolModel::ChatCompletions(options) =
+            &mut info.spec.binding.request.protocol
+        {
+            options.interleaved = Some(ReasoningInterleaved {
+                field: reasoning_fields::REASONING_CONTENT,
+            });
+        }
         ThreadModel::new(
             new_with_account_id(
                 account,
@@ -514,7 +518,7 @@ async fn switching_routes_reprojects_the_same_retained_user_media() {
     let text_only = model("text", ModelTransportProfile::responses_http());
     let mut audio = super::bundled("gpt-6.3-astra");
     audio
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     for (index, model) in [text_only.clone(), audio, text_only]

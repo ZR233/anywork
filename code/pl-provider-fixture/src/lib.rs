@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -109,10 +109,10 @@ pub use model_catalog::kick_hang_probes as model_catalog_kick_hang_probes;
 pub use model_catalog::self_check as model_catalog_self_check;
 pub use model_catalog::{
     CONTROL_FILE_NAME as MODEL_CATALOG_CONTROL_FILE_NAME,
-    CONTROL_PATH as MODEL_CATALOG_CONTROL_PATH, DEEPSEEK_PATH as MODEL_CATALOG_DEEPSEEK_PATH,
-    MIMO_MEDIA_MODEL_IDS, MIMO_PATH as MODEL_CATALOG_MIMO_PATH, ModelCatalogControl,
-    ModelCatalogProviderControl, ModelCatalogRequestReport,
-    OPENAI_PATH as MODEL_CATALOG_OPENAI_PATH,
+    CONTROL_PATH as MODEL_CATALOG_CONTROL_PATH, DEEPSEEK_MODELS_CAPTURE,
+    DEEPSEEK_PATH as MODEL_CATALOG_DEEPSEEK_PATH, MIMO_MEDIA_MODEL_IDS,
+    MIMO_PATH as MODEL_CATALOG_MIMO_PATH, ModelCatalogControl, ModelCatalogProviderControl,
+    ModelCatalogRequestReport, OPENAI_PATH as MODEL_CATALOG_OPENAI_PATH,
     OPENAI_SECOND_PATH as MODEL_CATALOG_OPENAI_SECOND_PATH,
 };
 
@@ -1146,14 +1146,18 @@ pub enum Protocol {
     ResponsesWebSocket,
     Chat,
     Files,
+    Models,
+    Gemini(&'static str),
 }
 
 impl Protocol {
-    fn path(self) -> &'static str {
+    fn path(self) -> String {
         match self {
-            Self::ResponsesHttp | Self::ResponsesWebSocket => "/responses",
-            Self::Chat => "/chat/completions",
-            Self::Files => "/files",
+            Self::ResponsesHttp | Self::ResponsesWebSocket => "/v1/responses".into(),
+            Self::Chat => "/v1/chat/completions".into(),
+            Self::Files => "/v1/files".into(),
+            Self::Models => "/v1/models".into(),
+            Self::Gemini(id) => format!("/v1/models/{id}:streamGenerateContent"),
         }
     }
 }
@@ -1454,6 +1458,24 @@ pub struct Step {
 }
 
 impl Step {
+    fn method(&self) -> &'static str {
+        match self.protocol {
+            Protocol::Models => "GET",
+            Protocol::ResponsesWebSocket
+                if matches!(self.reply, Reply::WebSocketHandshake { .. }) =>
+            {
+                "GET"
+            }
+            Protocol::ResponsesWebSocket => "WS",
+            _ => "POST",
+        }
+    }
+
+    /// Match one catalog GET in order with the subsequent inference requests.
+    pub fn models(reply: Reply) -> Self {
+        Self::exact(Protocol::Models, Value::Null, reply)
+    }
+
     pub fn exact(protocol: Protocol, body: Value, reply: Reply) -> Self {
         Self {
             protocol,
@@ -1951,6 +1973,11 @@ impl FixtureServer {
             .with_context(|| format!("fixture could not bind {bind}"))?;
         let address = listener.local_addr()?;
         let web_search_enabled = options.web_search.is_some();
+        let scripted_models = steps.iter().any(|s| s.protocol == Protocol::Models);
+        ensure!(
+            !(scripted_models && options.provider_usage),
+            "scripted and usage catalogs cannot share /v1/models"
+        );
         let provider_usage_enabled = options.provider_usage;
         let model_catalog_enabled = options.model_catalog.is_some();
         let agent_definitions_enabled = options.agent_definitions.is_some();
@@ -2010,6 +2037,10 @@ impl FixtureServer {
             )
             .route(
                 "/v1/chat/completions",
+                post(handle).fallback(unexpected_route),
+            )
+            .route(
+                "/v1/models/{action}",
                 post(handle).fallback(unexpected_route),
             )
             .route("/v1/files", post(files).fallback(unexpected_route))
@@ -2074,6 +2105,8 @@ impl FixtureServer {
                 provider_usage::CONTROL_PATH,
                 post(provider_usage::control).fallback(unexpected_route),
             )
+        } else if scripted_models {
+            app.route("/v1/models", get(handle).fallback(unexpected_route))
         } else {
             // Every compatible account performs background discovery. A valid empty
             // inventory leaves a test's explicit model and inference script intact.
@@ -4378,19 +4411,36 @@ pub fn responses_tool_calls(id: &str, model: &str, calls: &[RealtimeToolCall<'_>
 async fn handle(State(state): State<AppState>, request: axum::extract::Request) -> Response {
     let path = canonical_script_path(request.uri().path());
     let method = request.method().as_str().to_owned();
+    let gemini = path.starts_with("/v1/models/");
+    if gemini
+        && (request.uri().query() != Some("alt=sse")
+            || !request.headers().contains_key("x-goog-api-key")
+            || request.headers().contains_key("authorization"))
+    {
+        record_rejected(&state, method, path, Value::Null);
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let bytes = match axum::body::to_bytes(request.into_body(), state.request_body_limit).await {
         Ok(bytes) => bytes,
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     };
-    let body = match serde_json::from_slice::<Value>(&bytes) {
-        Ok(body) => body,
-        Err(_) => {
-            record_rejected(&state, method, path, Value::Null);
-            return StatusCode::BAD_REQUEST.into_response();
+    let body = if method == "GET" && bytes.is_empty() {
+        Value::Null
+    } else {
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(body) => body,
+            Err(_) => {
+                record_rejected(&state, method, path, Value::Null);
+                return StatusCode::BAD_REQUEST.into_response();
+            }
         }
     };
     match match_step(&state, &method, &path, &body) {
-        Ok(Reply::Sse(events)) => sse_reply(events, false, state.stopping.clone()),
+        Ok(Reply::Sse(events)) => sse_reply(
+            events,
+            if gemini { SseEnd::Eof } else { SseEnd::Done },
+            state.stopping.clone(),
+        ),
         Ok(Reply::PacedEvents {
             initial_delay_ms,
             step_millis,
@@ -4423,7 +4473,7 @@ async fn handle(State(state): State<AppState>, request: axum::extract::Request) 
             state.stopping.clone(),
             state.stress.clone(),
         ),
-        Ok(Reply::HangingSse(events)) => sse_reply(events, true, state.stopping.clone()),
+        Ok(Reply::HangingSse(events)) => sse_reply(events, SseEnd::Hang, state.stopping.clone()),
         Ok(Reply::GatedSse {
             before,
             reached,
@@ -4801,14 +4851,8 @@ fn match_step(
         .take_while(|&index| index == script.cursor || script.steps[index - 1].optional)
         .find(|&index| {
             let step = &script.steps[index];
-            let expected_method = if matches!(step.reply, Reply::WebSocketHandshake { .. }) {
-                "GET"
-            } else if step.protocol == Protocol::ResponsesWebSocket {
-                "WS"
-            } else {
-                "POST"
-            };
-            let expected_path = format!("/v1{}", step.protocol.path());
+            let expected_method = step.method();
+            let expected_path = step.protocol.path();
             let reply_matches = matches!(
                 (step.protocol, &step.reply),
                 (
@@ -4830,11 +4874,15 @@ fn match_step(
                         | Reply::HttpError { .. }
                         | Reply::HttpErrorWithRetryAfter { .. }
                 ) | (
-                    Protocol::Files,
-                    Reply::Json(_)
-                        | Reply::HttpError { .. }
-                        | Reply::HttpErrorWithRetryAfter { .. }
-                )
+                    Protocol::Gemini(_),
+                    Reply::Sse(_) | Reply::JsonStatus { .. }
+                ) | (Protocol::Models, Reply::Json(_) | Reply::JsonStatus { .. })
+                    | (
+                        Protocol::Files,
+                        Reply::Json(_)
+                            | Reply::HttpError { .. }
+                            | Reply::HttpErrorWithRetryAfter { .. }
+                    )
             );
             reply_matches
                 && method == expected_method
@@ -5067,14 +5115,8 @@ fn reject_diagnostic(
     let context = expected.map_or(Cow::Borrowed(body), |step| {
         step_context(body, &step.request)
     });
-    let expected_method = expected.map(|step| {
-        if step.protocol == Protocol::ResponsesWebSocket {
-            "WS".to_owned()
-        } else {
-            "POST".to_owned()
-        }
-    });
-    let expected_path = expected.map(|step| format!("/v1{}", step.protocol.path()));
+    let expected_method = expected.map(|step| step.method().to_owned());
+    let expected_path = expected.map(|step| step.protocol.path());
     let actual = prompt(body);
     let (expected_kind, expected_prompt) = match expected.map(|step| step.request.base()) {
         Some(RequestMatch::Prompt { text, .. }) => ("prompt", Some(text.clone())),
@@ -5926,14 +5968,20 @@ fn single_line(text: &str) -> String {
     text.replace('\n', "\\n").replace('\r', "")
 }
 
-fn sse_reply(events: Vec<Value>, hanging: bool, stopping: CancellationToken) -> Response {
+enum SseEnd {
+    Done,
+    Eof,
+    Hang,
+}
+
+fn sse_reply(events: Vec<Value>, end: SseEnd, stopping: CancellationToken) -> Response {
     let frames: Vec<Bytes> = events
         .into_iter()
         .map(|event| Bytes::from(format!("data: {event}\n\n")))
-        .chain((!hanging).then(|| Bytes::from_static(b"data: [DONE]\n\n")))
+        .chain(matches!(end, SseEnd::Done).then(|| Bytes::from_static(b"data: [DONE]\n\n")))
         .collect();
     let items = stream::iter(frames.into_iter().map(Ok::<_, std::io::Error>));
-    let body = if hanging {
+    let body = if matches!(end, SseEnd::Hang) {
         Body::from_stream(items.chain(stream::once(async move {
             stopping.cancelled().await;
             Ok(Bytes::new())

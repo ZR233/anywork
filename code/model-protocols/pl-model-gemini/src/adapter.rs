@@ -1,16 +1,15 @@
 use pl_model_wire::{
     adapter::Adapter,
     discovery::DiscoveryPolicy,
-    model::{MediaSendOrder, ModelModality},
+    model::MediaSendOrder,
     protocol::{
         ApiKeyHeaderScheme, InstructionWireRole, PromptCacheDialect, ProtocolServiceCapabilities,
     },
 };
 
 pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy {
-    responses_effort: false,
     media_send_order: MediaSendOrder::DataUrlOnly,
-    unknown_input: &[ModelModality::Text],
+    ..DiscoveryPolicy::COMPATIBLE
 };
 
 pub static ADAPTER: Adapter = Adapter {

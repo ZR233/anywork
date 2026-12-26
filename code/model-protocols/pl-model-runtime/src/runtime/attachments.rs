@@ -20,7 +20,7 @@ use crate::completion::{
     AttachmentInput, AttachmentModality, AttachmentSource, CompletionRequest, ContentPart,
     MessageRole, ModelContextItem,
 };
-use crate::model::ModelDefinition;
+use crate::model::CatalogModel;
 
 #[derive(Debug)]
 pub(super) struct AttachmentPreparationError {
@@ -259,7 +259,7 @@ fn source_facts(
 
 struct FileSources {
     client: reqwest::Client,
-    model: ModelDefinition,
+    model: CatalogModel,
     inputs: Vec<AttachmentInput>,
     slots: Vec<SourceSlot>,
 }
@@ -295,7 +295,7 @@ impl FileSources {
     ) -> Result<VerifiedSource> {
         let limits = self
             .model
-            .extra
+            .spec
             .capabilities
             .input_capability(input.modality.model_modality(&input.media_type))
             .map(|cap| &cap.limits);
@@ -554,17 +554,17 @@ mod tests {
         };
         let mut endpoint = pl_model_openai::endpoint::endpoint(Some(base_url));
         endpoint.service_capabilities.files = LOOPBACK_UPLOAD.id.clone();
-        let mut model = ModelDefinition::compatible(slug);
+        let mut model = CatalogModel::compatible(slug);
         model
-            .extra
+            .spec
             .capabilities
             .input
             .push(ModelInputCapability::media(
                 ModelModality::File,
                 vec![ModelInputSource::Local],
             ));
-        model.extra.binding.set_transport(transport);
-        model.extra.binding.request.media = vec![ModelMediaInputProfile {
+        model.spec.binding.set_transport(transport);
+        model.spec.binding.request.media = vec![ModelMediaInputProfile {
             modality: ModelModality::File,
             wire: MediaWireFormat::ResponsesInputFile,
             first_send: vec![MediaRepresentation::ProviderFile],
@@ -595,7 +595,7 @@ mod tests {
         let mut target = runtime.clone();
         target
             .model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::chat_completions_http());
         assert_eq!(target.attachment_fingerprint(), original);
@@ -615,7 +615,7 @@ mod tests {
         let mut target = runtime;
         target
             .model
-            .extra
+            .spec
             .binding
             .request
             .headers
@@ -885,7 +885,7 @@ mod tests {
     #[tokio::test]
     async fn successful_upload_status_with_incomplete_body_keeps_the_pending_identity() {
         let bytes: Arc<[u8]> = Arc::from(b"file contents".as_slice());
-        let model = ModelDefinition::compatible("fixture");
+        let model = CatalogModel::compatible("fixture");
         let endpoint =
             pl_model_openai::endpoint::compatible_endpoint("fixture", "http://127.0.0.1");
         let client = reqwest::Client::new();

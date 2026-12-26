@@ -1,60 +1,27 @@
+use super::{ModelCapabilities, ModelParameter};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
-/// The Codex /models entry. Additional provider fields retain their native JSON structure.
+/// 可供目录、预算和能力筛选共用的事实，不包含供应商的报文结构。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CodexModel {
-    pub slug: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supports_parallel_tool_calls: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supported_reasoning_levels: Option<Vec<ReasoningLevel>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_reasoning_level: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelMetadata {
+    pub model_id: String,
     pub display_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_window: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_token_limit: Option<u64>,
-    /// Retired Codex-only flag: still decoded from historical records, never re-emitted.
-    #[serde(default, skip_serializing)]
-    pub use_responses_lite: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub support_verbosity: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_verbosity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_reasoning_summary: Option<String>,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub model_messages: ModelMessages,
-    #[serde(default, skip_serializing_if = "is_default")]
     pub truncation_policy: TruncationPolicy,
-    #[serde(flatten)]
-    pub fields: Map<String, Value>,
+    pub supports_parallel_tool_calls: Option<bool>,
+    pub instructions: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ModelMessages {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub instructions_template: String,
-    #[serde(flatten)]
-    pub fields: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ReasoningLevel {
-    pub effort: String,
-    #[serde(flatten)]
-    pub fields: Map<String, Value>,
-}
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
+/// 仅开放跨协议查询需要的只读视图。绑定和价格由各自的所有者提供。
+pub trait ModelInfo {
+    fn metadata(&self) -> &ModelMetadata;
+    fn capabilities(&self) -> &ModelCapabilities;
+    fn parameters(&self) -> &[ModelParameter];
+    fn max_output_tokens(&self) -> Option<u64>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

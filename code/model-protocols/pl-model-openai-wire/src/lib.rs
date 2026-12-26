@@ -12,3 +12,5 @@ pub use openai::{
 pub use pl_model_wire::wire_codec::VisibleOutputProtocol;
 
 pub(crate) use pl_model_wire::{completion, model, protocol};
+
+pub mod catalog;

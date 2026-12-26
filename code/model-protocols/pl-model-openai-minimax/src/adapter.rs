@@ -1,7 +1,7 @@
 use pl_model_wire::{
     adapter::Adapter,
     discovery::{DiscoveryPolicy, ModelCatalogQueryError, ParsedCatalogPage, Record},
-    model::{ModelProtocolOptions, ModelRequestProfile},
+    model::{ModelRequestProfile, ProtocolModel},
     protocol::{ApiKeyHeaderScheme, InstructionWireRole, ProtocolEndpoint},
 };
 
@@ -23,7 +23,7 @@ pub static ADAPTER: Adapter = Adapter {
 };
 
 fn prepare_request(_: &ProtocolEndpoint, request: &mut ModelRequestProfile) {
-    if matches!(request.protocol, ModelProtocolOptions::ChatCompletions(_)) {
+    if matches!(request.protocol, ProtocolModel::ChatCompletions(_)) {
         request.protocol = crate::models::chat_options();
     }
 }
@@ -53,10 +53,12 @@ fn parse_catalog_page(bytes: &[u8]) -> Result<ParsedCatalogPage, ModelCatalogQue
                 return Err(ModelCatalogQueryError::Protocol);
             }
             // MiniMax's standard catalog does not declare capabilities or prices.
+            let fields = serde_json::Map::from_iter([("id".into(), model.id.clone().into())]);
             Ok(Record {
                 id: model.id,
                 ..Default::default()
-            })
+            }
+            .with_native(pl_model_wire::model::CatalogFormat::MiniMax, fields))
         })
         .collect::<Result<_, _>>()?;
     Ok(ParsedCatalogPage {

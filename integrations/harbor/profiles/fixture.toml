@@ -1,5 +1,5 @@
 # 仅用于离线合成任务；没有真实模型密钥或外部端点。
-schema_version = 37
+schema_version = 40
 
 [models.accounts.fixture]
 name = "Harbor fixture"
@@ -8,28 +8,17 @@ authentication = "apiKey"
 billing_policy = { kind = "noCharge" }
 base_url = "http://127.0.0.1:19321/v1"
 
-[models.accounts.fixture.catalog]
-source = "explicit"
-
-[[models.accounts.fixture.catalog.models]]
-[models.accounts.fixture.catalog.models.base]
-slug = "vendor/harbor-fixture"
+[models.accounts.fixture.catalog.models."vendor/harbor-fixture"]
+manual = true
 display_name = "Harbor fixture"
 context_window = 32000
 max_context_window = 32000
-
-[models.accounts.fixture.catalog.models.extra]
 max_output_tokens = 4096
-
-[models.accounts.fixture.catalog.models.extra.pricing]
-kind = "unknown"
-
-[models.accounts.fixture.catalog.models.extra.binding.transport]
-protocol = "responses"
+pricing = { kind = "unknown" }
 supported_connection_modes = ["http"]
 default_connection_mode = "http"
 
-[models.accounts.fixture.catalog.models.extra.binding.request.protocol]
+[models.accounts.fixture.catalog.models."vendor/harbor-fixture".protocol]
 api = "responses"
 programmaticToolCalling = false
 maxTokensField = "max_output_tokens"

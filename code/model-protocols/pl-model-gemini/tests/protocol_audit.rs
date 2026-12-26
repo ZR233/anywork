@@ -5,7 +5,7 @@ use pl_model_wire::{
         MessageRole, ModelContextItem, ToolCall, ToolCallKind, ToolResultRecord,
         stream::event::ModelStreamEvent,
     },
-    model::{ModelDefinition, ModelProtocolOptions},
+    model::{CatalogModel, ProtocolModel},
     wire_codec::{EncodeHttpRequestInput, PreparedHttpRequest, WireCodec},
 };
 use serde_json::{Value, json};
@@ -44,17 +44,19 @@ fn message(role: MessageRole) -> Message {
 }
 
 fn encode(
-    model: &ModelDefinition,
+    model: &CatalogModel,
     request: &CompletionRequest,
 ) -> pl_protocol::Result<PreparedHttpRequest> {
-    GEMINI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
-        endpoint: &endpoint::gemini_api_endpoint(None),
-        model,
-        request,
-        prompt_cache_key: None,
-        compaction_body: None,
-        is_compaction: false,
-    })
+    GEMINI_WIRE_CODEC
+        .prepare_attempt(EncodeHttpRequestInput {
+            endpoint: &endpoint::gemini_api_endpoint(None),
+            model: &model.spec,
+            request,
+            prompt_cache_key: None,
+            compaction_body: None,
+            is_compaction: false,
+        })
+        .map(|attempt| attempt.request)
 }
 
 #[test]
@@ -145,7 +147,7 @@ fn unsupported_request_modes_are_rejected_after_native_options_are_applied() {
         ),
     ] {
         let mut model = bundled_definition().unwrap().models.remove(0);
-        model.extra.binding.request.body = body.as_object().unwrap().clone();
+        model.spec.binding.request.body = body.as_object().unwrap().clone();
         assert!(
             encode(&model, &request)
                 .unwrap_err()
@@ -155,8 +157,7 @@ fn unsupported_request_modes_are_rejected_after_native_options_are_applied() {
         );
     }
     let mut model = bundled_definition().unwrap().models.remove(0);
-    let ModelProtocolOptions::GeminiGenerateContent(options) =
-        &mut model.extra.binding.request.protocol
+    let ProtocolModel::GeminiGenerateContent(options) = &mut model.spec.binding.request.protocol
     else {
         panic!("Gemini options")
     };
@@ -188,10 +189,7 @@ fn malformed_stream_structures_and_empty_success_never_submit_an_answer() {
     ] {
         frame["usageMetadata"] =
             json!({"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5});
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let decoded = decoder
             .decode_frame(&frame.to_string(), &stream_context("audit-request"))
             .unwrap();
@@ -204,10 +202,7 @@ fn malformed_stream_structures_and_empty_success_never_submit_an_answer() {
         json!([{"text":"","thoughtSignature":"keep"}]),
         json!([{"text":"only thought","thought":true}]),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let frame = json!({"candidates":[{"content":{"role":"model","parts":parts},"finishReason":"STOP"}]});
         decoder
             .decode_frame(&frame.to_string(), &stream_context("audit-request"))
@@ -223,10 +218,7 @@ fn malformed_stream_structures_and_empty_success_never_submit_an_answer() {
 
 #[test]
 fn malformed_error_after_stop_cannot_be_ignored_as_trailing_metadata() {
-    let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-        pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-        &Default::default(),
-    );
+    let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
     let output = json!({"candidates":[{"content":{"role":"model","parts":[{"text":"provisional answer"}]},"finishReason":"STOP"}]});
     decoder
         .decode_frame(&output.to_string(), &stream_context("audit-request"))
@@ -254,10 +246,7 @@ fn blocked_and_failed_frames_keep_usage_and_raw_usage_extensions() {
         json!({"error":{"code":500,"status":"INTERNAL","message":"upstream failure"}}),
     ] {
         frame["usageMetadata"] = raw.clone();
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let decoded = decoder
             .decode_frame(&frame.to_string(), &stream_context("audit-request"))
             .unwrap();
@@ -275,10 +264,7 @@ fn blocked_and_failed_frames_keep_usage_and_raw_usage_extensions() {
         assert_eq!(capture.usage, raw);
         assert_eq!(capture.service_tier.as_deref(), Some("standard"));
     }
-    let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-        pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-        &Default::default(),
-    );
+    let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
     assert!(
         decoder
             .decode_frame(
@@ -324,7 +310,7 @@ fn public_replay_rejects_non_object_arguments_and_isolates_signature_aliases() {
         GEMINI_WIRE_CODEC
             .validate_context(
                 &endpoint::gemini_api_endpoint(None),
-                &bundled_definition().unwrap().models[0],
+                &bundled_definition().unwrap().models[0].spec,
                 "different-owner",
                 &request
             )

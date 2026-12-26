@@ -44,7 +44,7 @@ pub fn account_uses_responses(account: &AccountConfig) -> Result<bool> {
     Ok(account
         .effective_catalog(None)?
         .iter()
-        .any(|entry| entry.model.extra.binding.transport.protocol == WireApi::Responses))
+        .any(|entry| entry.model.spec.binding.api() == WireApi::Responses))
 }
 
 /// 把 schema <= 36 的冻结主文档转换为当前文档。
@@ -160,7 +160,7 @@ mod tests {
             Some(value) => format!("\n[runtime]\nopenai_compaction_mode = \"{value}\"\n"),
             None => String::new(),
         };
-        format!(
+        let text = format!(
             "schema_version = {version}\n\
              \n\
              [models.accounts.{RESPONSES_ACCOUNT}]\n\
@@ -181,15 +181,26 @@ mod tests {
              source = \"bundled\"\n\
              catalog = \"zhipu\"\n\
              {runtime}"
-        )
+        );
+        if version >= 40 {
+            text.replace("source = \"bundled\"\ncatalog = ", "bundled = ")
+        } else {
+            text
+        }
     }
 
     fn decode_legacy(content: &str) -> MainWire<AccountConfig> {
         let mut table: toml::Table = toml::from_str(content).expect("historical document parses");
         table.remove("schema_version");
-        toml::Value::Table(table)
-            .try_into()
-            .expect("historical document decodes with the frozen wire")
+        let mut value = serde_json::to_value(table).unwrap();
+        for account in value["models"]["accounts"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            super::super::catalog::upgrade_account(account).unwrap();
+        }
+        serde_json::from_value(value).expect("historical document decodes with the frozen wire")
     }
 
     #[test]

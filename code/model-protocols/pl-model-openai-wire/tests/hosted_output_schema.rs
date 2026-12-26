@@ -1,7 +1,7 @@
 use pl_model_openai_wire::build_request;
 use pl_model_wire::{
     completion::{CompletionRequest, ToolCallerMode, ToolSpec},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     protocol::{InstructionWireRole, WireApi},
 };
 use serde_json::{Value, json};
@@ -19,9 +19,9 @@ fn tool(name: &str, schema: Value, caller: ToolCallerMode) -> ToolSpec {
 }
 
 fn encode(tools: Vec<ToolSpec>) -> pl_protocol::Result<Value> {
-    let mut model = ModelDefinition::compatible("schema-test");
+    let mut model = CatalogModel::compatible("schema-test");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let request = CompletionRequest::builder().tools(tools).build();
@@ -29,7 +29,7 @@ fn encode(tools: Vec<ToolSpec>) -> pl_protocol::Result<Value> {
         WireApi::Responses,
         InstructionWireRole::Developer,
         &request,
-        &model,
+        &model.spec,
         None,
         false,
     )

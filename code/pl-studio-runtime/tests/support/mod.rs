@@ -5,7 +5,7 @@ pub(crate) use config::config_store;
 use anyhow::{Context, Result, ensure};
 use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
 };
 use pl_provider_fixture::{FixtureServer, Protocol, RealtimeToolCall, Reply, ReplyStage, Step};
 use pl_studio_runtime::{
@@ -332,10 +332,10 @@ impl Environment {
             ("root-fixture", &root_provider),
             ("child-fixture", &child_provider),
         ] {
-            let mut model = ModelDefinition::compatible(MODEL);
-            model.extra.binding.set_transport(transport.clone());
-            model.extra.capabilities.instruction_snapshot_overrides = true;
-            model.base.model_messages.instructions_template = "Lifecycle fixture model base".into();
+            let mut model = CatalogModel::compatible(MODEL);
+            model.spec.binding.set_transport(transport.clone());
+            model.spec.capabilities.instruction_snapshot_overrides = true;
+            model.spec.metadata.instructions = "Lifecycle fixture model base".into();
             config.models.accounts.insert(
                 AccountId::new(account)?,
                 AccountConfig::from_explicit_models(

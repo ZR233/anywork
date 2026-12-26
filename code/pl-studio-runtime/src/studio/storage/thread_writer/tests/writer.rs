@@ -295,7 +295,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         thread::current::{RuntimeEpoch, ThreadCurrent},
     };
     use pl_model::{
-        model::{ModelDefinition, ModelTransportProfile},
+        model::{CatalogModel, ModelTransportProfile},
         runtime::ThreadModel,
     };
     use pl_provider_fixture::{
@@ -334,9 +334,9 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         ),
     ])
     .await?;
-    let mut model = ModelDefinition::compatible("model");
+    let mut model = CatalogModel::compatible("model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = pl_model::runtime::new_with_account_id(
@@ -562,7 +562,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
         },
     };
     use pl_model::{
-        model::{ModelDefinition, ModelTransportProfile},
+        model::{CatalogModel, ModelTransportProfile},
         runtime::{ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel},
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
@@ -620,9 +620,9 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
         Reply::Sse(events),
     )])
     .await?;
-    let mut model = ModelDefinition::compatible("manual-model");
+    let mut model = CatalogModel::compatible("manual-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = pl_model::runtime::new_with_account_id(

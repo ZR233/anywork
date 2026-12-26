@@ -20,7 +20,7 @@ impl InstructionAssembler {
         let catalog = request.catalog;
         let config_instructions = request.instructions;
         let agent = request.agent;
-        let wire_api = request.model.extra.binding.transport.protocol;
+        let wire_api = request.model.spec.binding.api();
         let explicit_override = config_instructions
             .map(|config| config.base_override.trim())
             .filter(|content| !content.is_empty())
@@ -28,7 +28,7 @@ impl InstructionAssembler {
         let base = render_native_base(
             catalog,
             explicit_override.as_ref(),
-            &request.model.base.model_messages.instructions_template,
+            &request.model.spec.metadata.instructions,
             wire_api,
             request.capabilities.delegation_available,
         );
@@ -173,7 +173,7 @@ mod tests {
     use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
     use crate::instruction::InstructionCapabilities;
     use crate::instruction::{ModeInstructionProfile, RoleGuidanceSlot, load_builtin_catalog};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
     use pl_tool::skill::{
         SkillCatalog, SkillInvocationPolicy, SkillMetadata, SkillProviderId, SkillResourceBase,
         SkillSourceKind,
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn model_invocation_policy_controls_root_skill_requirements() {
-        let model = ModelDefinition::compatible("gpt-6-luna");
+        let model = CatalogModel::compatible("gpt-6-luna");
         let instructions = std::sync::Arc::new(load_builtin_catalog());
         let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn assembler_omits_unavailable_guidance_and_marks_non_interactive_cli() {
-        let model = ModelDefinition::compatible("gpt-6-luna");
+        let model = CatalogModel::compatible("gpt-6-luna");
         let instructions = std::sync::Arc::new(load_builtin_catalog());
         let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn resident_skill_instruction_is_independent_of_catalog_contents() {
-        let model = ModelDefinition::compatible("gpt-6-luna");
+        let model = CatalogModel::compatible("gpt-6-luna");
         let instructions = std::sync::Arc::new(load_builtin_catalog());
         let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
@@ -407,9 +407,11 @@ mod tests {
 
     #[test]
     fn builtin_base_renders_channel_rule_per_wire_api_and_preserves_trim_on_rebind() {
-        let mut responses_model = ModelDefinition::compatible("gpt-6-luna");
-        responses_model.extra.binding.transport =
-            pl_model::model::ModelTransportProfile::responses_http();
+        let mut responses_model = CatalogModel::compatible("gpt-6-luna");
+        responses_model
+            .spec
+            .binding
+            .set_transport(pl_model::model::ModelTransportProfile::responses_http());
         let instructions = std::sync::Arc::new(load_builtin_catalog());
         let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
@@ -486,10 +488,13 @@ mod tests {
         let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let mut model = ModelDefinition::compatible("test-model");
-        model.extra.binding.transport = pl_model::model::ModelTransportProfile::responses_http();
-        model.base.model_messages.instructions_template = " model general ".into();
-        let assemble = |config: &InstructionsConfig, model: &ModelDefinition| {
+        let mut model = CatalogModel::compatible("test-model");
+        model
+            .spec
+            .binding
+            .set_transport(pl_model::model::ModelTransportProfile::responses_http());
+        model.spec.metadata.instructions = " model general ".into();
+        let assemble = |config: &InstructionsConfig, model: &CatalogModel| {
             InstructionAssembler::assemble(InstructionAssemblyRequest {
                 catalog: &instructions,
                 instructions: Some(config),
@@ -592,7 +597,7 @@ mod tests {
         );
         assert!(model_override.base_meta.explicit_override.is_none());
 
-        model.base.model_messages.instructions_template = "\n ".into();
+        model.spec.metadata.instructions = "\n ".into();
         let default = assemble(&config, &model);
         assert_eq!(default.base.source.kind, Kind::BuiltInBase);
         assert_eq!(

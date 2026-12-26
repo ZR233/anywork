@@ -1,6 +1,7 @@
 use pl_model_wire::discovery::{
     ModelCatalogQueryError, ParsedCatalogPage, Record, presentation_name,
 };
+use pl_model_wire::model::CatalogFormat;
 use serde::Deserialize;
 
 fn required_id(raw: Option<String>) -> Result<String, ModelCatalogQueryError> {
@@ -12,8 +13,8 @@ fn required_id(raw: Option<String>) -> Result<String, ModelCatalogQueryError> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Envelope {
-    models: Option<Vec<GeminiApiModel>>,
-    publisher_models: Option<Vec<VertexPublisherModel>>,
+    models: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
+    publisher_models: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
     next_page_token: Option<String>,
     error: Option<serde::de::IgnoredAny>,
     data: Option<serde::de::IgnoredAny>,
@@ -21,24 +22,14 @@ struct Envelope {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GeminiApiModel {
+struct GeminiModel {
     name: Option<String>,
     display_name: Option<String>,
     description: Option<String>,
     input_token_limit: Option<u64>,
     output_token_limit: Option<u64>,
     supported_generation_methods: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VertexPublisherModel {
-    name: Option<String>,
-    display_name: Option<String>,
-    description: Option<String>,
-    input_token_limit: Option<u64>,
-    output_token_limit: Option<u64>,
-    supported_generation_methods: Option<Vec<String>>,
+    thinking: Option<bool>,
 }
 
 fn normalize_model_id(raw: &str) -> String {
@@ -52,80 +43,61 @@ fn normalize_model_id(raw: &str) -> String {
     trimmed.to_owned()
 }
 
-fn build_record(
-    raw_id: Option<String>,
-    display_name: Option<String>,
-    description: Option<String>,
-    input_token_limit: Option<u64>,
-    output_token_limit: Option<u64>,
-    supported_generation_methods: Option<Vec<String>>,
-) -> Result<Record, ModelCatalogQueryError> {
-    let id = required_id(raw_id.map(|s| normalize_model_id(&s)))?;
-    let (input_modalities, output_modalities) = match supported_generation_methods {
-        Some(methods) => {
-            if methods
-                .iter()
-                .any(|m| matches!(m.as_str(), "generateContent" | "streamGenerateContent"))
-            {
-                // A generation method is not a modality declaration. Preserve bundled
-                // media limits; unknown models use only the adapter's minimal text policy.
-                (None, None)
-            } else {
-                (Some(Vec::new()), Some(Vec::new()))
+impl GeminiModel {
+    fn into_record(self) -> Result<Record, ModelCatalogQueryError> {
+        let id = required_id(self.name.map(|s| normalize_model_id(&s)))?;
+        let (input_modalities, output_modalities) = match self.supported_generation_methods {
+            Some(methods) => {
+                if methods
+                    .iter()
+                    .any(|m| matches!(m.as_str(), "generateContent" | "streamGenerateContent"))
+                {
+                    // A generation method is not a modality declaration. Preserve bundled
+                    // media limits; unknown models use only the adapter's minimal text policy.
+                    (None, None)
+                } else {
+                    (Some(Vec::new()), Some(Vec::new()))
+                }
             }
-        }
-        None => (None, None),
-    };
-    Ok(Record {
-        id,
-        display_name: presentation_name(display_name, None),
-        description: description.map(Some),
-        context_window: input_token_limit.map(Some),
-        max_context_window: input_token_limit.map(Some),
-        max_output_tokens: output_token_limit.map(Some),
-        input_modalities,
-        output_modalities,
-        ..Record::default()
-    })
+            None => (None, None),
+        };
+        Ok(Record {
+            id,
+            display_name: presentation_name(self.display_name, None),
+            description: self.description.map(Some),
+            context_window: self.input_token_limit.map(Some),
+            max_context_window: self.input_token_limit.map(Some),
+            max_output_tokens: self.output_token_limit.map(Some),
+            input_modalities,
+            output_modalities,
+            // A boolean capability does not identify any selectable thinking levels.
+            supports_reasoning: self.thinking,
+            ..Record::default()
+        })
+    }
 }
-
 pub fn parse_page(bytes: &[u8]) -> Result<ParsedCatalogPage, ModelCatalogQueryError> {
     let envelope: Envelope =
         serde_json::from_slice(bytes).map_err(|_| ModelCatalogQueryError::Protocol)?;
     if envelope.error.is_some() || envelope.data.is_some() {
         return Err(ModelCatalogQueryError::Protocol);
     }
-    let records = match (envelope.models, envelope.publisher_models) {
-        (Some(models), None) => models
-            .into_iter()
-            .map(|m| {
-                build_record(
-                    m.name,
-                    m.display_name,
-                    m.description,
-                    m.input_token_limit,
-                    m.output_token_limit,
-                    m.supported_generation_methods,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        (None, Some(models)) => models
-            .into_iter()
-            .map(|m| {
-                build_record(
-                    m.name,
-                    m.display_name,
-                    m.description,
-                    m.input_token_limit,
-                    m.output_token_limit,
-                    m.supported_generation_methods,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        // Proto3 JSON omits empty repeated fields: {} is the valid empty final page.
-        (None, None) => Vec::new(),
+    let (rows, format) = match (envelope.models, envelope.publisher_models) {
+        (Some(rows), None) => (rows, CatalogFormat::Gemini),
+        (None, Some(rows)) => (rows, CatalogFormat::Vertex),
+        // Proto3 JSON omits empty repeated fields.
+        (None, None) => (Vec::new(), CatalogFormat::Gemini),
         _ => return Err(ModelCatalogQueryError::Protocol),
     };
+    let records = rows
+        .into_iter()
+        .map(|fields| {
+            let model: GeminiModel =
+                serde_json::from_value(serde_json::Value::Object(fields.clone()))
+                    .map_err(|_| ModelCatalogQueryError::Protocol)?;
+            Ok(model.into_record()?.with_native(format, fields))
+        })
+        .collect::<Result<Vec<_>, ModelCatalogQueryError>>()?;
     Ok(ParsedCatalogPage {
         records,
         next_page_token: envelope

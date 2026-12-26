@@ -8,7 +8,7 @@ use crate::{
     SettingsCommandReply,
 };
 use anyhow::Result;
-use pl_model::config::{AccountId, AccountModelCatalogConfig, builtin_account_catalog};
+use pl_model::config::{AccountId, builtin_account_catalog};
 use pl_model::protocol::ConnectionMode;
 
 use super::account_edit::{account_configuration, invalid_settings_argument};
@@ -134,9 +134,9 @@ impl crate::studio::runtime::AccountServices {
                                 .editable_models()?
                                 .iter()
                                 .map(|model| crate::AccountModelUpdate {
-                                    model_id: model.base.slug.clone(),
-                                    display_name: model.base.display_name.clone(),
-                                    wire_api: match model.extra.binding.transport.protocol {
+                                    model_id: model.spec.metadata.model_id.clone(),
+                                    display_name: model.spec.metadata.display_name.clone(),
+                                    wire_api: match model.spec.binding.api() {
                                         pl_model::protocol::WireApi::Responses => "responses",
                                         pl_model::protocol::WireApi::ChatCompletions => {
                                             "chat_completions"
@@ -146,8 +146,8 @@ impl crate::studio::runtime::AccountServices {
                                         }
                                     }
                                     .to_owned(),
-                                    context_window: model.base.max_context_window,
-                                    max_output_tokens: model.extra.max_output_tokens,
+                                    context_window: model.spec.metadata.max_context_window,
+                                    max_output_tokens: model.spec.max_output_tokens,
                                 })
                                 .collect(),
                             AccountModelsPatch::Set { models } => models,
@@ -157,11 +157,11 @@ impl crate::studio::runtime::AccountServices {
                             .editable_models()?
                             .iter()
                             .filter(|model| {
-                                !custom_models
-                                    .iter()
-                                    .any(|candidate| candidate.model_id.trim() == model.base.slug)
+                                !custom_models.iter().any(|candidate| {
+                                    candidate.model_id.trim() == model.spec.metadata.model_id
+                                })
                             })
-                            .map(|model| model.base.slug.clone())
+                            .map(|model| model.spec.metadata.model_id.clone())
                             .collect::<std::collections::BTreeSet<_>>();
                         let input = crate::AccountSettingsUpdate {
                             authentication: request.authentication,
@@ -300,22 +300,15 @@ impl crate::studio::runtime::AccountServices {
                             if !account
                                 .effective_catalog(None)?
                                 .iter()
-                                .any(|entry| entry.model.base.slug == request.model_id)
+                                .any(|entry| entry.model.spec.metadata.model_id == request.model_id)
                             {
                                 return Err(PureError::ConfigError("model does not exist".into()));
                             }
-                            match &mut account.catalog {
-                                AccountModelCatalogConfig::Bundled {
-                                    connection_overrides,
-                                    ..
-                                }
-                                | AccountModelCatalogConfig::Explicit {
-                                    connection_overrides,
-                                    ..
-                                } => {
-                                    connection_overrides.remove(&request.model_id);
-                                }
+                            if let Some(model) = account.catalog.models.get_mut(&request.model_id) {
+                                model.connection = None;
                             }
+                            account.catalog.prune_empty();
+                            account.clear_resolved_catalog();
                         }
                     }
                     changed = desired.models.accounts.get(&id).is_some_and(|old| {

@@ -10,11 +10,11 @@ use crate::{
     StudioWebSearchSettings,
 };
 use anyhow::{Context, Result};
-use pl_model::model::ModelDefinition;
+use pl_model::model::CatalogModel;
 use pl_model::protocol::ConnectionMode;
 
 use crate::{ConfigRuntimeSnapshot, ModelCatalogRuntimeSnapshot};
-use pl_model::config::{AccountCapabilitySelection, AccountModelCatalogConfig};
+use pl_model::config::AccountCapabilitySelection;
 use pl_tool::search::{WebSearchAvailability, WebSearchDeepSeekOptions};
 
 pub(crate) fn settings_config_snapshot(
@@ -178,39 +178,32 @@ fn settings_view(
     })
 }
 
-fn custom_model_settings(model: &ModelDefinition) -> StudioCustomModelSettings {
+fn custom_model_settings(model: &CatalogModel) -> StudioCustomModelSettings {
     StudioCustomModelSettings {
         input_capabilities: model
-            .extra
+            .spec
             .capabilities
             .input
             .iter()
             .map(Into::into)
             .collect(),
-        context_window: model.base.max_context_window,
-        max_output_tokens: model.extra.max_output_tokens,
-        model_id: model.base.slug.clone(),
-        display_name: model.base.display_name.clone(),
+        context_window: model.spec.metadata.max_context_window,
+        max_output_tokens: model.spec.max_output_tokens,
+        model_id: model.spec.metadata.model_id.clone(),
+        display_name: model.spec.metadata.display_name.clone(),
         reasoning_efforts: model.supported_efforts(),
-        base_instructions: model.base.model_messages.instructions_template.clone(),
-        wire_api: model.extra.binding.transport.protocol.label().into(),
+        base_instructions: model.spec.metadata.instructions.clone(),
+        wire_api: model.spec.binding.api().label().into(),
         supported_connection_modes: model
-            .extra
+            .spec
             .binding
-            .transport
             .supported_connection_modes
             .iter()
             .copied()
             .map(ConnectionMode::label)
             .map(str::to_string)
             .collect(),
-        default_connection_mode: model
-            .extra
-            .binding
-            .transport
-            .default_connection_mode
-            .label()
-            .into(),
+        default_connection_mode: model.spec.binding.default_connection_mode.label().into(),
     }
 }
 
@@ -318,13 +311,14 @@ pub(crate) fn account_settings(
         .values()
         .find(|route| route.account_id == *id)
         .map(|route| route.model_id.clone())
-        .or_else(|| models.first().map(|model| model.base.slug.clone()))
+        .or_else(|| {
+            models
+                .first()
+                .map(|model| model.spec.metadata.model_id.clone())
+        })
         .unwrap_or_default();
     let service_capabilities = account.service_capabilities()?;
-    let catalog_id = match &account.catalog {
-        AccountModelCatalogConfig::Bundled { catalog, .. } => Some(catalog.to_string()),
-        AccountModelCatalogConfig::Explicit { .. } => None,
-    };
+    let catalog_id = account.catalog.bundled.as_ref().map(ToString::to_string);
     Ok(StudioAccountSettings {
         enabled: account.enabled,
         authentication: account.authentication,
@@ -337,9 +331,9 @@ pub(crate) fn account_settings(
         inferred_billing_policy: account.inferred_billing_policy()?,
         billing_policy_override: account.billing_policy.clone(),
         model_enabled_overrides: account.model_enabled_overrides().clone(),
-        has_responses_models: models.iter().any(|model| {
-            model.extra.binding.transport.protocol == pl_model::protocol::WireApi::Responses
-        }),
+        has_responses_models: models
+            .iter()
+            .any(|model| model.spec.binding.api() == pl_model::protocol::WireApi::Responses),
         account_id: id.to_string(),
         template_id: account.template_id().map(ToString::to_string),
         protocol: account.protocol.as_str().to_string(),
@@ -416,6 +410,7 @@ mod billing_catalog_tests {
         let config_path = paths.config_file();
         let mut historical: toml::Value = toml::from_str(&std::fs::read_to_string(config_path)?)?;
         historical["schema_version"] = 35.into();
+        crate::config::legacy_bundled_catalogs(&mut historical);
         historical["models"]["accounts"]["deepseek"]["catalog"]
             .as_table_mut()
             .context("bundled DeepSeek fixture")?

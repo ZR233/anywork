@@ -2,7 +2,7 @@ use pl_model_runtime::runtime::{ModelInvocationContext, ModelRuntime, ModelSessi
 use pl_model_wire::completion::stream::event::{ModelBlockKind, ModelStreamEvent};
 use pl_model_wire::{
     completion::{CompletionRequest, Message, MessageContent, MessageRole},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde_json::json;
@@ -148,12 +148,12 @@ fn runtime(base: String, native: bool) -> ModelRuntime {
 }
 
 fn runtime_with_endpoint(endpoint: pl_model_wire::protocol::ProtocolEndpoint) -> ModelRuntime {
-    let mut model = ModelDefinition::compatible("http-model");
+    let mut model = CatalogModel::compatible("http-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    model.extra.capabilities.web_search = true;
+    model.spec.capabilities.web_search = true;
     ModelRuntime::bind_with_files(
         "fixture",
         endpoint,

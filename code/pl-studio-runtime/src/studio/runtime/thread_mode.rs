@@ -276,8 +276,8 @@ fn prepare_mode_application(
         instructions.set_mode_instruction(&mode.descriptor().display_name, mode.prompt())?;
     let base_changed = instructions.rebind_model_base(
         catalog,
-        &route.model.base.model_messages.instructions_template,
-        route.model.extra.binding.transport.protocol,
+        &route.model.spec.metadata.instructions,
+        route.model.spec.binding.api(),
         previous_metadata.delegation_available,
     );
     let prompt_changed = mode_changed | base_changed;

@@ -15,14 +15,14 @@ use pl_model::completion::{
     CompletionPresentationItem, CompletionPresentationItemKind, CompletionPresentationPart,
     CompletionPresentationPartKind, CompletionRequest, Message, MessageContent, MessageRole,
 };
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_model::runtime::{ModelInvocationContext, ModelSession, model_failure_receipt};
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step};
 use serde_json::{Value, json};
 
-fn model(model_id: &str, profile: ModelTransportProfile) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.extra.binding.set_transport(profile);
+fn model(model_id: &str, profile: ModelTransportProfile) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.binding.set_transport(profile);
     model
 }
 

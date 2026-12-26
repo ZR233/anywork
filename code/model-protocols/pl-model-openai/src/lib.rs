@@ -11,3 +11,5 @@ pub mod endpoint;
 
 pub mod adapter;
 mod error;
+
+pub use pl_model_openai_wire::catalog;

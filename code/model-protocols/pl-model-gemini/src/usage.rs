@@ -137,7 +137,7 @@ mod tests {
         let hydrogen = bundled
             .models
             .iter()
-            .find(|m| m.base.slug == "gemini-4-hydrogen")
+            .find(|m| m.spec.metadata.model_id == "gemini-4-hydrogen")
             .unwrap();
 
         let miss: GeminiUsageMetadata = serde_json::from_str(
@@ -149,7 +149,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let tariff = hydrogen.extra.standard_tariffs.first().unwrap().clone();
+        let tariff = hydrogen.rates.standard_tariffs.first().unwrap().clone();
         let ctx = BillingContext {
             account_id: pl_model_types::config::AccountId::new("test").unwrap(),
             account_model_id: None,

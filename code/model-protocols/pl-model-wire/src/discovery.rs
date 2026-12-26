@@ -1,7 +1,6 @@
-//! 厂商 typed 模型列表 envelope 到一份 presence-aware 规范声明的唯一转换。
+//! 供应商解析目录响应后，只把明确声明的字段交给账号内合成。
 //!
-//! 每家适配只解释自己的 envelope、字段名与价格单位；转换后的 [`Record`] 不再携带
-//! 方言分支。账号内合成、预算收敛、媒体契约、参数默认与 validation 只有这一份实现。
+//! 预算、媒体、参数默认值和校验在这里统一处理。
 pub mod reasoning;
 
 pub use crate::discovery_error::ModelCatalogQueryError;
@@ -21,25 +20,34 @@ pub struct ParsedCatalogPage {
 /// Rules for normalizing the typed records returned by a provider's catalog parser.
 #[derive(Debug, Clone, Copy)]
 pub struct DiscoveryPolicy {
-    pub responses_effort: bool,
     pub media_send_order: MediaSendOrder,
+    /// 由供应商选择实际调用协议的强度字段。在线数据不能指定任意写入路径。
+    pub effort_path: fn(&ProtocolModel) -> &'static str,
+    /// 参数解析完成后，供应商可按实际协议补充固定请求选项。
+    pub prepare: Option<fn(&mut ModelSpec)>,
     pub unknown_input: &'static [ModelModality],
 }
 
 impl DiscoveryPolicy {
     /// Conservative defaults for a compatible endpoint with sparse model declarations.
     pub const COMPATIBLE: Self = Self {
-        responses_effort: false,
         media_send_order: MediaSendOrder::RemoteUrlFirst,
         unknown_input: &[ModelModality::Text],
+        effort_path: ProtocolModel::effort_path,
+        prepare: None,
     };
 }
 
-/// 各厂商 parser 产出的 presence-aware 规范声明。
+/// 供应商的一条声明。可空字段区分缺失和显式清除。
 #[derive(Debug, Clone, Default)]
 pub struct Record {
+    pub native: Option<NativeDeclaration>,
     pub id: String,
-    pub codex: Option<CodexModel>,
+    pub extensions: serde_json::Map<String, serde_json::Value>,
+    pub truncation_policy: Option<TruncationPolicy>,
+    pub verbosity: Option<bool>,
+    pub default_verbosity: Option<String>,
+    pub default_summary: Option<String>,
     pub display_name: Option<String>,
     pub description: Option<Option<String>>,
     pub context_window: Option<Option<u64>>,
@@ -60,9 +68,6 @@ pub struct Record {
     pub capabilities: Option<Capabilities>,
     /// 该厂商已在响应中声明的 token 价格；`None` 表示本次没有价格声明。
     pub pricing: Option<ModelPricing>,
-    /// 未知模型缺省输入模态；由具体厂商 parser 决定，`None` 表示保持未知骨架。
-    /// 该厂商在有 effort 候选时要求启用的固定 base body（DeepSeek thinking）。
-    pub thinking_base_body: bool,
 }
 
 /// Prefer the first readable provider name while retaining presence when every candidate is blank.
@@ -81,11 +86,47 @@ pub fn presentation_name(display_name: Option<String>, name: Option<String>) -> 
 }
 
 impl Record {
+    /// 只在供应商已成功解码一条记录后保存。账号配置及本地推导结果不参与重放。
+    pub fn with_native(
+        mut self,
+        format: CatalogFormat,
+        mut fields: serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        for map in [&mut fields, &mut self.extensions] {
+            for key in [
+                "instructions",
+                "base_instructions",
+                "standard_tariffs",
+                "account_pricing_source",
+                "extra",
+                "headers",
+                "authorization",
+                "apiKey",
+                "api_key",
+                "bearer_token",
+            ] {
+                map.remove(key);
+            }
+            if let Some(messages) = map
+                .get_mut("model_messages")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                messages.remove("instructions_template");
+            }
+        }
+        if matches!(self.pricing, None | Some(ModelPricing::Unknown)) {
+            fields.remove("pricing");
+        }
+        self.native = Some(NativeDeclaration { format, fields });
+        self
+    }
+
     fn declared_fields(&self) -> Vec<ModelMetadataField> {
         use ModelMetadataField::*;
         let mut fields = Vec::new();
         for (present, field) in [
             (self.display_name.is_some(), DisplayName),
+            (self.truncation_policy.is_some(), TruncationPolicy),
             (self.description.is_some(), Description),
             (self.context_window.is_some(), ContextWindow),
             (self.max_context_window.is_some(), MaxContextWindow),
@@ -159,23 +200,35 @@ impl Record {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
 pub struct Capabilities {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Vec<ModelInputCapability>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Vec<ModelModality>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub streaming: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web_search: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Tools>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
 pub struct Tools {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub function_calling: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_tools: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub freeform_tools: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub programmatic_tool_calling: Option<bool>,
 }
 
@@ -193,32 +246,36 @@ pub fn models(
     records: Vec<Record>,
     discovery: &crate::config::ModelCatalogDiscovery,
     dialect: DiscoveryPolicy,
-    previous: Option<&[ModelDefinition]>,
-    defaults: &[ModelDefinition],
-) -> Result<Vec<ModelDefinition>, ModelCatalogQueryError> {
+    previous: Option<&[CatalogModel]>,
+    defaults: &[CatalogModel],
+) -> Result<Vec<CatalogModel>, ModelCatalogQueryError> {
     let mut metadata = defaults
         .iter()
-        .map(|model| (model.base.slug.clone(), model.clone()))
+        .map(|model| (model.spec.metadata.model_id.clone(), model.clone()))
         .collect::<HashMap<_, _>>();
     for model in previous.into_iter().flatten() {
-        let enriched = metadata.get(&model.base.slug).and_then(|current| {
-            enrich_unknown_model_fallback(model, current, &discovery.transport, dialect)
-        });
+        let enriched = metadata
+            .get(&model.spec.metadata.model_id)
+            .and_then(|current| {
+                enrich_unknown_model_fallback(model, current, &discovery.transport, dialect)
+            });
         metadata.insert(
-            model.base.slug.clone(),
+            model.spec.metadata.model_id.clone(),
             enriched.unwrap_or_else(|| model.clone()),
         );
     }
-    let mut positions = HashMap::new();
-    let mut result = Vec::new();
+    let mut positions = HashMap::<String, usize>::new();
+    let mut result: Vec<CatalogModel> = Vec::new();
     for record in records {
-        let id = record.id.clone();
-        let model = normalize(record, discovery, dialect, &metadata)?;
-        metadata.insert(model.base.slug.clone(), model.clone());
-        if let Some(&index) = positions.get(&id) {
-            result[index] = model;
+        let id = &record.id;
+        if let Some(&index) = positions.get(id) {
+            normalize(record, discovery, dialect, &mut result[index])?;
         } else {
-            positions.insert(id, result.len());
+            let mut model = metadata
+                .remove(id)
+                .unwrap_or_else(|| minimal(id, &discovery.transport, dialect));
+            positions.insert(id.clone(), result.len());
+            normalize(record, discovery, dialect, &mut model)?;
             result.push(model);
         }
     }
@@ -230,9 +287,8 @@ fn normalize(
     mut record: Record,
     discovery: &crate::config::ModelCatalogDiscovery,
     dialect: DiscoveryPolicy,
-    metadata: &HashMap<String, ModelDefinition>,
-) -> Result<ModelDefinition, ModelCatalogQueryError> {
-    let model_id = record.id.clone();
+    model: &mut CatalogModel,
+) -> Result<(), ModelCatalogQueryError> {
     let declarations = record.declared_fields();
     let budgets = [
         (ModelMetadataField::ContextWindow, record.context_window),
@@ -246,18 +302,18 @@ fn normalize(
     let clear_compact = record.auto_compact_token_limit == Some(None);
     let clear_output = record.max_output_tokens == Some(None);
     let clear_temperature = record.default_temperature == Some(None);
-    let known = metadata.get(model_id.as_str());
-    let mut model = known
-        .cloned()
-        .unwrap_or_else(|| minimal(&model_id, &discovery.transport, dialect));
+    if let Some(native) = record.native.take() {
+        model.declarations.retain(|row| !native.supersedes(row));
+        model.declarations.push(native);
+    }
     let pricing = record
         .pricing
         .take()
         .filter(|p| *p != ModelPricing::Unknown);
     let declared_price = pricing.is_some();
     if let Some(pricing) = pricing {
-        model.extra.pricing = pricing;
-        model.extra.account_pricing_source = Some(crate::model::TariffSource {
+        model.rates.pricing = pricing;
+        model.rates.account_pricing_source = Some(crate::model::TariffSource {
             kind: crate::model::TariffSourceKind::ProviderDiscovery,
             reference: "provider model catalog".into(),
             verified_at: 0,
@@ -272,13 +328,13 @@ fn normalize(
         .and_then(|o| o.price_order)
         .is_none()
     {
-        model.extra.pricing = ModelPricing::Unknown;
+        model.rates.pricing = ModelPricing::Unknown;
     }
     if let Some(value) = record.display_name.take() {
-        model.base.display_name = value;
+        model.spec.metadata.display_name = value;
     }
     if let Some(value) = record.description.take() {
-        model.base.description = value;
+        model.spec.metadata.description = value;
     }
     // 在线预算只覆盖它实际声明的字段；缺失的配对字段按观测事实单侧收敛，
     // 不凭空补成固定预算。同时声明两者时仍由 validate 要求自身一致。
@@ -287,42 +343,44 @@ fn normalize(
         record.max_context_window.flatten(),
     ) {
         (Some(current), Some(max)) => {
-            model.base.context_window = Some(current);
-            model.base.max_context_window = Some(max);
+            model.spec.metadata.context_window = Some(current);
+            model.spec.metadata.max_context_window = Some(max);
         }
         (Some(current), None) => {
-            model.base.context_window = Some(current);
+            model.spec.metadata.context_window = Some(current);
             if model
-                .base
+                .spec
+                .metadata
                 .max_context_window
                 .is_some_and(|max| max < current)
             {
                 // 观测到的窗口是更新的服务端事实，抬升过时的继承上限。
-                model.base.max_context_window = Some(current);
+                model.spec.metadata.max_context_window = Some(current);
             }
         }
         (None, Some(max)) => {
             // 在线只声明更小的上限：继承的当前窗口收敛到该上限，
             // 不能因内置当前窗口更大而拒绝名单或继续使用旧容量。
-            model.base.max_context_window = Some(max);
+            model.spec.metadata.max_context_window = Some(max);
             if model
-                .base
+                .spec
+                .metadata
                 .context_window
                 .is_some_and(|current| current > max)
             {
-                model.base.context_window = Some(max);
+                model.spec.metadata.context_window = Some(max);
             }
         }
         (None, None) => {}
     }
     if let Some(value) = record.max_output_tokens.flatten() {
-        model.extra.max_output_tokens = Some(value);
+        model.spec.max_output_tokens = Some(value);
     }
     if let Some(value) = record.auto_compact_token_limit.flatten() {
-        model.base.auto_compact_token_limit = Some(value);
+        model.spec.metadata.auto_compact_token_limit = Some(value);
     }
     if let Some(value) = record.default_temperature.flatten() {
-        model.extra.default_temperature = Some(value);
+        model.spec.default_temperature = Some(value);
     }
     let explicit_binding = record.binding.is_some();
     if let Some(value) = record.binding.take() {
@@ -331,91 +389,60 @@ fn normalize(
         if value.request.api_model.is_some()
             || !value.request.headers.is_empty()
             || !value.request.body.is_empty()
-            || !valid_discovery_transport(&value.transport, &discovery.transport)
+            || !valid_discovery_transport(&value.transport(), &discovery.transport)
         {
             return Err(ModelCatalogQueryError::Protocol);
         }
-        model.extra.binding = value;
+        model.spec.binding = value;
         // Canonicalize ordering, never restore a connection candidate the API withdrew.
-        model.extra.binding.transport.supported_connection_modes = discovery
+        model.spec.binding.supported_connection_modes = discovery
             .transport
             .supported_connection_modes
             .iter()
             .copied()
-            .filter(|mode| {
-                model
-                    .extra
-                    .binding
-                    .transport
-                    .supported_connection_modes
-                    .contains(mode)
-            })
+            .filter(|mode| model.spec.binding.supported_connection_modes.contains(mode))
             .collect();
     }
     let explicit_reasoning = record
         .supports_reasoning
         .or_else(|| record.capabilities.as_ref().and_then(|c| c.reasoning));
-    apply_capabilities(&mut record, &mut model, dialect, explicit_binding);
-    let effort_policy = if record
-        .codex
-        .as_ref()
-        .is_some_and(|base| base.supported_reasoning_levels.is_some())
-    {
-        DiscoveryPolicy {
-            responses_effort: discovery.transport.protocol == crate::protocol::WireApi::Responses,
-            ..dialect
-        }
-    } else {
-        dialect
-    };
-    record
-        .reasoning
-        .apply(&mut model, effort_policy, explicit_reasoning)?;
-    record.service_tiers.apply(&mut model)?;
-    if record.thinking_base_body {
-        model.extra.binding.request.body.remove("thinking");
-        if !model.supported_efforts().is_empty() {
-            model
-                .extra
-                .binding
-                .request
-                .body
-                .insert("thinking".into(), serde_json::json!({"type":"enabled"}));
-        }
+    apply_capabilities(&mut record, model, dialect, explicit_binding);
+    let path = (dialect.effort_path)(&model.spec.binding.request.protocol);
+    record.reasoning.apply(model, explicit_reasoning, path)?;
+    record.service_tiers.apply(model)?;
+    if let Some(prepare) = dialect.prepare {
+        prepare(&mut model.spec);
     }
     if clear_context {
-        model.base.context_window = None;
+        model.spec.metadata.context_window = None;
     }
     if clear_max_context {
-        model.base.max_context_window = None;
+        model.spec.metadata.max_context_window = None;
     }
     if clear_compact {
-        model.base.auto_compact_token_limit = None;
+        model.spec.metadata.auto_compact_token_limit = None;
     }
     if clear_output {
-        model.extra.max_output_tokens = None;
+        model.spec.max_output_tokens = None;
     }
     if clear_temperature {
-        model.extra.default_temperature = None;
+        model.spec.default_temperature = None;
     }
     // Priority belongs to this response's inventory, so discard any inherited value.
-    model.base.fields.remove("priority");
-    if let Some(codex) = record.codex {
-        if let Some(levels) = codex.supported_reasoning_levels {
-            if levels.is_empty() {
-                model
-                    .base
-                    .default_reasoning_level
-                    .clone_from(&codex.default_reasoning_level);
-            }
-            model.base.supported_reasoning_levels = Some(levels);
+    model.extensions.remove("priority");
+    model.extensions.extend(record.extensions);
+    if let Some(policy) = record.truncation_policy {
+        model.spec.metadata.truncation_policy = policy;
+    }
+    if let ProtocolModel::Responses(options) = &mut model.spec.binding.request.protocol {
+        if let Some(value) = record.verbosity {
+            options.support_verbosity = Some(value);
         }
-        model.base.fields.extend(codex.fields);
-        if codex.model_messages != Default::default() {
-            model.base.model_messages = codex.model_messages;
+        if record.default_verbosity.is_some() {
+            options.default_verbosity = record.default_verbosity;
         }
-        if codex.truncation_policy != Default::default() {
-            model.base.truncation_policy = codex.truncation_policy;
+        if record.default_summary.is_some() {
+            options.default_reasoning_summary = record.default_summary;
         }
     }
     let observation = model
@@ -435,14 +462,14 @@ fn normalize(
     model
         .validate()
         .map_err(|_| ModelCatalogQueryError::Protocol)?;
-    Ok(model)
+    Ok(())
 }
 
 /// Apply only explicitly declared model capabilities using the same rules for online
 /// records and sparse manual edits. Account authorization remains a separate concern.
 pub fn apply_capabilities(
     record: &mut Record,
-    model: &mut ModelDefinition,
+    model: &mut CatalogModel,
     dialect: DiscoveryPolicy,
     explicit_binding: bool,
 ) {
@@ -452,62 +479,62 @@ pub fn apply_capabilities(
         .is_some_and(|c| c.input.is_some());
     if let Some(capabilities) = record.capabilities.take() {
         if let Some(value) = capabilities.input {
-            model.extra.capabilities.input = value;
+            model.spec.capabilities.input = value;
         }
         if let Some(value) = capabilities.output {
-            model.extra.capabilities.output = value;
+            model.spec.capabilities.output = value;
         }
         if let Some(value) = capabilities.streaming {
-            model.extra.capabilities.streaming = value;
+            model.spec.capabilities.streaming = value;
         }
         if let Some(value) = capabilities.temperature {
-            model.extra.capabilities.temperature = value;
+            model.spec.capabilities.temperature = value;
         }
         if let Some(value) = capabilities.reasoning {
-            model.extra.capabilities.reasoning = value;
+            model.spec.capabilities.reasoning = value;
         }
         if let Some(value) = capabilities.web_search {
-            model.extra.capabilities.web_search = value;
+            model.spec.capabilities.web_search = value;
         }
         if let Some(tools) = capabilities.tools {
             if let Some(value) = tools.function_calling {
-                model.extra.capabilities.tools.function_calling = value;
+                model.spec.capabilities.tools.function_calling = value;
             }
             if let Some(value) = tools.parallel_tool_calls {
-                model.base.supports_parallel_tool_calls = Some(value);
+                model.spec.metadata.supports_parallel_tool_calls = Some(value);
             }
             if let Some(value) = tools.custom_tools {
-                model.extra.capabilities.tools.custom_tools = value;
+                model.spec.capabilities.tools.custom_tools = value;
             }
             if let Some(value) = tools.freeform_tools {
-                model.extra.capabilities.tools.freeform_tools = value;
+                model.spec.capabilities.tools.freeform_tools = value;
             }
             if let Some(value) = tools.programmatic_tool_calling {
-                model.extra.capabilities.tools.programmatic_tool_calling = value;
+                model.spec.capabilities.tools.programmatic_tool_calling = value;
             }
         }
     }
     if let Some(value) = record.supports_parallel_tool_calls {
-        model.base.supports_parallel_tool_calls = Some(value);
+        model.spec.metadata.supports_parallel_tool_calls = Some(value);
     }
     if let Some(value) = record.supports_function_calling {
-        model.extra.capabilities.tools.function_calling = value;
+        model.spec.capabilities.tools.function_calling = value;
     }
     if let Some(value) = record.supports_temperature {
-        model.extra.capabilities.temperature = value;
+        model.spec.capabilities.temperature = value;
     }
     if let Some(value) = record.supports_streaming {
-        model.extra.capabilities.streaming = value;
+        model.spec.capabilities.streaming = value;
     }
     if let Some(value) = record.supports_reasoning {
-        model.extra.capabilities.reasoning = value;
+        model.spec.capabilities.reasoning = value;
     }
     // 缺省模态只由本厂商 parser 给出（当前仅 OpenAI/Codex），且只用于未知模型。
     if let Some(modalities) = record.input_modalities.take() {
         // Model modalities describe the inputs a model reasons over. A separately
         // declared document decoder can supply text to a text-capable model.
         let file = model
-            .extra
+            .spec
             .capabilities
             .input
             .iter()
@@ -516,13 +543,13 @@ pub fn apply_capabilities(
         let mut inputs = input_capabilities(modalities);
         if !explicit_binding
             && !supplied_media_profile
-            && model.extra.binding.transport.protocol == crate::protocol::WireApi::Responses
+            && model.spec.binding.api() == crate::protocol::WireApi::Responses
             && let Some(audio) = inputs
                 .iter_mut()
                 .find(|c| c.modality == ModelModality::Audio)
         {
             *audio = responses_audio_input();
-            let media = &mut model.extra.binding.request.media;
+            let media = &mut model.spec.binding.request.media;
             if !media.iter().any(|p| p.modality == ModelModality::Audio) {
                 media.push(responses_audio_profile());
             }
@@ -535,26 +562,27 @@ pub fn apply_capabilities(
             inputs.push(file);
         }
         if !supplied_media_profile {
-            model.extra.capabilities.input = inputs;
+            model.spec.capabilities.input = inputs;
         }
         if !explicit_binding {
-            let media = &mut model.extra.binding.request.media;
-            media.retain(|p| model.extra.capabilities.supports_input_modality(p.modality));
+            let transport = model.spec.binding.transport();
+            let media = &mut model.spec.binding.request.media;
+            media.retain(|p| model.spec.capabilities.supports_input_modality(p.modality));
             if model
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(ModelModality::Image)
                 && !media.iter().any(|p| p.modality == ModelModality::Image)
             {
-                media.extend(default_image_media(&model.extra.binding.transport, dialect));
+                media.extend(default_image_media(&transport, dialect));
             }
             if model
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(ModelModality::File)
                 && !media.iter().any(|p| p.modality == ModelModality::File)
             {
-                match model.extra.binding.transport.protocol {
+                match transport.protocol {
                     crate::protocol::WireApi::Responses => media.push(media_profile(
                         ModelModality::File,
                         MediaWireFormat::ResponsesInputFile,
@@ -575,7 +603,7 @@ pub fn apply_capabilities(
     } else if supplied_media_profile && !explicit_binding {
         // A complete capability declaration needs its corresponding explicit binding; never
         // invent a video/file codec.
-        let metadata = &mut model.extra;
+        let metadata = &mut model.spec;
         metadata.binding.request.media.retain(|profile| {
             metadata
                 .capabilities
@@ -583,7 +611,7 @@ pub fn apply_capabilities(
         });
     }
     if let Some(value) = record.output_modalities.take() {
-        model.extra.capabilities.output = value;
+        model.spec.capabilities.output = value;
     }
 }
 
@@ -591,51 +619,38 @@ fn minimal(
     model_id: &str,
     transport: &crate::model::ModelTransportProfile,
     dialect: DiscoveryPolicy,
-) -> ModelDefinition {
+) -> CatalogModel {
     // Streaming is a discovery default, not a verified provider capability or a promise of
     // tools/embedding support. Modalities come from the vendor's own default policy.
     let modalities = dialect.unknown_input.to_vec();
     let request = match transport.protocol {
         crate::protocol::WireApi::Responses => ModelRequestProfile {
-            media: minimal_media(transport, dialect, &modalities),
+            media: default_media_profiles(transport, dialect, &modalities),
             ..ModelRequestProfile::responses()
         },
         crate::protocol::WireApi::ChatCompletions => ModelRequestProfile {
-            media: minimal_media(transport, dialect, &modalities),
+            media: default_media_profiles(transport, dialect, &modalities),
             ..ModelRequestProfile::default()
         },
         crate::protocol::WireApi::GeminiGenerateContent => ModelRequestProfile {
-            media: minimal_media(transport, dialect, &modalities),
+            media: default_media_profiles(transport, dialect, &modalities),
             ..ModelRequestProfile::gemini()
         },
     };
-    ModelDefinition {
+    CatalogModel {
         observation: None,
-        base: crate::model::CodexModel {
-            slug: model_id.into(),
-            display_name: model_id.into(),
-            description: None,
-            context_window: None,
-            max_context_window: None,
-            auto_compact_token_limit: None,
-            truncation_policy: TruncationPolicy::default(),
-            model_messages: crate::model::ModelMessages {
-                instructions_template: String::new(),
+        declarations: Vec::new(),
+        rates: Default::default(),
+        extensions: Default::default(),
+        spec: ModelSpec {
+            metadata: ModelMetadata {
+                model_id: model_id.into(),
+                display_name: model_id.into(),
                 ..Default::default()
             },
-            ..Default::default()
-        },
-        extra: crate::model::ModelExtras {
-            default_temperature: None,
-            max_output_tokens: None,
-            pricing: ModelPricing::Unknown,
-            standard_tariffs: Vec::new(),
-            account_pricing_source: None,
-            parameters: Vec::new(),
-            effort_label: None,
-            effort_wire: Default::default(),
             binding: ModelBinding {
-                transport: transport.clone(),
+                supported_connection_modes: transport.supported_connection_modes.clone(),
+                default_connection_mode: transport.default_connection_mode,
                 request,
             },
             capabilities: ModelCapabilities {
@@ -646,52 +661,14 @@ fn minimal(
                 input: input_capabilities(modalities),
                 output: vec![ModelModality::Text],
                 tools: ToolCapabilities::default(),
-                interleaved: None,
+
                 prompt_cache: Default::default(),
                 instruction_snapshot_overrides: false,
                 native_context_family: None,
             },
+            ..Default::default()
         },
     }
-}
-
-/// effort 候选的 wire 规则：Responses 写 `reasoning.effort`，其余方言写 `reasoning_effort`。
-pub fn effort_parameter(candidates: Vec<String>, dialect: DiscoveryPolicy) -> ModelParameter {
-    let path = if dialect.responses_effort {
-        "reasoning.effort"
-    } else {
-        "reasoning_effort"
-    };
-    ModelParameter {
-        candidate_display_names: Default::default(),
-        default: None,
-        name: "effort".into(),
-        label: None,
-        wire: candidates
-            .iter()
-            .map(|value| {
-                (
-                    value.clone(),
-                    ParameterWire {
-                        set: vec![WireAssignment {
-                            path: path.into(),
-                            value: serde_json::Value::String(value.clone()),
-                        }],
-                        remove: Vec::new(),
-                    },
-                )
-            })
-            .collect(),
-        candidates,
-    }
-}
-
-fn minimal_media(
-    transport: &crate::model::ModelTransportProfile,
-    dialect: DiscoveryPolicy,
-    modalities: &[ModelModality],
-) -> Vec<ModelMediaInputProfile> {
-    default_media_profiles(transport, dialect, modalities)
 }
 
 fn default_media_profiles(
@@ -770,11 +747,11 @@ fn default_image_media(
 
 /// Presentation fields on a same-ID skeleton do not declare capabilities or budgets.
 pub fn enrich_unknown_model_fallback(
-    model: &ModelDefinition,
-    current: &ModelDefinition,
+    model: &CatalogModel,
+    current: &CatalogModel,
     transport: &crate::model::ModelTransportProfile,
     policy: DiscoveryPolicy,
-) -> Option<ModelDefinition> {
+) -> Option<CatalogModel> {
     if model
         .observation
         .as_ref()
@@ -782,22 +759,24 @@ pub fn enrich_unknown_model_fallback(
     {
         return None;
     }
-    let mut skeleton = minimal(&model.base.slug, transport, policy);
+    let mut skeleton = minimal(&model.spec.metadata.model_id, transport, policy);
     skeleton
-        .base
+        .spec
+        .metadata
         .display_name
-        .clone_from(&model.base.display_name);
+        .clone_from(&model.spec.metadata.display_name);
     skeleton
-        .base
+        .spec
+        .metadata
         .description
-        .clone_from(&model.base.description);
+        .clone_from(&model.spec.metadata.description);
     skeleton.observation.clone_from(&model.observation);
     let uses_current_default = *model == skeleton;
     if !uses_current_default {
         // Only the complete historical skeleton is eligible for same-ID metadata
         // enrichment; richer explicit declarations keep their existing precedence.
-        skeleton.extra.capabilities.input = vec![ModelInputCapability::text()];
-        skeleton.extra.binding.request.media.clear();
+        skeleton.spec.capabilities.input = vec![ModelInputCapability::text()];
+        skeleton.spec.binding.request.media.clear();
         if *model != skeleton {
             return None;
         }
@@ -805,28 +784,30 @@ pub fn enrich_unknown_model_fallback(
     let mut enriched = current.clone();
     if uses_current_default {
         enriched
-            .extra
+            .spec
             .capabilities
             .input
-            .clone_from(&model.extra.capabilities.input);
+            .clone_from(&model.spec.capabilities.input);
         enriched
-            .extra
+            .spec
             .binding
             .request
             .media
-            .clone_from(&model.extra.binding.request.media);
+            .clone_from(&model.spec.binding.request.media);
     }
-    if model.base.display_name != model.base.slug {
+    if model.spec.metadata.display_name != model.spec.metadata.model_id {
         enriched
-            .base
+            .spec
+            .metadata
             .display_name
-            .clone_from(&model.base.display_name);
+            .clone_from(&model.spec.metadata.display_name);
     }
-    if model.base.description.is_some() {
+    if model.spec.metadata.description.is_some() {
         enriched
-            .base
+            .spec
+            .metadata
             .description
-            .clone_from(&model.base.description);
+            .clone_from(&model.spec.metadata.description);
     }
     Some(enriched)
 }

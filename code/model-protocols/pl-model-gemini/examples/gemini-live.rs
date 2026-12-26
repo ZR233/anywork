@@ -8,7 +8,7 @@ use pl_model_wire::completion::{
     MessageContent, MessageRole, ModelContextItem, ReasoningConfig, SystemPrompt, ToolResultRecord,
     ToolSpec, completion_response_message_text,
 };
-use pl_model_wire::model::ModelDefinition;
+use pl_model_wire::model::CatalogModel;
 use serde_json::json;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -56,12 +56,12 @@ fn read_api_key(flavor: TargetFlavor) -> Result<String, Box<dyn std::error::Erro
     Err(format!("set one of {vars:?} before running gemini-live").into())
 }
 
-fn resolve_model(model_id: &str) -> Result<ModelDefinition, Box<dyn std::error::Error>> {
+fn resolve_model(model_id: &str) -> Result<CatalogModel, Box<dyn std::error::Error>> {
     let bundled = bundled_definition()?;
     Ok(bundled
         .models
         .into_iter()
-        .find(|m| m.base.slug == model_id)
+        .find(|m| m.spec.metadata.model_id == model_id)
         .unwrap_or_else(|| {
             let mut m = bundled_definition()
                 .unwrap()
@@ -69,8 +69,8 @@ fn resolve_model(model_id: &str) -> Result<ModelDefinition, Box<dyn std::error::
                 .into_iter()
                 .next()
                 .unwrap();
-            m.base.slug = model_id.to_owned();
-            m.base.display_name = model_id.to_owned();
+            m.spec.metadata.model_id = model_id.to_owned();
+            m.spec.metadata.display_name = model_id.to_owned();
             m
         }))
 }

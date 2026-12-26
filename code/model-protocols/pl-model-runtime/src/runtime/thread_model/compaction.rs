@@ -331,7 +331,7 @@ impl ThreadModel {
                 compatibility_family: self
                     .runtime
                     .model()
-                    .extra
+                    .spec
                     .capabilities
                     .native_context_family
                     .clone(),

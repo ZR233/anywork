@@ -5,7 +5,7 @@ use pl_model_wire::{
         MediaDelivery, NativeFileIo, ProtocolFiles, WirePart, attachment_delivery::BoundMethods,
         bind_media,
     },
-    model::{MediaRepresentation, MediaWireFormat, ModelDefinition},
+    model::{CatalogModel, MediaRepresentation, MediaWireFormat},
     protocol::{ProtocolEndpoint, WireApi},
 };
 use serde_json::{Map, Value, json};
@@ -19,7 +19,7 @@ impl ProtocolFiles for GeminiFiles {
     fn bind(
         &self,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &CatalogModel,
     ) -> pl_protocol::Result<BoundMethods<NativeFileIo, WirePart>> {
         bind_media(
             endpoint,

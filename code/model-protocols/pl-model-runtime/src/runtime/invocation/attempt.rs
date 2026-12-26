@@ -99,7 +99,7 @@ impl StreamAttemptExecution<'_> {
     async fn open(
         &self,
         runtime: &ModelRuntime,
-        body: pl_model_wire::wire_codec::PreparedHttpRequest,
+        body: pl_model_wire::wire_codec::PreparedAttempt,
         context: &ModelInvocationContext,
         dispatch: &AttemptDispatch<'_>,
     ) -> pl_protocol::Result<super::OpenedCompletionStream> {

@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
-use super::account::{Account, Account36, Account37, Account38};
+use super::account::{Account, Account36, Account37, Account38, Account39};
 use super::billing;
 use super::chatgpt;
 use super::wire::ModelDeclaration34;
@@ -36,6 +36,7 @@ version!(MainV36, "36.0.0", MainWire<Account36>);
 
 version!(MainV37, "37.0.0", CurrentMainWire<Account37>);
 
+version!(MainV39, "39.0.0", CurrentMainWire<Account39>);
 version!(MainV38, "38.0.0", CurrentMainWire<Account38>);
 
 // The subscription upgrade is fallible: refuse invalid identity evidence.
@@ -61,7 +62,7 @@ impl MainV38 {
             .context("invalid legacy account collection")?
             .values_mut()
         {
-            account["response_idle_timeout_secs"] = serde_json::Value::Null;
+            super::catalog::upgrade_account(account)?;
         }
         Ok(serde_json::from_value(document)?)
     }
@@ -125,6 +126,7 @@ impl MainV35 {
                 }
             }
             chatgpt::migrate_account(account)?;
+            super::catalog::upgrade_account(account)?;
             let mut current: AccountConfig = serde_json::from_value(account.clone())?;
             // Model declarations do not attest to a single tariff for all routes.
             // In particular, do not promote an inherited official fallback to account-wide pricing.
@@ -177,6 +179,31 @@ pub fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainDocume
             "admit",
             anyhow::anyhow!("unsupported document schema"),
         ));
+    }
+    if source == Some(39) {
+        let frozen: MainV39 = toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
+        let mut document = serde_json::to_value(frozen.0)?;
+        for account in document["models"]["accounts"]
+            .as_object_mut()
+            .context("invalid legacy accounts")?
+            .values_mut()
+        {
+            super::catalog::upgrade_account(account).map_err(|error| {
+                toml_schema::migration_error(
+                    path,
+                    ENTITY,
+                    source,
+                    target,
+                    "migrate account model catalog",
+                    error,
+                )
+            })?;
+        }
+        return Ok(LoadedDocument {
+            document: serde_json::from_value(document)?,
+            source_version: 39,
+            migrated: true,
+        });
     }
     if let Some(source_version @ (37 | 38)) = source {
         let frozen: MainV38 = if source_version == 37 {
@@ -289,6 +316,7 @@ fn current_accounts(document: MainWire<Account36>) -> Result<MainWire<AccountCon
         .map(|(id, account)| {
             let mut account = serde_json::to_value(&account)?;
             chatgpt::migrate_account(&mut account)?;
+            super::catalog::upgrade_account(&mut account)?;
             let current: AccountConfig = serde_json::from_value(account)?;
             Ok((id, current))
         })
@@ -374,7 +402,7 @@ mod tests {
                 .all(|account| account.response_idle_timeout_secs.is_none())
         );
         let encoded = loaded.document.encode()?;
-        assert!(encoded.contains("schema_version = 39"));
+        assert!(encoded.contains("schema_version = 40"));
         assert!(!encoded.contains("response_idle_timeout_secs"));
         assert_eq!(load_main(path, &encoded)?.document, loaded.document);
 
@@ -390,7 +418,7 @@ mod tests {
             path,
             &configured.replace("schema_version = 38", "schema_version = 39"),
         )?;
-        assert!(!current.migrated);
+        assert!(current.migrated);
         assert_eq!(
             current.document.0.models.accounts[CHAT_ACCOUNT].response_idle_timeout_secs,
             Some(45)
@@ -400,6 +428,52 @@ mod tests {
                 .document
                 .encode()?
                 .contains("response_idle_timeout_secs = 45")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn schema_39_combines_model_edits_and_keeps_open_effort_strings() -> Result<()> {
+        let path = Path::new("main.toml");
+        let original = schema_36_document("")
+            .replace("schema_version = 36", "schema_version = 39")
+            .replace("enabled = false", "enabled = false\nmodel_enabled_overrides = { future = false }")
+            + r#"
+connection_overrides = { future = "http" }
+auto_compact_overrides = { future = 12000 }
+[[models.accounts.ACCOUNT.catalog.additional_models]]
+base = { slug = "future", supported_reasoning_levels = [{effort = "Ultra-vNext"}], default_reasoning_level = "Ultra-vNext", context_window = 16000 }
+extra = { max_output_tokens = 1024 }
+reference_usd_per_mtok = { input = "0.2", output = "0.8" }
+"#.replace("ACCOUNT",CHAT_ACCOUNT).as_str();
+        let loaded = load_main(path, &original)?;
+        let account = &loaded.document.0.models.accounts[CHAT_ACCOUNT];
+        let patch = &account.catalog.models["future"];
+        assert!(patch.manual && patch.reference_usd_per_mtok.is_some());
+        assert_eq!(patch.enabled, Some(false));
+        assert!(patch.connection.is_some());
+        assert_eq!(patch.auto_compact_limit, Some(12000));
+        let model = account
+            .editable_models()?
+            .into_iter()
+            .find(|m| m.spec.metadata.model_id == "future")
+            .unwrap();
+        let effort = model.effort_parameter().unwrap();
+        assert_eq!(effort.default.as_deref(), Some("Ultra-vNext"));
+        let assignment = &effort.wire["Ultra-vNext"].set[0];
+        assert_eq!(assignment.path, "reasoning_effort");
+        assert_eq!(assignment.value, "Ultra-vNext");
+        let encoded = loaded.document.encode()?;
+        assert!(
+            !encoded.contains("model_enabled_overrides") && !encoded.contains("additional_models")
+        );
+        assert_eq!(load_main(path, &encoded)?.document, loaded.document);
+        assert!(
+            load_main(
+                path,
+                &original.replace("schema_version = 39", "schema_version = 40")
+            )
+            .is_err()
         );
         Ok(())
     }
@@ -580,10 +654,10 @@ mod tests {
         assert_eq!(api["http_headers"]["X-Team"], "core");
         assert_eq!(api["tool_wire_policy"], "native_custom_tools");
         assert_eq!(api["apply_patch_tool_type"], "freeform");
-        assert_eq!(api["model_enabled_overrides"]["gpt-5"], false);
+        assert_eq!(api["catalog"]["models"]["gpt-5"]["enabled"], false);
         assert_eq!(api["capabilities"]["source"], "template_defaults");
-        assert_eq!(api["catalog"]["source"], "bundled");
-        assert_eq!(api["catalog"]["catalog"], "openai");
+        assert!(api["catalog"].get("source").is_none());
+        assert_eq!(api["catalog"]["bundled"], "openai");
         assert!(api.get("remote_compaction_policy").is_none());
 
         let codex = serde_json::to_value(&accounts["codex-account"])?;
@@ -733,17 +807,10 @@ extra.binding.request.headers.X-Account-Id = "old-workspace"
 "#;
 
     fn assert_retired_alias_preserved(account: &AccountConfig) -> Result<()> {
-        let declaration = account
-            .model_overrides()
-            .iter()
-            .find(|declaration| declaration.base.slug == "retained-model")
-            .expect("saved alias declaration must be preserved");
+        let declaration = &account.catalog.models["retained-model"];
+        assert_eq!(declaration.api_model.as_deref(), Some("official-old-slug"));
         assert_eq!(
-            declaration.extra["binding"]["request"]["api_model"],
-            "official-old-slug"
-        );
-        assert_eq!(
-            declaration.extra["binding"]["request"]["headers"]["X-Account-Id"],
+            declaration.headers.as_ref().unwrap()["X-Account-Id"],
             "old-workspace"
         );
         assert!(account.selectable_catalog(None)?.is_empty());
@@ -792,7 +859,7 @@ extra.binding.request.headers.X-Account-Id = "old-workspace"
         assert!(old.discovery_profile()?.is_none());
         assert_retired_alias_preserved(old)?;
         assert_eq!(
-            serde_json::to_value(old)?["model_enabled_overrides"]["withdrawn-model"],
+            serde_json::to_value(old)?["catalog"]["models"]["withdrawn-model"]["enabled"],
             true
         );
         let config = loaded
@@ -812,7 +879,7 @@ extra.binding.request.headers.X-Account-Id = "old-workspace"
         assert!(encoded.contains("official-old-slug"));
         assert!(!encoded.contains("app_EMoamEEZ73f0CkXaXp7hrann"));
         let again = load_main(path, &encoded)?;
-        assert_eq!(again.source_version, 39);
+        assert_eq!(again.source_version, 40);
         assert!(!again.migrated);
         assert_eq!(again.document, loaded.document);
         Ok(())
@@ -934,7 +1001,7 @@ extra.binding.request.headers.X-Account-Id = "old-workspace"
         resume_for_startup(&paths, &credentials, &EmptyAgents)?;
         let candidate = fs::read_to_string(paths.config_file())?;
         let current = load_main(paths.config_file(), &candidate)?;
-        assert_eq!(current.source_version, 39);
+        assert_eq!(current.source_version, 40);
         assert_retired_alias_preserved(&current.document.0.models.accounts["old"])?;
         let route = &current.document.0.mode_model_routes["mode.auto"];
         assert_eq!(route.account_id, "old");

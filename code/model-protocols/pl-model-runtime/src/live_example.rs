@@ -18,7 +18,7 @@ use pl_model_wire::{
     },
     config::ModelCatalogDiscovery,
     discovery::{self, ModelCatalogQueryError},
-    model::{ModelDefinition, ModelProtocolOptions},
+    model::{CatalogModel, ProtocolModel},
     protocol::{ConnectionMode, ProtocolEndpoint, WireApi},
 };
 
@@ -149,7 +149,7 @@ pub enum CommonCommand {
 pub struct Profile {
     pub default_wire: Wire,
     pub supported: &'static [WireApi],
-    pub defaults: Vec<ModelDefinition>,
+    pub defaults: Vec<CatalogModel>,
     pub adapter: &'static Adapter,
     pub allow_tool_stream: bool,
 }
@@ -184,41 +184,38 @@ impl CommonCommand {
                 let mut model = defaults
                     .into_iter()
                     .find(|entry| {
-                        entry.base.slug == model && entry.extra.binding.transport.protocol == api
+                        entry.spec.metadata.model_id == model && entry.spec.binding.api() == api
                     })
-                    .unwrap_or_else(|| ModelDefinition::compatible(&model));
-                model.extra.binding.transport.protocol = api;
-                model.extra.binding.transport.default_connection_mode = wire.connection();
+                    .unwrap_or_else(|| CatalogModel::compatible(&model));
+                model.spec.binding.default_connection_mode = wire.connection();
                 if !model
-                    .extra
+                    .spec
                     .binding
-                    .transport
                     .supported_connection_modes
                     .contains(&wire.connection())
                 {
                     model
-                        .extra
+                        .spec
                         .binding
-                        .transport
                         .supported_connection_modes
                         .push(wire.connection());
                 }
                 if api == WireApi::Responses
                     && !matches!(
-                        model.extra.binding.request.protocol,
-                        ModelProtocolOptions::Responses(_)
+                        model.spec.binding.request.protocol,
+                        ProtocolModel::Responses(_)
                     )
                 {
-                    model.extra.binding.request.protocol =
-                        ModelProtocolOptions::Responses(Default::default());
+                    model.spec.binding.request.protocol =
+                        ProtocolModel::Responses(Default::default());
                 } else if api == WireApi::GeminiGenerateContent
                     && !matches!(
-                        model.extra.binding.request.protocol,
-                        ModelProtocolOptions::GeminiGenerateContent(_)
+                        model.spec.binding.request.protocol,
+                        ProtocolModel::GeminiGenerateContent(_)
                     )
                 {
-                    model.extra.binding.request.protocol =
-                        ModelProtocolOptions::GeminiGenerateContent(Default::default());
+                    model.spec.binding.request.protocol =
+                        ProtocolModel::GeminiGenerateContent(Default::default());
                 }
                 let tools: Vec<ToolSpec> = tools
                     .map(|path| {
@@ -231,11 +228,11 @@ impl CommonCommand {
                     return Err("--tool-stream requires a non-empty --tools file".into());
                 }
                 if !tools.is_empty() {
-                    model.extra.capabilities.tools.function_calling = true;
+                    model.spec.capabilities.tools.function_calling = true;
                 }
                 if tool_stream {
-                    match &mut model.extra.binding.request.protocol {
-                        ModelProtocolOptions::ChatCompletions(options) if allow_tool_stream => {
+                    match &mut model.spec.binding.request.protocol {
+                        ProtocolModel::ChatCompletions(options) if allow_tool_stream => {
                             options.tool_stream = true
                         }
                         _ => {
@@ -375,7 +372,7 @@ impl CommonCommand {
                     &defaults,
                 )?;
                 for entry in entries {
-                    print(&endpoint, &entry.base.slug);
+                    print(&endpoint, &entry.spec.metadata.model_id);
                 }
             }
         }

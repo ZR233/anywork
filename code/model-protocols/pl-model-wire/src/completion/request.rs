@@ -243,7 +243,7 @@ impl CompletionRequest {
 
     pub fn validate_against(
         &self,
-        base: &crate::model::CodexModel,
+        base: &crate::model::ModelMetadata,
         capabilities: &ModelCapabilities,
     ) -> pl_protocol::Result<()> {
         self.validate_with_attachment_policy(base, capabilities, false)
@@ -253,11 +253,11 @@ impl CompletionRequest {
     #[doc(hidden)]
     pub fn validate_with_attachment_policy(
         &self,
-        base: &crate::model::CodexModel,
+        base: &crate::model::ModelMetadata,
         capabilities: &ModelCapabilities,
         negotiated_attachments: bool,
     ) -> pl_protocol::Result<()> {
-        let model = &base.slug;
+        let model = &base.model_id;
         let requirements = RequestRequirements::from_input(&self.input, &self.attachments)?;
         if requirements.text && !capabilities.supports_input_modality(ModelModality::Text) {
             return Err(PureError::ConfigError(format!(
@@ -463,11 +463,11 @@ impl RequestRequirements {
 mod tests {
     use super::*;
     use crate::completion::{AttachmentInput, AttachmentSource, MessageContent, MessageRole};
-    use crate::model::ModelDefinition;
+    use crate::model::CatalogModel;
 
     #[test]
     fn negotiated_media_still_requires_unique_matching_metadata() {
-        let model = ModelDefinition::compatible("metadata-contract");
+        let model = CatalogModel::compatible("metadata-contract");
         let attachment = AttachmentInput {
             attachment_id: "image".into(),
             modality: AttachmentModality::Image,
@@ -492,14 +492,18 @@ mod tests {
             }])
             .build();
         let validate = |request: &CompletionRequest| {
-            request.validate_with_attachment_policy(&model.base, &model.extra.capabilities, true)
+            request.validate_with_attachment_policy(
+                &model.spec.metadata,
+                &model.spec.capabilities,
+                true,
+            )
         };
         assert!(validate(&request).is_err(), "missing metadata");
         request.attachments = vec![attachment.clone()];
         validate(&request).unwrap();
         assert!(
             request
-                .validate_against(&model.base, &model.extra.capabilities)
+                .validate_against(&model.spec.metadata, &model.spec.capabilities)
                 .is_err()
         );
         request.attachments[0].modality = AttachmentModality::File;

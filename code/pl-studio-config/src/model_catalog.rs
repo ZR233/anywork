@@ -8,7 +8,7 @@ use std::{
 
 use pl_model::{
     config::{AccountConfig, AccountId},
-    model::ModelDefinition,
+    model::CatalogModel,
     protocol::discovery::{ModelCatalogQuery, ModelCatalogQueryError},
 };
 use pl_studio_protocol::{
@@ -23,32 +23,27 @@ use crate::desired::StudioConfig;
 use pl_protocol::{PureError, Result};
 
 const CACHE_BYTES_LIMIT: usize = 8 * 1024 * 1024;
-const NORMALIZATION_REVISION: u32 = 7;
+const NORMALIZATION_REVISION: u32 = 8;
 /// On-disk schema of `model.json`. Schema 3 also records whether the snapshot was verified by a
 /// complete response of the recorded query identity or adopted from the retired query identity.
-const CACHE_SCHEMA: u32 = 4;
+const CACHE_SCHEMA: u32 = 5;
 /// A legacy import claim is a few hundred bytes; bound the read like every other cache document.
 const CLAIM_BYTES_LIMIT: usize = 4096;
 const CLAIM_FILE: &str = "legacy-import-claim.json";
 const CLAIM_VERSION: u32 = 1;
 
-/// Keep acquisition order across removals and restarts. Persisting the watermark
-/// before a cache may leave a harmless gap; it can never make an old field newer.
-pub fn next_observation_order(directory: &Path, minimum: u64) -> Result<u64> {
-    fs::create_dir_all(directory)?;
-    let path = directory.canonicalize()?.join("sequence.json");
-    let previous = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<u64>(&bytes)
-            .map_err(|_| PureError::ConfigError("invalid model observation sequence".into()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(error.into()),
-    };
-    let order = previous
-        .max(minimum)
-        .checked_add(1)
-        .ok_or_else(|| PureError::ConfigError("model observation sequence exhausted".into()))?;
-    pl_tool::workspace::write_file_atomically(&path, order.to_string().as_bytes())?;
-    Ok(order)
+/// 新观察只写原生声明和顺序。旧快照无法还原原始报文，单独标记到下一次完整刷新。
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "camelCase", deny_unknown_fields)]
+enum CachedModel {
+    Native {
+        model_id: String,
+        declarations: Vec<pl_model::model::NativeDeclaration>,
+        observation: pl_model::model::ModelObservation,
+    },
+    Historical {
+        model: Box<CatalogModel>,
+    },
 }
 
 #[derive(Clone)]
@@ -64,6 +59,8 @@ pub struct Observation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuccessCache {
     schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<pl_model::protocol::ProtocolId>,
     #[serde(default)]
     normalization_revision: u32,
     /// 快照是否由记录的查询身份完整响应验证过。
@@ -72,7 +69,8 @@ pub struct SuccessCache {
     pub success_at: i64,
     pub checked_at: i64,
     pub etag: Option<String>,
-    pub models: Vec<ModelDefinition>,
+    #[serde(skip)]
+    pub models: Vec<CatalogModel>,
 }
 
 /// 成功快照的来源。旧查询身份（v1）的 `model.json` 从未记录厂商协议，因此这类快照只能作为
@@ -91,12 +89,13 @@ impl SuccessCache {
         account: &AccountId,
         identity: &str,
         etag: Option<String>,
-        models: Vec<ModelDefinition>,
+        models: Vec<CatalogModel>,
         success_at: i64,
         checked_at: i64,
     ) -> Self {
         Self {
             schema: CACHE_SCHEMA,
+            protocol: None,
             normalization_revision: NORMALIZATION_REVISION,
             verification: CacheVerification::Verified,
             identity: full_identity(account, identity),
@@ -105,6 +104,10 @@ impl SuccessCache {
             etag,
             models,
         }
+    }
+    pub fn with_protocol(mut self, protocol: &pl_model::protocol::ProtocolId) -> Self {
+        self.protocol = Some(protocol.clone());
+        self
     }
     /// 只有当前查询身份完整验证过的快照可以作为解码器的前次声明或条件请求来源。
     pub fn is_verified(&self) -> bool {
@@ -126,7 +129,25 @@ impl SuccessCache {
     }
     pub fn persist(&self, directory: &Path, account: &AccountId, identity: &str) -> Result<()> {
         let path = cache_path(directory, account, identity);
-        let bytes = serde_json::to_vec(self)
+        let mut document = serde_json::to_value(self)
+            .map_err(|_| PureError::ConfigError("could not encode catalog".into()))?;
+        let rows = self
+            .models
+            .iter()
+            .map(|model| match &model.observation {
+                Some(observation) if !model.declarations.is_empty() => CachedModel::Native {
+                    model_id: model.spec.metadata.model_id.clone(),
+                    declarations: model.declarations.clone(),
+                    observation: observation.clone(),
+                },
+                _ => CachedModel::Historical {
+                    model: Box::new(model.clone()),
+                },
+            })
+            .collect::<Vec<_>>();
+        document["models"] = serde_json::to_value(rows)
+            .map_err(|_| PureError::ConfigError("could not encode catalog rows".into()))?;
+        let bytes = serde_json::to_vec(&document)
             .map_err(|_| PureError::ConfigError("could not encode model observation".into()))?;
         if bytes.len() > CACHE_BYTES_LIMIT {
             return Err(PureError::ConfigError(
@@ -406,17 +427,17 @@ fn read_cache_file(
     if schema > u64::from(CACHE_SCHEMA) {
         return Err(CacheWarning::Schema);
     }
-    if schema < 4 {
-        for model in value["models"].as_array_mut().ok_or(CacheWarning::Schema)? {
-            *model = migrate_model(model.take()).map_err(|_| CacheWarning::Declaration)?;
-        }
-    }
+    let saved = value
+        .as_object_mut()
+        .and_then(|obj| obj.remove("models"))
+        .ok_or(CacheWarning::Schema)?;
     if schema < 3 {
         value["verification"] =
             serde_json::to_value(CacheVerification::Verified).map_err(|_| CacheWarning::Schema)?;
     }
     value["schema"] = CACHE_SCHEMA.into();
-    let cache: SuccessCache = serde_json::from_value(value).map_err(|_| CacheWarning::Schema)?;
+    let mut cache: SuccessCache =
+        serde_json::from_value(value).map_err(|_| CacheWarning::Schema)?;
     if cache.normalization_revision > NORMALIZATION_REVISION
         || cache.success_at <= 0
         || cache.checked_at < cache.success_at
@@ -433,6 +454,44 @@ fn read_cache_file(
     {
         return Err(CacheWarning::Declaration);
     }
+    cache.models = if schema < 5 {
+        cache.etag = None;
+        cache.normalization_revision = 0;
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_value(saved).map_err(|_| CacheWarning::Schema)?;
+        rows.into_iter()
+            .map(|row| {
+                serde_json::from_value(migrate_model(row).map_err(|_| CacheWarning::Declaration)?)
+                    .map_err(|_| CacheWarning::Declaration)
+            })
+            .collect::<std::result::Result<_, _>>()?
+    } else {
+        let rows: Vec<CachedModel> =
+            serde_json::from_value(saved).map_err(|_| CacheWarning::Schema)?;
+        let query = ModelCatalogQuery::for_account(account).map_err(|_| CacheWarning::Identity)?;
+        if cache
+            .protocol
+            .as_ref()
+            .is_some_and(|p| p != query.protocol())
+        {
+            return Err(CacheWarning::Identity);
+        }
+        rows.into_iter()
+            .map(|row| match row {
+                CachedModel::Native { .. } if cache.protocol.is_none() => {
+                    Err(CacheWarning::Identity)
+                }
+                CachedModel::Native {
+                    model_id,
+                    declarations,
+                    observation,
+                } => query
+                    .restore(&model_id, declarations, observation)
+                    .map_err(|_| CacheWarning::Declaration),
+                CachedModel::Historical { model } => Ok(*model),
+            })
+            .collect::<std::result::Result<_, _>>()?
+    };
     if let Some(identity) = subscription_identity {
         if !cache.is_verified() {
             return Err(CacheWarning::Identity);
@@ -600,6 +659,63 @@ mod tests {
     use pl_model::{config::ModelCatalogId, protocol::providers::openai};
 
     #[test]
+    fn native_cache_replays_open_values_without_inherited_prices_or_instructions() {
+        use pl_model::model::{CatalogFormat, ModelObservation, NativeDeclaration};
+        let account = AccountConfig::from_bundled_catalog(
+            openai::endpoint(None),
+            ModelCatalogId::new("openai").unwrap(),
+            vec![],
+        );
+        let query = ModelCatalogQuery::for_account(&account).unwrap();
+        let id = AccountId::new("test").unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let row = NativeDeclaration {
+            format: CatalogFormat::Codex,
+            fields: serde_json::from_value(serde_json::json!({
+                "slug":"gpt-6-astra", "context_window":128000,
+                "supported_reasoning_levels":[{"effort":"Ultra-vNext"}],
+                "default_reasoning_level":"Ultra-vNext", "future_feature":{"version":"a1"},
+                "model_messages":{"instructions_template":"private text"}, "api_key":"private key"
+            }))
+            .unwrap(),
+        };
+        let mut observed = query
+            .restore("gpt-6-astra", vec![row], ModelObservation::default())
+            .unwrap();
+        observed.observation.as_mut().unwrap().commit(7);
+        SuccessCache::new(
+            &id,
+            query.identity(),
+            Some("fresh".into()),
+            vec![observed],
+            1,
+            1,
+        )
+        .with_protocol(query.protocol())
+        .persist(directory.path(), &id, query.identity())
+        .unwrap();
+        let text = fs::read_to_string(cache_path(directory.path(), &id, query.identity())).unwrap();
+        assert!(
+            !text.contains("private")
+                && !text.contains("standard_tariffs")
+                && !text.contains("account_pricing_source")
+        );
+        let cache = read_cache(directory.path(), &id, query.identity(), &account, Ok)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cache.query_etag(), Some("fresh"));
+        let model = &cache.models[0];
+        assert_eq!(model.default_effort().as_deref(), Some("Ultra-vNext"));
+        assert_eq!(model.spec.metadata.context_window, Some(128000));
+        assert_eq!(model.observation.as_ref().unwrap().latest_order(), 7);
+        assert_eq!(
+            model.declarations[0].fields["future_feature"]["version"],
+            "a1"
+        );
+        assert!(!model.rates.standard_tariffs.is_empty());
+    }
+
+    #[test]
     fn api_catalog_identity_upgrade_keeps_offline_models_without_reusing_etag() {
         let account = AccountConfig::from_bundled_catalog(
             openai::endpoint(None),
@@ -608,9 +724,9 @@ mod tests {
         );
         let query = ModelCatalogQuery::for_account(&account).unwrap();
         let id = AccountId::new("test").unwrap();
-        let mut model = ModelDefinition::compatible("historical");
+        let mut model = CatalogModel::compatible("historical");
         model
-            .extra
+            .spec
             .binding
             .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
         let directory = tempfile::tempdir().unwrap();
@@ -622,7 +738,7 @@ mod tests {
         let imported = import_legacy_cache(directory.path(), &id, &query, &account, Ok)
             .unwrap()
             .unwrap();
-        assert_eq!(imported.models[0].base.slug, "historical");
+        assert_eq!(imported.models[0].spec.metadata.model_id, "historical");
         assert!(!imported.is_verified());
         assert_eq!(imported.query_etag(), None);
     }

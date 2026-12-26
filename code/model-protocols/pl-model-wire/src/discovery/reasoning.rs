@@ -3,11 +3,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::DiscoveryPolicy;
-use super::{ModelCatalogQueryError, effort_parameter, nullable};
-use crate::model::{
-    ModelDefinition, ModelParameter, ModelParameterDefaultObservation, ParameterWire,
-};
+use super::{ModelCatalogQueryError, nullable};
+use crate::model::{CatalogModel, ModelParameter, ModelParameterDefaultObservation, ParameterWire};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ReasoningDeclaration {
@@ -79,9 +76,9 @@ impl ReasoningDeclaration {
 
     pub fn apply(
         self,
-        model: &mut ModelDefinition,
-        dialect: DiscoveryPolicy,
+        model: &mut CatalogModel,
         explicit_reasoning: Option<bool>,
+        effort_path: &str,
     ) -> Result<(), ModelCatalogQueryError> {
         let candidates_declared = self.declares_candidates();
         let mut levels = None;
@@ -116,20 +113,13 @@ impl ReasoningDeclaration {
         }
         merge_default(&mut defaults, "effort", self.default)?;
         merge_default(&mut defaults, "effort", self.default_reasoning_level)?;
-        let mut resolved: Vec<_> = model.parameters().collect();
-        let previous_default = model
-            .effort_parameter()
-            .and_then(|parameter| parameter.default.clone());
+        let previous_default = model.effort_parameter().and_then(|p| p.default.clone());
+        let resolved = &mut model.spec.parameters;
         if let Some(parameters) = self.parameters {
             // A complete parameter declaration and a separate candidate dialect are ambiguous.
             if levels.is_some() {
                 return Err(ModelCatalogQueryError::Protocol);
             }
-            let effort_path = if dialect.responses_effort {
-                "reasoning.effort"
-            } else {
-                "reasoning_effort"
-            };
             if parameters.iter().any(|parameter| {
                 parameter.name != "effort"
                     || parameter.wire.len() != parameter.candidates.len()
@@ -142,31 +132,27 @@ impl ReasoningDeclaration {
             }) {
                 return Err(ModelCatalogQueryError::Protocol);
             }
-            let service_tiers = resolved
-                .iter()
-                .filter(|p| p.name == "service_tier")
-                .cloned()
-                .collect::<Vec<_>>();
-            resolved = parameters
-                .into_iter()
-                .map(|parameter| {
-                    merge_default(&mut defaults, &parameter.name, parameter.default)?;
-                    Ok(ModelParameter {
-                        candidate_display_names: Default::default(),
-                        name: parameter.name,
-                        label: parameter.label,
-                        candidates: parameter.candidates,
-                        default: None,
-                        wire: parameter.wire,
-                    })
-                })
-                .collect::<Result<_, ModelCatalogQueryError>>()?;
-            resolved.extend(service_tiers);
+            resolved.retain(|p| p.name == "service_tier");
+            for parameter in parameters {
+                merge_default(&mut defaults, &parameter.name, parameter.default)?;
+                resolved.push(ModelParameter {
+                    candidate_display_names: Default::default(),
+                    name: parameter.name,
+                    label: parameter.label,
+                    candidates: parameter.candidates,
+                    default: None,
+                    wire: parameter.wire,
+                });
+            }
         }
         if let Some(values) = levels {
             resolved.retain(|parameter| parameter.name != "effort");
             if !values.is_empty() {
-                resolved.push(effort_parameter(values, dialect));
+                resolved.push(crate::model::effort_parameter(
+                    effort_path,
+                    &values.iter().map(String::as_str).collect::<Vec<_>>(),
+                    None,
+                ));
             }
         }
         if self.supports_effort == Some(false) || explicit_reasoning == Some(false) {
@@ -184,7 +170,7 @@ impl ReasoningDeclaration {
             && explicit_reasoning.is_none()
             && self.supports_effort != Some(false)
         {
-            model.extra.capabilities.reasoning = resolved
+            model.spec.capabilities.reasoning = resolved
                 .iter()
                 .any(|p| p.name == "effort" && !p.candidates.is_empty());
         }
@@ -215,7 +201,6 @@ impl ReasoningDeclaration {
                 .parameter_defaults
                 .insert(name, ModelParameterDefaultObservation { value, order: 0 });
         }
-        model.set_parameters(resolved);
         Ok(())
     }
 }

@@ -95,10 +95,10 @@ pub(crate) fn archive_test_spec(
     parent_id: Option<String>,
     root: &std::path::Path,
 ) -> StudioThreadSpec {
-    let info = pl_model::model::ModelDefinition::compatible("archive-fixture");
+    let info = pl_model::model::CatalogModel::compatible("archive-fixture");
     let account_id = pl_model::config::AccountId::new("archive-fixture").unwrap();
     let route = pl_model::config::ResolvedModelRoute {
-        billing_context: unknown_billing_context(&account_id, &info.base.slug),
+        billing_context: unknown_billing_context(&account_id, &info.spec.metadata.model_id),
         role: crate::config::root_agent_route_id(),
         account_id,
         endpoint: pl_model::protocol::providers::openai::compatible_endpoint(

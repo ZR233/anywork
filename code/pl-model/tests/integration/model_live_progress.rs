@@ -6,7 +6,7 @@ use pl_model::completion::{
     CompletionPresentationPartKind, CompletionRequest, Message, MessageContent, MessageRole,
     ModelTextChannel,
 };
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_model::runtime::{ModelInvocationContext, ModelSession, model_failure_receipt};
 use pl_model_types::context::{
     ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload,
@@ -20,9 +20,9 @@ use pl_protocol::PureError;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
 use serde_json::{Value, json};
 
-fn model(model_id: &str, profile: ModelTransportProfile) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.extra.binding.set_transport(profile);
+fn model(model_id: &str, profile: ModelTransportProfile) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.binding.set_transport(profile);
     model
 }
 

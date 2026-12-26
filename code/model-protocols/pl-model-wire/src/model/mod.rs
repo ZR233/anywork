@@ -14,27 +14,27 @@ pub use definition::validate_inventory;
 pub use definition::{BundledModelDefinition, ModelDefinitionError};
 pub use family::ModelFamily;
 pub use info::{
-    AutoCompactDefaultPolicy, ChatRequestOptions, DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT,
-    GeminiRequestOptions, MaxTokensField, MediaMixPolicy, MediaRepresentation, MediaWireFormat,
-    ModelBinding, ModelDefinition, ModelExtras, ModelMediaInputProfile, ModelProtocolOptions,
-    ModelRequestProfile, ModelTransportProfile, ResponsesMaxTokensField, ResponsesRequestOptions,
-    SessionAffinityFormat, TruncationMode, TruncationPolicy,
+    AutoCompactDefaultPolicy, CatalogFormat, CatalogModel, ChatRequestOptions,
+    DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT, GeminiRequestOptions, MaxTokensField, MediaMixPolicy,
+    MediaRepresentation, MediaWireFormat, ModelBinding, ModelMediaInputProfile, ModelRates,
+    ModelRequestProfile, ModelSpec, ModelTransportProfile, NativeDeclaration, ProtocolModel,
+    ResponsesMaxTokensField, ResponsesRequestOptions, SessionAffinityFormat, TruncationMode,
+    TruncationPolicy,
 };
 pub use observation::{ModelMetadataField, ModelObservation, ModelParameterDefaultObservation};
 pub use profile_error::ModelProfileError;
 
 pub use pl_model_types::model::{
-    AgentTaskCategory, BundledSelectionGuide, CodexModel, DailyPriceWindow, InferenceAccounting,
+    AgentTaskCategory, BundledSelectionGuide, DailyPriceWindow, InferenceAccounting,
     MissingCandidatePolicy, ModelCapabilities, ModelContextAdjustment, ModelContextResolution,
-    ModelContextUnavailable, ModelInputCapability, ModelInputLimits, ModelInputSource,
-    ModelMessages, ModelModality, ModelParameter, ModelParameterCandidateError,
+    ModelContextUnavailable, ModelInfo, ModelInputCapability, ModelInputLimits, ModelInputSource,
+    ModelMetadata, ModelModality, ModelParameter, ModelParameterCandidateError,
     ModelParameterCandidateRequest, ModelPriceTierDto, ModelPricing, ModelPricingDto,
     ModelSelectionGuide, ModelSelectionGuideError, ModelSelectionMeasurement, ModelSelectionSource,
     ModelSelectionSourceKind, ModelType, ModelTypeExclusion, ModelTypeSupport, ParameterWire,
     PricingError, PromptCacheModelCapabilities, ReasoningInterleaved, ReasoningInterleavedField,
-    ReasoningLevel, SELECTION_SOURCE_MAX, SELECTION_SUMMARY_MAX_CHARS, TokenPriceTier,
-    ToolCapabilities, UsageReport, WeeklyPriceAdjustment, WireAssignment,
-    wire_assignments_from_value,
+    SELECTION_SOURCE_MAX, SELECTION_SUMMARY_MAX_CHARS, TokenPriceTier, ToolCapabilities,
+    UsageReport, WeeklyPriceAdjustment, WireAssignment, wire_assignments_from_value,
 };
 
 pub use pl_model_types::model::{capabilities, official_usd_quote, parameter, pricing, usage};

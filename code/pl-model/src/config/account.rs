@@ -6,12 +6,12 @@ use pl_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::AccountModelOverride;
+use super::AccountModelConfig;
 use super::{
     AccountAuthenticationMethod, AccountId, AccountTemplateId, ModelCatalogId,
     RemoteCompactionPolicy, builtin_model_catalog,
 };
-use crate::model::{ModelDefinition, ModelMetadataField, observation};
+use crate::model::{CatalogModel, ModelMetadataField};
 use crate::protocol::{
     ApplyPatchToolType, BearerKeyGuard, ConnectionMode, EndpointAuthorization,
     ImageGenerationCapabilities, ProtocolEndpoint, ProtocolServiceCapabilities, ToolWirePolicy,
@@ -19,30 +19,47 @@ use crate::protocol::{
 };
 use pl_model_auth::chatgpt::ChatGptAccountInfo;
 
-/// Account 模型目录来源。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "source", rename_all = "snake_case")]
-pub enum AccountModelCatalogConfig {
-    /// 引用 PL 内置只读目录；显式模型可补充成员或覆盖同 ID 的本地定义。
-    Bundled {
-        catalog: ModelCatalogId,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        additional_models: Vec<AccountModelOverride>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        connection_overrides: BTreeMap<String, ConnectionMode>,
-        /// 按模型 model_id 索引的上下文压缩阈值用户覆盖；缺省表示使用模型默认值。
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        auto_compact_overrides: BTreeMap<String, u64>,
-    },
-    /// 完全由产品配置提供的模型目录。
-    Explicit {
-        models: Vec<AccountModelOverride>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        connection_overrides: BTreeMap<String, ConnectionMode>,
-        /// 按模型 model_id 索引的上下文压缩阈值用户覆盖；缺省表示使用模型默认值。
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        auto_compact_overrides: BTreeMap<String, u64>,
-    },
+/// 内置目录可选。只有 manual 项声明成员，其余资料仅补充已有成员。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AccountModelCatalogConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundled: Option<ModelCatalogId>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, AccountModelConfig>,
+}
+impl AccountModelCatalogConfig {
+    pub fn insert_manual(&mut self, model: CatalogModel) {
+        let id = model.spec.metadata.model_id.clone();
+        let mut config = AccountModelConfig::from(model);
+        if let Some(previous) = self.models.get(&id) {
+            config.enabled = previous.enabled;
+            config.connection = previous.connection;
+            config.auto_compact_limit = previous.auto_compact_limit;
+            config.reference.clone_from(&previous.reference);
+            config.reference_usd_per_mtok = previous.reference_usd_per_mtok;
+        }
+        self.models.insert(id, config);
+    }
+
+    fn new(bundled: Option<ModelCatalogId>, models: Vec<CatalogModel>) -> Self {
+        let mut config = Self {
+            bundled,
+            ..Default::default()
+        };
+        for model in models {
+            config.insert_manual(model);
+        }
+        config
+    }
+
+    pub fn is_manual(&self, id: &str) -> bool {
+        self.models.get(id).is_some_and(|m| m.manual)
+    }
+    pub fn prune_empty(&mut self) {
+        self.models
+            .retain(|_, m| *m != AccountModelConfig::default());
+    }
 }
 
 /// Account 服务能力的配置来源。
@@ -74,7 +91,7 @@ pub struct AccountModelEntry {
     pub reference_usd_per_mtok: Option<super::ModelUsdRates>,
     pub billing_policy: crate::model::BillingPolicy,
     pub billing_policy_explicit: bool,
-    pub model: ModelDefinition,
+    pub model: CatalogModel,
     pub origin: AccountModelOrigin,
     pub context: crate::model::ModelContextResolution,
     /// 目录默认值与用户覆盖解析后的启用状态；禁用成员仍留在管理目录中。
@@ -95,7 +112,7 @@ pub struct ImageGenerationService {
 }
 
 impl AccountModelEntry {
-    pub fn new(model: ModelDefinition, origin: AccountModelOrigin) -> Self {
+    pub fn new(model: CatalogModel, origin: AccountModelOrigin) -> Self {
         let default_policy = match origin {
             AccountModelOrigin::Bundled => crate::model::AutoCompactDefaultPolicy::Bundled,
             AccountModelOrigin::Online | AccountModelOrigin::Manual => {
@@ -123,7 +140,7 @@ impl AccountModelEntry {
             ModelType::Text => {
                 if !self
                     .model
-                    .extra
+                    .spec
                     .capabilities
                     .supports_input_modality(ModelModality::Text)
                 {
@@ -131,7 +148,7 @@ impl AccountModelEntry {
                 }
                 if !self
                     .model
-                    .extra
+                    .spec
                     .capabilities
                     .supports_output_modality(ModelModality::Text)
                 {
@@ -207,14 +224,11 @@ pub struct AccountConfig {
     pub catalog: AccountModelCatalogConfig,
     /// Successful endpoint observation, never persisted as desired user configuration.
     #[serde(skip)]
-    model_catalog_overlay: Option<Vec<ModelDefinition>>,
+    model_catalog_overlay: Option<Vec<CatalogModel>>,
     #[serde(skip)]
     chatgpt_catalog_state: Option<ChatGptCatalogState>,
     #[serde(skip)]
     chatgpt_availability: crate::protocol::chatgpt::ChatGptAvailability,
-    /// 精确 model_id 的显式启用覆盖；缺项使用目录默认值，撤下成员仍保留意图。
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    model_enabled_overrides: BTreeMap<String, bool>,
     #[serde(skip)]
     resolved_catalog: Option<Vec<AccountModelEntry>>,
 }
@@ -282,29 +296,17 @@ impl AccountConfig {
     pub fn from_bundled_catalog(
         info: ProtocolEndpoint,
         catalog: ModelCatalogId,
-        additional_models: Vec<ModelDefinition>,
+        additional_models: Vec<CatalogModel>,
     ) -> Self {
         Self::from_parts(
             info,
-            AccountModelCatalogConfig::Bundled {
-                catalog,
-                additional_models: additional_models.into_iter().map(Into::into).collect(),
-                connection_overrides: BTreeMap::new(),
-                auto_compact_overrides: BTreeMap::new(),
-            },
+            AccountModelCatalogConfig::new(Some(catalog), additional_models),
         )
     }
 
     /// 从完全显式的模型目录创建 account 配置。
-    pub fn from_explicit_models(info: ProtocolEndpoint, models: Vec<ModelDefinition>) -> Self {
-        Self::from_parts(
-            info,
-            AccountModelCatalogConfig::Explicit {
-                models: models.into_iter().map(Into::into).collect(),
-                connection_overrides: BTreeMap::new(),
-                auto_compact_overrides: BTreeMap::new(),
-            },
-        )
+    pub fn from_explicit_models(info: ProtocolEndpoint, models: Vec<CatalogModel>) -> Self {
+        Self::from_parts(info, AccountModelCatalogConfig::new(None, models))
     }
 
     fn from_parts(info: ProtocolEndpoint, catalog: AccountModelCatalogConfig) -> Self {
@@ -334,7 +336,7 @@ impl AccountConfig {
             model_catalog_overlay: None,
             chatgpt_catalog_state: None,
             chatgpt_availability: Default::default(),
-            model_enabled_overrides: BTreeMap::new(),
+
             resolved_catalog: None,
         }
     }
@@ -416,15 +418,15 @@ impl AccountConfig {
         }
         let registered = self.subscription_registration().is_ok();
         for model in self.editable_models()? {
-            crate::protocol::chatgpt::validate_headers(&model.extra.binding.request.headers)?;
+            crate::protocol::chatgpt::validate_headers(&model.spec.binding.request.headers)?;
             if registered
                 && model
-                    .extra
+                    .spec
                     .binding
                     .request
                     .api_model
                     .as_deref()
-                    .is_some_and(|id| id != model.base.slug)
+                    .is_some_and(|id| id != model.spec.metadata.model_id)
             {
                 return Err(PureError::ConfigError(
                     "ChatGPT model overrides must keep the official catalog slug".into(),
@@ -476,7 +478,7 @@ impl AccountConfig {
         Ok((identity, session))
     }
 
-    fn current_subscription_overlay(&self) -> Option<&[ModelDefinition]> {
+    fn current_subscription_overlay(&self) -> Option<&[CatalogModel]> {
         let (registered, session) = self.subscription_registration().ok()?;
         let state = self.chatgpt_catalog_state.as_ref()?;
         if matches!(state, ChatGptCatalogState::Published(_))
@@ -560,7 +562,7 @@ impl AccountConfig {
         let models = self
             .selectable_catalog(None)?
             .into_iter()
-            .map(|entry| entry.model.base.slug)
+            .map(|entry| entry.model.spec.metadata.model_id)
             .filter(|slug| {
                 capabilities
                     .model_prefixes
@@ -587,7 +589,7 @@ impl AccountConfig {
     pub fn effective_models(
         &self,
         model_type: Option<crate::model::ModelType>,
-    ) -> Result<Vec<ModelDefinition>> {
+    ) -> Result<Vec<CatalogModel>> {
         Ok(self
             .effective_catalog(model_type)?
             .into_iter()
@@ -639,9 +641,9 @@ impl AccountConfig {
         }
         let mut entries = apply_connection_overrides(
             self.catalog_membership(registry)?,
-            self.connection_overrides(),
+            &self.connection_overrides(),
             self.has_dynamic_model_membership()?,
-            self.model_overrides(),
+            &self.catalog,
         )?;
         self.resolve_entries_context(&mut entries)?;
         self.resolve_entries_billing(&mut entries)?;
@@ -684,9 +686,10 @@ impl AccountConfig {
     }
 
     fn member_enabled(&self, entry: &AccountModelEntry) -> bool {
-        self.model_enabled_overrides
-            .get(&entry.model.base.slug)
-            .copied()
+        self.catalog
+            .models
+            .get(&entry.model.spec.metadata.model_id)
+            .and_then(|m| m.enabled)
             .unwrap_or(entry.enabled)
     }
 
@@ -717,11 +720,9 @@ impl AccountConfig {
                 &uncached
             }
         };
-        Ok(read(
-            catalog
-                .iter()
-                .find(|entry| entry.model.base.slug == model_id),
-        ))
+        Ok(read(catalog.iter().find(|entry| {
+            entry.model.spec.metadata.model_id == model_id
+        })))
     }
 
     /// 切换一个目录成员的启用状态。
@@ -736,20 +737,27 @@ impl AccountConfig {
         if !self
             .effective_catalog(None)?
             .iter()
-            .any(|entry| entry.model.base.slug == model_id)
+            .any(|entry| entry.model.spec.metadata.model_id == model_id)
         {
             return Err(PureError::ConfigError(format!("unknown model: {model_id}")));
         }
-        self.model_enabled_overrides
-            .insert(model_id.to_string(), enabled);
+        self.catalog
+            .models
+            .entry(model_id.into())
+            .or_default()
+            .enabled = Some(enabled);
         Ok(())
     }
 
     /// 返回当前保存的显式启用覆盖；缺项使用目录默认值。
     ///
     /// 调用方据此投影管理页开关与配置保存，不需要第二份自动分发白名单。
-    pub fn model_enabled_overrides(&self) -> &BTreeMap<String, bool> {
-        &self.model_enabled_overrides
+    pub fn model_enabled_overrides(&self) -> BTreeMap<String, bool> {
+        self.catalog
+            .models
+            .iter()
+            .filter_map(|(id, m)| m.enabled.map(|value| (id.clone(), value)))
+            .collect()
     }
 
     /// 由明确模板与 canonical endpoint 推导的计费类别。
@@ -819,16 +827,16 @@ impl AccountConfig {
     /// Resolves the account/model-specific actual tariff without touching the standard directory.
     pub fn model_billing_policy(
         &self,
-        model: &ModelDefinition,
+        model: &CatalogModel,
     ) -> Result<crate::model::BillingPolicy> {
         use crate::model::{AccountTariff, AccountTariffDefinition, BillingPolicy};
         let mut policy = self.billing_policy()?;
         if let BillingPolicy::Metered { tariff } = &mut policy
             && (self.billing_policy.is_none() || matches!(tariff, AccountTariff::Unknown))
-            && let Some(source) = &model.extra.account_pricing_source
+            && let Some(source) = &model.rates.account_pricing_source
         {
             *tariff = AccountTariff::Custom(Box::new(AccountTariffDefinition {
-                pricing: model.extra.pricing.clone(),
+                pricing: model.rates.pricing.clone(),
                 source: source.clone(),
             }));
         }
@@ -837,9 +845,8 @@ impl AccountConfig {
 
     /// 按本账号绑定的精确内置目录查找只读选模资料。
     ///
-    /// 资料只按「目录 + model_id」精确命中，并要求该 model_id 仍是当前有效目录成员：显式
-    /// （自定义）目录没有内置资料，手工覆盖同 ID 的成员由用户定义语义而不附内置资料，
-    /// 内置成员即使默认关闭仍可读取资料。资料不是能力声明，也不进入 runtime 载荷。
+    /// 当前目录成员优先使用显式引用，否则在绑定目录中精确匹配同名型号。
+    /// 关闭的成员仍可读取资料。资料不声明调用能力，也不进入请求。
     ///
     /// # Errors
     /// 读取当前有效目录失败时返回配置错误，不把失败伪装成「没有资料」。
@@ -847,27 +854,25 @@ impl AccountConfig {
         &self,
         model_id: &str,
     ) -> Result<Option<&'static crate::model::ModelSelectionGuide>> {
-        let catalog = match &self.catalog {
-            AccountModelCatalogConfig::Bundled { catalog, .. } => catalog,
-            AccountModelCatalogConfig::Explicit { .. } => return Ok(None),
-        };
-        let Some(entry) = self
-            .effective_catalog(None)?
-            .into_iter()
-            .find(|entry| entry.model.base.slug == model_id)
-        else {
-            return Ok(None);
-        };
-        if entry.origin == AccountModelOrigin::Manual {
+        if !self.with_catalog_member(model_id, |e| e.is_some())? {
             return Ok(None);
         }
-        Ok(crate::model::bundled_selection_guide(
-            catalog.as_str(),
-            model_id,
-        ))
+        let (catalog, id) = if let Some(reference) = self
+            .catalog
+            .models
+            .get(model_id)
+            .and_then(|m| m.reference.as_ref())
+        {
+            (&reference.catalog, reference.model_id.as_str())
+        } else if let Some(catalog) = &self.catalog.bundled {
+            (catalog, model_id)
+        } else {
+            return Ok(None);
+        };
+        Ok(crate::model::bundled_selection_guide(catalog.as_str(), id))
     }
 
-    pub(crate) fn bundled_models(&self, catalog: &ModelCatalogId) -> Result<Vec<ModelDefinition>> {
+    pub(crate) fn bundled_models(&self, catalog: &ModelCatalogId) -> Result<Vec<CatalogModel>> {
         let mut models = builtin_model_catalog(catalog)?.models;
         if let Some(region) = minimax_catalog_region(catalog)
             && (self.protocol != crate::protocol::providers::minimax::ID
@@ -876,10 +881,22 @@ impl AccountConfig {
             // The catalog remains useful for model limits, but a gateway (or a differently
             // priced region) cannot inherit the template's official token rates.
             for model in &mut models {
-                model.extra.standard_tariffs = Vec::new();
+                model.rates.standard_tariffs = Vec::new();
             }
         }
         Ok(models)
+    }
+
+    fn apply_model_config(
+        &self,
+        entry: &mut AccountModelEntry,
+        policy: pl_model_wire::discovery::DiscoveryPolicy,
+    ) -> Result<()> {
+        if let Some(patch) = self.catalog.models.get(&entry.model.spec.metadata.model_id) {
+            patch.apply(&mut entry.model, policy)?;
+            entry.reference_usd_per_mtok = patch.reference_usd_per_mtok;
+        }
+        Ok(())
     }
 
     fn catalog_membership(
@@ -895,19 +912,17 @@ impl AccountConfig {
         } else {
             self.model_catalog_overlay.as_deref()
         };
-        let (defaults, additional) = match &self.catalog {
-            AccountModelCatalogConfig::Bundled {
-                catalog,
-                additional_models,
-                ..
-            } => (self.bundled_models(catalog)?, additional_models.as_slice()),
-            AccountModelCatalogConfig::Explicit { models, .. } => (Vec::new(), models.as_slice()),
-        };
+        let defaults = self
+            .catalog
+            .bundled
+            .as_ref()
+            .map(|id| self.bundled_models(id))
+            .transpose()?
+            .unwrap_or_default();
         let mut local = defaults
-            .iter()
-            .cloned()
+            .into_iter()
             .map(|model| {
-                let id = model.base.slug.clone();
+                let id = model.spec.metadata.model_id.clone();
                 let mut entry = AccountModelEntry::new(model, AccountModelOrigin::Bundled);
                 // Once an online inventory exists, only a matching observation
                 // replaces this disabled default. A local edit preserves it.
@@ -916,45 +931,45 @@ impl AccountConfig {
             })
             .collect::<BTreeMap<_, _>>();
         let discovery = self.discovery_profile()?;
-        for model in additional {
-            let mut entry = local.remove(&model.base.slug).unwrap_or_else(|| {
-                let mut member = ModelDefinition::compatible(&model.base.slug);
+        for (id, patch) in &self.catalog.models {
+            if !patch.manual {
+                continue;
+            }
+            let mut entry = local.remove(id).unwrap_or_else(|| {
+                let mut model = CatalogModel::compatible(id);
+                model.spec.metadata.display_name = id.clone();
                 if let Some(discovery) = &discovery {
-                    member
-                        .extra
+                    model
+                        .spec
                         .binding
                         .set_transport(discovery.transport.clone());
                 }
-                AccountModelEntry::new(member, AccountModelOrigin::Manual)
+                AccountModelEntry::new(model, AccountModelOrigin::Manual)
             });
-            model.apply(&mut entry.model)?;
-            entry.reference_usd_per_mtok = model.reference_usd_per_mtok;
             entry.origin = AccountModelOrigin::Manual;
-            local.insert(model.base.slug.clone(), entry);
+            local.insert(id.clone(), entry);
         }
         // Speed candidates come from this account's online catalog.
         for entry in local.values_mut() {
             entry
                 .model
-                .extra
+                .spec
                 .parameters
                 .retain(|parameter| parameter.name != "service_tier");
         }
-        let Some(overlay) = overlay else {
-            return Ok(local.into_values().collect());
-        };
+        let overlay = overlay.unwrap_or_default();
         let online_priorities: HashMap<_, _> = overlay
             .iter()
             .filter_map(|model| {
-                let priority = model.base.fields.get("priority")?.as_i64()?;
-                Some((model.base.slug.as_str(), priority))
+                let priority = model.extensions.get("priority")?.as_i64()?;
+                Some((model.spec.metadata.model_id.as_str(), priority))
             })
             .collect();
-        let mut entries = local.clone();
+        let mut entries = local;
         let mut subscription_entries = Vec::new();
         let policy = registry.resolve(&self.protocol)?.discovery;
         for observed in overlay {
-            let declared = local.get(&observed.base.slug);
+            let declared = entries.get(&observed.spec.metadata.model_id);
             let enriched = declared.and_then(|entry| {
                 discovery.as_ref().and_then(|discovery| {
                     crate::protocol::discovery::enrich_unknown_model_fallback(
@@ -969,29 +984,12 @@ impl AccountConfig {
             let is_manual =
                 declared.is_some_and(|entry| entry.origin == AccountModelOrigin::Manual);
             let mut model = observed.clone();
-            if let Some(declared) = declared {
-                observation::apply_field(
-                    &mut model,
-                    &declared.model,
-                    ModelMetadataField::BaseInstructions,
-                );
-            }
-            model.base.display_name =
-                observation::resolve_display_name(observed, declared.map(|entry| &entry.model));
-            model.extra.standard_tariffs = declared
-                .map(|entry| entry.model.extra.standard_tariffs.clone())
-                .unwrap_or_default();
+            super::model_catalog::resolve_observation(&mut model, declared.map(|e| &e.model));
             if self.protocol == minimax::ID {
                 // The online list has no price evidence. Resolve rates under the current
                 // endpoint and region, independently of when the overlay was collected.
-                model.extra.pricing = Default::default();
-                model.extra.account_pricing_source = None;
-            }
-            if let Some(manual) = additional
-                .iter()
-                .find(|model| model.base.slug == observed.base.slug)
-            {
-                manual.apply(&mut model)?;
+                model.rates.pricing = Default::default();
+                model.rates.account_pricing_source = None;
             }
             let origin = if is_manual {
                 AccountModelOrigin::Manual
@@ -999,39 +997,42 @@ impl AccountConfig {
                 AccountModelOrigin::Online
             };
             let mut entry = AccountModelEntry::new(model, origin);
-            entry.reference_usd_per_mtok = declared.and_then(|entry| entry.reference_usd_per_mtok);
             if subscription {
+                self.apply_model_config(&mut entry, policy)?;
                 entry
                     .model
-                    .extra
+                    .spec
                     .binding
                     .set_transport(crate::model::ModelTransportProfile::responses_http());
                 // Never advertise an override that broadens a SIWC service capability.
                 pl_model_wire::protocol::chatgpt::restrict_inputs(&mut entry.model);
                 entry
                     .model
-                    .extra
+                    .spec
                     .capabilities
                     .tools
                     .programmatic_tool_calling = false;
-                if let crate::model::ModelProtocolOptions::Responses(options) =
-                    &mut entry.model.extra.binding.request.protocol
+                if let crate::model::ProtocolModel::Responses(options) =
+                    &mut entry.model.spec.binding.request.protocol
                 {
                     options.programmatic_tool_calling = false;
                 }
                 subscription_entries.push(entry);
             } else {
-                entries.insert(entry.model.base.slug.clone(), entry);
+                entries.insert(entry.model.spec.metadata.model_id.clone(), entry);
             }
         }
         if subscription {
             return Ok(subscription_entries);
         }
         let mut entries: Vec<_> = entries.into_values().collect();
+        for entry in &mut entries {
+            self.apply_model_config(entry, policy)?;
+        }
         if !online_priorities.is_empty() {
             // Stable sorting preserves the existing model ID order within ties and unranked rows.
             entries.sort_by_key(|entry| {
-                let priority = online_priorities.get(entry.model.base.slug.as_str());
+                let priority = online_priorities.get(entry.model.spec.metadata.model_id.as_str());
                 (priority.is_none(), priority)
             });
         }
@@ -1042,7 +1043,7 @@ impl AccountConfig {
     /// The host owns query identity/generation checks and durable publication ordering.
     /// # Errors
     /// Explicit/unsupported catalogs or any invalid declaration reject the whole observation.
-    pub fn set_model_catalog_overlay(&mut self, models: Vec<ModelDefinition>) -> Result<()> {
+    pub fn set_model_catalog_overlay(&mut self, models: Vec<CatalogModel>) -> Result<()> {
         if self.uses_chatgpt_subscription() {
             return Err(PureError::ConfigError(
                 "ChatGPT catalog publication requires its official query identity".into(),
@@ -1059,7 +1060,7 @@ impl AccountConfig {
     pub fn set_chatgpt_catalog_overlay(
         &mut self,
         identity: &str,
-        models: Vec<ModelDefinition>,
+        models: Vec<CatalogModel>,
     ) -> Result<()> {
         self.validate_chatgpt_catalog_overlay(identity, &models)?;
         self.install_catalog_overlay(models, Some(ChatGptCatalogState::Staged(identity.into())))
@@ -1069,7 +1070,7 @@ impl AccountConfig {
     pub fn validate_chatgpt_catalog_overlay(
         &self,
         identity: &str,
-        models: &[ModelDefinition],
+        models: &[CatalogModel],
     ) -> Result<()> {
         self.validate_chatgpt_catalog_identity(identity)?;
         self.validate_catalog_observation(models)
@@ -1106,8 +1107,8 @@ impl AccountConfig {
             .iter()
             .map(|model| {
                 (
-                    model.base.slug.clone(),
-                    model.extra.capabilities.supports_web_search()
+                    model.spec.metadata.model_id.clone(),
+                    model.spec.capabilities.supports_web_search()
                         && model.observation.as_ref().is_some_and(|obs| {
                             obs.fields.contains_key(&ModelMetadataField::WebSearch)
                         }),
@@ -1125,24 +1126,15 @@ impl AccountConfig {
 
     fn install_catalog_overlay(
         &mut self,
-        mut models: Vec<ModelDefinition>,
+        mut models: Vec<CatalogModel>,
         chatgpt_state: Option<ChatGptCatalogState>,
     ) -> Result<()> {
         if chatgpt_state.is_none() {
             self.validate_catalog_observation(&models)?;
         }
-        // System prompt templates come from local declarations. Old caches can still decode
-        // their observation marker, which must be discarded along with the template.
+        // 只有本地声明可以提供系统指令。
         for model in &mut models {
-            model.base.model_messages.instructions_template.clear();
-            if let Some(observation) = &mut model.observation {
-                observation
-                    .fields
-                    .remove(&ModelMetadataField::BaseInstructions);
-                observation
-                    .budgets
-                    .remove(&ModelMetadataField::BaseInstructions);
-            }
+            model.spec.metadata.instructions.clear();
         }
         self.resolved_catalog = None;
         self.chatgpt_catalog_state = chatgpt_state;
@@ -1150,7 +1142,7 @@ impl AccountConfig {
         Ok(())
     }
 
-    fn validate_catalog_observation(&self, models: &[ModelDefinition]) -> Result<()> {
+    fn validate_catalog_observation(&self, models: &[CatalogModel]) -> Result<()> {
         let Some(discovery) = self.discovery_profile()? else {
             return Err(PureError::Protocol(
                 "model catalog observation is unsupported".into(),
@@ -1160,7 +1152,7 @@ impl AccountConfig {
             .map_err(|_| PureError::Protocol("invalid model catalog observation".into()))?;
         if models.iter().any(|model| {
             !crate::protocol::discovery::valid_discovery_transport(
-                &model.extra.binding.transport,
+                &model.spec.binding.transport(),
                 &discovery.transport,
             )
         }) {
@@ -1188,11 +1180,9 @@ impl AccountConfig {
                 }),
             );
         }
-        match &self.catalog {
-            AccountModelCatalogConfig::Bundled { catalog, .. } => {
-                Ok(builtin_model_catalog(catalog)?.discovery)
-            }
-            AccountModelCatalogConfig::Explicit { .. } => Ok(Some(super::ModelCatalogDiscovery {
+        match &self.catalog.bundled {
+            Some(catalog) => Ok(builtin_model_catalog(catalog)?.discovery),
+            None => Ok(Some(super::ModelCatalogDiscovery {
                 transport: crate::model::ModelTransportProfile::chat_completions_http(),
             })),
         }
@@ -1212,11 +1202,7 @@ impl AccountConfig {
         self.resolved_catalog = None;
     }
 
-    pub(crate) fn model_observations(&self) -> &[ModelDefinition] {
-        self.model_catalog_overlay.as_deref().unwrap_or_default()
-    }
-
-    pub(crate) fn clear_resolved_catalog(&mut self) {
+    pub fn clear_resolved_catalog(&mut self) {
         self.resolved_catalog = None;
     }
     pub(crate) fn set_resolved_catalog(&mut self, entries: Vec<AccountModelEntry>) {
@@ -1232,102 +1218,48 @@ impl AccountConfig {
     }
 
     /// 返回按模型 model_id 保存的当前连接方式 override。
-    pub fn connection_overrides(&self) -> &BTreeMap<String, ConnectionMode> {
-        match &self.catalog {
-            AccountModelCatalogConfig::Bundled {
-                connection_overrides,
-                ..
-            }
-            | AccountModelCatalogConfig::Explicit {
-                connection_overrides,
-                ..
-            } => connection_overrides,
-        }
+    pub fn connection_overrides(&self) -> BTreeMap<String, ConnectionMode> {
+        self.catalog
+            .models
+            .iter()
+            .filter_map(|(id, m)| m.connection.map(|value| (id.clone(), value)))
+            .collect()
     }
-
-    /// 返回按模型 model_id 保存的上下文压缩阈值用户覆盖。
-    ///
-    /// 覆盖值独立于 [`ModelDefinition::auto_compact_token_limit`] 默认元信息，缺省表示使用模型默认值。
-    pub fn auto_compact_overrides(&self) -> &BTreeMap<String, u64> {
-        match &self.catalog {
-            AccountModelCatalogConfig::Bundled {
-                auto_compact_overrides,
-                ..
-            }
-            | AccountModelCatalogConfig::Explicit {
-                auto_compact_overrides,
-                ..
-            } => auto_compact_overrides,
-        }
+    pub fn auto_compact_overrides(&self) -> BTreeMap<String, u64> {
+        self.catalog
+            .models
+            .iter()
+            .filter_map(|(id, m)| m.auto_compact_limit.map(|value| (id.clone(), value)))
+            .collect()
     }
 
     /// 返回可由产品编辑的模型列表，不包含 PL 内置只读模型。
-    pub fn editable_models(&self) -> Result<Vec<ModelDefinition>> {
+    pub fn editable_models(&self) -> Result<Vec<CatalogModel>> {
+        let policy = crate::protocol::builtin_protocols()
+            .resolve(&self.protocol)?
+            .discovery;
         let discovery = self.discovery_profile()?;
-        self.model_overrides()
+        self.catalog
+            .models
             .iter()
-            .map(|patch| {
-                let mut model = ModelDefinition::compatible(&patch.base.slug);
+            .filter(|(_, m)| m.manual)
+            .map(|(id, patch)| {
+                let mut model = CatalogModel::compatible(id);
                 if let Some(profile) = &discovery {
-                    model.extra.binding.set_transport(profile.transport.clone());
+                    model.spec.binding.set_transport(profile.transport.clone());
                 }
-                patch.apply(&mut model)?;
+                patch.apply(&mut model, policy)?;
                 Ok(model)
             })
             .collect()
     }
 
-    pub fn model_overrides(&self) -> &[AccountModelOverride] {
-        match &self.catalog {
-            AccountModelCatalogConfig::Bundled {
-                additional_models, ..
-            } => additional_models,
-            AccountModelCatalogConfig::Explicit { models, .. } => models,
-        }
-    }
-
-    /// 删除一个手动模型（`additional_models` / `Explicit.models`）。
-    ///
-    /// 同时删除该 model_id 的 connection override 与 auto-compact override。
-    /// 非手动条目（在线或内置模型）与不存在的 model_id 返回类型化配置错误，不改变任何状态。
-    ///
-    /// # Errors
-    ///
-    /// 仅接受 `Bundled.additional_models` 或 `Explicit.models` 中的精确 model_id。成功时删除该
-    /// 手动条目及其 `connection_overrides`、`auto_compact_overrides`，不修改 overlay 与
-    /// 角色路由选择。非手动或不存在的 model_id 返回 `PureError::ConfigError`，且状态零修改。
+    /// 删除手动成员及其配置，不修改在线观测和角色路由。
     pub fn remove_manual_model(&mut self, model_id: &str) -> Result<()> {
-        if !self
-            .model_overrides()
-            .iter()
-            .any(|model| model.base.slug == model_id)
-        {
+        if !self.catalog.is_manual(model_id) {
             return Err(PureError::ConfigError(format!("unknown model: {model_id}")));
         }
-        match &mut self.catalog {
-            AccountModelCatalogConfig::Bundled {
-                additional_models,
-                connection_overrides,
-                auto_compact_overrides,
-                ..
-            } => {
-                additional_models.retain(|model| model.base.slug != model_id);
-                connection_overrides.remove(model_id);
-                auto_compact_overrides.remove(model_id);
-            }
-            AccountModelCatalogConfig::Explicit {
-                models,
-                connection_overrides,
-                auto_compact_overrides,
-                ..
-            } => {
-                models.retain(|model| model.base.slug != model_id);
-                connection_overrides.remove(model_id);
-                auto_compact_overrides.remove(model_id);
-            }
-        }
-        // 手工成员被删除后，移除对应的显式启用覆盖。
-        self.model_enabled_overrides.remove(model_id);
+        self.catalog.models.remove(model_id);
         self.resolved_catalog = None;
         Ok(())
     }
@@ -1337,13 +1269,12 @@ impl AccountConfig {
         let catalog = self.catalog_membership(crate::protocol::builtin_protocols())?;
         let selected = catalog
             .iter()
-            .find(|candidate| candidate.model.base.slug == model)
+            .find(|candidate| candidate.model.spec.metadata.model_id == model)
             .map(|candidate| &candidate.model)
             .ok_or_else(|| PureError::ConfigError(format!("unknown model: {model}")))?;
         if !selected
-            .extra
+            .spec
             .binding
-            .transport
             .supported_connection_modes
             .contains(&mode)
         {
@@ -1351,26 +1282,14 @@ impl AccountConfig {
                 "model {model} does not support connection mode {mode:?}"
             )));
         }
-        if selected.extra.binding.transport.default_connection_mode == mode {
-            self.connection_overrides_mut().remove(model);
-        } else {
-            self.connection_overrides_mut()
-                .insert(model.to_string(), mode);
-        }
+        self.catalog
+            .models
+            .entry(model.into())
+            .or_default()
+            .connection = (selected.spec.binding.default_connection_mode != mode).then_some(mode);
+        self.catalog.prune_empty();
+        self.resolved_catalog = None;
         Ok(())
-    }
-
-    fn connection_overrides_mut(&mut self) -> &mut BTreeMap<String, ConnectionMode> {
-        match &mut self.catalog {
-            AccountModelCatalogConfig::Bundled {
-                connection_overrides,
-                ..
-            }
-            | AccountModelCatalogConfig::Explicit {
-                connection_overrides,
-                ..
-            } => connection_overrides,
-        }
     }
 
     /// 保存或清除某模型的上下文压缩阈值用户覆盖。
@@ -1385,7 +1304,7 @@ impl AccountConfig {
         let catalog = self.effective_catalog(None)?;
         let selected = catalog
             .iter()
-            .find(|candidate| candidate.model.base.slug == model)
+            .find(|candidate| candidate.model.spec.metadata.model_id == model)
             .map(|candidate| &candidate.model)
             .ok_or_else(|| PureError::ConfigError(format!("unknown model: {model}")))?;
         let restore_default = match limit {
@@ -1406,14 +1325,12 @@ impl AccountConfig {
                 false
             }
         };
-        if restore_default {
-            self.auto_compact_overrides_mut().remove(model);
-        } else {
-            self.auto_compact_overrides_mut().insert(
-                model.to_string(),
-                limit.expect("positive override is present"),
-            );
-        }
+        self.catalog
+            .models
+            .entry(model.into())
+            .or_default()
+            .auto_compact_limit = if restore_default { None } else { limit };
+        self.catalog.prune_empty();
         self.refresh_resolved_catalog_context(Some(model))?;
         Ok(())
     }
@@ -1425,9 +1342,11 @@ impl AccountConfig {
         overrides: BTreeMap<String, u64>,
     ) -> Result<()> {
         let catalog = self.effective_catalog(None)?;
-        let previous = self.auto_compact_overrides().clone();
+        let previous = self.auto_compact_overrides();
         let mut candidate = self.clone();
-        candidate.auto_compact_overrides_mut().clear();
+        for item in candidate.catalog.models.values_mut() {
+            item.auto_compact_limit = None;
+        }
         for (model, limit) in overrides {
             if limit == 0 {
                 return Err(PureError::ConfigError(
@@ -1435,13 +1354,22 @@ impl AccountConfig {
                 ));
             }
             if previous.get(&model) == Some(&limit) {
-                candidate.auto_compact_overrides_mut().insert(model, limit);
-            } else if catalog.iter().any(|entry| entry.model.base.slug == model) {
+                candidate
+                    .catalog
+                    .models
+                    .entry(model)
+                    .or_default()
+                    .auto_compact_limit = Some(limit);
+            } else if catalog
+                .iter()
+                .any(|entry| entry.model.spec.metadata.model_id == model)
+            {
                 candidate.set_model_auto_compact_override(&model, Some(limit))?;
             } else {
                 return Err(PureError::ConfigError(format!("unknown model: {model}")));
             }
         }
+        candidate.catalog.prune_empty();
         candidate.refresh_resolved_catalog_context(None)?;
         *self = candidate;
         Ok(())
@@ -1449,7 +1377,12 @@ impl AccountConfig {
 
     pub(crate) fn resolve_entries_context(&self, entries: &mut [AccountModelEntry]) -> Result<()> {
         let bundled_slugs = self.bundled_model_slugs()?;
-        apply_entries_context(entries, &bundled_slugs, self.auto_compact_overrides(), None);
+        apply_entries_context(
+            entries,
+            &bundled_slugs,
+            &self.auto_compact_overrides(),
+            None,
+        );
         Ok(())
     }
 
@@ -1458,7 +1391,7 @@ impl AccountConfig {
             return Ok(());
         }
         let bundled_slugs = self.bundled_model_slugs()?;
-        let overrides = self.auto_compact_overrides().clone();
+        let overrides = self.auto_compact_overrides();
         if let Some(catalog) = &mut self.resolved_catalog {
             apply_entries_context(catalog, &bundled_slugs, &overrides, only_model);
         }
@@ -1466,15 +1399,13 @@ impl AccountConfig {
     }
 
     fn bundled_model_slugs(&self) -> Result<BTreeSet<String>> {
-        match &self.catalog {
-            AccountModelCatalogConfig::Bundled { catalog, .. } => {
-                Ok(builtin_model_catalog(catalog)?
-                    .models
-                    .into_iter()
-                    .map(|model| model.base.slug)
-                    .collect())
-            }
-            AccountModelCatalogConfig::Explicit { .. } => Ok(BTreeSet::new()),
+        match &self.catalog.bundled {
+            Some(catalog) => Ok(builtin_model_catalog(catalog)?
+                .models
+                .into_iter()
+                .map(|model| model.spec.metadata.model_id)
+                .collect()),
+            None => Ok(BTreeSet::new()),
         }
     }
 
@@ -1489,20 +1420,6 @@ impl AccountConfig {
         }
     }
 
-    fn auto_compact_overrides_mut(&mut self) -> &mut BTreeMap<String, u64> {
-        match &mut self.catalog {
-            AccountModelCatalogConfig::Bundled {
-                auto_compact_overrides,
-                ..
-            }
-            | AccountModelCatalogConfig::Explicit {
-                auto_compact_overrides,
-                ..
-            } => auto_compact_overrides,
-        }
-    }
-
-    /// 解析不包含模型与 transport 事实的 runtime endpoint。
     pub fn to_endpoint(&self) -> Result<ProtocolEndpoint> {
         self.to_endpoint_with_registry(crate::protocol::builtin_protocols())
     }
@@ -1630,6 +1547,17 @@ impl AccountConfig {
             )));
         }
         self.validate_template_binding(account_id)?;
+        for (id, patch) in &self.catalog.models {
+            if id.trim().is_empty() || id.trim() != id {
+                return Err(PureError::ConfigError(format!(
+                    "account {account_id} invalid model ID: {id}"
+                )));
+            }
+            patch.validate()?;
+            if let Some(reference) = &patch.reference {
+                reference.resolve()?;
+            }
+        }
         // SIWC's catalog contains only currently authorized members. Even on a strict
         // validation pass, withdrawn overrides are harmless; the routes themselves
         // must still resolve before they can be used.
@@ -1637,9 +1565,9 @@ impl AccountConfig {
             || (!strict_availability && self.has_dynamic_model_membership()?);
         let models = apply_connection_overrides(
             self.catalog_membership(crate::protocol::builtin_protocols())?,
-            self.connection_overrides(),
+            &self.connection_overrides(),
             allow_unavailable,
-            self.model_overrides(),
+            &self.catalog,
         )?
         .into_iter()
         .map(|entry| entry.model)
@@ -1657,20 +1585,20 @@ impl AccountConfig {
             model
                 .validate_media_contract()
                 .map_err(|error| PureError::ConfigError(error.to_string()))?;
-            if model.base.slug.trim().is_empty() {
+            if model.spec.metadata.model_id.trim().is_empty() {
                 return Err(PureError::ConfigError(format!(
                     "account {account_id} contains a model with empty model_id"
                 )));
             }
-            if !model_ids.insert(model.base.slug.as_str()) {
+            if !model_ids.insert(model.spec.metadata.model_id.as_str()) {
                 return Err(PureError::ConfigError(format!(
                     "account {account_id} contains duplicate model: {}",
-                    model.base.slug
+                    model.spec.metadata.model_id
                 )));
             }
         }
         for (model_id, limit) in self.auto_compact_overrides() {
-            if *limit == 0 {
+            if limit == 0 {
                 return Err(PureError::ConfigError(format!(
                     "account {account_id} model {model_id} auto compact limit must be a positive integer"
                 )));
@@ -1681,7 +1609,7 @@ impl AccountConfig {
                 )));
             }
         }
-        for model_id in self.model_enabled_overrides.keys() {
+        for model_id in self.model_enabled_overrides().keys() {
             if model_id.trim().is_empty() {
                 return Err(PureError::ConfigError(format!(
                     "account {account_id} contains an empty model enablement override"
@@ -1710,22 +1638,13 @@ impl AccountConfig {
                     "account {account_id} references unknown template: {template_id}"
                 ))
             })?;
-        match &self.catalog {
-            AccountModelCatalogConfig::Bundled { catalog, .. }
-                if catalog == &template.model_catalog =>
-            {
-                Ok(())
-            }
-            AccountModelCatalogConfig::Bundled { catalog, .. } => {
-                Err(PureError::ConfigError(format!(
-                    "account {account_id} catalog {catalog} does not match template {template_id}"
-                )))
-            }
-            AccountModelCatalogConfig::Explicit { .. } => {
-                if matches!(
-                    template.account.catalog,
-                    AccountModelCatalogConfig::Explicit { .. }
-                ) {
+        match &self.catalog.bundled {
+            Some(catalog) if catalog == &template.model_catalog => Ok(()),
+            Some(catalog) => Err(PureError::ConfigError(format!(
+                "account {account_id} catalog {catalog} does not match template {template_id}"
+            ))),
+            None => {
+                if template.account.catalog.bundled.is_none() {
                     Ok(())
                 } else {
                     Err(PureError::ConfigError(format!(
@@ -1744,12 +1663,14 @@ fn apply_entries_context(
     only_model: Option<&str>,
 ) {
     for entry in entries {
-        if only_model.is_some_and(|model| entry.model.base.slug != model) {
+        if only_model.is_some_and(|model| entry.model.spec.metadata.model_id != model) {
             continue;
         }
-        let policy =
-            AccountConfig::auto_compact_default_policy(&entry.model.base.slug, bundled_slugs);
-        let override_limit = overrides.get(&entry.model.base.slug).copied();
+        let policy = AccountConfig::auto_compact_default_policy(
+            &entry.model.spec.metadata.model_id,
+            bundled_slugs,
+        );
+        let override_limit = overrides.get(&entry.model.spec.metadata.model_id).copied();
         entry.context = entry.model.resolve_context(override_limit, policy);
     }
 }
@@ -1758,16 +1679,16 @@ fn apply_connection_overrides(
     mut entries: Vec<AccountModelEntry>,
     overrides: &BTreeMap<String, ConnectionMode>,
     allow_unavailable: bool,
-    editable_models: &[AccountModelOverride],
+    catalog: &AccountModelCatalogConfig,
 ) -> Result<Vec<AccountModelEntry>> {
     for entry in &entries {
         // A user override must never repair an invalid declared transport profile.
         entry
             .model
-            .extra
+            .spec
             .binding
-            .transport
-            .validate(&entry.model.base.slug)
+            .transport()
+            .validate(&entry.model.spec.metadata.model_id)
             .map_err(|error| PureError::ConfigError(error.to_string()))?;
     }
     for (model_id, mode) in overrides {
@@ -1778,7 +1699,7 @@ fn apply_connection_overrides(
         }
         let Some(entry) = entries
             .iter_mut()
-            .find(|entry| entry.model.base.slug == *model_id)
+            .find(|entry| entry.model.spec.metadata.model_id == *model_id)
         else {
             if allow_unavailable {
                 continue;
@@ -1789,17 +1710,12 @@ fn apply_connection_overrides(
         };
         if !entry
             .model
-            .extra
+            .spec
             .binding
-            .transport
             .supported_connection_modes
             .contains(mode)
         {
-            if allow_unavailable
-                && !editable_models
-                    .iter()
-                    .any(|manual| manual.base.slug == *model_id)
-            {
+            if allow_unavailable && !catalog.is_manual(model_id) {
                 // Preserve desired state, but keep the current display profile valid.
                 // Route availability/strict resolution must reject this saved selection.
                 continue;
@@ -1808,7 +1724,7 @@ fn apply_connection_overrides(
                 "model {model_id} does not support connection mode {mode:?}"
             )));
         }
-        entry.model.extra.binding.transport.default_connection_mode = *mode;
+        entry.model.spec.binding.default_connection_mode = *mode;
     }
     Ok(entries)
 }
@@ -1938,7 +1854,7 @@ mod remote_compaction_policy_tests {
                 "fixture",
                 "https://example.test/v1",
             ),
-            vec![crate::model::ModelDefinition::compatible("fixture-model")],
+            vec![crate::model::CatalogModel::compatible("fixture-model")],
         );
         let default = serde_json::to_value(&account).unwrap();
         assert_eq!(

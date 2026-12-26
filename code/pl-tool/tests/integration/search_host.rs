@@ -15,7 +15,7 @@ use axum::{
 use pl_agent_tool::Tool;
 use pl_model::{
     config::{AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig},
-    model::ModelDefinition,
+    model::CatalogModel,
 };
 use pl_model_openai_deepseek::tools::ToolsError;
 use pl_tool::{binding::prepare_native_tool, lua::LuaTool, search::*};
@@ -185,18 +185,18 @@ async fn standalone_openai_search_sends_the_current_gpt_model_or_luna() {
     let fallback_id = AccountId::new("a-search").unwrap();
     let current_id = AccountId::new("b-conversation").unwrap();
     let external_id = AccountId::new("c-compatible").unwrap();
-    let mut gpt = ModelDefinition::compatible("gpt-6.1-sol");
-    gpt.extra.capabilities.tools.function_calling = true;
-    let mut alias = ModelDefinition::compatible("custom-alias");
-    alias.extra.binding.request.api_model = Some("gpt-6.2-sol".into());
-    alias.extra.capabilities.tools.function_calling = true;
-    let mut other = ModelDefinition::compatible("other-gpt-model");
-    other.extra.capabilities.tools.function_calling = true;
+    let mut gpt = CatalogModel::compatible("gpt-6.1-sol");
+    gpt.spec.capabilities.tools.function_calling = true;
+    let mut alias = CatalogModel::compatible("custom-alias");
+    alias.spec.binding.request.api_model = Some("gpt-6.2-sol".into());
+    alias.spec.capabilities.tools.function_calling = true;
+    let mut other = CatalogModel::compatible("other-gpt-model");
+    other.spec.capabilities.tools.function_calling = true;
     let models = AgentModelConfig {
         accounts: [
             (
                 fallback_id.clone(),
-                openai_account(vec![ModelDefinition::compatible("gpt-6-sol")]),
+                openai_account(vec![CatalogModel::compatible("gpt-6-sol")]),
             ),
             (current_id.clone(), openai_account(vec![gpt, alias])),
             (
@@ -305,8 +305,8 @@ async fn deepseek_hosts_keep_real_client_wire_sources_and_observed_failures() {
     endpoint.service_capabilities.web_search.standalone =
         Some(pl_model::protocol::providers::deepseek::SEARCH_DIALECT);
     let account_id = AccountId::new("deepseek-search").unwrap();
-    let mut model = ModelDefinition::compatible("deepseek-v4-flash");
-    model.extra.capabilities.tools.function_calling = true;
+    let mut model = CatalogModel::compatible("deepseek-v4-flash");
+    model.spec.capabilities.tools.function_calling = true;
     let models = AgentModelConfig {
         accounts: [(
             account_id.clone(),

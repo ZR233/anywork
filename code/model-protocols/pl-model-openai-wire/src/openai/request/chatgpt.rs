@@ -31,17 +31,17 @@ const FORBIDDEN: &[&str] = &[
 ];
 
 pub(super) fn validate_model_overrides(
-    model: &crate::model::ModelDefinition,
+    model: &crate::model::ModelSpec,
     request: &CompletionRequest,
     original: &Map<String, Value>,
 ) -> Result<()> {
     let mut fixed = original.clone();
     pl_model_wire::completion::request_support::merge_base_body(
         &mut fixed,
-        &model.extra.binding.request.body,
+        &model.binding.request.body,
     );
     validate_body(&fixed, original)?;
-    for parameter in model.parameters() {
+    for parameter in model.parameters.iter() {
         if parameter.name != "effort" {
             continue;
         }

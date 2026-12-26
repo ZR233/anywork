@@ -186,9 +186,12 @@ mod tests {
             .effective_catalog(None)?
             .into_iter()
             .map(|entry| entry.model)
-            .filter(|model| model.base.slug == selector.model_id)
+            .filter(|model| model.spec.metadata.model_id == selector.model_id)
             .map(|mut model| {
-                model.extra.binding.transport = subscription_transport.clone();
+                model
+                    .spec
+                    .binding
+                    .set_transport(subscription_transport.clone());
                 model
             })
             .collect();
@@ -262,7 +265,7 @@ mod tests {
                     "Local admission fixture",
                     "http://127.0.0.1:1",
                 ),
-                vec![pl_model::model::ModelDefinition::compatible(
+                vec![pl_model::model::CatalogModel::compatible(
                     &selector.model_id,
                 )],
             ),

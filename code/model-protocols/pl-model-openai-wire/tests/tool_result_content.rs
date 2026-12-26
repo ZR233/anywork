@@ -6,8 +6,8 @@ use pl_model_wire::{
         ToolResultRecord, ToolSpec,
     },
     model::{
-        MediaRepresentation, MediaWireFormat, ModelDefinition, ModelMediaInputProfile,
-        ModelModality, ModelTransportProfile,
+        CatalogModel, MediaRepresentation, MediaWireFormat, ModelMediaInputProfile, ModelModality,
+        ModelTransportProfile,
     },
     protocol::{InstructionWireRole, WireApi},
 };
@@ -29,10 +29,10 @@ fn message(role: MessageRole, content: MessageContent) -> Message {
 fn attachment_codecs_require_matching_wire_parts_for_each_occurrence() {
     use pl_model_wire::files::WirePart;
     for api in [WireApi::ChatCompletions, WireApi::Responses] {
-        let mut model = ModelDefinition::compatible("wire-contract");
+        let mut model = CatalogModel::compatible("wire-contract");
         if api == WireApi::Responses {
             model
-                .extra
+                .spec
                 .binding
                 .set_transport(ModelTransportProfile::responses_http());
         }
@@ -53,7 +53,7 @@ fn attachment_codecs_require_matching_wire_parts_for_each_occurrence() {
                 api,
                 InstructionWireRole::System,
                 request,
-                &model,
+                &model.spec,
                 None,
                 false,
             )
@@ -109,12 +109,12 @@ fn attachment_codecs_require_matching_wire_parts_for_each_occurrence() {
 
 #[test]
 fn responses_custom_output_keeps_ordered_text_image_and_file_parts() {
-    let mut model = ModelDefinition::compatible("responses-custom-fixture");
+    let mut model = CatalogModel::compatible("responses-custom-fixture");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    model.extra.binding.request.media = [
+    model.spec.binding.request.media = [
         (ModelModality::Image, MediaWireFormat::ResponsesInputImage),
         (ModelModality::File, MediaWireFormat::ResponsesInputFile),
     ]
@@ -223,7 +223,7 @@ fn responses_custom_output_keeps_ordered_text_image_and_file_parts() {
             WireApi::Responses,
             InstructionWireRole::Developer,
             request,
-            &model,
+            &model.spec,
             None,
             false,
         )

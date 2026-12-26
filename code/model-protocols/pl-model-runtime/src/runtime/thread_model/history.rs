@@ -149,7 +149,9 @@ fn foreign_call(
     ids: &mut BTreeSet<String>,
 ) -> ToolCallRecord {
     let model = runtime.model();
-    let mut id = runtime.codec.foreign_call_id(model, source.wire_api, call);
+    let mut id = runtime
+        .codec
+        .foreign_call_id(&model.spec, source.wire_api, call);
     // Sanitization and truncation are not injective. Resolve collisions within this
     // assistant batch only, never by treating a prior attempt's ID as a Core identity.
     if id.is_empty() || !ids.insert(id.clone()) {
@@ -167,8 +169,7 @@ fn foreign_call(
     record.call_id = id;
     record.caller = None;
     if binding.arguments.format() == "text/plain" {
-        let projection =
-            ToolProjection::for_endpoint(runtime.endpoint(), &model.extra.capabilities);
+        let projection = ToolProjection::for_endpoint(runtime.endpoint(), &model.spec.capabilities);
         // Authorized ChatGPT routes keep the frozen tool plan without applying
         // the generic API's custom-to-JSON conversion (runtime::context).
         if runtime.endpoint().authorization.is_some() || projection.sends_custom(&record.name) {

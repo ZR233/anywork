@@ -7,8 +7,8 @@ use pl_model::{
         Message, MessageContent, MessageRole, ReasoningConfig, ToolResultRecord, ToolSpec,
     },
     config::{
-        AccountConfig, AccountId, AccountModelCatalogConfig, AgentModelConfig, AgentRoleId,
-        BillingKind, ModelRouteConfig, ResolvedModelRoute, builtin_account_catalog,
+        AccountConfig, AccountId, AgentModelConfig, AgentRoleId, BillingKind, ModelRouteConfig,
+        ResolvedModelRoute, builtin_account_catalog,
     },
     model::{
         AccountTariff, BillingPolicy, ChargeEvidence, CostUnknownReason, CostValue, ModelModality,
@@ -191,16 +191,14 @@ fn wrong_minimax_key_fails_endpoint_and_frozen_route_but_missing_key_is_repairab
         assert_wrong_key(account.to_endpoint().unwrap_err());
 
         account.http_headers = None;
-        let AccountModelCatalogConfig::Bundled {
-            additional_models, ..
-        } = &mut account.catalog
-        else {
-            panic!("expected regional catalog");
-        };
-        additional_models.push(serde_json::from_value(json!({
-            "base": {"slug": M4},
-            "extra": {"binding": {"request": {"headers": {"Authorization": format!("Bearer {wrong}")}}}}
-        })).unwrap());
+        assert!(account.catalog.bundled.is_some());
+        account.catalog.models.insert(
+            M4.into(),
+            serde_json::from_value(json!({
+                "manual":true, "headers":{"Authorization":format!("Bearer {wrong}")}
+            }))
+            .unwrap(),
+        );
         assert!(
             account.to_endpoint().is_ok(),
             "account-only use has no model headers"
@@ -385,11 +383,14 @@ fn minimax_templates_publish_four_distinct_identities_with_two_shared_catalogs()
         for (model_id, output, threshold) in [(M4, 262_144, 735_808), (FLASH, 524_288, 473_664)] {
             let entry = models
                 .iter()
-                .find(|entry| entry.model.base.slug == model_id)
+                .find(|entry| entry.model.spec.metadata.model_id == model_id)
                 .unwrap();
-            assert_eq!(entry.model.base.context_window, Some(1_000_000));
-            assert_eq!(entry.model.base.max_context_window, Some(1_000_000));
-            assert_eq!(entry.model.extra.max_output_tokens, Some(output));
+            assert_eq!(entry.model.spec.metadata.context_window, Some(1_000_000));
+            assert_eq!(
+                entry.model.spec.metadata.max_context_window,
+                Some(1_000_000)
+            );
+            assert_eq!(entry.model.spec.max_output_tokens, Some(output));
             assert_eq!(
                 entry.context.auto_compact_limit,
                 Some(threshold),
@@ -403,7 +404,7 @@ fn minimax_templates_publish_four_distinct_identities_with_two_shared_catalogs()
             let models = account.effective_catalog(None).unwrap();
             let model = models
                 .iter()
-                .find(|entry| entry.model.base.slug == M4)
+                .find(|entry| entry.model.spec.metadata.model_id == M4)
                 .unwrap();
             assert_eq!(
                 model.context.auto_compact_limit,
@@ -441,13 +442,13 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
             .effective_catalog(None)
             .unwrap()
             .into_iter()
-            .find(|entry| entry.model.base.slug == M4)
+            .find(|entry| entry.model.spec.metadata.model_id == M4)
             .unwrap()
             .model;
         let ModelPricing::Rates {
             currency: standard_currency,
             ..
-        } = &m4.extra.standard_tariffs.first().unwrap().pricing
+        } = &m4.rates.standard_tariffs.first().unwrap().pricing
         else {
             panic!("expected the published regional rates");
         };
@@ -489,7 +490,7 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
             route.endpoint.service_capabilities.files,
             FileUploadCapability::NONE
         );
-        assert!(route.model.extra.standard_tariffs.is_empty());
+        assert!(route.model.rates.standard_tariffs.is_empty());
     }
 }
 
@@ -507,10 +508,10 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             assert_eq!(bundled.len(), 2);
             assert_eq!(template.service_capabilities.files.as_str(), "minimax");
             for ((id, output), (input_rate, output_rate, read_rate)) in [(M4,262_144), (FLASH,524_288)].into_iter().zip(prices) {
-                let model = &bundled.iter().find(|entry| entry.model.base.slug == id).unwrap().model;
-                assert_eq!(model.base.context_window, Some(1_000_000));
-                assert_eq!(model.extra.max_output_tokens, Some(output));
-                let tariff = model.extra.standard_tariffs.first().unwrap();
+                let model = &bundled.iter().find(|entry| entry.model.spec.metadata.model_id == id).unwrap().model;
+                assert_eq!(model.spec.metadata.context_window, Some(1_000_000));
+                assert_eq!(model.spec.max_output_tokens, Some(output));
+                let tariff = model.rates.standard_tariffs.first().unwrap();
                 let ModelPricing::Rates { currency: rate_currency, tiers, .. } = &tariff.pricing
                 else {
                     panic!("expected published rates");
@@ -528,7 +529,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             let other = if region == "minimax" { "https://api.minimax.cn/v1" } else { "https://api.minimax.io/v1" };
             account.base_url = other.into();
             assert_eq!(account.service_capabilities().unwrap().files, FileUploadCapability::NONE);
-            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.extra.standard_tariffs.is_empty()));
+            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.rates.standard_tariffs.is_empty()));
 
             let server = Loopback::new().await;
             account.base_url = server.base();
@@ -547,22 +548,22 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             account.set_model_catalog_overlay(models).unwrap();
             let effective = account.effective_catalog(None).unwrap();
             assert_eq!(effective.len(), 3);
-            let m4 = &effective.iter().find(|entry| entry.model.base.slug == M4).unwrap().model;
-            assert_eq!(m4.base.context_window, Some(1_000_000));
-            assert_eq!(m4.extra.max_output_tokens, Some(262_144));
-            assert!(m4.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(m4.extra.standard_tariffs.is_empty());
-            let old = &effective.iter().find(|entry| entry.model.base.slug == M3).unwrap().model;
-            assert!(!old.extra.capabilities.reasoning);
-            assert!(!old.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(old.extra.standard_tariffs.is_empty());
+            let m4 = &effective.iter().find(|entry| entry.model.spec.metadata.model_id == M4).unwrap().model;
+            assert_eq!(m4.spec.metadata.context_window, Some(1_000_000));
+            assert_eq!(m4.spec.max_output_tokens, Some(262_144));
+            assert!(m4.spec.capabilities.supports_input_modality(ModelModality::Video));
+            assert!(m4.rates.standard_tariffs.is_empty());
+            let old = &effective.iter().find(|entry| entry.model.spec.metadata.model_id == M3).unwrap().model;
+            assert!(!old.spec.capabilities.reasoning);
+            assert!(!old.spec.capabilities.supports_input_modality(ModelModality::Video));
+            assert!(old.rates.standard_tariffs.is_empty());
 
             account.base_url = official_base.into();
             let restored = account.effective_catalog(None).unwrap();
-            let m4 = &restored.iter().find(|entry| entry.model.base.slug == M4).unwrap().model;
+            let m4 = &restored.iter().find(|entry| entry.model.spec.metadata.model_id == M4).unwrap().model;
             assert_eq!(
-                m4.extra.standard_tariffs,
-                bundled.iter().find(|entry| entry.model.base.slug == M4).unwrap().model.extra.standard_tariffs
+                m4.rates.standard_tariffs,
+                bundled.iter().find(|entry| entry.model.spec.metadata.model_id == M4).unwrap().model.rates.standard_tariffs
             );
         }
     }).await.unwrap();
@@ -664,7 +665,7 @@ async fn gateway_sends_inline_video_and_remote_image_but_never_calls_hosted_uplo
         account.base_url = server.base();
         account.bearer_token_env = None;
         account.bearer_token = Some(TOKEN.into());
-        let model = account.effective_catalog(None).unwrap().into_iter().find(|entry| entry.model.base.slug == M4).unwrap().model;
+        let model = account.effective_catalog(None).unwrap().into_iter().find(|entry| entry.model.spec.metadata.model_id == M4).unwrap().model;
         let endpoint = account.to_endpoint().unwrap();
         let mut forged = endpoint.clone();
         forged.service_capabilities.files = FileUploadCapability::from_static("minimax");
@@ -758,14 +759,14 @@ async fn account_endpoint_enforces_template_policy_on_effective_model_header() {
             account.bearer_token_env = None;
             account.bearer_token = Some(account_key.into());
             let model = account.effective_catalog(None).unwrap().into_iter()
-                .find(|entry| entry.model.base.slug == M4).unwrap().model;
+                .find(|entry| entry.model.spec.metadata.model_id == M4).unwrap().model;
             let request = || CompletionRequest::builder()
                 .messages(vec![user(MessageContent::text("fixture"))]).build();
             for (sent, accepted) in [
                 (wrong_model_key, false), (same_kind_override, true), (TOKEN, true),
             ] {
                 let mut model = model.clone();
-                model.extra.binding.request.headers.insert("aUtHoRiZaTiOn".into(), format!("Bearer {sent}"));
+                model.spec.binding.request.headers.insert("aUtHoRiZaTiOn".into(), format!("Bearer {sent}"));
                 let runtime = new_with_account_id("split-account", account.to_endpoint().unwrap(), model).unwrap();
                 let call = runtime.complete(request(), ModelInvocationContext::new(Default::default()));
                 if accepted {
@@ -791,7 +792,7 @@ async fn adaptive_controls_and_message_overrides_fail_before_any_upload() {
             FileUploadService, MediaDelivery, NativeFileIo, ProtocolFiles, UploadedFile, WirePart,
             attachment_delivery::BoundMethods, bind_media,
         },
-        model::{MediaRepresentation, MediaWireFormat, ModelDefinition},
+        model::{CatalogModel, MediaRepresentation, MediaWireFormat},
         protocol::ProtocolEndpoint,
         wire_codec::EncodeHttpRequestInput,
     };
@@ -817,7 +818,7 @@ async fn adaptive_controls_and_message_overrides_fail_before_any_upload() {
         fn bind(
             &self,
             endpoint: &ProtocolEndpoint,
-            model: &ModelDefinition,
+            model: &CatalogModel,
         ) -> pl_model::Result<BoundMethods<NativeFileIo, WirePart>> {
             bind_media(
                 endpoint,
@@ -903,7 +904,7 @@ async fn adaptive_controls_and_message_overrides_fail_before_any_upload() {
                 ("reasoning_split", json!(false)),
                 ("messages", json!([{"role":"user","content":[{"type":"video_url","video_url":{"url":"mm_file://123"}}]}])),
             ] {
-                model.extra.binding.request.body.insert(key.into(), value);
+                model.spec.binding.request.body.insert(key.into(), value);
                 let client = pl_model::runtime::ModelRuntime::bind_with_files(
                     "adaptive-only", endpoint.clone(), model.clone(), adapter.codec, adapter.error_policy, &UploadFiles,
                 ).unwrap();
@@ -918,22 +919,21 @@ async fn adaptive_controls_and_message_overrides_fail_before_any_upload() {
                 // where past URL checks alone could not distinguish its provenance.
                 let official = Region::Global.endpoint();
                 let text = CompletionRequest::builder().messages(vec![user(MessageContent::text("fixture"))]).build();
-                assert!(adapter.codec.encode_http_request(EncodeHttpRequestInput {
-                    endpoint: &official, model: &model, request: &text,
+                assert!(adapter.codec.prepare_attempt(EncodeHttpRequestInput {
+                    endpoint: &official, model: &model.spec, request: &text,
                     prompt_cache_key: None, compaction_body: None, is_compaction: false,
-                }).is_err(), "{key}");
-                model.extra.binding.request.body.remove(key);
+                }).map(|attempt|attempt.request).is_err(), "{key}");
+                model.spec.binding.request.body.remove(key);
             }
         }
         let model = pl_model_openai_minimax::models::models(Region::Global).remove(0);
         let official = Region::Global.endpoint();
         let mut parameter_override = model.clone();
-        let mut effort = parameter_override.effort_parameter().unwrap();
+        let effort = parameter_override.spec.parameters.iter_mut().find(|p| p.name == "effort").unwrap();
         effort.wire.get_mut("low").unwrap().remove.push(".messages".into());
-        parameter_override.set_parameters(vec![effort]);
         let mut planned = media_request();
         planned.reasoning = Some(ReasoningConfig { effort: Some("low".into()), summary: None });
-        assert!(adapter.codec.preflight(&official, &parameter_override, &planned).is_err());
+        assert!(adapter.codec.preflight(&official, &parameter_override.spec, &planned).is_err());
         let prepared_part = || WirePart::new(
             0, pl_model::protocol::WireApi::ChatCompletions,
             json!({"type":"video_url","video_url":{"url":"mm_file://123"}}).as_object().unwrap().clone(),
@@ -942,17 +942,17 @@ async fn adaptive_controls_and_message_overrides_fail_before_any_upload() {
             planned.wire_parts.insert((0, 0), part);
             // A static codec fixture only checks the wire shape; caller-crafted tags
             // cannot vouch for provenance, even on the official binding.
-            assert!(adapter.codec.preflight(&official, &model, &planned).is_err());
-            let encoded = adapter.codec.encode_http_request(EncodeHttpRequestInput {
-                endpoint: &official, model: &model, request: &planned,
+            assert!(adapter.codec.preflight(&official, &model.spec, &planned).is_err());
+            let encoded = adapter.codec.prepare_attempt(EncodeHttpRequestInput {
+                endpoint: &official, model: &model.spec, request: &planned,
                 prompt_cache_key: None, compaction_body: None, is_compaction: false,
-            });
+            }).map(|attempt|attempt.request);
             assert_eq!(encoded.is_ok(), accepted);
         }
-        assert!(adapter.codec.encode_http_request(EncodeHttpRequestInput {
-            endpoint: &official, model: &parameter_override, request: &planned,
+        assert!(adapter.codec.prepare_attempt(EncodeHttpRequestInput {
+            endpoint: &official, model: &parameter_override.spec, request: &planned,
             prompt_cache_key: None, compaction_body: None, is_compaction: false,
-        }).is_err());
+        }).map(|attempt|attempt.request).is_err());
 
         let model = pl_model_openai_minimax::models::models(Region::Global).remove(0);
         let client = pl_model::runtime::ModelRuntime::bind_with_files(

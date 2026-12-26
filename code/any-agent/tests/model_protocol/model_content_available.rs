@@ -7,7 +7,7 @@ use any_agent::{
     thread::{AgentHost, AttemptOutcome, ModelStepLimit, ThreadEffectBatch, TurnInput},
 };
 use pl_model::{
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     runtime::{ThreadModel, model_failure_receipt, model_member_receipt},
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step};
@@ -28,9 +28,9 @@ fn input() -> TurnInput {
 }
 
 async fn thread(fixture: &FixtureServer) -> AgentHost {
-    let mut model = ModelDefinition::compatible("content-fixture");
+    let mut model = CatalogModel::compatible("content-fixture");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = pl_model::runtime::new_with_account_id(

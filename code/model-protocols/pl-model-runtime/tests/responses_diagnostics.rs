@@ -58,7 +58,7 @@ async fn model_sse(
     use pl_model_runtime::runtime::{ModelInvocationContext, ModelRuntime};
     use pl_model_wire::{
         completion::{CompletionRequest, Message, MessageContent, MessageRole},
-        model::{ModelDefinition, ModelTransportProfile},
+        model::{CatalogModel, ModelTransportProfile},
     };
     let body = events
         .into_iter()
@@ -69,9 +69,9 @@ async fn model_sse(
     let mut endpoint =
         pl_model_openai::endpoint::compatible_endpoint("terminal diagnostic fixture", url);
     endpoint.bearer_token = Some(SYNTHETIC_BEARER.into());
-    let mut model = ModelDefinition::compatible("synthetic-model");
+    let mut model = CatalogModel::compatible("synthetic-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = ModelRuntime::bind_with_files(

@@ -90,14 +90,15 @@ impl ThreadModel {
         encoded.reasoning = self.reasoning.clone();
         encoded.service_tier = self.runtime.service_tier.clone();
         if self.runtime.endpoint().authorization.is_none() {
-            encoded.max_tokens = self.runtime.model().extra.max_output_tokens;
+            encoded.max_tokens = self.runtime.model().spec.max_output_tokens;
         }
         encoded.parallel_tool_calls = request.tool_call_mode
             == pl_model_types::model::ToolCallMode::Parallel
             && self
                 .runtime
                 .model()
-                .base
+                .spec
+                .metadata
                 .supports_parallel_tool_calls
                 .unwrap_or_default();
         self.runtime
@@ -258,7 +259,7 @@ impl CoreModelSession for ThreadModelSession {
                 scope: &self.purpose,
                 account_id: runtime.account_id(),
                 account: runtime.endpoint(),
-                model: &runtime.model().base.slug,
+                model: &runtime.model().spec.metadata.model_id,
                 instructions: instruction_text,
                 prelude_messages: &[],
                 context_hash: &context_hash,
@@ -343,7 +344,7 @@ impl CoreModelSession for ThreadModelSession {
                     binding,
                     compatibility_family: runtime
                         .model()
-                        .extra
+                        .spec
                         .capabilities
                         .native_context_family
                         .clone(),
@@ -546,7 +547,7 @@ mod contract_tests {
         let runtime = ModelRuntime::bind_with_files(
             "fixture",
             pl_model_openai::endpoint::compatible_endpoint("fixture", "http://127.0.0.1:1/v1"),
-            crate::model::ModelDefinition::compatible("contract-model"),
+            crate::model::CatalogModel::compatible("contract-model"),
             &pl_model_openai_wire::OPENAI_WIRE_CODEC,
             pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
             &pl_model_openai_wire::files::OpenAiFiles::new(),

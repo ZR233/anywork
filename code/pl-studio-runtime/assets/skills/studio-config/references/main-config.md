@@ -1,6 +1,6 @@
 # Main configuration
 
-`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 39`. A missing
+`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 40`. A missing
 file uses in-memory defaults in interactive hosts; `anywk exec` requires an existing
 file and fails strictly. An invalid existing file is an error. Use Settings
 to create accounts from templates and preserve their provider-specific metadata.
@@ -162,7 +162,7 @@ This minimal API-account example requires a real credential supplied through the
 environment. Do not replace an existing file wholesale with this example:
 
 ```toml
-schema_version = 39
+schema_version = 40
 
 [models.accounts.deepseek]
 template = "deepseek"
@@ -173,8 +173,7 @@ base_url = "https://api.deepseek.com"
 bearer_token_env = "DEEPSEEK_API_KEY"
 
 [models.accounts.deepseek.catalog]
-source = "bundled"
-catalog = "deepseek"
+bundled = "deepseek"
 
 [mode_model_routes."mode.auto"]
 account_id = "deepseek"
@@ -327,15 +326,16 @@ model listing alone do not establish included coverage or a zero charge.
 Official catalog prices are a list of independently sourced currency tables.
 Delegation prefers the current official USD unit rates at the base tier
 (zero tokens for tier matching). For a manual entry in an explicit catalog,
-the first candidate list can include a short `base.description` and, when
+the first candidate list can include a short `description` and, when
 official USD rates are unavailable, a public comparison price. Both are
 visible to the deciding model. Keep private account rates out of these fields.
 Merge the relevant fields into the existing model entry. This example uses
 illustrative nonnegative decimal strings in USD per million tokens.
 
 ```toml
-[[models.accounts.example.catalog.models]]
-base = { slug = "example-small", description = "Lightweight model for search and summarization." }
+[models.accounts.example.catalog.models."example-small"]
+manual = true
+description = "Lightweight model for search and summarization."
 reference_usd_per_mtok = { input = "0.20", output = "0.80", cacheRead = "0.02" }
 ```
 
@@ -343,9 +343,8 @@ Omit `cacheRead` and `cacheWrite` when unknown. Without both `input` and
 `output`, omit the whole price field. Reference prices only inform selection.
 The priority remains no-charge, subscription, then metered; comparing USD prices
 does not change the account's billing category or actual-charge currency.
-Do not write `extra.standard_tariff` or `extra.standard_tariffs`: these are not
-supported account configuration fields. Account `extra.pricing` and custom
-`billing_policy` tariffs remain account-rate declarations, not official prices.
+Official tariffs are read-only. Account `pricing` and custom `billing_policy`
+tariffs are private rate declarations.
 
 For an existing `metered` policy with `tariff.kind = "custom"` and its complete
 typed `tariff.value.pricing`, optional source validity and weekly conditions can
@@ -444,7 +443,7 @@ its presence alone does not prove the provider will accept a request.
 四个模板中，`MiniMax-M4` 和 `MiniMax-M3.1-Flash` 的默认自动压缩阈值分别为
 735,808 和 473,664 token。Anywork 按普通请求的内置输出预算另留 2,048 token
 计算该默认值，不代表供应商的硬容量。可用
-`[models.accounts.<id>.catalog.auto_compact_overrides]` 按模型 ID 设置阈值，
+`[models.accounts.<id>.catalog.models."<型号>"]` 中的 `auto_compact_limit` 设置阈值，
 在安全上限内可高于默认值；移除覆盖即恢复默认。
 默认推理强度为 `max`，也可选 `low`、`medium`、`high`、`xhigh`。
 聊天可发送图片和视频，官方端点支持原生视频上传；将 URL 改为自定义网关不会继承
@@ -465,12 +464,12 @@ Gemini 当前使用单候选、单次输出最多 65,536 个词元的 HTTP 流�
 内置 Gemini 4 使用上述思考级别，不声明上游已忽略的温度调节能力。在线目录仅报告生成方法时，
 已知模型沿用核实过的媒体限制，未知模型按最低文本绑定处理，不自动开启图片／文件输入。
 
-A compatible Responses model can declare `base.input_modalities = ["text", "file"]`,
-`base.supports_parallel_tool_calls = true`, and `base.web_search_tool_type = "text"`.
-Use `extra.capabilities.input` only when you need to constrain sources or MIME types.
+A compatible Responses model can declare `input_modalities = ["text", "file"]`,
+`supports_parallel_tool_calls = true`, and `capabilities.web_search = true`.
+Use `capabilities.input` only when you need to constrain sources or MIME types.
 Document handling depends on the endpoint. The GLM Coding Plan Responses route accepts PDFs,
 and DeepSeek Flash accepts uploaded text and PDFs by file ID. Parallel tool calling is
-configured in `base.supports_parallel_tool_calls` across manual, online and bundled models.
+configured in `supports_parallel_tool_calls` across manual, online and bundled models.
 
 ### Prompt cache hints for compatible Responses endpoints
 
@@ -521,20 +520,47 @@ explicit route does not fall back. Root Agent identities are not child routes.
 `disabled_system_agents = ["<child-id>"]` is a root-level array, default `[]`; get
 actual child IDs from the current catalog instead of inventing them.
 
-Catalogs use either `source = "bundled"` plus `catalog = "<catalog-id>"`, or
-`source = "explicit"` with required `models` array (which may be empty). Manual
-entries use `additional_models` for bundled catalogs and `models` for explicit
-catalogs; use the model editor for their full declarations. Both accept per-model
-`connection_overrides` and `auto_compact_overrides`, defaulting to empty maps.
-Both catalog types query the compatible account’s models endpoint by default. A failed refresh preserves existing routes. A manual model requires only its API ID. For example:
+### 模型目录与账号补充资料
+
+每个账号的 `catalog.bundled` 可绑定一个内置目录。未绑定时省略该字段，仍保留 `[models.accounts.<id>.catalog]`。`catalog.models` 以区分大小写的完整型号为键。含点、斜杠的型号须加引号。只填写需要覆盖的字段。
+
+以下示例给代理已公布的型号补充官方参考和账号合同价格。省略 `reference` 时只在本账号绑定的内置目录中精确匹配同名型号。引用只提供标准价格和选模资料，调用仍使用代理的型号、协议和能力。金额为示例，每百万词元计价。
 
 ```toml
-[[models.accounts.gateway.catalog.models]]
-[models.accounts.gateway.catalog.models.base]
-slug = "my-model"
+[models.accounts.gateway.catalog.models."fast-gemini"]
+reference = { catalog = "gemini", model_id = "gemini-4-hydrogen" }
+
+[models.accounts.gateway.catalog.models."fast-gemini".pricing]
+kind = "rates"
+currency = "USD"
+[[models.accounts.gateway.catalog.models."fast-gemini".pricing.tiers]]
+inputFrom = 0
+outputFrom = 0
+inputPerMtok = "0.20"
+outputPerMtok = "0.80"
 ```
 
-Optional user edits such as `base.display_name`, `base.max_context_window` and `extra.pricing` apply to this account. Leave inherited fields out of the file.
+`pricing` 保存该账号的单价，优先于同一型号的在线报价。自动推断为按量计费，或显式设置 `billing_policy = { kind = "metered", tariff = { kind = "unknown" } }` 时，实际费用采用该型号的单价。若已明确指定账号费率、订阅、不计费或未知策略，仍按账号策略处理。
+
+仅补资料不会新增成员。要在没有在线声明时也能选用该型号，显式添加手填项。省略 `protocol` 时沿用账号目录默认协议，可使用 `responses`、`chatCompletions` 或 `geminiGenerateContent`。连接选择使用 `connection`，仅填写当前模型支持的 `http` 或 `web_socket`。
+
+```toml
+[models.accounts.gateway.catalog.models."my-model"]
+manual = true
+display_name = "文档模型"
+max_context_window = 128000
+max_output_tokens = 4096
+protocol = { api = "responses" }
+```
+
+如果服务支持思考强度但未公布候选，可以在上面的型号表中填写 `parameters`。只有对应服务确认支持时才使用这些示例值。省略 `wire` 时，供应商适配器按实际调用协议写入原字符串。例如 DeepSeek 使用顶层 `reasoning_effort`，OpenAI Responses 使用 `reasoning.effort`。Gemini 在线目录中的 `thinking = true` 只说明支持思考，不会生成强度候选。设置 `parameters` 会替换可调参数，在线服务档位仍由供应商控制。
+
+```toml
+parameters = [{ name = "effort", candidates = ["low", "Ultra-vNext"], default = "Ultra-vNext" }]
+capabilities = { reasoning = true }
+```
+
+重新加载配置并刷新目录，核对成员来源、标准价格和账号价格。仅补价格时来源应保持不变。删除对应字段即可恢复继承。思考强度和服务档位按目录给出的字符串原样选择，保留大小写。不要复制其他型号的候选值。
 
 ### Native account enablement
 
@@ -555,19 +581,19 @@ The account switch neither changes model switches nor removes credentials.
 Verify the disabled account is absent from model selection and a saved session
 route works again after re-enabling it (if its model is still eligible).
 
-`[models.accounts.<id>.model_enabled_overrides]` maps exact model IDs to booleans.
+Set `enabled` inside `[models.accounts.<id>.catalog.models."<model-id>"]`.
 An absent key uses automatic enablement. Models in the latest successful online
 inventory and independent manual models are enabled by default. A bundled ID
 missing from that inventory is disabled by default, including after a successful
 empty list. Before any successful inventory, bundled models default to enabled.
 A failed refresh keeps the last successful inventory. To force-enable a bundled
-model, turn it on in the account's model list or set its exact ID to `true` in
-this table. A `false` entry disables the model. Removing an entry restores
+model, turn it on in the account's model list or set `enabled = true` in
+this table. Set `enabled = false` to disable it. Removing `enabled` restores
 automatic enablement. Model availability still requires valid capabilities and
 credentials. These defaults and overrides do not bypass the
 [ChatGPT subscription catalog requirement](#chatgpt-subscription-sign-in).
 
-`[models.accounts.<id>.catalog.auto_compact_overrides]` maps model IDs to positive
+`auto_compact_limit` in the same model table accepts positive
 integer thresholds up to 90% of the known maximum context (inclusive, rounded down). Removing the key restores the current automatic value across all protocols (Gemini, OpenAI, and compatible endpoints). For bundled models and members matching an account’s bundled catalog ID, the automatic default takes 90% of the provider’s `context_window` (or `max_context_window` if absent) and caps it at `auto_compact_token_limit` when supplied. For online models without a bundled counterpart and unbundled manual models, an omitted `auto_compact_token_limit` defaults to `min(256000, floor(window * 90%))` when context is declared (or stays disabled if 90% floors to `0`) and `256000` when context is unknown, without writing the fallback into `config.toml`; an explicit `auto_compact_token_limit` is still honored (capped at 90% when context is known). Unknown context and prices can be omitted.
 
 ## Credentials

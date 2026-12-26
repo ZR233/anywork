@@ -18,7 +18,7 @@ pub use pl_model_wire::transport::{
 pub use route::*;
 
 mod model_override;
-pub use model_override::{AccountModelOverride, ModelBaseOverride, ModelUsdRates};
+pub use model_override::{AccountModelConfig, ModelReference, ModelUsdRates};
 
 mod billing;
 pub use billing::{

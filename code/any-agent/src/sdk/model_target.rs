@@ -3,7 +3,7 @@ use pl_model::{
     config::{AccountId, AgentRoleId, ResolvedModelRoute},
     model::{
         AccountTariff, AutoCompactDefaultPolicy, BillingContext, BillingPolicy, CanonicalModelId,
-        ModelDefinition, ModelTransportProfile,
+        CatalogModel, ModelTransportProfile,
     },
     protocol::providers::openai,
     runtime::{ThreadModel, from_route},
@@ -75,35 +75,30 @@ impl ModelTarget {
             .map_err(|error| PureError::ConfigError(error.to_string()))?
             .models
             .into_iter()
-            .find(|model| model.base.slug == *model_id)
-            .unwrap_or_else(|| ModelDefinition::compatible(model_id));
+            .find(|model| model.spec.metadata.model_id == *model_id)
+            .unwrap_or_else(|| CatalogModel::compatible(model_id));
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let context = model.resolve_context(None, AutoCompactDefaultPolicy::Bundled);
         let remote_compaction_policy = pl_model::config::RemoteCompactionPolicy::Auto;
         let compaction_mode = pl_model::config::resolve_compaction_mode(
             remote_compaction_policy,
-            model.extra.binding.transport.protocol,
+            model.spec.binding.api(),
             endpoint.service_capabilities.remote_compaction,
         );
         Ok(ResolvedModelRoute {
             billing_context: BillingContext {
                 account_id: AccountId::new("openai")?,
                 account_model_id: None,
-                model_identity: model
-                    .extra
-                    .standard_tariffs
-                    .first()
-                    .map(|tariff| tariff.model_identity.clone())
-                    .unwrap_or(
-                        CanonicalModelId::new("unresolved", model.base.slug.clone())
-                            .map_err(|error| PureError::ConfigError(error.to_string()))?,
-                    ),
+                model_identity: model.rates.identity.clone().unwrap_or(
+                    CanonicalModelId::new("unresolved", model.spec.metadata.model_id.clone())
+                        .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                ),
                 started_at: 0,
                 service_tier: None,
-                standard_tariffs: model.extra.standard_tariffs.clone(),
+                standard_tariffs: model.rates.standard_tariffs.clone(),
                 billing_policy: if endpoint.base_url.trim_end_matches('/')
                     == "https://api.openai.com/v1"
                 {

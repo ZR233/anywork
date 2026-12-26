@@ -2,7 +2,7 @@ use super::sse_framing::read_request;
 use futures::{SinkExt, StreamExt};
 use pl_model::{
     completion::{CompletionRequest, Message, MessageContent, MessageRole},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     runtime::{ModelInvocationContext, ModelRuntime, ModelSession},
 };
 use pl_protocol::{ProviderFailureKind, ProviderFailureStage, ProviderRecovery};
@@ -38,8 +38,8 @@ fn runtime_with_profile(fixture: &FixtureServer, profile: ModelTransportProfile)
 }
 
 fn loopback_runtime(base: String, profile: ModelTransportProfile) -> ModelRuntime {
-    let mut model = ModelDefinition::compatible("recovery-model");
-    model.extra.binding.set_transport(profile);
+    let mut model = CatalogModel::compatible("recovery-model");
+    model.spec.binding.set_transport(profile);
     pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::endpoint(Some(base)),
@@ -251,12 +251,12 @@ async fn wire_frame_recovery_does_not_replay_hosted_work_or_capacity_rejections(
         };
         let client = async {
             let endpoint = pl_model::protocol::providers::openai::endpoint(Some(base));
-            let mut model = ModelDefinition::compatible("recovery-model");
+            let mut model = CatalogModel::compatible("recovery-model");
             model
-                .extra
+                .spec
                 .binding
                 .set_transport(ModelTransportProfile::responses_websocket());
-            model.extra.capabilities.tools.programmatic_tool_calling = true;
+            model.spec.capabilities.tools.programmatic_tool_calling = true;
             let runtime =
                 pl_model::runtime::new_with_account_id("fixture", endpoint, model).unwrap();
             let session = ModelSession::default();
@@ -445,8 +445,8 @@ async fn route_timeout_controls_http_and_websocket_stream_idle_and_retry_delay()
             "http://{}/v1",
             listener.local_addr().unwrap(),
         )));
-        let mut model = ModelDefinition::compatible("recovery-model");
-        model.extra.binding.set_transport(if websocket {
+        let mut model = CatalogModel::compatible("recovery-model");
+        model.spec.binding.set_transport(if websocket {
             ModelTransportProfile::responses_websocket()
         } else {
             ModelTransportProfile::responses_http()
@@ -601,13 +601,13 @@ async fn declared_remote_tools_with_response_events_are_not_replayed() {
         let session = ModelSession::default();
         let mut input = request("remote");
         input.tools = vec![tool];
-        let mut model = ModelDefinition::compatible("recovery-model");
+        let mut model = CatalogModel::compatible("recovery-model");
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_websocket());
-        model.extra.capabilities.web_search = true;
-        model.extra.capabilities.tools.programmatic_tool_calling = true;
+        model.spec.capabilities.web_search = true;
+        model.spec.capabilities.tools.programmatic_tool_calling = true;
         let runtime = pl_model::runtime::new_with_account_id(
             "fixture",
             pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url())),
@@ -706,9 +706,9 @@ async fn cancellation_during_handshake_releases_admission_and_close_reaps_the_ne
             Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))
         ));
     });
-    let mut model = ModelDefinition::compatible("recovery-model");
+    let mut model = CatalogModel::compatible("recovery-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
     let runtime = pl_model::runtime::new_with_account_id(
@@ -927,9 +927,9 @@ async fn compatible_chat_http_retries_unstructured_502() {
     ])
     .await
     .unwrap();
-    let mut model = ModelDefinition::compatible("recovery-model");
+    let mut model = CatalogModel::compatible("recovery-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::chat_completions_http());
     let runtime = pl_model::runtime::new_with_account_id(
@@ -1472,9 +1472,9 @@ async fn assert_independent_continuations(
     )));
     endpoint.service_capabilities.prompt_cache.dialect =
         pl_model::protocol::PromptCacheDialect::None;
-    let mut model = ModelDefinition::compatible("recovery-model");
+    let mut model = CatalogModel::compatible("recovery-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
     let session = ModelSession::default();

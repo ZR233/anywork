@@ -63,10 +63,13 @@ struct PayloadAsset {
     json: &'static str,
 }
 
+/// Sanitized, captured response shared by the scripted and interactive servers.
+pub const DEEPSEEK_MODELS_CAPTURE: &str = include_str!("../assets/model-lists/deepseek.json");
+
 const PAYLOAD_ASSETS: [PayloadAsset; 2] = [
     PayloadAsset {
         name: "deepseek",
-        json: include_str!("../assets/model-lists/deepseek.json"),
+        json: DEEPSEEK_MODELS_CAPTURE,
     },
     PayloadAsset {
         name: "openai-aggregator",

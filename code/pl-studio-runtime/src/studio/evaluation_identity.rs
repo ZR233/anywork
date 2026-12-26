@@ -1,7 +1,7 @@
 //! Evaluation identity is frozen independently of the configurable account selector.
 use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Context, Result, ensure};
-use pl_model::{config::AccountConfig, model::ModelDefinition};
+use pl_model::{config::AccountConfig, model::CatalogModel};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -39,7 +39,7 @@ impl EvaluationGroup {
     /// A copied model catalog or tariff cannot establish a service's identity.
     pub(super) fn for_binding(
         account: &AccountConfig,
-        model: &ModelDefinition,
+        model: &CatalogModel,
     ) -> Result<Option<Self>> {
         let Some(service) = service_address(&account.base_url) else {
             return Ok(None);
@@ -66,12 +66,12 @@ impl EvaluationGroup {
         Ok(Some(Self {
             scope,
             model_id: model
-                .extra
+                .spec
                 .binding
                 .request
                 .api_model
                 .clone()
-                .unwrap_or_else(|| model.base.slug.clone()),
+                .unwrap_or_else(|| model.spec.metadata.model_id.clone()),
         }))
     }
 

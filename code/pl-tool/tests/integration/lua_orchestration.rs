@@ -10,7 +10,7 @@ use any_agent::{
 };
 use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::{
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     protocol::providers::openai::compatible_endpoint,
     runtime::{ThreadModel, new_with_account_id},
 };
@@ -894,9 +894,9 @@ fn assert_program_wire_delivery(body: &Value, provider_call_id: &str, expected: 
 }
 
 async fn discovery_thread(fixture: &FixtureServer) -> AgentHost {
-    let mut model = ModelDefinition::compatible(FIXTURE_MODEL);
+    let mut model = CatalogModel::compatible(FIXTURE_MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = new_with_account_id(
@@ -983,8 +983,8 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
         ])
         .await
         .unwrap();
-        let mut model = ModelDefinition::compatible(FIXTURE_MODEL);
-        model.extra.binding.set_transport(if ws {
+        let mut model = CatalogModel::compatible(FIXTURE_MODEL);
+        model.spec.binding.set_transport(if ws {
             ModelTransportProfile::responses_websocket()
         } else {
             ModelTransportProfile::responses_http()
@@ -992,7 +992,7 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
         let mut endpoint = compatible_endpoint("fixture", fixture.base_url());
         if custom {
             endpoint.tool_wire_policy = pl_model::protocol::ToolWirePolicy::NativeCustomTools;
-            let caps = &mut model.extra.capabilities.tools;
+            let caps = &mut model.spec.capabilities.tools;
             caps.custom_tools = true;
             caps.freeform_tools = true;
         }

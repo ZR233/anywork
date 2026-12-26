@@ -9,7 +9,7 @@ use pl_model::{
         ReasoningConfig, ReasoningSummary, ToolCallKind, ToolSpec,
     },
     config::builtin_account_catalog,
-    model::{ModelDefinition, ModelParameter, ModelTransportProfile, default_models, wire_set_one},
+    model::{CatalogModel, ModelParameter, ModelTransportProfile, default_models, wire_set_one},
     protocol::{ApplyPatchToolType, PromptCacheDialect, ToolWirePolicy},
     runtime::{CancellationToken, ModelInvocationContext, ModelSession, PromptCacheScope},
 };
@@ -66,8 +66,8 @@ fn assert_frozen_tool_bindings(
 
 #[test]
 fn selectable_models_still_reject_unsupported_tools_before_io() {
-    let mut model = ModelDefinition::compatible("selectable-text-model");
-    model.extra.capabilities.tools.function_calling = false;
+    let mut model = CatalogModel::compatible("selectable-text-model");
+    model.spec.capabilities.tools.function_calling = false;
     let runtime = pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", "http://127.0.0.1:1"),
@@ -113,9 +113,9 @@ fn retained_media_is_negotiated_before_model_admission() {
     };
     let endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", "http://127.0.0.1:1");
-    let mut model = ModelDefinition::compatible("media-admission");
+    let mut model = CatalogModel::compatible("media-admission");
     let files = pl_model_openai_wire::files::OpenAiFiles::new();
-    let check = |model: &ModelDefinition, facts: &[FileFacts]| {
+    let check = |model: &CatalogModel, facts: &[FileFacts]| {
         let methods = files.bind(&endpoint, model).unwrap();
         negotiate(facts, &methods, &[])
     };
@@ -123,9 +123,9 @@ fn retained_media_is_negotiated_before_model_admission() {
     let mut capability =
         ModelInputCapability::media(ModelModality::Image, vec![ModelInputSource::Local]);
     capability.limits.max_count = Some(1);
-    model.extra.capabilities.input.push(capability);
+    model.spec.capabilities.input.push(capability);
     model
-        .extra
+        .spec
         .binding
         .request
         .media
@@ -140,7 +140,7 @@ fn retained_media_is_negotiated_before_model_admission() {
     repeated.slot = 1;
     // Each occurrence consumes a slot, even when both refer to the same retained bytes.
     assert!(check(&model, &[facts.clone(), repeated]).is_err());
-    model.extra.binding.request.media[0].replay = vec![MediaRepresentation::RemoteUrl];
+    model.spec.binding.request.media[0].replay = vec![MediaRepresentation::RemoteUrl];
     assert!(check(&model, std::slice::from_ref(&facts)).is_err());
 }
 
@@ -155,7 +155,7 @@ async fn context_preview_includes_frozen_hosted_solo_tools_and_pending_input() {
         pl_model::protocol::providers::openai::compatible_endpoint("preview", "http://127.0.0.1:1");
     endpoint.service_capabilities.web_search.hosted_responses = true;
     let mut info = model("preview-model", ModelTransportProfile::responses_http());
-    info.extra.capabilities.web_search = true;
+    info.spec.capabilities.web_search = true;
     let plain = ThreadModel::new(
         pl_model::runtime::new_with_account_id("preview", endpoint, info).unwrap(),
         None,
@@ -252,15 +252,15 @@ fn request(prompt: &str) -> CompletionRequest {
         .build()
 }
 
-fn model(model_id: &str, profile: ModelTransportProfile) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.extra.binding.set_transport(profile);
+fn model(model_id: &str, profile: ModelTransportProfile) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.binding.set_transport(profile);
     model
 }
 
-fn tiered_model(model_id: &str, profile: ModelTransportProfile, tier: &str) -> ModelDefinition {
+fn tiered_model(model_id: &str, profile: ModelTransportProfile, tier: &str) -> CatalogModel {
     let mut model = model(model_id, profile);
-    model.extra.parameters.push(ModelParameter {
+    model.spec.parameters.push(ModelParameter {
         name: "service_tier".into(),
         label: None,
         default: None,
@@ -271,13 +271,13 @@ fn tiered_model(model_id: &str, profile: ModelTransportProfile, tier: &str) -> M
     model
 }
 
-fn custom_tool_model() -> ModelDefinition {
+fn custom_tool_model() -> CatalogModel {
     let mut info = model(
         "custom-tool-fixture",
         ModelTransportProfile::responses_http(),
     );
-    info.extra.capabilities.tools.custom_tools = true;
-    info.extra.capabilities.tools.freeform_tools = true;
+    info.spec.capabilities.tools.custom_tools = true;
+    info.spec.capabilities.tools.freeform_tools = true;
     info
 }
 
@@ -322,17 +322,17 @@ fn head_native_binding(current: &Value) -> Value {
     })
 }
 
-fn bundled(model_id: &str) -> ModelDefinition {
+fn bundled(model_id: &str) -> CatalogModel {
     default_models()
         .unwrap()
         .into_iter()
-        .find(|model| model.base.slug == model_id)
+        .find(|model| model.spec.metadata.model_id == model_id)
         .unwrap()
 }
 
 async fn complete(
     fixture: &FixtureServer,
-    model: ModelDefinition,
+    model: CatalogModel,
     request: CompletionRequest,
     session: ModelSession,
 ) -> pl_model::completion::CompletionResponse {
@@ -412,9 +412,8 @@ fn tiny_png() -> Vec<u8> {
 
 #[tokio::test]
 async fn responses_audio_uses_inline_bytes_on_http_and_websocket() {
-    use pl_model_wire::{
-        config::ModelCatalogDiscovery, discovery::models, generic_catalog::rich_record,
-    };
+    use pl_model_openai::catalog::rich_record;
+    use pl_model_wire::{config::ModelCatalogDiscovery, discovery::models};
     for (protocol, transport, mime, format) in [
         (
             Protocol::ResponsesHttp,
@@ -494,13 +493,13 @@ async fn responses_files_use_native_file_parts_and_preserve_the_reliable_bytes()
                 .await
                 .unwrap();
         let mut info = bundled("gpt-6.1-terra");
-        info.extra.binding.set_transport(transport);
+        info.spec.binding.set_transport(transport);
         assert!(
-            info.extra
+            info.spec
                 .capabilities
                 .supports_input_modality(ModelModality::File)
         );
-        assert!(info.extra.binding.request.media.iter().any(|media| {
+        assert!(info.spec.binding.request.media.iter().any(|media| {
             media.modality == ModelModality::File
                 && media.wire == MediaWireFormat::ResponsesInputFile
                 && media.first_send.contains(&MediaRepresentation::DataUrl)
@@ -575,7 +574,7 @@ async fn responses_functions_keep_optional_role_specific_arguments() {
         .await
         .unwrap();
         let mut info = bundled("gpt-6.2-sol");
-        info.extra.binding.set_transport(transport);
+        info.spec.binding.set_transport(transport);
         let runtime = pl_model::runtime::new_with_account_id(
             "fixture",
             pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url())),
@@ -643,7 +642,7 @@ async fn responses_routes_author_data_only_to_hosted_result_carriers() {
         .responses_tools
         .programmatic_tool_calling = true;
     let mut info = bundled("gpt-6-luna");
-    info.extra
+    info.spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap();
@@ -890,7 +889,9 @@ fn correction_text_reply(protocol: Protocol, text: &str, id: &str) -> Reply {
         Protocol::Chat => Reply::Sse(chat_events(text, "fixture-model")),
         Protocol::ResponsesWebSocket => Reply::WebSocket(responses_text(text, id, "fixture-model")),
         Protocol::ResponsesHttp => Reply::Sse(responses_text(text, id, "fixture-model")),
-        Protocol::Files => panic!("file uploads are not model completions"),
+        Protocol::Files | Protocol::Models | Protocol::Gemini(_) => {
+            panic!("expected OpenAI inference")
+        }
     }
 }
 
@@ -1880,6 +1881,226 @@ async fn websocket_keeps_session_connection_and_continuation_scoped_to_it() {
     assert_eq!(records[1].body["input"][0]["content"][0]["text"], "second");
 }
 
+// Replay within the captured price calendar, independently of the CI runner date.
+#[derive(Debug)]
+struct CatalogClock;
+impl pl_model::runtime::InferenceClock for CatalogClock {
+    fn unix_seconds(&self) -> pl_model::Result<i64> {
+        Ok(1_797_206_400)
+    }
+}
+
+#[tokio::test]
+async fn luna_priority_request_settles_at_the_reported_default_tier() {
+    use pl_model::{
+        config::{AccountConfig, ModelCatalogId},
+        model::{BillingPolicy, OveragePolicy},
+        protocol::{
+            discovery::{ModelCatalogQuery, ModelCatalogQueryError, ModelCatalogQueryResult},
+            providers::openai,
+        },
+    };
+    let id = "gpt-6-luna";
+    let mut events = responses_text("42", "luna", id);
+    let terminal = &mut events.last_mut().unwrap()["response"];
+    terminal["service_tier"] = json!("default");
+    terminal["usage"]["input_tokens_details"]["cache_write_tokens"] = json!(0);
+    let fixture=FixtureServer::start(vec![
+        Step::models(Reply::JsonStatus{status:503,body:json!({"error":{"message":"unavailable"}})}),
+        Step::models(Reply::Json(json!({"models":[{
+            "slug":id, "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],
+            "default_reasoning_level":"medium", "service_tiers":[{"id":"priority","name":"Fast"}]
+        }]}))),
+        Step::prompt(Protocol::ResponsesHttp,"default effort",2,Reply::Sse(responses_text("42","no-cache-write",id))),
+        Step::prompt(Protocol::ResponsesHttp,"sum",3,Reply::Sse(events))
+    ]).await.unwrap();
+    let endpoint = openai::endpoint(Some(fixture.base_url()));
+    let mut account = AccountConfig::from_bundled_catalog(
+        endpoint.clone(),
+        ModelCatalogId::new("openai").unwrap(),
+        vec![],
+    );
+    let query = ModelCatalogQuery::for_account(&account).unwrap();
+    assert!(matches!(
+        query.execute(None).await,
+        Err(ModelCatalogQueryError::Http { status: 503 })
+    ));
+    let ModelCatalogQueryResult::Updated { models, .. } = query.execute(None).await.unwrap() else {
+        panic!("missing catalog")
+    };
+    account.set_model_catalog_overlay(models).unwrap();
+    account
+        .set_model_connection_mode(id, pl_model::protocol::ConnectionMode::Http)
+        .unwrap();
+    let model = account
+        .effective_catalog(None)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.model.spec.metadata.model_id == id)
+        .unwrap()
+        .model;
+    assert_eq!(model.default_effort().as_deref(), Some("medium"));
+    let default_effort = model.default_effort();
+    let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, model)
+        .unwrap()
+        .with_clock(Arc::new(CatalogClock))
+        .with_billing_policy(BillingPolicy::Subscription {
+            overage: OveragePolicy::Unknown,
+        });
+    let mut first = request("default effort");
+    first.reasoning = Some(ReasoningConfig {
+        effort: default_effort,
+        summary: None,
+    });
+    let no_usage = runtime
+        .complete(first, ModelInvocationContext::new(Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        no_usage.accounting.costs.standard.value,
+        CostValue::Unknown {
+            reason: CostUnknownReason::MissingCacheUsage
+        }
+    );
+    let mut input = request("sum");
+    input.reasoning = Some(ReasoningConfig {
+        effort: Some("low".into()),
+        summary: None,
+    });
+    input.service_tier = Some("priority".into());
+    let response = runtime
+        .complete(input, ModelInvocationContext::new(Default::default()))
+        .await
+        .unwrap();
+    let records = fixture.finish().await.unwrap();
+    assert_eq!(records[2].body["reasoning"]["effort"], "medium");
+    assert!(records[2].body.get("service_tier").is_none());
+    assert_eq!(records[3].body["service_tier"], "priority");
+    assert_eq!(records[3].body["reasoning"]["effort"], "low");
+    let receipt: pl_model::runtime::ModelSubAttemptReceipt =
+        serde_json::from_str(response.settlements[0].content()).unwrap();
+    assert_eq!(
+        receipt.billing.requested_service_tier.as_deref(),
+        Some("tier:priority")
+    );
+    assert_eq!(
+        receipt
+            .billing
+            .model_observation
+            .unwrap()
+            .reported_service_tier
+            .as_deref(),
+        Some("default")
+    );
+    assert_eq!(receipt.billing.billing_context.unwrap().service_tier, None);
+    assert!(matches!(
+        response.accounting.costs.standard.value,
+        CostValue::Known { .. }
+    ));
+    assert_eq!(
+        response.accounting.costs.actual.value,
+        CostValue::Unknown {
+            reason: CostUnknownReason::UnknownQuotaConsumption
+        }
+    );
+}
+
+#[tokio::test]
+async fn deepseek_flash_alias_uses_vendor_effort_and_separate_account_prices() {
+    use pl_model::{
+        config::{
+            AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelCatalogId,
+            ModelRouteConfig,
+        },
+        model::{AccountTariff, BillingPolicy},
+        protocol::{
+            discovery::{ModelCatalogQuery, ModelCatalogQueryResult},
+            providers::deepseek,
+        },
+    };
+    let id = "deepseek-flash";
+    let fixture = FixtureServer::start(vec![
+        Step::models(Reply::Json(
+            serde_json::from_str(pl_provider_fixture::DEEPSEEK_MODELS_CAPTURE).unwrap(),
+        )),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "sum",
+            1,
+            Reply::Sse(responses_text("42", "flash", id)),
+        ),
+    ])
+    .await
+    .unwrap();
+    let mut account = AccountConfig::from_bundled_catalog(
+        deepseek::endpoint(Some(fixture.base_url())),
+        ModelCatalogId::new("deepseek").unwrap(),
+        vec![],
+    );
+    let ModelCatalogQueryResult::Updated { models, .. } = ModelCatalogQuery::for_account(&account)
+        .unwrap()
+        .execute(None)
+        .await
+        .unwrap()
+    else {
+        panic!("missing catalog")
+    };
+    account.set_model_catalog_overlay(models).unwrap();
+    account.billing_policy = Some(BillingPolicy::Metered {
+        tariff: AccountTariff::Unknown,
+    });
+    account.catalog.models.insert("alias".into(),serde_json::from_value(json!({
+        "manual":true,"api_model":id,"reference":{"catalog":"deepseek","model_id":id},
+        "protocol":{"api":"responses"},"capabilities":{"reasoning":true},
+        "parameters":[{"name":"effort","candidates":["low","max"],"default":"low"}],
+        "pricing":{"kind":"rates","currency":"USD","tiers":[{"inputFrom":0,"outputFrom":0,"inputPerMtok":"0.123","outputPerMtok":"0.456","cacheReadPerMtok":"0.01"}]}
+    })).unwrap());
+    let account_id = AccountId::new("fixture").unwrap();
+    let mut config = AgentModelConfig {
+        accounts: [(account_id.clone(), account)].into(),
+        routes: Default::default(),
+    };
+    config.reconcile_model_catalog().unwrap();
+    let route = config
+        .resolve_route(
+            AgentRoleId::new("test").unwrap(),
+            &ModelRouteConfig {
+                account_id,
+                model_id: "alias".into(),
+                effort: None,
+            },
+        )
+        .unwrap();
+    let mut input = request("sum");
+    input.reasoning = route.reasoning_config();
+    let response = pl_model::runtime::from_route(&route)
+        .unwrap()
+        .with_clock(Arc::new(CatalogClock))
+        .complete(input, ModelInvocationContext::new(Default::default()))
+        .await
+        .unwrap();
+    let records = fixture.finish().await.unwrap();
+    let sent = &records[1].body;
+    assert_eq!(sent["model"], id);
+    assert_eq!(sent["reasoning_effort"], "low");
+    assert_eq!(sent["thinking"]["type"], "enabled");
+    assert!(sent.pointer("/reasoning/effort").is_none());
+    assert!(sent.get("pricing").is_none() && sent.get("reference").is_none());
+    let observation = response.model_observation.unwrap();
+    assert_eq!(observation.configured_model, "alias");
+    assert_eq!(observation.reported_model.as_deref(), Some(id));
+    let costs = response.accounting.costs;
+    assert!(matches!(costs.standard.value, CostValue::Known { .. }));
+    let CostValue::Known { amount, .. } = costs.actual.value else {
+        panic!("missing account cost")
+    };
+    // Nine uncached input tokens, two cache hits and five output tokens.
+    assert_eq!(
+        amount.amount,
+        pl_model::model::parse_decimal("0.000003407").unwrap()
+    );
+}
+
 #[tokio::test]
 async fn chat_consumes_separate_usage_chunk_and_reasoning_content() {
     let fixture = FixtureServer::start(vec![Step::prompt(
@@ -2335,8 +2556,8 @@ async fn apply_patch_falls_back_to_function_without_required_model_capabilities(
             pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url()));
         endpoint.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
         let mut info = custom_tool_model();
-        info.extra.capabilities.tools.custom_tools = custom_tools;
-        info.extra.capabilities.tools.freeform_tools = freeform_tools;
+        info.spec.capabilities.tools.custom_tools = custom_tools;
+        info.spec.capabilities.tools.freeform_tools = freeform_tools;
         let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap();
         runtime
             .complete(
@@ -2359,8 +2580,8 @@ async fn apply_patch_falls_back_to_function_without_required_model_capabilities(
 #[tokio::test]
 async fn xai_responses_preserves_effort_cache_scope_and_function_schema() {
     let mut info = model("xai-fixture", ModelTransportProfile::responses_http());
-    info.extra.capabilities.reasoning = true;
-    info.extra.parameters.push(
+    info.spec.capabilities.reasoning = true;
+    info.spec.parameters.push(
         serde_json::from_value(json!({
             "name":"effort",
             "candidates":["high"],
@@ -2536,14 +2757,14 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
         .await
         .unwrap();
         let mut info = model("identity-model", transport);
-        info.extra
+        info.spec
             .capabilities
             .input
             .push(ModelInputCapability::media(
                 ModelModality::Image,
                 vec![ModelInputSource::Local],
             ));
-        info.extra
+        info.spec
             .binding
             .request
             .media
@@ -3375,7 +3596,7 @@ async fn openai_hosted_search_and_native_custom_programmatic_tools_use_responses
         .responses_tools
         .programmatic_tool_calling = true;
     let mut info = bundled("gpt-6-luna");
-    info.extra
+    info.spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap();
@@ -3462,7 +3683,7 @@ async fn explicitly_enabled_deepseek_hosted_search_has_its_own_minimal_wire_dial
     .unwrap();
     let endpoint = pl_model::protocol::providers::deepseek::endpoint(Some(fixture.base_url()));
     let mut model = bundled("deepseek-v4-pro");
-    model.extra.capabilities.web_search = true;
+    model.spec.capabilities.web_search = true;
     let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, model).unwrap();
     let result = runtime
         .complete(
@@ -3494,7 +3715,7 @@ async fn coding_plan_uses_responses_http_and_model_effort_not_chat_thinking() {
         .effective_models(None)
         .unwrap()
         .into_iter()
-        .find(|model| model.base.slug == "glm-5.3")
+        .find(|model| model.spec.metadata.model_id == "glm-5.3")
         .unwrap();
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
@@ -3546,7 +3767,7 @@ async fn openai_image_is_replayable_and_records_cache_usage_without_write_price(
     let mut endpoint = pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url()));
     endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
     let mut info = bundled("gpt-6-luna");
-    info.extra
+    info.spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap();
@@ -3860,8 +4081,8 @@ async fn enabled_policy_emits_native_request_when_service_has_no_default_declara
     )])
     .await
     .unwrap();
-    let mut info = ModelDefinition::compatible("enabled-model");
-    info.extra
+    let mut info = CatalogModel::compatible("enabled-model");
+    info.spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let account = AccountConfig::from_explicit_models(
@@ -4094,14 +4315,16 @@ fn siwc_resolves_native_compaction_and_rejects_unbound_checkpoints() {
 
         // Encode at the actual send boundary without redirecting SIWC to a test server.
         let encode = |request| {
-            OPENAI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
-                endpoint: &route.endpoint,
-                model: &route.model,
-                request,
-                prompt_cache_key: None,
-                compaction_body: None,
-                is_compaction: false,
-            })
+            OPENAI_WIRE_CODEC
+                .prepare_attempt(EncodeHttpRequestInput {
+                    endpoint: &route.endpoint,
+                    model: &route.model.spec,
+                    request,
+                    prompt_cache_key: None,
+                    compaction_body: None,
+                    is_compaction: false,
+                })
+                .map(|attempt| attempt.request)
         };
         let failure = encode(&with_checkpoint).unwrap_err();
         assert!(failure.to_string().contains("checkpoint"), "{failure}");
@@ -4201,7 +4424,7 @@ async fn native_checkpoint_replay_requires_exact_origin_even_with_explicit_model
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url());
     endpoint.service_capabilities.remote_compaction = true;
     let mut info = model("source-model", ModelTransportProfile::responses_http());
-    info.extra.capabilities.native_context_family = Some("explicit-fixture-family".into());
+    info.spec.capabilities.native_context_family = Some("explicit-fixture-family".into());
     let source = ThreadModel::new(
         pl_model::runtime::new_with_account_id("source", endpoint.clone(), info.clone()).unwrap(),
         None,
@@ -4330,7 +4553,7 @@ async fn native_checkpoint_replay_requires_exact_origin_even_with_explicit_model
     assert!(vendor.validate_context_origin(&legacy_context).is_err());
     let mut wire_info = info.clone();
     wire_info
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::chat_completions_http());
     let wire = ThreadModel::new(
@@ -4363,14 +4586,14 @@ async fn native_checkpoint_replay_requires_exact_origin_even_with_explicit_model
         None,
     );
     assert!(other_account.validate_context_origin(&context).is_err());
-    info.base.slug = "target-model".into();
-    info.extra.capabilities.native_context_family = None;
+    info.spec.metadata.model_id = "target-model".into();
+    info.spec.capabilities.native_context_family = None;
     let unproven = ThreadModel::new(
         pl_model::runtime::new_with_account_id("source", endpoint.clone(), info.clone()).unwrap(),
         None,
     );
     assert!(unproven.validate_context_origin(&context).is_err());
-    info.extra.capabilities.native_context_family = Some("explicit-fixture-family".into());
+    info.spec.capabilities.native_context_family = Some("explicit-fixture-family".into());
     let explicit = ThreadModel::new(
         pl_model::runtime::new_with_account_id("source", endpoint, info).unwrap(),
         None,
@@ -4530,7 +4753,7 @@ async fn appended_full_snapshot_keeps_tool_scheduling_rules_and_stable_prefix() 
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url());
     endpoint.service_capabilities.history_instruction_role = HistoryInstructionRole::Developer;
     let mut info = model("snapshot-model", ModelTransportProfile::responses_http());
-    info.extra.capabilities.instruction_snapshot_overrides = true;
+    info.spec.capabilities.instruction_snapshot_overrides = true;
     let factory = ModelFactory::new(ThreadModel::new(
         pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap(),
         None,
@@ -4717,7 +4940,7 @@ async fn reserved_top_level_instructions_channel_is_rejected_before_network() {
     for with_system_prompt in [true, false] {
         let fixture = FixtureServer::start(vec![]).await.unwrap();
         let mut info = model("role-model", ModelTransportProfile::responses_http());
-        info.extra
+        info.spec
             .binding
             .request
             .body
@@ -4888,8 +5111,11 @@ async fn chat_reasoning_replay_uses_target_capability_and_rejects_untyped_detail
             "target-model",
             ModelTransportProfile::chat_completions_http(),
         );
-        info.extra.capabilities.interleaved =
-            field.clone().map(|field| ReasoningInterleaved { field });
+        if let pl_model::model::ProtocolModel::ChatCompletions(options) =
+            &mut info.spec.binding.request.protocol
+        {
+            options.interleaved = field.clone().map(|field| ReasoningInterleaved { field });
+        }
         let runtime = pl_model::runtime::new_with_account_id(
             "fixture",
             pl_model::protocol::providers::openai::compatible_endpoint(

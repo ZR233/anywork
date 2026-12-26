@@ -387,7 +387,7 @@ pub(super) fn request(
     let mut attachments = Attachments::default();
     let vision = runtime
         .model()
-        .extra
+        .spec
         .capabilities
         .supports_input_modality(crate::model::ModelModality::Image);
     let mut previous_snapshot: Option<(u64, &str)> = None;

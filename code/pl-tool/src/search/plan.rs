@@ -6,7 +6,7 @@
 //! 工具执行见 [`super::thread`]，装配见 [`super::binding`]。
 
 use pl_model::config::{AccountConfig, AccountId, AgentModelConfig, ResolvedModelRoute};
-use pl_model::model::ModelDefinition;
+use pl_model::model::CatalogModel;
 use pl_model::protocol::{ProtocolEndpoint, StandaloneWebSearchDialect};
 use pl_protocol::Result;
 
@@ -158,7 +158,7 @@ pub fn plan_openai_web_search(
         ));
     }
     if service.resolution.availability == WebSearchAvailability::Available
-        && current.model.extra.capabilities.supports_function_calling()
+        && current.model.spec.capabilities.supports_function_calling()
         && let Some(backend) = service.backend
     {
         return Ok(standalone_plan(configured_mode, backend));
@@ -190,7 +190,7 @@ pub fn plan_deepseek_web_search(
         ));
     }
     if service.resolution.availability == WebSearchAvailability::Available
-        && current.model.extra.capabilities.supports_function_calling()
+        && current.model.spec.capabilities.supports_function_calling()
         && let Some(backend) = service.backend
     {
         return Ok(standalone_plan(configured_mode, backend));
@@ -317,7 +317,7 @@ fn standalone_backend(
             {
                 continue;
             }
-            entry.and_then(|entry| entry.model.extra.max_output_tokens)
+            entry.and_then(|entry| entry.model.spec.max_output_tokens)
         } else {
             None
         };
@@ -369,14 +369,14 @@ fn candidate_order<'a>(
     ordered
 }
 
-fn request_model_id(model: &ModelDefinition) -> &str {
+fn request_model_id(model: &CatalogModel) -> &str {
     model
-        .extra
+        .spec
         .binding
         .request
         .api_model
         .as_deref()
-        .unwrap_or(&model.base.slug)
+        .unwrap_or(&model.spec.metadata.model_id)
 }
 
 fn available_service(

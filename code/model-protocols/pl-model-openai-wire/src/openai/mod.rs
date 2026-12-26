@@ -1,5 +1,5 @@
 use crate::completion::CompletionRequest;
-use crate::model::info::ModelDefinition;
+use crate::model::info::ModelSpec;
 use crate::protocol::{InstructionWireRole, WireApi};
 use pl_protocol::Result;
 
@@ -19,7 +19,7 @@ pub fn build_request(
     api: WireApi,
     instruction_role: InstructionWireRole,
     request: &CompletionRequest,
-    model: &ModelDefinition,
+    model: &ModelSpec,
     prompt_cache_key: Option<&str>,
     chatgpt: bool,
 ) -> Result<OpenAiRequestBody> {

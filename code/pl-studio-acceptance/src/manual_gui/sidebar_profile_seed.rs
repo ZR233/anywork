@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use pl_model::config::{AccountConfig, AccountId};
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_studio_runtime::config::{ConfigPaths, ConfigStore};
 use pl_studio_runtime::{
     StudioHostKind, StudioRuntime, StudioRuntimeOptions, ThreadDirectoryQuery,
@@ -26,9 +26,9 @@ fn config(home: &Path) -> Result<ConfigStore> {
     );
     let mut config = store.load_or_default()?;
     let account = AccountId::new(ACCOUNT)?;
-    let mut model = ModelDefinition::compatible(MODEL);
+    let mut model = CatalogModel::compatible(MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let mut provider = AccountConfig::from_explicit_models(

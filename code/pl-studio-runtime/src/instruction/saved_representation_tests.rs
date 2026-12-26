@@ -50,7 +50,7 @@ fn custom_role_and_project_instructions_keep_their_sources_without_skills() -> R
         base_override: "Use my base instructions".into(),
         ..Default::default()
     };
-    let model = pl_model::model::ModelDefinition::compatible("test");
+    let model = pl_model::model::CatalogModel::compatible("test");
     let dir = tempfile::tempdir()?;
     let project_rules = "Use the project-specific `tools.exec_command(args)` example";
     std::fs::write(dir.path().join("AGENTS.md"), project_rules)?;

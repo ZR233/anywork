@@ -78,7 +78,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     use any_agent::{model::ModelFactory, thread::AgentHost};
     use pl_model::{
         config::{AccountId, ResolvedModelRoute},
-        model::ModelDefinition,
+        model::CatalogModel,
         runtime::ThreadModel,
     };
     use std::sync::Arc;
@@ -89,8 +89,8 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     let mode = registry
         .mode(&crate::mode::ThreadModeId::auto())
         .context("built-in auto Mode")?;
-    let mut model_info = ModelDefinition::compatible("migration-model");
-    model_info.base.model_messages.instructions_template = "frozen migration base".into();
+    let mut model_info = CatalogModel::compatible("migration-model");
+    model_info.spec.metadata.instructions = "frozen migration base".into();
     let endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
         "migration fixture",
         "http://127.0.0.1:0",
@@ -99,7 +99,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     let route = ResolvedModelRoute {
         billing_context: crate::test_support::unknown_billing_context(
             &account_id,
-            &model_info.base.slug,
+            &model_info.spec.metadata.model_id,
         ),
         role: crate::config::root_agent_route_id(),
         account_id,
@@ -114,7 +114,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         compaction_mode: pl_model::config::ResolvedCompactionMode::TextSummary,
     };
     let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
-    let protocol = route.model.extra.binding.transport.protocol;
+    let protocol = route.model.spec.binding.api();
     let backend = crate::instruction::BackendKind::Native;
     let snapshot = InstructionSnapshot {
         agent: agent_identity(

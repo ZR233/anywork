@@ -5,7 +5,7 @@ use any_agent::{
     thread::{AgentHost, ModelStepLimit, TurnInput, TurnOutcome},
 };
 use anyhow::{Context, Result, ensure};
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, Reply, Step, responses_text, responses_tool_calls,
 };
@@ -18,9 +18,9 @@ const MODEL: &str = "standalone-model";
 pub(in crate::studio) fn configuration(
     provider: &FixtureServer,
 ) -> Result<crate::config::StudioConfig> {
-    let mut model = ModelDefinition::compatible(MODEL);
+    let mut model = CatalogModel::compatible(MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     crate::studio::runtime::thread_service::test_support::standalone_config(

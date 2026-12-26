@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use axum::{Router, extract::State, response::IntoResponse, routing::post};
 use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
 };
 use pl_provider_fixture::{RealtimeToolCall, responses_text, responses_tool_calls};
 use pl_studio_runtime::{
@@ -225,9 +225,9 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
 
     let mut config = StudioConfig::default_config()?;
     config.models.accounts.clear();
-    let mut model = ModelDefinition::compatible(support::MODEL);
+    let mut model = CatalogModel::compatible(support::MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     config.models.accounts.insert(

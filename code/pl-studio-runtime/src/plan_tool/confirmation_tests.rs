@@ -335,12 +335,12 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
         .await?;
     // Use Studio's production preparation and Plan projections; this short fixture never
     // needs a provider call or compaction. The model steps themselves are controlled above.
-    let model_info = pl_model::model::ModelDefinition::compatible("confirmation-model");
+    let model_info = pl_model::model::CatalogModel::compatible("confirmation-model");
     let account_id = pl_model::config::AccountId::new("confirmation-account")?;
     let route = pl_model::config::ResolvedModelRoute {
         billing_context: crate::test_support::unknown_billing_context(
             &account_id,
-            &model_info.base.slug,
+            &model_info.spec.metadata.model_id,
         ),
         role: crate::config::root_agent_route_id(),
         account_id,

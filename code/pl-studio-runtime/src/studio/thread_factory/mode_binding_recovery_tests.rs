@@ -13,7 +13,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     use crate::{StudioHostKind, StudioRuntimeOptions};
     use pl_model::{
         config::{AccountConfig, AccountId, ModelRouteConfig},
-        model::{ModelDefinition, ModelTransportProfile},
+        model::{CatalogModel, ModelTransportProfile},
         protocol::HistoryInstructionRole,
     };
 
@@ -28,13 +28,13 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
         model_id: "mode-migration-model".into(),
         effort: None,
     };
-    let mut model = ModelDefinition::compatible(&route.model_id);
+    let mut model = CatalogModel::compatible(&route.model_id);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    model.extra.capabilities.instruction_snapshot_overrides = true;
-    model.base.model_messages.instructions_template = "frozen mode migration base".into();
+    model.spec.capabilities.instruction_snapshot_overrides = true;
+    model.spec.metadata.instructions = "frozen mode migration base".into();
     let mut endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
         "mode migration",
         "http://127.0.0.1:0",

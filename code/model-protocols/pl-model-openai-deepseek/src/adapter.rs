@@ -1,12 +1,33 @@
 use pl_model_wire::{
     adapter::Adapter,
     discovery::DiscoveryPolicy,
-    model::MediaSendOrder,
+    model::{MediaSendOrder, ProtocolModel},
     protocol::{ApiKeyHeaderScheme, InstructionWireRole},
 };
 
 pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy {
     media_send_order: MediaSendOrder::ProviderFileFirst,
+    effort_path: |protocol| match protocol {
+        ProtocolModel::Responses(_) => "reasoning_effort",
+        other => other.effort_path(),
+    },
+    prepare: Some(|model| {
+        model.binding.request.body.remove("thinking");
+        if !matches!(
+            model.binding.request.protocol,
+            ProtocolModel::GeminiGenerateContent(_)
+        ) && model
+            .parameters
+            .iter()
+            .any(|p| p.name == "effort" && !p.candidates.is_empty())
+        {
+            model
+                .binding
+                .request
+                .body
+                .insert("thinking".into(), serde_json::json!({"type":"enabled"}));
+        }
+    }),
     ..DiscoveryPolicy::COMPATIBLE
 };
 
@@ -27,7 +48,7 @@ pub static ADAPTER: Adapter = Adapter {
     prepare_request: None,
     hosted_search_label: Some((crate::endpoint::HOSTED_SEARCH_DIALECT, "deepseek_responses")),
     on_base_url_override: Some(restrict_custom_base_url),
-    parse_catalog_page: crate::deepseek_catalog::page,
+    parse_catalog_page: pl_model_openai_wire::catalog::page,
 };
 
 fn restrict_custom_base_url(

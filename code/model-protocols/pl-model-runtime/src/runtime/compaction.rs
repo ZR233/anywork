@@ -13,7 +13,7 @@ pub(super) async fn compact_context(
     report: &mut super::invocation::InvocationReport,
 ) -> std::result::Result<ModelCompactionResponse, CompletionFailure> {
     if provider.compaction_mode != crate::config::ResolvedCompactionMode::NativeRemoteV2
-        || provider.model().extra.binding.transport.protocol != WireApi::Responses
+        || provider.model().spec.binding.api() != WireApi::Responses
     {
         return Err(PureError::ConfigError(
             "endpoint does not support native remote compaction".into(),

@@ -113,3 +113,18 @@ pub(crate) fn test_thread_mode_registry(
 ) -> std::sync::Arc<dyn pl_studio_config::ports::ThreadModeRegistry> {
     thread_mode_registry(manager, test_instructions())
 }
+
+/// 测试中把仅含内置目录的账号还原成 34 到 39 版的目录声明。
+#[cfg(test)]
+pub(crate) fn legacy_bundled_catalogs(document: &mut toml::Value) {
+    for (_, account) in document["models"]["accounts"]
+        .as_table_mut()
+        .unwrap()
+        .iter_mut()
+    {
+        let catalog = account["catalog"].as_table_mut().unwrap();
+        let id = catalog.remove("bundled").expect("bundled fixture");
+        catalog.insert("source".into(), "bundled".into());
+        catalog.insert("catalog".into(), id);
+    }
+}

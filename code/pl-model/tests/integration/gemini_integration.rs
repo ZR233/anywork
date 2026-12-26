@@ -8,10 +8,7 @@ use pl_model::{
         MessageRole, ReasoningConfig, SystemPrompt, ToolCallKind, ToolResultReceipt,
         ToolResultRecord, ToolSpec,
     },
-    config::{
-        AccountConfig, AccountId, AccountModelCatalogConfig, AgentModelConfig, ModelCatalogId,
-        builtin_account_catalog,
-    },
+    config::{AccountConfig, AccountId, AgentModelConfig, ModelCatalogId, builtin_account_catalog},
     model::{
         CostValue, DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT, bundled_model_definition,
         bundled_selection_guide,
@@ -149,10 +146,7 @@ async fn discovery_query_supports_gemini_pagination_with_x_goog_api_key_and_reje
     ep.bearer_token = Some("test-goog-secret".into());
     let account =
         AccountConfig::from_bundled_catalog(ep, ModelCatalogId::new("gemini").unwrap(), Vec::new());
-    assert!(matches!(
-        account.catalog,
-        AccountModelCatalogConfig::Bundled { .. }
-    ));
+    assert!(account.catalog.bundled.is_some());
     let query = ModelCatalogQuery::for_account(&account).unwrap();
     let result = query.execute(None).await.unwrap();
     let seen = tokio::time::timeout(Duration::from_secs(5), server)
@@ -182,19 +176,22 @@ async fn discovery_query_supports_gemini_pagination_with_x_goog_api_key_and_reje
     );
     let hydrogen = models
         .iter()
-        .find(|m| m.base.slug == "gemini-4-hydrogen")
+        .find(|m| m.spec.metadata.model_id == "gemini-4-hydrogen")
         .expect("gemini-4-hydrogen present");
     assert_eq!(
-        hydrogen.extra.capabilities.output,
+        hydrogen.spec.capabilities.output,
         vec![pl_model::model::ModelModality::Text]
     );
     assert!(
         hydrogen
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(pl_model::model::ModelModality::File)
     );
-    assert_eq!(hydrogen.base.auto_compact_token_limit, Some(512_000));
+    assert_eq!(
+        hydrogen.spec.metadata.auto_compact_token_limit,
+        Some(512_000)
+    );
     assert_eq!(
         hydrogen
             .resolve_context(None, pl_model::model::AutoCompactDefaultPolicy::Bundled)
@@ -204,13 +201,13 @@ async fn discovery_query_supports_gemini_pagination_with_x_goog_api_key_and_reje
 
     let carbon = models
         .iter()
-        .find(|m| m.base.slug == "gemini-4-carbon")
+        .find(|m| m.spec.metadata.model_id == "gemini-4-carbon")
         .expect("gemini-4-carbon present");
     assert_eq!(
-        carbon.extra.capabilities.output,
+        carbon.spec.capabilities.output,
         vec![pl_model::model::ModelModality::Text]
     );
-    assert_eq!(carbon.base.auto_compact_token_limit, Some(512_000));
+    assert_eq!(carbon.spec.metadata.auto_compact_token_limit, Some(512_000));
     assert_eq!(
         carbon
             .resolve_context(None, pl_model::model::AutoCompactDefaultPolicy::Bundled)
@@ -220,11 +217,121 @@ async fn discovery_query_supports_gemini_pagination_with_x_goog_api_key_and_reje
 
     let embedding = models
         .iter()
-        .find(|m| m.base.slug == "embedding-001")
+        .find(|m| m.spec.metadata.model_id == "embedding-001")
         .expect("non-generative entry preserved for capability inspection");
     assert!(
-        embedding.extra.capabilities.output.is_empty(),
+        embedding.spec.capabilities.output.is_empty(),
         "non-generative embedding model must declare empty text output so chat routing excludes it"
+    );
+}
+
+#[tokio::test]
+async fn helium_discovery_price_override_and_prepayment_failure_are_independent() {
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
+    let server=FixtureServer::start(vec![
+        Step::models(Reply::Json(json!({"models":[
+            {"name":"models/gemini-helium", "thinking":true, "supportedGenerationMethods":["generateContent","countTokens","batchGenerateContent"]},
+            {"name":"models/gemini-4-helium", "thinking":true, "supportedGenerationMethods":["generateContent"]}
+        ]}))),
+        Step::exact(Protocol::Gemini("gemini-helium"),json!({
+            "contents":[], "generationConfig":{"thinkingConfig":{"includeThoughts":true}}
+        }),Reply::JsonStatus{status:402,body:json!({"error":{
+            "code":402, "message":"Your prepayment credits are depleted.", "status":"RESOURCE_EXHAUSTED"
+        }})}),
+        Step::exact(Protocol::Gemini("gemini-4-helium"),json!({
+            "contents":[], "generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"Ultra-vNext"}}
+        }),Reply::Sse(vec![json!({
+            "modelVersion":"gemini-4-helium",
+            "candidates":[{"content":{"role":"model","parts":[{"text":"42"}]},"finishReason":"STOP"}],
+            "usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":4,"thoughtsTokenCount":6,"totalTokenCount":22}
+        })])),
+    ]).await.unwrap();
+    let mut endpoint = gemini_api_endpoint(Some(server.base_url()));
+    endpoint.bearer_token = Some("fixture".into());
+    let mut account = AccountConfig::from_bundled_catalog(
+        endpoint.clone(),
+        ModelCatalogId::new("gemini").unwrap(),
+        Vec::new(),
+    );
+    let query = ModelCatalogQuery::for_account(&account).unwrap();
+    let ModelCatalogQueryResult::Updated { models, .. } = query.execute(None).await.unwrap() else {
+        panic!("expected updated catalog")
+    };
+    assert_eq!(models.len(), 2);
+    let helium = models
+        .iter()
+        .find(|m| m.spec.metadata.model_id == "gemini-helium")
+        .unwrap();
+    assert!(helium.spec.capabilities.reasoning);
+    assert!(helium.supported_efforts().is_empty());
+    assert!(helium.rates.standard_tariffs.is_empty());
+    assert_eq!(
+        query
+            .restore(
+                "gemini-helium",
+                helium.declarations.clone(),
+                helium.observation.clone().unwrap()
+            )
+            .unwrap(),
+        *helium
+    );
+    account.catalog.models.insert("gemini-helium".into(), serde_json::from_value(json!({
+        "pricing":{"kind":"rates","currency":"USD","tiers":[{"inputFrom":0,"outputFrom":0,"inputPerMtok":"0.2","outputPerMtok":"0.8"}]}
+    })).unwrap());
+    account.set_model_catalog_overlay(models.clone()).unwrap();
+    let priced = account
+        .effective_catalog(None)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.model.spec.metadata.model_id == "gemini-helium")
+        .unwrap()
+        .model;
+    assert_eq!(priced.spec, helium.spec);
+    assert_ne!(priced.rates.pricing, helium.rates.pricing);
+    assert!(priced.rates.standard_tariffs.is_empty());
+    let runtime = new_with_account_id("fixture", endpoint.clone(), priced).unwrap();
+    let failure = runtime
+        .complete(
+            CompletionRequest::builder().build(),
+            ModelInvocationContext::new(Default::default()),
+        )
+        .await
+        .unwrap_err();
+    let source = failure.source.provider_failure_ref().unwrap();
+    assert_eq!(source.kind, pl_protocol::ProviderFailureKind::Quota);
+    assert!(!source.retry.is_retryable());
+    // A separately configured level is synthetic. The directory did not advertise it.
+    account.catalog.models.insert(
+        "gemini-4-helium".into(),
+        serde_json::from_value(json!({
+            "parameters":[{"name":"effort","candidates":["Ultra-vNext"],"default":"Ultra-vNext"}]
+        }))
+        .unwrap(),
+    );
+    let edited = account
+        .effective_catalog(None)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.model.spec.metadata.model_id == "gemini-4-helium")
+        .unwrap()
+        .model;
+    let request = CompletionRequest::builder()
+        .reasoning(Some(ReasoningConfig {
+            effort: edited.default_effort(),
+            summary: None,
+        }))
+        .build();
+    let runtime = new_with_account_id("fixture", endpoint, edited).unwrap();
+    let response = runtime
+        .complete(request, ModelInvocationContext::new(Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(response.content.as_deref(), Some("42"));
+    assert_eq!(response.accounting.usage.reasoning_tokens, Some(6));
+    assert_eq!(
+        server.finish().await.unwrap().len(),
+        3,
+        "one catalog GET and one attempt per model"
     );
 }
 
@@ -316,12 +423,9 @@ async fn runtime_replays_single_gemini_tool_with_empty_id_over_mock_http() {
     let model = bundled
         .models
         .into_iter()
-        .find(|m| m.base.slug == "gemini-4-hydrogen")
+        .find(|m| m.spec.metadata.model_id == "gemini-4-hydrogen")
         .unwrap();
-    assert_eq!(
-        model.extra.binding.transport.protocol,
-        WireApi::GeminiGenerateContent
-    );
+    assert_eq!(model.spec.binding.api(), WireApi::GeminiGenerateContent);
 
     let mut ep = vertex_endpoint(Some(base));
     ep.bearer_token = Some("gcp-secret".into());
@@ -895,7 +999,7 @@ async fn runtime_rejects_gemini_error_received_after_stop_with_tool_call() {
         .unwrap()
         .models
         .into_iter()
-        .find(|model| model.base.slug == "gemini-4-hydrogen")
+        .find(|model| model.spec.metadata.model_id == "gemini-4-hydrogen")
         .unwrap();
     let runtime = new_with_account_id("acct-gemini", endpoint, model).unwrap();
     let request = CompletionRequest::builder().build();
@@ -968,7 +1072,7 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
         .unwrap()
         .models
         .into_iter()
-        .find(|model| model.base.slug == "gemini-4-hydrogen")
+        .find(|model| model.spec.metadata.model_id == "gemini-4-hydrogen")
         .unwrap();
     let runtime = new_with_account_id("acct-gemini", endpoint.clone(), model).unwrap();
     let mut session = ModelFactory::new(ThreadModel::new(runtime, None))
@@ -1082,7 +1186,7 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
         .unwrap()
         .models
         .into_iter()
-        .find(|model| model.base.slug == "gemini-4-neon")
+        .find(|model| model.spec.metadata.model_id == "gemini-4-neon")
         .unwrap();
     let mut switched = ModelFactory::new(ThreadModel::new(
         new_with_account_id("acct-gemini", endpoint, target).unwrap(),
@@ -1244,7 +1348,7 @@ async fn gemini_online_discovery_applies_256k_fallback_only_for_unbundled_models
         let by_id = |id: &str| {
             entries
                 .iter()
-                .find(|entry| entry.model.base.slug == id)
+                .find(|entry| entry.model.spec.metadata.model_id == id)
                 .unwrap_or_else(|| panic!("missing {id} in {phase}"))
                 .clone()
         };
@@ -1284,7 +1388,7 @@ async fn gemini_online_discovery_applies_256k_fallback_only_for_unbundled_models
             .effective_catalog(None)
             .unwrap()
             .into_iter()
-            .find(|entry| entry.model.base.slug == "gemini-4.5-preview")
+            .find(|entry| entry.model.spec.metadata.model_id == "gemini-4.5-preview")
             .unwrap()
             .context
             .auto_compact_limit,
@@ -1298,7 +1402,7 @@ async fn gemini_online_discovery_applies_256k_fallback_only_for_unbundled_models
             .effective_catalog(None)
             .unwrap()
             .into_iter()
-            .find(|entry| entry.model.base.slug == "gemini-4.5-preview")
+            .find(|entry| entry.model.spec.metadata.model_id == "gemini-4.5-preview")
             .unwrap()
             .context
             .auto_compact_limit,
@@ -1309,7 +1413,7 @@ async fn gemini_online_discovery_applies_256k_fallback_only_for_unbundled_models
 #[tokio::test]
 async fn a_started_request_keeps_its_tariff_and_policy_when_account_catalog_changes() {
     use pl_model::config::{AgentRoleId, ModelRouteConfig};
-    use pl_model::model::{BillingPolicy, ModelDefinition, ZeroCostReason};
+    use pl_model::model::{BillingPolicy, CatalogModel, ZeroCostReason};
     use std::sync::{Arc, Mutex};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1beta", listener.local_addr().unwrap());
@@ -1355,9 +1459,9 @@ async fn a_started_request_keeps_its_tariff_and_policy_when_account_catalog_chan
     let changed = shared.clone();
     let context =
         ModelInvocationContext::new(Default::default()).with_stream_observer(move |_, _| {
-            let mut model = ModelDefinition::compatible("gemini-4-hydrogen");
-            model.base.context_window = Some(64000);
-            model.base.max_context_window = Some(64000);
+            let mut model = CatalogModel::compatible("gemini-4-hydrogen");
+            model.spec.metadata.context_window = Some(64000);
+            model.spec.metadata.max_context_window = Some(64000);
             let mut account = AccountConfig::from_explicit_models(endpoint.clone(), vec![model]);
             account.billing_policy = Some(BillingPolicy::Unknown);
             *changed.lock().unwrap() = account;

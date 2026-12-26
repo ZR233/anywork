@@ -291,7 +291,7 @@ mod tests {
         use crate::runtime::{ModelInvocationContext, ModelRuntime, ModelSession};
         use crate::{
             completion::{CompletionRequest, Message, MessageContent, MessageRole},
-            model::{ModelDefinition, ModelTransportProfile},
+            model::{CatalogModel, ModelTransportProfile},
         };
         use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
         use std::future::{Future, poll_fn};
@@ -313,9 +313,9 @@ mod tests {
         )])
         .await
         .unwrap();
-        let mut model = ModelDefinition::compatible("retry-model");
+        let mut model = CatalogModel::compatible("retry-model");
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_websocket());
         let runner = ModelRuntime::bind_with_files(
@@ -504,7 +504,7 @@ mod tests {
         use crate::runtime::{ModelInvocationContext, ModelRuntime, ModelSession};
         use crate::{
             completion::{CompletionRequest, Message, MessageContent, MessageRole},
-            model::{ModelDefinition, ModelTransportProfile},
+            model::{CatalogModel, ModelTransportProfile},
         };
         use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
         use std::{
@@ -530,9 +530,9 @@ mod tests {
         ])
         .await
         .unwrap();
-        let mut model = ModelDefinition::compatible("retry-model");
+        let mut model = CatalogModel::compatible("retry-model");
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let runner = ModelRuntime::bind_with_files(

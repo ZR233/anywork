@@ -8,7 +8,7 @@ use any_agent::{
 };
 use pl_model::{
     completion::AttachmentModality,
-    model::{CostValue, ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, CostValue, ModelTransportProfile},
     protocol::PromptCacheDialect,
     runtime::CancellationToken,
 };
@@ -38,9 +38,9 @@ fn assert_frozen_tool_bindings(
     }
 }
 
-fn model(model_id: &str, profile: ModelTransportProfile) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.extra.binding.set_transport(profile);
+fn model(model_id: &str, profile: ModelTransportProfile) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.binding.set_transport(profile);
     model
 }
 
@@ -435,9 +435,13 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
         .await
         .unwrap();
         let mut replay_model = model("replay-fixture", profile);
-        replay_model.extra.capabilities.interleaved = Some(pl_model::model::ReasoningInterleaved {
-            field: pl_model::model::reasoning_fields::REASONING_CONTENT,
-        });
+        if let pl_model::model::ProtocolModel::ChatCompletions(options) =
+            &mut replay_model.spec.binding.request.protocol
+        {
+            options.interleaved = Some(pl_model::model::ReasoningInterleaved {
+                field: pl_model::model::reasoning_fields::REASONING_CONTENT,
+            });
+        }
         let runtime = pl_model::runtime::new_with_account_id(
             "fixture",
             pl_model::protocol::providers::openai::compatible_endpoint(
@@ -719,9 +723,9 @@ async fn restored_current_uses_new_model_configuration_for_plain_text_history() 
     let endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", server.base_url());
     let mut source_model = model("source-model", ModelTransportProfile::responses_http());
-    source_model.extra.max_output_tokens = Some(123);
-    if let pl_model::model::ModelProtocolOptions::Responses(options) =
-        &mut source_model.extra.binding.request.protocol
+    source_model.spec.max_output_tokens = Some(123);
+    if let pl_model::model::ProtocolModel::Responses(options) =
+        &mut source_model.spec.binding.request.protocol
     {
         options.max_tokens_field = pl_model::model::ResponsesMaxTokensField::MaxOutputTokens;
     }
@@ -750,9 +754,9 @@ async fn restored_current_uses_new_model_configuration_for_plain_text_history() 
     let saved = thread.capture_current(Default::default()).await.unwrap();
     thread.close().await.unwrap();
     let mut target_model = model("target-model", ModelTransportProfile::responses_http());
-    target_model.extra.max_output_tokens = Some(456);
-    if let pl_model::model::ModelProtocolOptions::Responses(options) =
-        &mut target_model.extra.binding.request.protocol
+    target_model.spec.max_output_tokens = Some(456);
+    if let pl_model::model::ProtocolModel::Responses(options) =
+        &mut target_model.spec.binding.request.protocol
     {
         options.max_tokens_field = pl_model::model::ResponsesMaxTokensField::MaxOutputTokens;
     }
@@ -822,7 +826,7 @@ async fn same_account_model_switch_never_replays_foreign_reasoning_even_with_sha
             server.base_url(),
         );
         let mut source_model = model("source-model", ModelTransportProfile::responses_http());
-        source_model.extra.capabilities.native_context_family = source_family.map(str::to_owned);
+        source_model.spec.capabilities.native_context_family = source_family.map(str::to_owned);
         let source = ModelFactory::new(pl_model::runtime::ThreadModel::new(
             pl_model::runtime::new_with_account_id("fixture", endpoint.clone(), source_model)
                 .unwrap(),
@@ -855,7 +859,7 @@ async fn same_account_model_switch_never_replays_foreign_reasoning_even_with_sha
         .unwrap();
         thread.close().await.unwrap();
         let mut target_model = model("target-model", ModelTransportProfile::responses_http());
-        target_model.extra.capabilities.native_context_family = target_family.map(str::to_owned);
+        target_model.spec.capabilities.native_context_family = target_family.map(str::to_owned);
         let target = ModelFactory::new(pl_model::runtime::ThreadModel::new(
             pl_model::runtime::new_with_account_id("fixture", endpoint, target_model).unwrap(),
             None,
@@ -1002,7 +1006,7 @@ async fn bundled_astra_preserves_medium_and_replays_tool_history_without_token_l
     use pl_model::{
         completion::ReasoningConfig,
         config::{ModelCatalogId, builtin_model_catalog},
-        model::{ModelProtocolOptions, ResponsesMaxTokensField},
+        model::{ProtocolModel, ResponsesMaxTokensField},
         protocol::ConnectionMode,
         runtime::ThreadModel,
     };
@@ -1018,12 +1022,12 @@ async fn bundled_astra_preserves_medium_and_replays_tool_history_without_token_l
         .unwrap()
         .models
         .into_iter()
-        .find(|model| model.base.slug == MODEL)
+        .find(|model| model.spec.metadata.model_id == MODEL)
         .expect("Astra must come from the bundled OpenAI catalog");
-    assert_eq!(astra.extra.max_output_tokens, Some(128_000));
+    assert_eq!(astra.spec.max_output_tokens, Some(128_000));
     assert!(matches!(
-        &astra.extra.binding.request.protocol,
-        ModelProtocolOptions::Responses(options)
+        &astra.spec.binding.request.protocol,
+        ProtocolModel::Responses(options)
             if options.max_tokens_field == ResponsesMaxTokensField::Omit
     ));
     let effort = astra.default_effort();
@@ -1069,13 +1073,12 @@ async fn bundled_astra_preserves_medium_and_replays_tool_history_without_token_l
         let mut model = astra.clone();
         assert!(
             model
-                .extra
+                .spec
                 .binding
-                .transport
                 .supported_connection_modes
                 .contains(&mode)
         );
-        model.extra.binding.transport.default_connection_mode = mode;
+        model.spec.binding.default_connection_mode = mode;
         let runtime = pl_model::runtime::new_with_account_id(
             "fixture",
             pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url())),
@@ -1435,7 +1438,9 @@ fn correction_text_reply(protocol: Protocol, text: &str, id: &str) -> Reply {
         Protocol::Chat => Reply::Sse(chat_events(text, "fixture-model")),
         Protocol::ResponsesWebSocket => Reply::WebSocket(responses_text(text, id, "fixture-model")),
         Protocol::ResponsesHttp => Reply::Sse(responses_text(text, id, "fixture-model")),
-        Protocol::Files => panic!("file uploads are not model completions"),
+        Protocol::Files | Protocol::Models | Protocol::Gemini(_) => {
+            panic!("expected OpenAI inference")
+        }
     }
 }
 
@@ -1479,7 +1484,7 @@ async fn thread_custom_fallback_rejection_keeps_conversion_reason_and_raw_protoc
         .await
         .unwrap();
         let mut info = model("fixture-model", profile);
-        info.extra.capabilities.tools.custom_tools = false;
+        info.spec.capabilities.tools.custom_tools = false;
         let session = ModelFactory::new(pl_model::runtime::ThreadModel::new(
             pl_model::runtime::new_with_account_id(
                 "fixture",
@@ -1691,10 +1696,13 @@ async fn tool_replay_survives_checkpoint_without_reexecuting_tools_or_failed_out
         ),
     ] {
         let mut fixture_model = model("fixture-model", profile);
-        fixture_model.extra.capabilities.interleaved =
-            Some(pl_model::model::ReasoningInterleaved {
+        if let pl_model::model::ProtocolModel::ChatCompletions(options) =
+            &mut fixture_model.spec.binding.request.protocol
+        {
+            options.interleaved = Some(pl_model::model::ReasoningInterleaved {
                 field: pl_model::model::reasoning_fields::REASONING_CONTENT,
             });
+        }
         let mut endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
             "fixture",
             fixture.base_url(),
@@ -1977,7 +1985,7 @@ async fn instruction_snapshots_use_only_jointly_declared_endpoint_and_model_sema
             HistoryInstructionRole::None
         };
         let mut info = model("snapshot-model", ModelTransportProfile::responses_http());
-        info.extra.capabilities.instruction_snapshot_overrides = model_support;
+        info.spec.capabilities.instruction_snapshot_overrides = model_support;
         let session = ModelFactory::new(pl_model::runtime::ThreadModel::new(
             pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap(),
             None,
@@ -2436,14 +2444,14 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     endpoint.service_capabilities.remote_compaction = true;
     endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
     let mut info = model("capacity-model", ModelTransportProfile::responses_http());
-    info.extra
+    info.spec
         .capabilities
         .input
         .push(pl_model::model::ModelInputCapability::media(
             pl_model::model::ModelModality::Image,
             vec![pl_model::model::ModelInputSource::Local],
         ));
-    info.extra
+    info.spec
         .binding
         .request
         .media

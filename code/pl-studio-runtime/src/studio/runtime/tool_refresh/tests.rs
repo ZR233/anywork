@@ -23,7 +23,7 @@ const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn display_only_configuration_notifications_do_not_scan_threads() -> anyhow::Result<()> {
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
     use pl_model::protocol::discovery::{ModelCatalogQueryError, ModelCatalogQueryResult};
     use std::sync::atomic::Ordering;
 
@@ -108,7 +108,7 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
         Ok(ModelCatalogQueryResult::Updated {
             identity,
             etag: None,
-            models: vec![ModelDefinition::compatible("catalog-gate-model")],
+            models: vec![CatalogModel::compatible("catalog-gate-model")],
         }),
     )?;
     assert!(!tools.has_changed()?);
@@ -119,7 +119,7 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
         config.read()?.config.models.accounts[&id]
             .effective_catalog(None)?
             .iter()
-            .any(|entry| entry.model.base.slug == "catalog-gate-model")
+            .any(|entry| entry.model.spec.metadata.model_id == "catalog-gate-model")
     );
     let scans = refresh.probe.scans.load(Ordering::Relaxed);
     let unchanged = config
@@ -798,7 +798,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
 -> anyhow::Result<()> {
     use pl_model::{
         config::{AccountCapabilitySelection, AccountConfig, AccountId},
-        model::{ModelDefinition, ModelModality},
+        model::{CatalogModel, ModelModality},
         protocol::{ImageGenerationCapabilities, ProtocolServiceCapabilities},
     };
     use std::sync::atomic::Ordering;
@@ -817,8 +817,8 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
         let refresh = &runtime.tools.tool_refresh;
         let image = AccountId::new("image-fixture")?;
         let unrelated = AccountId::new("unreferenced-fixture")?;
-        let mut model = ModelDefinition::compatible("gpt-image-fixture");
-        model.extra.capabilities.output = vec![ModelModality::Image];
+        let mut model = CatalogModel::compatible("gpt-image-fixture");
+        model.spec.capabilities.output = vec![ModelModality::Image];
         let mut images = AccountConfig::from_explicit_models(
             pl_model::protocol::providers::openai::endpoint(Some(provider.base_url())),
             vec![model],
@@ -940,7 +940,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
 async fn independent_search_backend_only_invalidates_the_primary_model_tools() -> anyhow::Result<()>
 {
     use pl_model::config::{AccountCapabilitySelection, AccountConfig, AccountId};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
     use std::sync::atomic::Ordering;
 
     let root = tempfile::tempdir()?;
@@ -949,8 +949,8 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
         let config = &runtime.config_runtime;
         let text_account = AccountId::new("text-only-fixture")?;
         let unused_account = AccountId::new("unused-fixture")?;
-        let mut text_model = ModelDefinition::compatible("text-only-model");
-        text_model.extra.capabilities.tools.function_calling = false;
+        let mut text_model = CatalogModel::compatible("text-only-model");
+        text_model.spec.capabilities.tools.function_calling = false;
         let text_provider = AccountConfig::from_explicit_models(
             pl_model::protocol::providers::openai::compatible_endpoint(
                 "Text fixture",

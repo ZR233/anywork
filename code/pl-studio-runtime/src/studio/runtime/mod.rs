@@ -526,7 +526,7 @@ pub(crate) mod bot_archive_test_host {
 
     use anyhow::Result;
     use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
 
     use super::StudioRuntime;
     use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
@@ -556,7 +556,7 @@ pub(crate) mod bot_archive_test_host {
                         "Bot archive fixture",
                         format!("http://{}", endpoint.local_addr()?),
                     ),
-                    vec![ModelDefinition::compatible(&route.model_id)],
+                    vec![CatalogModel::compatible(&route.model_id)],
                 ),
             );
             for selected in config

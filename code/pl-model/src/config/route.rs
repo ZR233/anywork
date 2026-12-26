@@ -167,15 +167,11 @@ impl AgentModelConfig {
         let models = account.effective_catalog(None)?;
         let Some(model) = models
             .iter()
-            .find(|entry| entry.model.base.slug == route.model_id)
+            .find(|entry| entry.model.spec.metadata.model_id == route.model_id)
         else {
             // Bundled membership is determined by the installed product, not the user's
             // saved intent. The same unavailable state covers provider inventory changes.
-            if matches!(
-                &account.catalog,
-                super::AccountModelCatalogConfig::Explicit { .. }
-            ) && !account.has_dynamic_model_membership()?
-            {
+            if account.catalog.bundled.is_none() && !account.has_dynamic_model_membership()? {
                 return Err(PureError::ConfigError(format!(
                     "model route references missing model: {}",
                     route.model_id
@@ -210,11 +206,14 @@ impl AgentModelConfig {
             });
         }
         let model = &model.model;
-        if let Some(connection_mode) = account.connection_overrides().get(&route.model_id)
+        if let Some(connection_mode) = account
+            .catalog
+            .models
+            .get(&route.model_id)
+            .and_then(|m| m.connection.as_ref())
             && !model
-                .extra
+                .spec
                 .binding
-                .transport
                 .supported_connection_modes
                 .contains(connection_mode)
         {
@@ -243,10 +242,7 @@ impl AgentModelConfig {
             });
             if !observed_candidates
                 && (account.discovery_profile()?.is_none()
-                    || account
-                        .model_overrides()
-                        .iter()
-                        .any(|manual| manual.base.slug == route.model_id))
+                    || account.catalog.is_manual(&route.model_id))
             {
                 return Err(PureError::ConfigError(
                     "model route has invalid effort selection".into(),
@@ -324,7 +320,7 @@ impl AgentModelConfig {
         let models = account.effective_catalog(None)?;
         let model = models
             .iter()
-            .find(|entry| entry.model.base.slug == route.model_id)
+            .find(|entry| entry.model.spec.metadata.model_id == route.model_id)
             .cloned()
             .ok_or_else(|| {
                 PureError::ConfigError(format!(
@@ -335,11 +331,14 @@ impl AgentModelConfig {
         let context = model.context.clone();
         validate_text_selection(&route.account_id, account, &model)?;
         let model = model.model;
-        if let Some(connection_mode) = account.connection_overrides().get(&route.model_id)
+        if let Some(connection_mode) = account
+            .catalog
+            .models
+            .get(&route.model_id)
+            .and_then(|m| m.connection.as_ref())
             && !model
-                .extra
+                .spec
                 .binding
-                .transport
                 .supported_connection_modes
                 .contains(connection_mode)
         {
@@ -378,10 +377,10 @@ impl AgentModelConfig {
             .or_else(|| model.default_effort().map(ReasoningEffort::new));
         let mut endpoint = account.to_endpoint()?;
         if endpoint.chatgpt_subscription().is_some() {
-            endpoint.validate_chatgpt_binding(&model)?;
+            endpoint.validate_chatgpt_binding(&model.spec)?;
         }
         if account.minimax_template().is_some() {
-            endpoint.validate_bound_headers(&model.extra.binding.request.headers)?;
+            endpoint.validate_bound_headers(&model.spec.binding.request.headers)?;
         }
         // A compatible endpoint can advertise hosted search for a particular Responses model.
         // Keep an explicit account policy authoritative, including when it disables search.
@@ -390,8 +389,8 @@ impl AgentModelConfig {
                 account.capabilities,
                 super::AccountCapabilitySelection::TemplateDefaults
             )
-            && model.extra.binding.transport.protocol == crate::protocol::WireApi::Responses
-            && model.extra.capabilities.supports_web_search()
+            && model.spec.binding.api() == crate::protocol::WireApi::Responses
+            && model.spec.capabilities.supports_web_search()
             && model.observation.as_ref().is_some_and(|o| {
                 o.fields
                     .contains_key(&crate::model::ModelMetadataField::WebSearch)
@@ -402,25 +401,23 @@ impl AgentModelConfig {
         let remote_compaction_policy = account.remote_compaction_policy;
         let compaction_mode = super::resolve_compaction_mode(
             remote_compaction_policy,
-            model.extra.binding.transport.protocol,
+            model.spec.binding.api(),
             endpoint.service_capabilities.remote_compaction,
         );
         Ok(ResolvedModelRoute {
             billing_context: crate::model::BillingContext {
                 account_id: route.account_id.clone(),
                 account_model_id: None,
-                model_identity: model
-                    .extra
-                    .standard_tariffs
-                    .first()
-                    .map(|tariff| tariff.model_identity.clone())
-                    .unwrap_or(
-                        crate::model::CanonicalModelId::new("unresolved", model.base.slug.clone())
-                            .map_err(|error| PureError::ConfigError(error.to_string()))?,
-                    ),
+                model_identity: model.rates.identity.clone().unwrap_or(
+                    crate::model::CanonicalModelId::new(
+                        "unresolved",
+                        model.spec.metadata.model_id.clone(),
+                    )
+                    .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                ),
                 started_at: 0,
                 service_tier: None,
-                standard_tariffs: model.extra.standard_tariffs.clone(),
+                standard_tariffs: model.rates.standard_tariffs.clone(),
                 billing_policy: account.model_billing_policy(&model)?,
             },
             role,
@@ -519,7 +516,7 @@ fn validate_text_selection(
     account: &AccountConfig,
     model: &super::AccountModelEntry,
 ) -> Result<()> {
-    let model_id = &model.model.base.slug;
+    let model_id = &model.model.spec.metadata.model_id;
     if let Some(disabled) = account.selection_disabled(model) {
         return Err(disabled.error(account_id, model_id));
     }

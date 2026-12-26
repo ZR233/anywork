@@ -5,7 +5,7 @@ use crate::{
     studio::store::StudioStore,
 };
 use anyhow::Result;
-use pl_model::{config::AccountConfig, model::ModelDefinition};
+use pl_model::{config::AccountConfig, model::CatalogModel};
 
 fn evaluation(
     child: &str,
@@ -66,7 +66,7 @@ async fn product_queries_share_confirmed_supplier_model_across_accounts_only() -
             .account
             .clone()
     };
-    let model = ModelDefinition::compatible("same-model");
+    let model = CatalogModel::compatible("same-model");
     let group = |account: &AccountConfig| {
         EvaluationGroup::for_binding(account, &model).map(|group| group.expect("valid service"))
     };

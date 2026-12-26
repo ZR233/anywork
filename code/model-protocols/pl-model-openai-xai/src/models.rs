@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use pl_model_wire::model::{
-    BundledModelDefinition, CodexModel, MediaSendOrder, ModelDefinition, ModelDefinitionError,
+    BundledModelDefinition, CatalogModel, MediaSendOrder, ModelDefinitionError, ModelMetadata,
     TruncationPolicy,
     capabilities::{
         ModelCapabilities, ModelInputCapability, ModelInputLimits, ModelInputSource, ModelModality,
@@ -134,8 +134,9 @@ const MODELS: &[Definition] = &[
 ];
 
 impl Definition {
-    fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
+    fn instantiate(&self, family: &ModelFamily) -> CatalogModel {
         let mut model = family.instantiate(ModelInstanceSpec {
+            provider_id: "xai",
             model_id: self.id,
             display_name: self.name,
             description: self.description,
@@ -168,12 +169,8 @@ impl Definition {
             }],
         });
         if !self.efforts.is_empty() {
-            model.extra.capabilities.reasoning = true;
-            model.set_parameters(vec![effort_parameter(
-                "reasoning.effort",
-                self.efforts,
-                None,
-            )]);
+            model.spec.capabilities.reasoning = true;
+            model.spec.parameters = vec![effort_parameter("reasoning.effort", self.efforts, None)];
         }
         model
     }
@@ -201,7 +198,7 @@ fn family() -> ModelFamily {
             },
             ..ModelCapabilities::text_only()
         },
-        base: CodexModel {
+        metadata: ModelMetadata {
             supports_parallel_tool_calls: Some(true),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,

@@ -2,7 +2,7 @@
 //! Coding Plan 的 OpenAI Response 协议端点走 Responses HTTP（effort 透传 `reasoning.effort`）。
 
 use pl_model_wire::model::pricing::{ModelPricing, TokenPriceTier};
-use pl_model_wire::model::{CodexModel, TruncationPolicy};
+use pl_model_wire::model::{ModelMetadata, TruncationPolicy};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -13,7 +13,7 @@ use pl_model_wire::model::capabilities::{
 };
 use pl_model_wire::model::family::{ModelFamily, ModelInstanceSpec};
 use pl_model_wire::model::info::{
-    MediaWireFormat, ModelDefinition, ModelRequestProfile, ModelTransportProfile, TruncationMode,
+    CatalogModel, MediaWireFormat, ModelRequestProfile, ModelTransportProfile, TruncationMode,
 };
 use pl_model_wire::model::parameter::{ModelParameter, ParameterWire, WireAssignment};
 
@@ -70,7 +70,7 @@ struct Definition {
 }
 
 impl Definition {
-    fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
+    fn instantiate(&self, family: &ModelFamily) -> CatalogModel {
         let pricing = if self.tiers.is_empty() {
             None
         } else {
@@ -148,6 +148,7 @@ impl Definition {
             });
         }
         family.instantiate(ModelInstanceSpec {
+            provider_id: "zhipu",
             model_id: self.id,
             display_name: self.name,
             description: self.description,
@@ -178,7 +179,7 @@ const fn context_output_tiers(
     [short, medium, long]
 }
 
-pub fn models() -> Vec<ModelDefinition> {
+pub fn models() -> Vec<CatalogModel> {
     let zhipu_glm53 = zhipu_glm53_family();
     let zhipu_glm53_flash = zhipu_glm53_flash_family();
     let zhipu_glm52 = zhipu_glm52_family();
@@ -221,7 +222,7 @@ fn zhipu_glm52_family() -> ModelFamily {
 
 fn zhipu_glm53_family() -> ModelFamily {
     let mut family = zhipu_chat_family(zhipu_text_capabilities(), zhipu_glm53_effort_parameter());
-    if let pl_model_wire::model::ModelProtocolOptions::ChatCompletions(options) =
+    if let pl_model_wire::model::ProtocolModel::ChatCompletions(options) =
         &mut family.request_profile.protocol
     {
         options.tool_stream = true;
@@ -232,7 +233,7 @@ fn zhipu_glm53_family() -> ModelFamily {
 /// GLM-5.3-Flash 与 GLM-5.3 共用 effort wire，但官方归类为原生多模态模型。
 fn zhipu_glm53_flash_family() -> ModelFamily {
     let mut family = zhipu_chat_family(zhipu_vision_capabilities(), zhipu_glm53_effort_parameter());
-    if let pl_model_wire::model::ModelProtocolOptions::ChatCompletions(options) =
+    if let pl_model_wire::model::ProtocolModel::ChatCompletions(options) =
         &mut family.request_profile.protocol
     {
         options.tool_stream = true;
@@ -260,7 +261,7 @@ fn zhipu_chat_family(
 ) -> ModelFamily {
     ModelFamily {
         capabilities,
-        base: CodexModel {
+        metadata: ModelMetadata {
             supports_parallel_tool_calls: Some(true),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,
@@ -276,8 +277,11 @@ fn zhipu_chat_family(
 
 fn chat_parallel_request_profile() -> ModelRequestProfile {
     ModelRequestProfile {
-        protocol: pl_model_wire::model::ModelProtocolOptions::ChatCompletions(
+        protocol: pl_model_wire::model::ProtocolModel::ChatCompletions(
             pl_model_wire::model::ChatRequestOptions {
+                interleaved: Some(ReasoningInterleaved {
+                    field: pl_model_wire::model::reasoning_fields::REASONING_CONTENT,
+                }),
                 parallel_tool_calls: true,
                 ..Default::default()
             },
@@ -419,9 +423,7 @@ fn zhipu_capabilities(input: Vec<ModelInputCapability>) -> ModelCapabilities {
             freeform_tools: false,
             programmatic_tool_calling: false,
         },
-        interleaved: Some(ReasoningInterleaved {
-            field: pl_model_wire::model::reasoning_fields::REASONING_CONTENT,
-        }),
+
         prompt_cache: PromptCacheModelCapabilities::default(),
         instruction_snapshot_overrides: false,
         native_context_family: None,
@@ -431,7 +433,7 @@ fn zhipu_capabilities(input: Vec<ModelInputCapability>) -> ModelCapabilities {
 // ---- Coding Plan Responses 目录 ----
 
 /// Coding Plan 的 OpenAI Response 协议端点当前按官方文档只承载 GLM-5.3 与 GLM-5.3-Flash。
-pub fn responses_models() -> Vec<ModelDefinition> {
+pub fn responses_models() -> Vec<CatalogModel> {
     vec![
         glm_5_3::MODEL.instantiate(&zhipu_responses_text_family()),
         glm_5_3_flash::MODEL.instantiate(&zhipu_responses_flash_family()),
@@ -449,7 +451,6 @@ fn zhipu_responses_flash_family() -> ModelFamily {
 /// Coding Plan Responses 家族骨架：Responses HTTP + `reasoning.effort` wire。
 fn zhipu_responses_family(capabilities: ModelCapabilities, image: bool) -> ModelFamily {
     let mut capabilities = capabilities;
-    capabilities.interleaved = None;
     capabilities.web_search = true;
     let mut request_profile = ModelRequestProfile::responses();
     if image {
@@ -460,7 +461,7 @@ fn zhipu_responses_family(capabilities: ModelCapabilities, image: bool) -> Model
     }
     ModelFamily {
         capabilities,
-        base: CodexModel {
+        metadata: ModelMetadata {
             supports_parallel_tool_calls: Some(true),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,

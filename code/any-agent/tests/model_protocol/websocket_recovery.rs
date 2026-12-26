@@ -9,7 +9,7 @@ use any_agent::{
 };
 use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::{
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     runtime::ModelRuntime,
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, WebSocketAction, responses_text};
@@ -24,8 +24,8 @@ fn runtime(fixture: &FixtureServer) -> ModelRuntime {
 }
 
 fn runtime_with_profile(fixture: &FixtureServer, profile: ModelTransportProfile) -> ModelRuntime {
-    let mut model = ModelDefinition::compatible("recovery-model");
-    model.extra.binding.set_transport(profile);
+    let mut model = CatalogModel::compatible("recovery-model");
+    model.spec.binding.set_transport(profile);
     pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url())),

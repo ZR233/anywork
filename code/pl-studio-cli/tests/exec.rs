@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use pl_model::{
     config::{AccountConfig, AccountId},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
 };
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, RecordedRequest, Reply, ReplyStage, Step,
@@ -878,9 +878,9 @@ async fn selected_route_uses_environment_credentials_and_rejects_missing_authent
     let environment = Environment::new(&server.base_url())?;
     let store = config_store(ConfigPaths::from_config_dir(&environment.home))?;
     let mut config = store.load()?;
-    let mut model = ModelDefinition::compatible(MODEL);
+    let mut model = CatalogModel::compatible(MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let mut account = AccountConfig::from_explicit_models(
@@ -964,7 +964,7 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
         Environment::new_with_config(&format!("{}/openai", server.base_url()), |config| {
             let mut native = AccountConfig::from_explicit_models(
                 pl_model::protocol::providers::deepseek::endpoint(Some(server.base_url())),
-                vec![ModelDefinition::compatible(MODEL)],
+                vec![CatalogModel::compatible(MODEL)],
             );
             native.bearer_token_env = Some(MISSING_TOKEN.into());
             config.models.accounts.insert(native_id.clone(), native);
@@ -1368,23 +1368,13 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             .accounts
             .get_mut(&environment.account)
             .context("fixture account")?;
-        let pl_model::config::AccountModelCatalogConfig::Explicit { models, .. } =
-            &mut fixture_account.catalog
-        else {
-            anyhow::bail!("fixture account must use an explicit model catalog");
-        };
-        let model = models
-            .iter_mut()
-            .find(|model| model.base.slug == MODEL)
+        let model = fixture_account
+            .catalog
+            .models
+            .get_mut(MODEL)
             .context("fixture model")?;
-        model
-            .base
-            .fields
-            .insert("context_window".into(), 512_000.into());
-        model
-            .base
-            .fields
-            .insert("max_context_window".into(), 512_000.into());
+        model.context_window = Some(512_000);
+        model.max_context_window = Some(512_000);
     }
     let child_id = AccountId::new(format!("cli-child-{}", uuid::Uuid::new_v4()))?;
     let mut account = config.models.accounts[&environment.account].clone();
