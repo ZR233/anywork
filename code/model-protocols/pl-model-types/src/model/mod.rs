@@ -48,7 +48,7 @@ pub use selection::{
 
 mod metadata;
 mod observation;
-pub use metadata::{CodexModel, ModelMessages, ReasoningLevel, TruncationMode, TruncationPolicy};
+pub use metadata::{ModelInfo, ModelMetadata, TruncationMode, TruncationPolicy};
 pub use observation::{ModelMetadataField, ModelObservation, ModelParameterDefaultObservation};
 
 pub mod session;

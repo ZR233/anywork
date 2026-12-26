@@ -1,7 +1,7 @@
 use pl_model::{
     completion::{CompletionRequest, CompletionTraceContext, Message, MessageContent, MessageRole},
     config::{AccountId, AgentRoleId, ResolvedModelRoute},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     protocol::PromptCacheDialect,
     runtime::{
         ModelInvocationContext, ModelSession, ModelTurnOptions, ModelTurnRequest, PromptCacheScope,
@@ -26,13 +26,13 @@ fn openai_gateway_defaults_follow_the_wire_api_and_respect_explicit_opt_out() {
             .with_template(AccountTemplateId::new(template).unwrap());
         let mut resolved = endpoint;
         resolved.service_capabilities = account.service_capabilities().unwrap();
-        let mut model = ModelDefinition::compatible("gateway-model");
+        let mut model = CatalogModel::compatible("gateway-model");
         for (transport, expected) in [
             (ModelTransportProfile::responses_http(), true),
             (ModelTransportProfile::responses_websocket(), true),
             (ModelTransportProfile::chat_completions_http(), false),
         ] {
-            model.extra.binding.set_transport(transport);
+            model.spec.binding.set_transport(transport);
             assert_eq!(
                 resolved
                     .effective_prompt_cache_policy(&model)
@@ -168,8 +168,8 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
         if let Some(dialect) = dialect {
             endpoint.service_capabilities.prompt_cache.dialect = dialect;
         }
-        let mut info = ModelDefinition::compatible(model);
-        info.extra.binding.set_transport(if websocket {
+        let mut info = CatalogModel::compatible(model);
+        info.spec.binding.set_transport(if websocket {
             ModelTransportProfile::responses_websocket()
         } else {
             ModelTransportProfile::responses_http()
@@ -267,13 +267,13 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
 
 #[test]
 fn affinity_defaults_follow_provider_and_protocol_and_respect_overrides() {
-    use pl_model::model::{ModelProtocolOptions, SessionAffinityFormat};
+    use pl_model::model::{ProtocolModel, SessionAffinityFormat};
     use pl_model::protocol::providers::{deepseek, glm, mimo, minimax, openai, xai};
 
     let gateway = |url: &str| openai::compatible_endpoint("gateway", url);
-    let mut model = ModelDefinition::compatible("model");
+    let mut model = CatalogModel::compatible("model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::chat_completions_http());
     for endpoint in [
@@ -303,15 +303,14 @@ fn affinity_defaults_follow_provider_and_protocol_and_respect_overrides() {
     ] {
         assert_eq!(gateway(url).session_affinity_headers(&model), chat);
     }
-    let ModelProtocolOptions::ChatCompletions(options) = &mut model.extra.binding.request.protocol
-    else {
+    let ProtocolModel::ChatCompletions(options) = &mut model.spec.binding.request.protocol else {
         unreachable!()
     };
     options.send_session_affinity_headers = Some(false);
     assert!(router.session_affinity_headers(&model).is_empty());
 
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     assert_eq!(router.session_affinity_headers(&model), ["x-session-id"]);
@@ -339,7 +338,7 @@ fn affinity_defaults_follow_provider_and_protocol_and_respect_overrides() {
             ["session-id", "x-client-request-id"]
         );
     }
-    let ModelProtocolOptions::Responses(options) = &mut model.extra.binding.request.protocol else {
+    let ProtocolModel::Responses(options) = &mut model.spec.binding.request.protocol else {
         unreachable!()
     };
     options.session_affinity_format = Some(SessionAffinityFormat::OpenAiNoSession);

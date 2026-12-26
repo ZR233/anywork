@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::ModelDefinition;
+use crate::model::CatalogModel;
 use crate::model::{ModelParameter, ModelTransportProfile, ParameterWire, WireAssignment};
 use crate::protocol::PromptCacheDialect;
 
@@ -12,9 +12,9 @@ fn runner(enabled: bool) -> ModelRuntime {
     if !enabled {
         endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::None;
     }
-    let mut model = ModelDefinition::compatible("cache-model");
+    let mut model = CatalogModel::compatible("cache-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     ModelRuntime::bind_with_files(
@@ -38,7 +38,7 @@ fn cache_policy_applies_at_request_preparation() {
         )
         .unwrap();
     assert!(
-        serde_json::Value::Object(prepared.body)
+        serde_json::Value::Object(prepared.request.body)
             .get("prompt_cache_key")
             .is_none()
     );
@@ -51,7 +51,7 @@ fn cache_key_overrides_are_rejected_before_io() {
             let mut fixed = runner(true);
             fixed
                 .model
-                .extra
+                .spec
                 .binding
                 .request
                 .body
@@ -68,7 +68,7 @@ fn cache_key_overrides_are_rejected_before_io() {
             );
 
             let mut parameter = runner(true);
-            parameter.model.set_parameters(vec![ModelParameter {
+            parameter.model.spec.parameters = vec![ModelParameter {
                 candidate_display_names: Default::default(),
                 name: "effort".into(),
                 label: None,
@@ -84,7 +84,7 @@ fn cache_key_overrides_are_rejected_before_io() {
                         remove: vec![],
                     },
                 )]),
-            }]);
+            }];
             let request = CompletionRequest::builder()
                 .reasoning(Some(crate::completion::ReasoningConfig {
                     effort: Some("low".into()),
@@ -100,7 +100,7 @@ fn cache_key_overrides_are_rejected_before_io() {
         }
     }
     let mut removed = runner(true);
-    removed.model.set_parameters(vec![ModelParameter {
+    removed.model.spec.parameters = vec![ModelParameter {
         candidate_display_names: Default::default(),
         name: "effort".into(),
         label: None,
@@ -113,7 +113,7 @@ fn cache_key_overrides_are_rejected_before_io() {
                 remove: vec!["prompt_cache_key".into()],
             },
         )]),
-    }]);
+    }];
     let request = CompletionRequest::builder()
         .reasoning(Some(crate::completion::ReasoningConfig {
             effort: Some("low".into()),

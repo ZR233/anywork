@@ -264,7 +264,7 @@ async fn siwc_runtime_rejects_account_and_model_headers_on_frozen_routes() {
         );
 
         let mut model = runtime.clone();
-        model.model.extra.binding.request.headers = account.endpoint.http_headers.unwrap();
+        model.model.spec.binding.request.headers = account.endpoint.http_headers.unwrap();
         let failure = tokio::select! {
             result = model.summarize(
                 TextSummaryRequest {
@@ -299,7 +299,7 @@ async fn official_api_key_responses_still_sends_legal_account_and_model_headers(
         ]
         .into(),
     );
-    runtime.model.extra.binding.request.headers =
+    runtime.model.spec.binding.request.headers =
         [("X-Client-Request-Id".into(), "model-fixture".into())].into();
     let (response, headers) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
@@ -407,7 +407,7 @@ async fn siwc_native_compaction_uses_public_responses_and_replays_one_bound_chec
                 runtime.account_id(),
                 runtime.endpoint(),
             ),
-            model_id: runtime.model().base.slug.clone(),
+            model_id: runtime.model().spec.metadata.model_id.clone(),
         };
         for foreign in [
             crate::completion::CheckpointOrigin {
@@ -478,7 +478,7 @@ async fn only_native_compaction_extends_the_configured_feature_header() {
         Some([("X-Codex-Beta-Features".into(), "provider_feature".into())].into());
     runtime
         .model
-        .extra
+        .spec
         .binding
         .request
         .headers
@@ -546,13 +546,13 @@ async fn subscription_audio_and_video_can_be_sent_as_text_locations() {
     // Exercise the endpoint guard even if a caller binds an unrestricted API profile.
     runtime
         .model
-        .extra
+        .spec
         .capabilities
         .input
         .push(pl_model_wire::discovery::responses_audio_input());
     runtime
         .model
-        .extra
+        .spec
         .binding
         .request
         .media
@@ -635,13 +635,13 @@ async fn chat_affinity_uses_scoped_headers_without_a_body_key() {
     let (_temp, mut runtime) = wire_fixture(false, &listener);
     runtime
         .model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::chat_completions_http());
-    let mut protocol = serde_json::to_value(&runtime.model.extra.binding.request.protocol).unwrap();
+    let mut protocol = serde_json::to_value(&runtime.model.spec.binding.request.protocol).unwrap();
     protocol["sendSessionAffinityHeaders"] = true.into();
     protocol["sessionAffinityFormat"] = "openai".into();
-    runtime.model.extra.binding.request.protocol = serde_json::from_value(protocol).unwrap();
+    runtime.model.spec.binding.request.protocol = serde_json::from_value(protocol).unwrap();
     let body = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",

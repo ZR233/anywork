@@ -5,7 +5,7 @@ use pl_model::{
         ModelRouteAvailability, ModelRouteConfig, ReasoningEffort, model_descriptor,
     },
     model::{
-        ModelDefinition, ModelMetadataField, ModelModality, ModelPricing, ModelTransportProfile,
+        CatalogModel, ModelMetadataField, ModelModality, ModelPricing, ModelTransportProfile,
         ModelType, ModelTypeExclusion, bundled_model_definition,
     },
     protocol::{
@@ -95,18 +95,22 @@ fn provider(url: &str, adapter: ProtocolId) -> AccountConfig {
     };
     AccountConfig::from_bundled_catalog(endpoint, ModelCatalogId::new(id).unwrap(), Vec::new())
 }
-fn updated(result: ModelCatalogQueryResult) -> Vec<ModelDefinition> {
+fn updated(result: ModelCatalogQueryResult) -> Vec<CatalogModel> {
     match result {
         ModelCatalogQueryResult::Updated { models, .. } => models,
         _ => panic!("expected updated catalog"),
     }
 }
-fn cached_model(model_id: &str, adapter: ProtocolId) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.base.context_window = None;
-    model.extra.max_output_tokens = None;
+fn advertised_binding(model: &CatalogModel) -> serde_json::Value {
+    json!({"transport":model.spec.binding.transport(),"request":model.spec.binding.request})
+}
+
+fn cached_model(model_id: &str, adapter: ProtocolId) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.metadata.context_window = None;
+    model.spec.max_output_tokens = None;
     model
-        .extra
+        .spec
         .binding
         .set_transport(if adapter == pl_model::protocol::providers::openai::ID {
             ModelTransportProfile::responses_websocket()
@@ -115,7 +119,7 @@ fn cached_model(model_id: &str, adapter: ProtocolId) -> ModelDefinition {
         });
     model
 }
-async fn discover(body: Value, adapter: ProtocolId) -> Vec<ModelDefinition> {
+async fn discover(body: Value, adapter: ProtocolId) -> Vec<CatalogModel> {
     let server = Server::json(body).await;
     let query = ModelCatalogQuery::for_account(&provider(&server.url, adapter)).unwrap();
     let result = updated(query.execute(None).await.unwrap());
@@ -123,7 +127,7 @@ async fn discover(body: Value, adapter: ProtocolId) -> Vec<ModelDefinition> {
     result
 }
 
-fn accept_observation(provider: &mut AccountConfig, mut models: Vec<ModelDefinition>, order: u64) {
+fn accept_observation(provider: &mut AccountConfig, mut models: Vec<CatalogModel>, order: u64) {
     for model in &mut models {
         if let Some(observation) = &mut model.observation {
             observation.commit(order);
@@ -177,15 +181,15 @@ async fn online_catalog_base_instructions_stay_out_of_routes_after_fetch_and_cac
             }
             let model = config.resolve(&role).unwrap().model;
             assert_eq!(
-                model.base.model_messages.instructions_template, "",
+                model.spec.metadata.instructions, "",
                 "{source}, reconciled={reconciled}"
             );
-            assert_eq!(json!(model.base.model_messages.fields), messages);
-            assert_eq!(model.base.display_name, "Provider alias");
-            assert_eq!(model.base.context_window, Some(64_000));
+            assert_eq!(json!(model.extensions["model_messages"]), messages);
+            assert_eq!(model.spec.metadata.display_name, "Provider alias");
+            assert_eq!(model.spec.metadata.context_window, Some(64_000));
             assert!(
                 model
-                    .extra
+                    .spec
                     .capabilities
                     .supports_input_modality(ModelModality::Image)
             );
@@ -194,10 +198,10 @@ async fn online_catalog_base_instructions_stay_out_of_routes_after_fetch_and_cac
 }
 
 #[test]
-fn legacy_cached_base_instructions_yield_to_explicit_local_template() {
+fn online_instructions_yield_to_explicit_local_template() {
     let model_id = "local-model";
     let mut local = cached_model(model_id, pl_model::protocol::providers::openai::ID);
-    local.base.model_messages.instructions_template = "trusted local instructions".into();
+    local.spec.metadata.instructions = "trusted local instructions".into();
     let mut account = AccountConfig::from_bundled_catalog(
         pl_model::protocol::providers::openai::endpoint(Some("http://127.0.0.1:1".into())),
         ModelCatalogId::new("openai").unwrap(),
@@ -207,12 +211,12 @@ fn legacy_cached_base_instructions_yield_to_explicit_local_template() {
         model_id,
         pl_model::protocol::providers::openai::ID
     ));
-    saved["base"]["model_messages"] = json!({
-        "instructions_template": "untrusted cached instructions",
+    saved["spec"]["metadata"]["instructions"] = json!("untrusted cached instructions");
+    saved["extensions"]["model_messages"] = json!({
         "provider_hint": ["legacy", "preserved"],
     });
-    saved["base"]["context_window"] = json!(64_000);
-    saved["observation"] = json!({"fields":{"baseInstructions":7,"contextWindow":7}});
+    saved["spec"]["metadata"]["context_window"] = json!(64_000);
+    saved["observation"] = json!({"fields":{"contextWindow":7}});
     account
         .set_model_catalog_overlay(vec![serde_json::from_value(saved).unwrap()])
         .unwrap();
@@ -229,23 +233,18 @@ fn legacy_cached_base_instructions_yield_to_explicit_local_template() {
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .find(|model| model.base.slug == model_id)
+            .find(|model| model.spec.metadata.model_id == model_id)
             .unwrap();
         assert_eq!(
-            model.base.model_messages.instructions_template,
+            model.spec.metadata.instructions,
             "trusted local instructions"
         );
         assert_eq!(
-            model.base.model_messages.fields["provider_hint"],
+            model.extensions["model_messages"]["provider_hint"],
             json!(["legacy", "preserved"])
         );
         let observation = model.observation.unwrap();
         assert_eq!(observation.fields[&ModelMetadataField::ContextWindow], 7);
-        assert!(
-            !observation
-                .fields
-                .contains_key(&ModelMetadataField::BaseInstructions)
-        );
     }
 }
 
@@ -288,7 +287,7 @@ async fn online_priority_orders_the_account_catalog_and_its_selectable_models() 
     let test_models = |entries: Vec<pl_model::config::AccountModelEntry>| {
         entries
             .into_iter()
-            .map(|entry| entry.model.base.slug)
+            .map(|entry| entry.model.spec.metadata.model_id)
             .filter(|id| id.starts_with("test-"))
             .collect::<Vec<_>>()
     };
@@ -319,7 +318,7 @@ async fn online_priority_orders_the_account_catalog_and_its_selectable_models() 
         catalog
             .iter()
             .take(3)
-            .map(|entry| entry.model.base.slug.as_str())
+            .map(|entry| entry.model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         ranked[..3]
     );
@@ -376,10 +375,10 @@ async fn online_service_tiers_follow_the_account_catalog() {
         .effective_catalog(None)
         .unwrap()
         .into_iter()
-        .find(|entry| entry.model.base.slug == "gpt-6.2-sol")
+        .find(|entry| entry.model.spec.metadata.model_id == "gpt-6.2-sol")
         .unwrap();
     assert_eq!(
-        model.model.extra.binding.transport.default_connection_mode,
+        model.model.spec.binding.default_connection_mode,
         ConnectionMode::WebSocket
     );
     let tiers = model_descriptor(&model).service_tiers.unwrap();
@@ -401,7 +400,7 @@ async fn online_service_tiers_follow_the_account_catalog() {
         .effective_catalog(None)
         .unwrap()
         .into_iter()
-        .find(|entry| entry.model.base.slug == "gpt-6.2-sol")
+        .find(|entry| entry.model.spec.metadata.model_id == "gpt-6.2-sol")
         .unwrap();
     assert!(model_descriptor(&other_model).service_tiers.is_none());
 }
@@ -442,9 +441,9 @@ async fn compatible_catalog_accepts_declared_tiers_in_the_models_api_envelope() 
     let query = ModelCatalogQuery::for_account(&account).unwrap();
     let models = updated(query.execute(None).await.unwrap());
     server.finish().await;
-    assert!(models[0].extra.parameters.is_empty());
+    assert!(models[0].spec.parameters.is_empty());
     assert_eq!(
-        models[1].extra.parameters[0].candidates,
+        models[1].spec.parameters[0].candidates,
         ["regional-priority"]
     );
 }
@@ -463,19 +462,19 @@ fn cached_inventory_inherits_new_media_codecs_only_from_its_own_declaration() {
         .into_iter()
         .find(|model| {
             model
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(ModelModality::File)
         })
         .unwrap();
-    let model_id = cached.base.slug.clone();
+    let model_id = cached.spec.metadata.model_id.clone();
     cached
-        .extra
+        .spec
         .capabilities
         .input
         .retain(|input| input.modality != ModelModality::File);
     cached
-        .extra
+        .spec
         .binding
         .request
         .media
@@ -512,19 +511,19 @@ fn cached_inventory_inherits_new_media_codecs_only_from_its_own_declaration() {
         let models = config.accounts[&id].effective_models(None).unwrap();
         let model = models
             .iter()
-            .find(|model| model.base.slug == model_id)
+            .find(|model| model.spec.metadata.model_id == model_id)
             .unwrap();
         model.validate_media_contract().unwrap();
         assert_eq!(
             model
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(ModelModality::File),
             has_file
         );
         assert_eq!(
             model
-                .extra
+                .spec
                 .binding
                 .request
                 .media_profile(ModelModality::File)
@@ -579,7 +578,7 @@ async fn text_lists_and_route_admission_use_each_account_resolved_context() {
             .unwrap()
             .iter()
             .filter(|entry| entry.origin == pl_model::config::AccountModelOrigin::Online)
-            .map(|entry| entry.model.base.slug.as_str())
+            .map(|entry| entry.model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         [
             "max-only",
@@ -599,10 +598,10 @@ async fn text_lists_and_route_admission_use_each_account_resolved_context() {
     );
     let shared = all
         .iter()
-        .find(|entry| entry.model.base.slug == "shared")
+        .find(|entry| entry.model.spec.metadata.model_id == "shared")
         .unwrap();
     // Another account's declaration for the same model_id is not this account's fact.
-    assert_eq!(shared.model.base.context_window, None);
+    assert_eq!(shared.model.spec.metadata.context_window, None);
     assert!(
         model_descriptor(shared).type_support[0]
             .exclusions
@@ -613,10 +612,11 @@ async fn text_lists_and_route_admission_use_each_account_resolved_context() {
             .effective_catalog(None)
             .unwrap()
             .iter()
-            .find(|entry| entry.model.base.slug == "shared")
+            .find(|entry| entry.model.spec.metadata.model_id == "shared")
             .unwrap()
             .model
-            .base
+            .spec
+            .metadata
             .context_window,
         Some(8192)
     );
@@ -627,7 +627,7 @@ async fn text_lists_and_route_admission_use_each_account_resolved_context() {
     ] {
         let entry = all
             .iter()
-            .find(|entry| entry.model.base.slug == id)
+            .find(|entry| entry.model.spec.metadata.model_id == id)
             .unwrap();
         assert_eq!(entry.type_support(ModelType::Text).exclusions, [reason]);
     }
@@ -681,7 +681,7 @@ async fn captured_camelcase_effort_defaults_keep_their_clock_and_do_not_restore_
         .effective_models(None)
         .unwrap()
         .into_iter()
-        .filter(|model| model.base.slug == "shared-effort")
+        .filter(|model| model.spec.metadata.model_id == "shared-effort")
         .collect();
     let mut b = provider(
         "http://127.0.0.1:1",
@@ -713,7 +713,7 @@ async fn captured_camelcase_effort_defaults_keep_their_clock_and_do_not_restore_
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .filter(|model| model.base.slug == "shared-effort")
+            .filter(|model| model.spec.metadata.model_id == "shared-effort")
             .collect();
         assert_eq!(
             models[0].observation.as_ref().unwrap().parameter_defaults["effort"].order,
@@ -724,7 +724,7 @@ async fn captured_camelcase_effort_defaults_keep_their_clock_and_do_not_restore_
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .find(|model| model.base.slug == "shared-effort")
+            .find(|model| model.spec.metadata.model_id == "shared-effort")
             .unwrap();
         match order {
             30 => {
@@ -742,7 +742,7 @@ async fn captured_camelcase_effort_defaults_keep_their_clock_and_do_not_restore_
             _ => {
                 assert!(observed.supported_efforts().is_empty());
                 assert!(
-                    observed.extra.capabilities.reasoning,
+                    observed.spec.capabilities.reasoning,
                     "fixed reasoning survives effort withdrawal"
                 );
             }
@@ -753,11 +753,11 @@ async fn captured_camelcase_effort_defaults_keep_their_clock_and_do_not_restore_
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .find(|model| model.base.slug == "shared-effort")
+            .find(|model| model.spec.metadata.model_id == "shared-effort")
             .unwrap();
         assert!(sibling.supported_efforts().is_empty());
         assert_eq!(sibling.default_effort(), None);
-        assert!(!sibling.extra.capabilities.reasoning);
+        assert!(!sibling.spec.capabilities.reasoning);
     }
     server.finish().await;
 }
@@ -770,7 +770,7 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
         {"id":"shared", "display_name":"Final A", "supports_streaming":false}
     ]}), pl_model::protocol::providers::openai::ID).await;
     assert_eq!(a.len(), 1);
-    assert_eq!(a[0].base.context_window, Some(4096));
+    assert_eq!(a[0].spec.metadata.context_window, Some(4096));
     let b = discover(
         json!({"data":[{"id":"shared", "context_length":8192,
             "input_modalities":["text"], "supports_function_calling":false,
@@ -781,8 +781,8 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
     )
     .await;
     let mut local = cached_model("shared", pl_model::protocol::providers::openai::ID);
-    local.base.display_name = "Manual A".into();
-    local.extra.pricing = ModelPricing::rates(
+    local.spec.metadata.display_name = "Manual A".into();
+    local.rates.pricing = ModelPricing::rates(
         pl_model::model::Currency::new("USD").unwrap(),
         vec![pl_model::model::TokenPriceTier::flat(
             pl_model::model::parse_decimal("1.0").unwrap(),
@@ -791,7 +791,7 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
             None,
         )],
     );
-    local.extra.max_output_tokens = Some(256);
+    local.spec.max_output_tokens = Some(256);
     let mut first = AccountConfig::from_bundled_catalog(
         pl_model::protocol::providers::openai::endpoint(None),
         ModelCatalogId::new("openai").unwrap(),
@@ -800,8 +800,8 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
     let mut second = provider("http://127.0.0.1:1", pl_model::protocol::providers::xai::ID);
     accept_observation(&mut first, a, 1);
     accept_observation(&mut second, b, 2);
-    let mut explicit = ModelDefinition::compatible("shared");
-    explicit.extra.pricing = ModelPricing::rates(
+    let mut explicit = CatalogModel::compatible("shared");
+    explicit.rates.pricing = ModelPricing::rates(
         pl_model::model::Currency::new("CNY").unwrap(),
         vec![pl_model::model::TokenPriceTier::flat(
             pl_model::model::parse_decimal("3.0").unwrap(),
@@ -831,7 +831,7 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
                     "unrelated",
                     "http://127.0.0.1:1",
                 ),
-                vec![ModelDefinition::compatible("other")],
+                vec![CatalogModel::compatible("other")],
             ),
         ),
     ] {
@@ -854,42 +854,42 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
     };
     // The observing account keeps its own manual wire/price and its own online metadata.
     let first_route = route("z-first", Some("medium"));
-    assert_eq!(first_route.model.base.display_name, "Manual A");
-    assert_eq!(first_route.model.base.context_window, Some(4096));
-    assert_eq!(first_route.model.extra.max_output_tokens, Some(256));
+    assert_eq!(first_route.model.spec.metadata.display_name, "Manual A");
+    assert_eq!(first_route.model.spec.metadata.context_window, Some(4096));
+    assert_eq!(first_route.model.spec.max_output_tokens, Some(256));
     assert_eq!(first_route.model.supported_efforts(), ["medium"]);
-    assert_eq!(first_route.model.extra.pricing, local.extra.pricing);
+    assert_eq!(first_route.model.rates.pricing, local.rates.pricing);
     assert_eq!(
-        first_route.model.extra.binding.transport,
-        local.extra.binding.transport
+        first_route.model.spec.binding.transport(),
+        local.spec.binding.transport()
     );
     // A sibling account never receives the first account's display name, limits or manual price.
     let second_route = route("a-second", None);
-    assert_eq!(second_route.model.base.display_name, "shared");
-    assert_eq!(second_route.model.base.context_window, Some(8192));
-    assert_eq!(second_route.model.extra.max_output_tokens, None);
+    assert_eq!(second_route.model.spec.metadata.display_name, "shared");
+    assert_eq!(second_route.model.spec.metadata.context_window, Some(8192));
+    assert_eq!(second_route.model.spec.max_output_tokens, None);
     // The account explicitly declares text input and cannot borrow another account’s modalities.
     assert_eq!(
-        second_route.model.extra.capabilities.input,
+        second_route.model.spec.capabilities.input,
         [pl_model::model::ModelInputCapability::text()]
     );
     assert!(
         !second_route
             .model
-            .extra
+            .spec
             .capabilities
             .supports_function_calling()
     );
     // The other account's explicit `streaming = false` is not inherited here.
-    assert!(second_route.model.extra.capabilities.streaming);
+    assert!(second_route.model.spec.capabilities.streaming);
     assert!(second_route.model.supported_efforts().is_empty());
     assert_eq!(
-        second_route.model.extra.binding.transport,
+        second_route.model.spec.binding.transport(),
         ModelTransportProfile::responses_http()
     );
     let ModelPricing::Rates {
         currency, tiers, ..
-    } = &second_route.model.extra.pricing
+    } = &second_route.model.rates.pricing
     else {
         panic!("online price missing")
     };
@@ -908,19 +908,19 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
     );
     // A fully explicit account resolves only its own declaration.
     let third_route = route("third", None);
-    assert_eq!(third_route.model.base.display_name, "shared");
+    assert_eq!(third_route.model.spec.metadata.display_name, "shared");
     assert!(third_route.model.supported_efforts().is_empty());
-    assert_eq!(third_route.model.extra.pricing, explicit.extra.pricing);
+    assert_eq!(third_route.model.rates.pricing, explicit.rates.pricing);
     assert_eq!(
-        third_route.model.extra.binding.transport,
-        explicit.extra.binding.transport
+        third_route.model.spec.binding.transport(),
+        explicit.spec.binding.transport()
     );
     assert_eq!(
         config.accounts[&AccountId::new("unrelated").unwrap()]
             .effective_models(None)
             .unwrap()
             .iter()
-            .filter(|model| model.base.slug == "other")
+            .filter(|model| model.spec.metadata.model_id == "other")
             .count(),
         1
     );
@@ -929,10 +929,11 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .find(|model| model.base.slug == "other")
+            .find(|model| model.spec.metadata.model_id == "other")
             .unwrap()
-            .base
-            .slug,
+            .spec
+            .metadata
+            .model_id,
         "other"
     );
     let first_snapshot = config.clone();
@@ -1027,7 +1028,7 @@ async fn missing_fields_and_304_keep_original_order_within_one_account_only() {
                 "chat-route",
                 "http://127.0.0.1:1",
             ),
-            vec![ModelDefinition::compatible("shared")],
+            vec![CatalogModel::compatible("shared")],
         ),
     );
     config.reconcile_model_catalog().unwrap();
@@ -1036,20 +1037,20 @@ async fn missing_fields_and_304_keep_original_order_within_one_account_only() {
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .find(|model| model.base.slug == "shared")
+            .find(|model| model.spec.metadata.model_id == "shared")
             .unwrap()
     };
     let observed = model("z-first");
-    assert_eq!(observed.base.context_window, Some(4096));
-    assert_eq!(observed.base.max_context_window, Some(4096));
+    assert_eq!(observed.spec.metadata.context_window, Some(4096));
+    assert_eq!(observed.spec.metadata.max_context_window, Some(4096));
     assert_eq!(
-        observed.base.description.as_deref(),
+        observed.spec.metadata.description.as_deref(),
         Some("new description")
     );
     assert!(observed.supported_efforts().is_empty());
     let sibling = model("a-second");
-    assert_eq!(sibling.base.context_window, Some(8192));
-    assert_eq!(sibling.base.description, None);
+    assert_eq!(sibling.spec.metadata.context_window, Some(8192));
+    assert_eq!(sibling.spec.metadata.description, None);
     assert_eq!(sibling.supported_efforts(), ["high"]);
     assert_eq!(
         sibling
@@ -1062,8 +1063,8 @@ async fn missing_fields_and_304_keep_original_order_within_one_account_only() {
         "reasoning.effort"
     );
     let chat = model("chat-route");
-    assert_eq!(chat.base.context_window, None);
-    assert_eq!(chat.base.description, None);
+    assert_eq!(chat.spec.metadata.context_window, None);
+    assert_eq!(chat.spec.metadata.description, None);
     assert!(chat.supported_efforts().is_empty());
     assert!(
         server.finish().await[2]
@@ -1134,19 +1135,19 @@ async fn later_success_wins_inside_the_observing_account_only() {
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .find(|model| model.base.slug == "shared")
+            .find(|model| model.spec.metadata.model_id == "shared")
             .unwrap()
     };
     // Each account only observes its own successful request; completion order is not global.
     let slow_model = model("a-slow");
-    assert_eq!(slow_model.base.context_window, Some(4096));
-    assert_eq!(slow_model.base.display_name, "shared");
-    assert_eq!(slow_model.extra.max_output_tokens, None);
+    assert_eq!(slow_model.spec.metadata.context_window, Some(4096));
+    assert_eq!(slow_model.spec.metadata.display_name, "shared");
+    assert_eq!(slow_model.spec.max_output_tokens, None);
     let fast_model = model("z-fast");
-    assert_eq!(fast_model.base.context_window, Some(8192));
-    assert_eq!(fast_model.base.display_name, "Fast source");
+    assert_eq!(fast_model.spec.metadata.context_window, Some(8192));
+    assert_eq!(fast_model.spec.metadata.display_name, "Fast source");
     // xAI `/models` declares no output limit; an unknown model keeps it unknown.
-    assert_eq!(fast_model.extra.max_output_tokens, None);
+    assert_eq!(fast_model.spec.max_output_tokens, None);
 }
 
 #[tokio::test]
@@ -1165,7 +1166,7 @@ async fn recognized_invalid_prices_fail_and_unsupported_prices_keep_local_rates(
         pl_model::protocol::providers::mimo::ID,
     )
     .await;
-    assert_eq!(models[0].extra.pricing, price);
+    assert_eq!(models[0].rates.pricing, price);
 
     for record in [
         json!({"id":"shared","prompt_text_token_price":-1,"completion_text_token_price":10}),
@@ -1189,12 +1190,12 @@ async fn recognized_invalid_prices_fail_and_unsupported_prices_keep_local_rates(
         pl_model::protocol::providers::xai::ID,
     )
     .await;
-    assert_eq!(models[0].extra.pricing, ModelPricing::Unknown);
+    assert_eq!(models[0].rates.pricing, ModelPricing::Unknown);
     let zero_threshold = discover(json!({"data":[{"id":"priced","prompt_text_token_price":10000,"completion_text_token_price":20000,"long_context_threshold":0}]}), pl_model::protocol::providers::xai::ID).await;
     let omitted_threshold = discover(json!({"data":[{"id":"priced","prompt_text_token_price":10000,"completion_text_token_price":20000}]}), pl_model::protocol::providers::xai::ID).await;
     assert_eq!(
-        zero_threshold[0].extra.pricing,
-        omitted_threshold[0].extra.pricing
+        zero_threshold[0].rates.pricing,
+        omitted_threshold[0].rates.pricing
     );
 }
 
@@ -1223,7 +1224,7 @@ async fn current_endpoint_prefix_query_auth_and_safe_identity_are_used() {
     assert!(lower.contains("authorization: bearer synthetic-token\r\n"));
     assert!(lower.contains("x-account: synthetic-account\r\n"));
     let model = &models[0];
-    assert_eq!(model.base.slug, "unregistered-Future-ID");
+    assert_eq!(model.spec.metadata.model_id, "unregistered-Future-ID");
     assert_eq!(
         model
             .resolve_context(
@@ -1233,28 +1234,28 @@ async fn current_endpoint_prefix_query_auth_and_safe_identity_are_used() {
             .context_window,
         None
     );
-    assert_eq!(model.extra.max_output_tokens, None);
+    assert_eq!(model.spec.max_output_tokens, None);
     assert!(model.supported_efforts().is_empty());
-    assert!(!model.extra.capabilities.temperature);
-    assert!(!model.extra.capabilities.tools.function_calling);
+    assert!(!model.spec.capabilities.temperature);
+    assert!(!model.spec.capabilities.tools.function_calling);
     assert!(
         model
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(ModelModality::Image)
     );
     assert_eq!(
-        model.extra.binding.transport,
+        model.spec.binding.transport(),
         ModelTransportProfile::responses_websocket()
     );
-    assert_eq!(model.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(model.rates.pricing, ModelPricing::Unknown);
     config.set_model_catalog_overlay(models.clone()).unwrap();
     let descriptor: pl_model::config::ModelDescriptor = model_descriptor(
         &config
             .effective_catalog(None)
             .unwrap()
             .into_iter()
-            .find(|entry| entry.model.base.slug == model.base.slug)
+            .find(|entry| entry.model.spec.metadata.model_id == model.spec.metadata.model_id)
             .unwrap(),
     );
     assert_eq!(descriptor.context_window, None);
@@ -1295,7 +1296,7 @@ async fn current_endpoint_prefix_query_auth_and_safe_identity_are_used() {
     );
     let explicit = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::endpoint(None),
-        vec![ModelDefinition::compatible("manual")],
+        vec![CatalogModel::compatible("manual")],
     );
     assert!(ModelCatalogQuery::for_account(&explicit).is_ok());
     let unsupported = AccountConfig::from_bundled_catalog(
@@ -1446,21 +1447,21 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
     for (adapter, body, effort_path, declares_image, expected_limit) in [
         (
             pl_model::protocol::providers::deepseek::ID,
-            json!({"data":[{"id":"future-model","name":"Future","context_window":64000,"max_output_tokens":8000,"input_modalities":["text","image"],"output_modalities":["text"],"effort":{"supported_levels":["gentle","new-ultra"],"default_level":"new-ultra"},"pricing":{"input":0},"supports_function_calling":true}]}),
+            json!({"data":[{"id":"future-model","name":"Future","context_window":64000,"max_output_tokens":8000,"input_modalities":["text","image"],"output_modalities":["text"],"effort":{"supported_levels":["gentle","Ultra-vNext"],"default_level":"Ultra-vNext"},"pricing":{"input":0},"supports_function_calling":true}]}),
             "reasoning_effort",
             true,
             57_600,
         ),
         (
             pl_model::protocol::providers::openai::ID,
-            json!({"models":[{"slug":"future-model","display_name":"Future","description":"independent metadata","context_window":64000,"max_context_window":128000,"auto_compact_token_limit":12000,"supported_reasoning_levels":[{"effort":"gentle","description":"less"},{"effort":"new-ultra","description":"more"}],"default_reasoning_level":"new-ultra","base_instructions":"DO NOT IMPORT","shell_type":"powershell","supports_temperature":false}]}),
+            json!({"models":[{"slug":"future-model","display_name":"Future","description":"independent metadata","context_window":64000,"max_context_window":128000,"auto_compact_token_limit":12000,"supported_reasoning_levels":[{"effort":"gentle","description":"less"},{"effort":"Ultra-vNext","description":"more"}],"default_reasoning_level":"Ultra-vNext","base_instructions":"DO NOT IMPORT","shell_type":"powershell","supports_temperature":false,"support_verbosity":true,"default_verbosity":"terse-vNext","default_reasoning_summary":"brief-vNext"}]}),
             "reasoning",
             true,
             12_000,
         ),
         (
             pl_model::protocol::providers::xai::ID,
-            json!({"data":[{"id":"future-model","context_length":64000,"input_modalities":["text","image"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["gentle","new-ultra"],"default_reasoning_effort":"new-ultra"}}]}),
+            json!({"data":[{"id":"future-model","context_length":64000,"input_modalities":["text","image"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["gentle","Ultra-vNext"],"default_reasoning_effort":"Ultra-vNext"}}]}),
             "reasoning",
             true,
             57_600,
@@ -1468,18 +1469,18 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
     ] {
         let models = discover(body, adapter.clone()).await;
         let mut model = models[0].clone();
-        assert_eq!(model.supported_efforts(), ["gentle", "new-ultra"]);
-        assert_eq!(model.default_effort().as_deref(), Some("new-ultra"));
-        assert_eq!(model.base.context_window, Some(64000));
+        assert_eq!(model.supported_efforts(), ["gentle", "Ultra-vNext"]);
+        assert_eq!(model.default_effort().as_deref(), Some("Ultra-vNext"));
+        assert_eq!(model.spec.metadata.context_window, Some(64000));
         assert_eq!(
             model
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(ModelModality::Image),
             declares_image,
             "only a vendor that declared image input (or the OpenAI Codex default) exposes it"
         );
-        assert!(model.base.model_messages.instructions_template.is_empty());
+        assert!(model.spec.metadata.instructions.is_empty());
         let mut config = provider("http://127.0.0.1:1", adapter.clone());
         config.set_model_catalog_overlay(models).unwrap();
         let descriptor = model_descriptor(
@@ -1487,7 +1488,7 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
                 .effective_catalog(None)
                 .unwrap()
                 .into_iter()
-                .find(|entry| entry.model.base.slug == "future-model")
+                .find(|entry| entry.model.spec.metadata.model_id == "future-model")
                 .unwrap(),
         );
         assert_eq!(descriptor.context_window, Some(64000));
@@ -1502,9 +1503,28 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
             Some(expected_limit)
         );
         assert!(descriptor.standard_pricing.is_empty());
+        if adapter == pl_model::protocol::providers::deepseek::ID {
+            // Omit wire overrides. The same vendor mapping must apply to user-provided levels.
+            config.catalog.models.insert("future-model".into(),serde_json::from_value(json!({
+                "parameters":[{"name":"effort","candidates":["Ultra-vNext"],"default":"Ultra-vNext"}]
+            })).unwrap());
+            let edited = config
+                .effective_catalog(None)
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.model.spec.metadata.model_id == "future-model")
+                .unwrap()
+                .model;
+            assert_eq!(edited.supported_efforts(), ["Ultra-vNext"]);
+            assert_eq!(
+                edited.effort_parameter().unwrap().wire["Ultra-vNext"],
+                model.effort_parameter().unwrap().wire["Ultra-vNext"]
+            );
+            model = edited;
+        }
         let reasoning = descriptor.reasoning.unwrap();
-        assert_eq!(reasoning.candidates, ["gentle", "new-ultra"]);
-        assert_eq!(reasoning.default.as_deref(), Some("new-ultra"));
+        assert_eq!(reasoning.candidates, ["gentle", "Ultra-vNext"]);
+        assert_eq!(reasoning.default.as_deref(), Some("Ultra-vNext"));
         let fixture = FixtureServer::start(vec![
             Step::prompt(
                 Protocol::ResponsesHttp,
@@ -1530,8 +1550,7 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
             "xai" => pl_model::protocol::providers::xai::endpoint(Some(fixture.base_url())),
             _ => pl_model::protocol::providers::deepseek::endpoint(Some(fixture.base_url())),
         };
-        model.extra.binding.transport.default_connection_mode =
-            pl_model::protocol::ConnectionMode::Http;
+        model.spec.binding.default_connection_mode = pl_model::protocol::ConnectionMode::Http;
         let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, model).unwrap();
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(1, 1)
@@ -1570,8 +1589,8 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
             }])
             .attachments(attachments)
             .reasoning(Some(ReasoningConfig {
-                effort: Some("new-ultra".into()),
-                summary: None,
+                effort: Some("Ultra-vNext".into()),
+                summary: Some(pl_model::completion::ReasoningSummary::Auto),
             }))
             .build();
         let response = runtime
@@ -1623,9 +1642,13 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
         ));
         let records = fixture.finish().await.unwrap();
         if effort_path == "reasoning" {
-            assert_eq!(records[0].body[effort_path]["effort"], "new-ultra");
+            assert_eq!(records[0].body[effort_path]["effort"], "Ultra-vNext");
+            if adapter.as_str() == "open_ai" {
+                assert_eq!(records[0].body["reasoning"]["summary"], "brief-vNext");
+                assert_eq!(records[0].body["text"]["verbosity"], "terse-vNext");
+            }
         } else {
-            assert_eq!(records[0].body[effort_path], "new-ultra");
+            assert_eq!(records[0].body[effort_path], "Ultra-vNext");
             assert_eq!(records[0].body["thinking"]["type"], "enabled");
         }
         assert!(records[0].body.get("temperature").is_none());
@@ -1683,8 +1706,8 @@ async fn vendor_typed_catalog_boundaries_do_not_leak_envelopes_fields_or_prices(
     )
     .await
     .remove(0);
-    assert_eq!(deepseek.base.context_window, None);
-    assert_eq!(deepseek.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(deepseek.spec.metadata.context_window, None);
+    assert_eq!(deepseek.rates.pricing, ModelPricing::Unknown);
 
     // Codex 声明优先，xAI 额外解码原生 token 价格。
     let xai = discover(
@@ -1696,16 +1719,16 @@ async fn vendor_typed_catalog_boundaries_do_not_leak_envelopes_fields_or_prices(
     )
     .await
     .remove(0);
-    assert_eq!(xai.base.context_window, Some(9999));
+    assert_eq!(xai.spec.metadata.context_window, Some(9999));
     assert!(
-        xai.extra
+        xai.spec
             .capabilities
             .supports_input_modality(ModelModality::Image),
         "the explicit Codex image declaration must reach the runtime"
     );
     let ModelPricing::Rates {
         currency, tiers, ..
-    } = &xai.extra.pricing
+    } = &xai.rates.pricing
     else {
         panic!("xAI native token price must be a token rate")
     };
@@ -1731,8 +1754,8 @@ async fn vendor_typed_catalog_boundaries_do_not_leak_envelopes_fields_or_prices(
     )
     .await
     .remove(0);
-    assert_eq!(openai.base.context_window, None);
-    assert_eq!(openai.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(openai.spec.metadata.context_window, None);
+    assert_eq!(openai.rates.pricing, ModelPricing::Unknown);
 
     // 原生推理档位和 xAI 嵌套档位各自可用。
     let xai_codex = discover(
@@ -1772,7 +1795,7 @@ async fn vendor_typed_catalog_boundaries_do_not_leak_envelopes_fields_or_prices(
     .remove(0);
     assert!(
         openai_unknown
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(ModelModality::Image)
     );
@@ -1786,13 +1809,13 @@ async fn vendor_typed_catalog_boundaries_do_not_leak_envelopes_fields_or_prices(
             .remove(0);
         assert!(
             !unknown
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(ModelModality::Image),
             "{kind:?} must not fabricate image input"
         );
         assert!(
-            unknown.extra.binding.request.media.is_empty(),
+            unknown.spec.binding.request.media.is_empty(),
             "{kind:?} must not fabricate a media profile"
         );
         assert_eq!(
@@ -1814,8 +1837,8 @@ async fn vendor_typed_catalog_boundaries_do_not_leak_envelopes_fields_or_prices(
     )
     .await
     .remove(0);
-    assert_eq!(mimo.base.context_window, Some(8192));
-    assert!(mimo.extra.capabilities.tools.function_calling);
+    assert_eq!(mimo.spec.metadata.context_window, Some(8192));
+    assert!(mimo.spec.capabilities.tools.function_calling);
 }
 
 #[tokio::test]
@@ -1826,14 +1849,14 @@ async fn missing_metadata_uses_exact_success_then_default_but_explicit_empty_and
         .iter()
         .find(|m| {
             !m.supported_efforts().is_empty()
-                && m.extra
+                && m.spec
                     .capabilities
                     .supports_input_modality(ModelModality::Image)
         })
         .unwrap();
     let server = Server::responses(vec![
-        http(200,"", &json!({"data":[{"id":known.base.slug}]}).to_string()),
-        http(200,"", &json!({"models":[{"slug":known.base.slug,"supported_reasoning_levels":[],"input_modalities":[],"output_modalities":[],"supports_streaming":false,"supports_function_calling":false}]}).to_string()),
+        http(200,"", &json!({"data":[{"id":known.spec.metadata.model_id}]}).to_string()),
+        http(200,"", &json!({"models":[{"slug":known.spec.metadata.model_id,"supported_reasoning_levels":[],"input_modalities":[],"output_modalities":[],"supports_streaming":false,"supports_function_calling":false}]}).to_string()),
         http(200,"", &json!({"data":[{"id":"cached-only"}]}).to_string()),
         http(200,"", &json!({"data":[{"id":"cached-only","capabilities":{"input":[{"modality":"text","sources":[]}]}}]}).to_string()),
     ]).await;
@@ -1844,41 +1867,44 @@ async fn missing_metadata_uses_exact_success_then_default_but_explicit_empty_and
     .unwrap();
     let first = updated(query.execute(None).await.unwrap());
     assert_eq!(first[0].supported_efforts(), known.supported_efforts());
-    assert_eq!(first[0].base.context_window, known.base.context_window);
+    assert_eq!(
+        first[0].spec.metadata.context_window,
+        known.spec.metadata.context_window
+    );
     let second = updated(query.execute(None).await.unwrap());
     assert!(second[0].supported_efforts().is_empty());
-    assert!(second[0].extra.capabilities.input.is_empty());
-    assert!(second[0].extra.capabilities.output.is_empty());
-    assert!(second[0].extra.binding.request.media.is_empty());
-    assert!(!second[0].extra.capabilities.streaming);
-    assert!(!second[0].extra.capabilities.tools.function_calling);
+    assert!(second[0].spec.capabilities.input.is_empty());
+    assert!(second[0].spec.capabilities.output.is_empty());
+    assert!(second[0].spec.binding.request.media.is_empty());
+    assert!(!second[0].spec.capabilities.streaming);
+    assert!(!second[0].spec.capabilities.tools.function_calling);
     let mut cached = first[0].clone();
-    cached.base.slug = "cached-only".into();
-    cached.base.context_window = Some(12345);
-    cached.extra.capabilities.input = vec![pl_model::model::ModelInputCapability::text()];
-    cached.extra.binding.request.media.clear();
+    cached.spec.metadata.model_id = "cached-only".into();
+    cached.spec.metadata.context_window = Some(12345);
+    cached.spec.capabilities.input = vec![pl_model::model::ModelInputCapability::text()];
+    cached.spec.binding.request.media.clear();
     let cache = ModelCatalogQueryCache {
         identity: query.identity().into(),
         etag: None,
         models: vec![cached],
     };
     let third = updated(query.execute(Some(&cache)).await.unwrap());
-    assert_eq!(third[0].base.context_window, Some(12345));
-    assert_eq!(third[0].extra.pricing, ModelPricing::Unknown);
+    assert_eq!(third[0].spec.metadata.context_window, Some(12345));
+    assert_eq!(third[0].rates.pricing, ModelPricing::Unknown);
     assert!(
         !third[0]
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(ModelModality::Image)
     );
     let fourth = updated(query.execute(Some(&cache)).await.unwrap());
     assert!(
         !fourth[0]
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(ModelModality::Image)
     );
-    assert!(fourth[0].extra.binding.request.media.is_empty());
+    assert!(fourth[0].spec.binding.request.media.is_empty());
     server.finish().await;
 }
 
@@ -1891,9 +1917,9 @@ fn assert_direct_and_canonical_display_name(
         .effective_models(None)
         .unwrap()
         .into_iter()
-        .find(|model| model.base.slug == model_id)
+        .find(|model| model.spec.metadata.model_id == model_id)
         .unwrap();
-    assert_eq!(direct.base.display_name, expected);
+    assert_eq!(direct.spec.metadata.display_name, expected);
 
     let account_id = AccountId::new("display-name-account").unwrap();
     let mut canonical = AgentModelConfig {
@@ -1905,17 +1931,17 @@ fn assert_direct_and_canonical_display_name(
         .effective_models(None)
         .unwrap()
         .into_iter()
-        .find(|model| model.base.slug == model_id)
+        .find(|model| model.spec.metadata.model_id == model_id)
         .unwrap();
-    assert_eq!(rebuilt.base.display_name, expected);
+    assert_eq!(rebuilt.spec.metadata.display_name, expected);
 }
 
 #[tokio::test]
 async fn display_name_presence_falls_back_within_their_account_across_live_and_cached_catalogs() {
     let definition = bundled_model_definition("openai").unwrap();
     let model = &definition.models[0];
-    let model_id = model.base.slug.as_str();
-    let local_name = model.base.display_name.as_str();
+    let model_id = model.spec.metadata.model_id.as_str();
+    let local_name = model.spec.metadata.display_name.as_str();
     let live_cases = [
         (json!({"data":[{"id":model_id}]}), local_name),
         (
@@ -1975,7 +2001,7 @@ async fn display_name_presence_falls_back_within_their_account_across_live_and_c
         )
         .await;
         assert_eq!(
-            decoded[0].base.display_name, "Provider alias",
+            decoded[0].spec.metadata.display_name, "Provider alias",
             "{protocol:?}"
         );
     }
@@ -2040,15 +2066,18 @@ async fn observed_window_lifts_undeclared_inherited_budget_limit() {
             .unwrap(),
     );
     assert_eq!(models.len(), 1);
-    assert_eq!(models[0].base.slug, "deepseek-flash");
-    assert_eq!(models[0].base.context_window, Some(1_048_576));
-    assert_eq!(models[0].base.max_context_window, Some(1_048_576));
+    assert_eq!(models[0].spec.metadata.model_id, "deepseek-flash");
+    assert_eq!(models[0].spec.metadata.context_window, Some(1_048_576));
+    assert_eq!(models[0].spec.metadata.max_context_window, Some(1_048_576));
     // 未违反上限的继承默认预算保持原值。
-    assert_eq!(models[0].extra.max_output_tokens, Some(384_000));
+    assert_eq!(models[0].spec.max_output_tokens, Some(384_000));
     config.set_model_catalog_overlay(models).unwrap();
     let entry = &config.effective_catalog(None).unwrap()[0];
     assert_eq!(entry.origin, pl_model::config::AccountModelOrigin::Online);
-    assert_eq!(entry.model.base.max_context_window, Some(1_048_576));
+    assert_eq!(
+        entry.model.spec.metadata.max_context_window,
+        Some(1_048_576)
+    );
     server.finish().await;
 }
 
@@ -2060,10 +2089,10 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
     let builtin = definition
         .models
         .iter()
-        .find(|model| model.base.slug == "gpt-6.1-sol")
+        .find(|model| model.spec.metadata.model_id == "gpt-6.1-sol")
         .unwrap();
     assert!(!builtin.supported_efforts().is_empty());
-    assert!(builtin.extra.capabilities.reasoning);
+    assert!(builtin.spec.capabilities.reasoning);
     let server = Server::responses(vec![
         http(
             200,
@@ -2098,7 +2127,7 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
         pl_model::protocol::providers::openai::ID,
     ))
     .unwrap();
-    let cache = |models: &[ModelDefinition]| ModelCatalogQueryCache {
+    let cache = |models: &[CatalogModel]| ModelCatalogQueryCache {
         identity: query.identity().into(),
         etag: None,
         models: models.to_vec(),
@@ -2107,17 +2136,23 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
     // 在线只声明当前窗口：观测值抬升过时的内置上限，其余内置元数据按精确 ID 补全。
     let raised = updated(query.execute(None).await.unwrap());
     assert_eq!(raised.len(), 1);
-    assert_eq!(raised[0].base.context_window, Some(2_000_000));
-    assert_eq!(raised[0].base.max_context_window, Some(2_000_000));
+    assert_eq!(raised[0].spec.metadata.context_window, Some(2_000_000));
+    assert_eq!(raised[0].spec.metadata.max_context_window, Some(2_000_000));
     assert_eq!(
-        raised[0].extra.max_output_tokens,
-        builtin.extra.max_output_tokens
+        raised[0].spec.max_output_tokens,
+        builtin.spec.max_output_tokens
     );
-    assert_eq!(raised[0].base.display_name, builtin.base.display_name);
-    assert_eq!(raised[0].base.description, builtin.base.description);
-    assert_eq!(raised[0].extra.pricing, ModelPricing::Unknown);
+    assert_eq!(
+        raised[0].spec.metadata.display_name,
+        builtin.spec.metadata.display_name
+    );
+    assert_eq!(
+        raised[0].spec.metadata.description,
+        builtin.spec.metadata.description
+    );
+    assert_eq!(raised[0].rates.pricing, ModelPricing::Unknown);
     assert_eq!(raised[0].supported_efforts(), builtin.supported_efforts());
-    assert!(raised[0].extra.capabilities.reasoning);
+    assert!(raised[0].spec.capabilities.reasoning);
     let mut config = provider(
         "http://127.0.0.1:1",
         pl_model::protocol::providers::openai::ID,
@@ -2126,15 +2161,15 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
     let effective = config.effective_catalog(None).unwrap();
     let entry = effective
         .iter()
-        .find(|entry| entry.model.base.slug == builtin.base.slug)
+        .find(|entry| entry.model.spec.metadata.model_id == builtin.spec.metadata.model_id)
         .unwrap();
     assert_eq!(entry.origin, pl_model::config::AccountModelOrigin::Online);
     // 价格仍只按本地精确 ID 关联。
     assert_eq!(
-        entry.model.extra.standard_tariffs,
-        builtin.extra.standard_tariffs
+        entry.model.rates.standard_tariffs,
+        builtin.rates.standard_tariffs
     );
-    assert!(!entry.model.extra.standard_tariffs.is_empty());
+    assert!(!entry.model.rates.standard_tariffs.is_empty());
     let descriptor = model_descriptor(entry);
     assert_eq!(descriptor.context_window, Some(2_000_000));
     assert_eq!(descriptor.max_context_window, Some(2_000_000));
@@ -2157,8 +2192,8 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
 
     // 在线只声明更小的上限：继承的当前窗口收敛到在线上限，不因内置窗口更大而拒绝整份名单。
     let narrowed = updated(query.execute(Some(&cache(&raised))).await.unwrap());
-    assert_eq!(narrowed[0].base.context_window, Some(300_000));
-    assert_eq!(narrowed[0].base.max_context_window, Some(300_000));
+    assert_eq!(narrowed[0].spec.metadata.context_window, Some(300_000));
+    assert_eq!(narrowed[0].spec.metadata.max_context_window, Some(300_000));
     assert_eq!(
         narrowed[0]
             .resolve_context(None, pl_model::model::AutoCompactDefaultPolicy::Bundled)
@@ -2168,20 +2203,20 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
 
     // 在线明确关闭 reasoning：清除继承的 effort 候选；随后的 id-only 响应不复活内置候选。
     let closed = updated(query.execute(Some(&cache(&narrowed))).await.unwrap());
-    assert!(!closed[0].extra.capabilities.reasoning);
+    assert!(!closed[0].spec.capabilities.reasoning);
     assert!(closed[0].effort_parameter().is_none());
     let id_only = updated(query.execute(Some(&cache(&closed))).await.unwrap());
-    assert!(!id_only[0].extra.capabilities.reasoning);
+    assert!(!id_only[0].spec.capabilities.reasoning);
     assert!(id_only[0].effort_parameter().is_none());
-    assert_eq!(id_only[0].base.context_window, Some(300_000));
+    assert_eq!(id_only[0].spec.metadata.context_window, Some(300_000));
     assert_eq!(
-        id_only[0].extra.max_output_tokens,
-        builtin.extra.max_output_tokens
+        id_only[0].spec.max_output_tokens,
+        builtin.spec.max_output_tokens
     );
 
     // 空 `parameters` 同样不继承内置候选，未单独声明的 reasoning 随在线候选收敛。
     let empty_parameters = updated(query.execute(Some(&cache(&id_only))).await.unwrap());
-    assert!(!empty_parameters[0].extra.capabilities.reasoning);
+    assert!(!empty_parameters[0].spec.capabilities.reasoning);
     assert!(empty_parameters[0].effort_parameter().is_none());
 
     // 在线非空候选派生 reasoning=true，描述与候选按在线值透传。
@@ -2191,8 +2226,11 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
             .await
             .unwrap(),
     );
-    assert_eq!(online_effort[0].base.slug, "unregistered-online-effort");
-    assert!(online_effort[0].extra.capabilities.reasoning);
+    assert_eq!(
+        online_effort[0].spec.metadata.model_id,
+        "unregistered-online-effort"
+    );
+    assert!(online_effort[0].spec.capabilities.reasoning);
     assert_eq!(online_effort[0].supported_efforts(), ["low", "high"]);
     // 在线声明的 wire 规则原样透传到该模型的 effort 参数。
     assert_eq!(
@@ -2204,10 +2242,10 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
         Some("reasoning.effort")
     );
     assert_eq!(
-        online_effort[0].base.description.as_deref(),
+        online_effort[0].spec.metadata.description.as_deref(),
         Some("online only")
     );
-    assert_eq!(online_effort[0].base.context_window, None);
+    assert_eq!(online_effort[0].spec.metadata.context_window, None);
     server.finish().await;
 
     // 在线声明自身冲突或越界时仍按无效预算/协议失败，不静默丢一方。
@@ -2228,77 +2266,18 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
     }
 }
 
-/// 真实 `GET https://api.deepseek.com/models` 报文的完整解码回归。
-///
-/// 正文取自 `code/pl-provider-fixture/assets/model-lists/deepseek.json`（抓取日期
-/// 2026-10-18），在测试内内联而不是读取 fixture crate 的资源路径：本文件的契约测试
-/// 只依赖 pl-model 的公开 API，不把另一个 crate 的编译期资源布局变成前置条件。
-const DEEPSEEK_MODELS_CAPTURE: &str = r#"{
-  "object": "list",
-  "data": [
-    {
-      "id": "deepseek-flash",
-      "object": "model",
-      "owned_by": "deepseek",
-      "name": "DeepSeek-V4.1-Flash",
-      "context_window": 1048576,
-      "max_output_tokens": 393216,
-      "input_modalities": [
-        "text",
-        "image"
-      ],
-      "output_modalities": [
-        "text"
-      ],
-      "effort": {
-        "supported_levels": [
-          "low",
-          "high",
-          "max"
-        ],
-        "default_level": "high"
-      },
-      "api_capabilities": {
-        "anthropic_messages": {
-          "system_prompt_update": "in-history"
-        }
-      }
-    },
-    {
-      "id": "deepseek-v4-pro",
-      "object": "model",
-      "owned_by": "deepseek",
-      "name": "DeepSeek-V4-Pro",
-      "context_window": 1048576,
-      "max_output_tokens": 393216,
-      "input_modalities": [
-        "text"
-      ],
-      "output_modalities": [
-        "text"
-      ],
-      "effort": {
-        "supported_levels": [
-          "low",
-          "high",
-          "max"
-        ],
-        "default_level": "high"
-      },
-      "api_capabilities": {
-        "anthropic_messages": {
-          "system_prompt_update": "leading-only"
-        }
-      }
-    }
-  ]
-}
-"#;
-
 #[tokio::test]
 async fn captured_deepseek_inventory_decodes_metadata_and_keeps_local_pricing() {
-    let server = Server::responses(vec![http(200, "", DEEPSEEK_MODELS_CAPTURE)]).await;
-    let mut config = provider(&server.url, pl_model::protocol::providers::deepseek::ID);
+    use pl_provider_fixture::{DEEPSEEK_MODELS_CAPTURE, FixtureServer, Reply, Step};
+    let server = FixtureServer::start(vec![Step::models(Reply::Json(
+        serde_json::from_str(DEEPSEEK_MODELS_CAPTURE).unwrap(),
+    ))])
+    .await
+    .unwrap();
+    let mut config = provider(
+        &server.base_url(),
+        pl_model::protocol::providers::deepseek::ID,
+    );
     let models = updated(
         ModelCatalogQuery::for_account(&config)
             .unwrap()
@@ -2306,61 +2285,65 @@ async fn captured_deepseek_inventory_decodes_metadata_and_keeps_local_pricing() 
             .await
             .unwrap(),
     );
-    server.finish().await;
+    server.finish().await.unwrap();
     assert_eq!(
         models
             .iter()
-            .map(|model| model.base.slug.as_str())
+            .map(|model| model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         ["deepseek-flash", "deepseek-v4-pro"]
     );
-    // 未知字段（如 `api_capabilities`）被忽略，且不使整份名单解析失败。
     let flash = models
         .iter()
-        .find(|model| model.base.slug == "deepseek-flash")
+        .find(|model| model.spec.metadata.model_id == "deepseek-flash")
         .unwrap();
-    assert_eq!(flash.base.display_name, "DeepSeek-V4.1-Flash");
-    assert_eq!(flash.base.context_window, Some(1_048_576));
+    assert!(
+        flash.declarations[0]
+            .fields
+            .contains_key("api_capabilities")
+    );
+    assert_eq!(flash.spec.metadata.display_name, "DeepSeek-V4.1-Flash");
+    assert_eq!(flash.spec.metadata.context_window, Some(1_048_576));
     // 观测窗口高于内置上限 1_000_000 时抬升继承上限。
-    assert_eq!(flash.base.max_context_window, Some(1_048_576));
+    assert_eq!(flash.spec.metadata.max_context_window, Some(1_048_576));
     // API 明确声明的输出上限覆盖内置的 384_000。
-    assert_eq!(flash.extra.max_output_tokens, Some(393_216));
+    assert_eq!(flash.spec.max_output_tokens, Some(393_216));
     assert_eq!(flash.supported_efforts(), ["low", "high", "max"]);
     assert!(
         flash
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(ModelModality::Text)
     );
     assert!(
         flash
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(ModelModality::Image)
     );
-    assert_eq!(flash.extra.capabilities.output, vec![ModelModality::Text]);
-    // 在线探测从不采信 API 价格。
-    assert_eq!(flash.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(flash.spec.capabilities.output, vec![ModelModality::Text]);
+    // 这份目录没有发布账号单价。
+    assert_eq!(flash.rates.pricing, ModelPricing::Unknown);
     config.set_model_catalog_overlay(models).unwrap();
     let definition = bundled_model_definition("deepseek").unwrap();
     let effective = config.effective_catalog(None).unwrap();
     for model_id in ["deepseek-flash", "deepseek-v4-pro"] {
         let entry = effective
             .iter()
-            .find(|entry| entry.model.base.slug == model_id)
+            .find(|entry| entry.model.spec.metadata.model_id == model_id)
             .unwrap();
         assert_eq!(entry.origin, pl_model::config::AccountModelOrigin::Online);
         // 价格只按该 provider 绑定目录的大小写敏感精确 ID 关联。
         let local = definition
             .models
             .iter()
-            .find(|model| model.base.slug == model_id)
+            .find(|model| model.spec.metadata.model_id == model_id)
             .unwrap();
         assert_eq!(
-            entry.model.extra.standard_tariffs,
-            local.extra.standard_tariffs
+            entry.model.rates.standard_tariffs,
+            local.rates.standard_tariffs
         );
-        assert!(!entry.model.extra.standard_tariffs.is_empty());
+        assert!(!entry.model.rates.standard_tariffs.is_empty());
     }
 }
 
@@ -2377,17 +2360,17 @@ async fn deepseek_online_reasoning_closure_drops_thinking_body_and_narrows_inher
     let builtin = definition
         .models
         .iter()
-        .find(|model| model.base.slug == "deepseek-flash")
+        .find(|model| model.spec.metadata.model_id == "deepseek-flash")
         .unwrap();
     let builtin_pro = definition
         .models
         .iter()
-        .find(|model| model.base.slug == "deepseek-v4-pro")
+        .find(|model| model.spec.metadata.model_id == "deepseek-v4-pro")
         .unwrap();
     assert!(!builtin.supported_efforts().is_empty());
-    assert!(builtin.extra.capabilities.reasoning);
+    assert!(builtin.spec.capabilities.reasoning);
     assert_eq!(
-        builtin.extra.binding.request.body["thinking"]["type"],
+        builtin.spec.binding.request.body["thinking"]["type"],
         serde_json::json!("enabled")
     );
     let server = Server::responses(vec![
@@ -2414,33 +2397,33 @@ async fn deepseek_online_reasoning_closure_drops_thinking_body_and_narrows_inher
     assert_eq!(
         models
             .iter()
-            .map(|model| model.base.slug.as_str())
+            .map(|model| model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         ["deepseek-flash", "deepseek-v4-pro"]
     );
     let flash = &models[0];
-    assert_eq!(flash.base.context_window, Some(1_048_576));
+    assert_eq!(flash.spec.metadata.context_window, Some(1_048_576));
     // 在线只声明当前窗口时，继承的内置上限仍按观测值抬升。
-    assert_eq!(flash.base.max_context_window, Some(1_048_576));
-    assert_eq!(flash.extra.max_output_tokens, Some(393_216));
-    assert!(!flash.extra.capabilities.reasoning);
+    assert_eq!(flash.spec.metadata.max_context_window, Some(1_048_576));
+    assert_eq!(flash.spec.max_output_tokens, Some(393_216));
+    assert!(!flash.spec.capabilities.reasoning);
     assert!(flash.effort_parameter().is_none());
-    assert!(flash.extra.binding.request.body.get("thinking").is_none());
-    // 在线探测从不采信 API 价格。
-    assert_eq!(flash.extra.pricing, ModelPricing::Unknown);
+    assert!(flash.spec.binding.request.body.get("thinking").is_none());
+    // 这份目录没有发布账号单价。
+    assert_eq!(flash.rates.pricing, ModelPricing::Unknown);
     let pro = &models[1];
     // 在线只声明更小的上限：继承的 1_000_000 当前窗口收敛到该上限。
-    assert_eq!(pro.base.context_window, Some(524_288));
-    assert_eq!(pro.base.max_context_window, Some(524_288));
+    assert_eq!(pro.spec.metadata.context_window, Some(524_288));
+    assert_eq!(pro.spec.metadata.max_context_window, Some(524_288));
     assert_eq!(
-        pro.extra.max_output_tokens,
-        builtin_pro.extra.max_output_tokens
+        pro.spec.max_output_tokens,
+        builtin_pro.spec.max_output_tokens
     );
     // 在线非空候选替换内置候选，并派生 reasoning 与 thinking 基础 body。
     assert_eq!(pro.supported_efforts(), ["max"]);
-    assert!(pro.extra.capabilities.reasoning);
+    assert!(pro.spec.capabilities.reasoning);
     assert_eq!(
-        pro.extra.binding.request.body["thinking"]["type"],
+        pro.spec.binding.request.body["thinking"]["type"],
         serde_json::json!("enabled")
     );
 
@@ -2449,18 +2432,18 @@ async fn deepseek_online_reasoning_closure_drops_thinking_body_and_narrows_inher
     let effective = config.effective_catalog(None).unwrap();
     let flash_entry = effective
         .iter()
-        .find(|entry| entry.model.base.slug == "deepseek-flash")
+        .find(|entry| entry.model.spec.metadata.model_id == "deepseek-flash")
         .unwrap();
     assert_eq!(
         flash_entry.origin,
         pl_model::config::AccountModelOrigin::Online
     );
     assert_eq!(
-        flash_entry.model.extra.standard_tariffs,
-        builtin.extra.standard_tariffs
+        flash_entry.model.rates.standard_tariffs,
+        builtin.rates.standard_tariffs
     );
-    assert!(!flash_entry.model.extra.standard_tariffs.is_empty());
-    assert!(!flash_entry.model.extra.capabilities.reasoning);
+    assert!(!flash_entry.model.rates.standard_tariffs.is_empty());
+    assert!(!flash_entry.model.spec.capabilities.reasoning);
     assert!(flash_entry.model.effort_parameter().is_none());
     let descriptor = model_descriptor(flash_entry);
     assert!(descriptor.reasoning.is_none());
@@ -2468,10 +2451,10 @@ async fn deepseek_online_reasoning_closure_drops_thinking_body_and_narrows_inher
     assert_eq!(descriptor.max_context_window, Some(1_048_576));
     let pro_entry = effective
         .iter()
-        .find(|entry| entry.model.base.slug == "deepseek-v4-pro")
+        .find(|entry| entry.model.spec.metadata.model_id == "deepseek-v4-pro")
         .unwrap();
-    assert_eq!(pro_entry.model.extra.pricing, builtin_pro.extra.pricing);
-    assert_eq!(pro_entry.model.base.context_window, Some(524_288));
+    assert_eq!(pro_entry.model.rates.pricing, builtin_pro.rates.pricing);
+    assert_eq!(pro_entry.model.spec.metadata.context_window, Some(524_288));
     assert_eq!(
         model_descriptor(pro_entry)
             .reasoning
@@ -2489,12 +2472,12 @@ async fn deepseek_online_reasoning_closure_drops_thinking_body_and_narrows_inher
     let roundtrip = updated(query.execute(Some(&cache)).await.unwrap());
     server.finish().await;
     let flash = &roundtrip[0];
-    assert_eq!(flash.base.context_window, Some(1_048_576));
-    assert!(!flash.extra.capabilities.reasoning);
+    assert_eq!(flash.spec.metadata.context_window, Some(1_048_576));
+    assert!(!flash.spec.capabilities.reasoning);
     assert!(flash.effort_parameter().is_none());
-    assert!(flash.extra.binding.request.body.get("thinking").is_none());
+    assert!(flash.spec.binding.request.body.get("thinking").is_none());
     let pro = &roundtrip[1];
-    assert_eq!(pro.base.context_window, Some(524_288));
+    assert_eq!(pro.spec.metadata.context_window, Some(524_288));
     assert_eq!(pro.supported_efforts(), ["max"]);
 
     // 必要运行时 wire：清除结果在真实请求体里既无 thinking 也无 reasoning_effort。
@@ -2559,7 +2542,7 @@ async fn explicit_inconsistent_window_pair_fails_without_lifting_or_caching() {
     };
     let error = query.execute(Some(&cache)).await.unwrap_err();
     assert_eq!(error, ModelCatalogQueryError::Protocol);
-    assert_eq!(cache.models[0].base.slug, "last-good");
+    assert_eq!(cache.models[0].spec.metadata.model_id, "last-good");
     server.finish().await;
 }
 
@@ -2567,24 +2550,23 @@ async fn explicit_inconsistent_window_pair_fails_without_lifting_or_caching() {
 async fn overlay_keeps_bundled_manual_models_and_prices_join_only_local_exact_ids() {
     let definition = bundled_model_definition("openai").unwrap();
     let known = &definition.models[0];
-    let model_id = known.base.slug.clone();
+    let model_id = known.spec.metadata.model_id.clone();
     let foreign = bundled_model_definition("deepseek").unwrap().models[0]
-        .base
-        .slug
+        .spec
+        .metadata
+        .model_id
         .clone();
     let api = discover(json!({"data":[{"id":model_id},{"id":model_id.to_uppercase()},{"id":format!("{model_id}-variant")},{"id":foreign},{"id":"manual"}]}), pl_model::protocol::providers::openai::ID).await;
     let mut config = provider(
         "http://127.0.0.1:1",
         pl_model::protocol::providers::openai::ID,
     );
-    let mut manual = ModelDefinition::compatible("manual");
-    manual.base.display_name = "Authoritative manual model".into();
-    manual.extra.pricing = known.extra.pricing.clone();
-    if let pl_model::config::AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut config.catalog
+    let mut manual = CatalogModel::compatible("manual");
+    manual.spec.metadata.display_name = "Authoritative manual model".into();
+    manual.rates.pricing = known.rates.pricing.clone();
     {
-        additional_models.push(manual.clone().into());
+        let catalog = &mut config.catalog;
+        catalog.insert_manual(manual.clone());
     }
     config.set_model_catalog_overlay(api).unwrap();
     let effective = config
@@ -2597,28 +2579,34 @@ async fn overlay_keeps_bundled_manual_models_and_prices_join_only_local_exact_id
     assert_eq!(
         effective
             .iter()
-            .find(|m| m.base.slug == model_id)
+            .find(|m| m.spec.metadata.model_id == model_id)
             .unwrap()
-            .extra
+            .rates
             .pricing,
-        known.extra.pricing
+        known.rates.pricing
     );
     for model in effective
         .iter()
-        .filter(|m| m.base.slug != model_id && m.base.slug != "manual")
+        .filter(|m| m.spec.metadata.model_id != model_id && m.spec.metadata.model_id != "manual")
     {
-        assert_eq!(model.extra.pricing, ModelPricing::Unknown);
-        assert_eq!(model.base.context_window, None);
+        assert_eq!(model.rates.pricing, ModelPricing::Unknown);
+        assert_eq!(model.spec.metadata.context_window, None);
     }
-    let resolved = effective.iter().find(|m| m.base.slug == "manual").unwrap();
-    assert_eq!(resolved.base.display_name, manual.base.display_name);
-    assert_eq!(resolved.extra.pricing, manual.extra.pricing);
+    let resolved = effective
+        .iter()
+        .find(|m| m.spec.metadata.model_id == "manual")
+        .unwrap();
     assert_eq!(
-        resolved.extra.binding.transport,
+        resolved.spec.metadata.display_name,
+        manual.spec.metadata.display_name
+    );
+    assert_eq!(resolved.rates.pricing, manual.rates.pricing);
+    assert_eq!(
+        resolved.spec.binding.transport(),
         ModelTransportProfile::responses_websocket()
     );
     manual
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
     let persisted = serde_json::to_value(&config).unwrap();
@@ -2627,27 +2615,25 @@ async fn overlay_keeps_bundled_manual_models_and_prices_join_only_local_exact_id
     config.set_model_catalog_overlay(Vec::new()).unwrap();
     let mut expected = definition.models.clone();
     expected.push(manual);
-    expected.sort_by(|a, b| a.base.slug.cmp(&b.base.slug));
+    expected.sort_by(|a, b| a.spec.metadata.model_id.cmp(&b.spec.metadata.model_id));
     assert_eq!(config.effective_models(None).unwrap(), expected);
     assert_eq!(
         config
             .selectable_catalog(None)
             .unwrap()
             .into_iter()
-            .map(|entry| entry.model.base.slug)
+            .map(|entry| entry.model.spec.metadata.model_id)
             .collect::<Vec<_>>(),
         ["manual"]
     );
-    if let pl_model::config::AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut config.catalog
     {
-        additional_models.push(known.clone().into());
+        let catalog = &mut config.catalog;
+        catalog.insert_manual(known.clone());
     }
     let catalog = config.effective_catalog(None).unwrap();
     let mut matches = catalog
         .iter()
-        .filter(|entry| entry.model.base.slug == known.base.slug);
+        .filter(|entry| entry.model.spec.metadata.model_id == known.spec.metadata.model_id);
     let edited = matches.next().unwrap();
     assert!(matches.next().is_none());
     assert_eq!(edited.origin, pl_model::config::AccountModelOrigin::Manual);
@@ -2675,18 +2661,18 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
         pl_model::protocol::providers::openai::ID,
     );
     let mut selected = selected_provider.effective_models(None).unwrap()[0].clone();
-    selected.base.slug = "remote-only-choice".into();
+    selected.spec.metadata.model_id = "remote-only-choice".into();
     selected_provider
         .set_model_catalog_overlay(vec![selected.clone()])
         .unwrap();
     selected_provider
         .set_model_connection_mode(
-            &selected.base.slug,
+            &selected.spec.metadata.model_id,
             pl_model::protocol::ConnectionMode::Http,
         )
         .unwrap();
     selected_provider
-        .set_model_auto_compact_override(&selected.base.slug, Some(1234))
+        .set_model_auto_compact_override(&selected.spec.metadata.model_id, Some(1234))
         .unwrap();
     selected_provider
         .set_model_catalog_overlay(Vec::new())
@@ -2695,7 +2681,7 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
     let role = AgentRoleId::new("explorer").unwrap();
     let route = ModelRouteConfig {
         account_id: id.clone(),
-        model_id: selected.base.slug.clone(),
+        model_id: selected.spec.metadata.model_id.clone(),
         effort: selected.default_effort().map(ReasoningEffort::new),
     };
     let mut config = AgentModelConfig {
@@ -2707,7 +2693,7 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
         config.route_availability(&route).unwrap(),
         ModelRouteAvailability::ModelUnavailable {
             account_id: id.clone(),
-            model_id: selected.base.slug.clone()
+            model_id: selected.spec.metadata.model_id.clone()
         }
     );
     assert!(config.validate().is_err());
@@ -2727,10 +2713,10 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
         "connection-choice",
         pl_model::protocol::providers::openai::ID,
     );
-    narrowed.extra.binding.transport.supported_connection_modes = vec![ConnectionMode::WebSocket];
+    narrowed.spec.binding.supported_connection_modes = vec![ConnectionMode::WebSocket];
     let server = Server::json(json!({"models":[{
-        "slug": narrowed.base.slug,
-        "binding": narrowed.extra.binding,
+        "slug": narrowed.spec.metadata.model_id,
+        "binding":advertised_binding(&narrowed),
         "input_modalities": ["text"],
         "context_window": 64000
     }]}))
@@ -2749,8 +2735,8 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
     let query = ModelCatalogQuery::for_account(&connection_provider).unwrap();
     let observed = updated(query.execute(None).await.unwrap());
     assert_eq!(
-        observed[0].extra.binding.transport,
-        narrowed.extra.binding.transport
+        observed[0].spec.binding.transport(),
+        narrowed.spec.binding.transport()
     );
     connection_provider
         .set_model_catalog_overlay(observed)
@@ -2798,13 +2784,14 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
     );
     assert_eq!(connection_config.routes[&role], connection_route);
     let mut manual_config = connection_config.clone();
-    if let pl_model::config::AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut manual_config.accounts.get_mut(&id).unwrap().catalog
     {
+        let catalog = &mut manual_config.accounts.get_mut(&id).unwrap().catalog;
         let mut manual = narrowed.clone();
-        manual.extra.binding.transport = ModelTransportProfile::responses_http();
-        additional_models.push(manual.into());
+        manual
+            .spec
+            .binding
+            .set_transport(ModelTransportProfile::responses_http());
+        catalog.insert_manual(manual);
     }
     // The same-ID manual declaration, not the remote WS-only one, is authoritative.
     manual_config.validate().unwrap();
@@ -2817,17 +2804,14 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
             .resolve(&role)
             .unwrap()
             .model
-            .extra
+            .spec
             .binding
-            .transport
             .default_connection_mode,
         ConnectionMode::Http
     );
-    if let pl_model::config::AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut manual_config.accounts.get_mut(&id).unwrap().catalog
     {
-        additional_models[0] = narrowed.clone().into();
+        let catalog = &mut manual_config.accounts.get_mut(&id).unwrap().catalog;
+        catalog.insert_manual(narrowed.clone());
     }
     assert!(manual_config.validate_declarations().is_err());
     assert!(manual_config.route_availability(&connection_route).is_err());
@@ -2836,37 +2820,34 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
         pl_model::protocol::providers::openai::endpoint(None),
         vec![narrowed.clone()],
     );
-    if let pl_model::config::AccountModelCatalogConfig::Explicit {
-        connection_overrides,
-        ..
-    } = &mut explicit.catalog
     {
-        connection_overrides.insert(narrowed.base.slug.clone(), ConnectionMode::Http);
+        let catalog = &mut explicit.catalog;
+        catalog
+            .models
+            .entry(narrowed.spec.metadata.model_id.clone())
+            .or_default()
+            .connection = Some(ConnectionMode::Http);
     }
     assert!(explicit.effective_models(None).is_err());
     assert!(explicit.validate_declarations(&id).is_err());
     let mut non_discovery = connection_config.clone();
     let provider = non_discovery.accounts.get_mut(&id).unwrap();
-    let connection_overrides = provider.connection_overrides().clone();
-    let auto_compact_overrides = provider.auto_compact_overrides().clone();
-    provider.catalog = pl_model::config::AccountModelCatalogConfig::Bundled {
-        catalog: ModelCatalogId::new("zhipu").unwrap(),
-        additional_models: Vec::new(),
-        connection_overrides,
-        auto_compact_overrides,
-    };
+    provider.catalog.bundled = Some(ModelCatalogId::new("zhipu").unwrap());
     non_discovery.validate_declarations().unwrap();
     let mut bad_profile = manual_config.clone();
-    if let pl_model::config::AccountModelCatalogConfig::Bundled {
-        additional_models,
-        connection_overrides,
-        ..
-    } = &mut bad_profile.accounts.get_mut(&id).unwrap().catalog
     {
+        let catalog = &mut bad_profile.accounts.get_mut(&id).unwrap().catalog;
         // Even an otherwise valid override cannot repair a contradictory declared default.
-        additional_models[0].extra["binding"]["transport"]["default_connection_mode"] =
-            json!("http");
-        connection_overrides.insert(narrowed.base.slug.clone(), ConnectionMode::WebSocket);
+        catalog
+            .models
+            .get_mut(&narrowed.spec.metadata.model_id)
+            .unwrap()
+            .default_connection_mode = Some(ConnectionMode::Http);
+        catalog
+            .models
+            .entry(narrowed.spec.metadata.model_id.clone())
+            .or_default()
+            .connection = Some(ConnectionMode::WebSocket);
     }
     assert!(bad_profile.validate_declarations().is_err());
     let instance = connection_config.accounts.get_mut(&id).unwrap();
@@ -2894,9 +2875,8 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
             .resolve(&role)
             .unwrap()
             .model
-            .extra
+            .spec
             .binding
-            .transport
             .default_connection_mode,
         ConnectionMode::WebSocket
     );
@@ -2906,8 +2886,8 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
     assert!(requests[0].starts_with("GET /models HTTP/1.1\r\n"));
 
     let mut current = selected.clone();
-    current.set_parameters(Vec::new());
-    current.extra.binding.request.body.clear();
+    current.spec.parameters = Vec::new();
+    current.spec.binding.request.body.clear();
     config
         .accounts
         .get_mut(&id)
@@ -2918,13 +2898,11 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
         config.route_availability(&route).unwrap(),
         ModelRouteAvailability::EffortUnavailable { .. }
     ));
-    let mut manual = ModelDefinition::compatible("manual-choice");
-    manual.set_parameters(Vec::new());
-    if let pl_model::config::AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut config.accounts.get_mut(&id).unwrap().catalog
+    let mut manual = CatalogModel::compatible("manual-choice");
+    manual.spec.parameters = Vec::new();
     {
-        additional_models.push(manual.into());
+        let catalog = &mut config.accounts.get_mut(&id).unwrap().catalog;
+        catalog.insert_manual(manual);
     }
     let manual_route = ModelRouteConfig {
         account_id: id.clone(),
@@ -2978,12 +2956,10 @@ async fn invalid_declaration_rejects_whole_response_without_leaking_response_or_
         ("responses", json!(["http", "web_socket"]), "http"),
         ("unknown", json!(["web_socket"]), "web_socket"),
     ] {
-        let mut binding = serde_json::to_value(
-            cached_model("invalid-profile", pl_model::protocol::providers::openai::ID)
-                .extra
-                .binding,
-        )
-        .unwrap();
+        let mut binding = advertised_binding(&cached_model(
+            "invalid-profile",
+            pl_model::protocol::providers::openai::ID,
+        ));
         binding["transport"]["protocol"] = json!(protocol);
         binding["transport"]["supported_connection_modes"] = modes;
         binding["transport"]["default_connection_mode"] = json!(default);
@@ -3007,7 +2983,7 @@ async fn invalid_declaration_rejects_whole_response_without_leaking_response_or_
         let error = query.execute(Some(&cache)).await.unwrap_err();
         assert_eq!(error, ModelCatalogQueryError::Protocol);
         assert!(!format!("{error:?}: {error}").contains("synthetic-secret-response"));
-        assert_eq!(cache.models[0].base.slug, "last-good");
+        assert_eq!(cache.models[0].spec.metadata.model_id, "last-good");
         server.finish().await;
     }
 }
@@ -3049,7 +3025,7 @@ async fn conditional_304_requires_same_identity_success_and_returns_etag() {
     );
     let mut corrupt = cache.clone();
     let mut priced = cached_model("cached-price", pl_model::protocol::providers::openai::ID);
-    priced.extra.pricing = ModelPricing::rates(
+    priced.rates.pricing = ModelPricing::rates(
         pl_model::model::Currency::new("USD").unwrap(),
         vec![pl_model::model::TokenPriceTier::flat(
             -pl_model::model::parse_decimal("1.0").unwrap(),
@@ -3081,19 +3057,14 @@ async fn conditional_304_requires_same_identity_success_and_returns_etag() {
 #[tokio::test]
 async fn discovery_profile_validity_is_independent_of_connection_mode_order() {
     let mut model = cached_model("profile-order", pl_model::protocol::providers::openai::ID);
-    model
-        .extra
-        .binding
-        .transport
-        .supported_connection_modes
-        .reverse();
+    model.spec.binding.supported_connection_modes.reverse();
     let models = discover(
-        json!({"data":[{"id":model.base.slug,"binding":model.extra.binding,"input_modalities":["text"]}]}),
+        json!({"data":[{"id":model.spec.metadata.model_id,"binding":advertised_binding(&model),"input_modalities":["text"]}]}),
         pl_model::protocol::providers::openai::ID,
     )
     .await;
     assert_eq!(
-        models[0].extra.binding.transport,
+        models[0].spec.binding.transport(),
         ModelTransportProfile::responses_websocket()
     );
     let mut config = provider(
@@ -3111,24 +3082,23 @@ async fn discovery_profile_validity_is_independent_of_connection_mode_order() {
             .effective_models(None)
             .unwrap()
             .into_iter()
-            .find(|model| model.base.slug == "profile-order")
+            .find(|model| model.spec.metadata.model_id == "profile-order")
             .unwrap()
-            .extra
+            .spec
             .binding
-            .transport
             .default_connection_mode,
         pl_model::protocol::ConnectionMode::Http
     );
 
-    model.extra.binding.transport.supported_connection_modes = vec![ConnectionMode::WebSocket];
+    model.spec.binding.supported_connection_modes = vec![ConnectionMode::WebSocket];
     let server = Server::responses(vec![
         http(
             200,
             "ETag: \"narrowed\"\r\n",
-            &json!({"models":[{"slug":model.base.slug,"binding":model.extra.binding,"input_modalities":["text"]}]}).to_string(),
+            &json!({"models":[{"slug":model.spec.metadata.model_id,"binding":advertised_binding(&model),"input_modalities":["text"]}]}).to_string(),
         ),
         http(304, "", ""),
-        http(200, "", &json!({"data":[{"id":model.base.slug}]}).to_string()),
+        http(200, "", &json!({"data":[{"id":model.spec.metadata.model_id}]}).to_string()),
     ])
     .await;
     let query = ModelCatalogQuery::for_account(&provider(
@@ -3142,8 +3112,8 @@ async fn discovery_profile_validity_is_independent_of_connection_mode_order() {
         models: updated(query.execute(None).await.unwrap()),
     };
     assert_eq!(
-        cache.models[0].extra.binding.transport,
-        model.extra.binding.transport
+        cache.models[0].spec.binding.transport(),
+        model.spec.binding.transport()
     );
     assert!(matches!(
         query.execute(Some(&cache)).await.unwrap(),
@@ -3151,8 +3121,8 @@ async fn discovery_profile_validity_is_independent_of_connection_mode_order() {
     ));
     let inherited = updated(query.execute(Some(&cache)).await.unwrap());
     assert_eq!(
-        inherited[0].extra.binding.transport,
-        model.extra.binding.transport
+        inherited[0].spec.binding.transport(),
+        model.spec.binding.transport()
     );
     config.set_model_catalog_overlay(inherited.clone()).unwrap();
     let descriptor = model_descriptor(
@@ -3160,7 +3130,7 @@ async fn discovery_profile_validity_is_independent_of_connection_mode_order() {
             .effective_catalog(None)
             .unwrap()
             .into_iter()
-            .find(|entry| entry.model.base.slug == model.base.slug)
+            .find(|entry| entry.model.spec.metadata.model_id == model.spec.metadata.model_id)
             .unwrap(),
     );
     assert_eq!(descriptor.transport.connection_modes.len(), 1);
@@ -3171,11 +3141,7 @@ async fn discovery_profile_validity_is_independent_of_connection_mode_order() {
         vec![ConnectionMode::Http],
     ] {
         let mut invalid = inherited.clone();
-        invalid[0]
-            .extra
-            .binding
-            .transport
-            .supported_connection_modes = modes;
+        invalid[0].spec.binding.supported_connection_modes = modes;
         assert!(config.set_model_catalog_overlay(invalid.clone()).is_err());
         let invalid_cache = ModelCatalogQueryCache {
             models: invalid,
@@ -3209,16 +3175,16 @@ async fn discovery_profile_validity_is_independent_of_connection_mode_order() {
         pl_model::protocol::providers::deepseek::ID,
     );
     let observed = discover(
-        json!({"data":[{"id":deepseek.base.slug,"binding":deepseek.extra.binding,"input_modalities":["text"]}]}),
+        json!({"data":[{"id":deepseek.spec.metadata.model_id,"binding":advertised_binding(&deepseek),"input_modalities":["text"]}]}),
         pl_model::protocol::providers::deepseek::ID,
     )
     .await;
     assert_eq!(
-        observed[0].extra.binding.transport,
+        observed[0].spec.binding.transport(),
         ModelTransportProfile::responses_http()
     );
     let server =
-        Server::json(json!({"models":[{"slug":model.base.slug,"binding":model.extra.binding}]}))
+        Server::json(json!({"models":[{"slug":model.spec.metadata.model_id,"binding":advertised_binding(&model)}]}))
             .await;
     let query = ModelCatalogQuery::for_account(&provider(
         &server.url,
@@ -3340,19 +3306,19 @@ async fn whole_body_timeout_and_future_drop_release_borrow_without_changing_last
             "fixture connection was not reclaimed after cancel={cancel}"
         );
         assert_eq!(closed.unwrap().unwrap(), 0);
-        assert_eq!(retained_cache.models[0].base.slug, "last-good");
+        assert_eq!(retained_cache.models[0].spec.metadata.model_id, "last-good");
     }
 }
 
 #[tokio::test]
 async fn standard_catalog_and_sparse_user_edits_preserve_compatible_metadata() {
     let server = Server::responses(vec![http(200, "", r#"{"data":[{"id":"manual"}]}"#)]).await;
-    let mut manual = ModelDefinition::compatible("manual");
+    let mut manual = CatalogModel::compatible("manual");
     assert_eq!(
-        serde_json::to_value(&manual).unwrap(),
-        json!({"base":{"slug":"manual"}})
+        json!(pl_model::config::AccountModelConfig::from(manual.clone())),
+        json!({"manual":true})
     );
-    manual.base.display_name = "Chosen name".into();
+    manual.spec.metadata.display_name = "Chosen name".into();
     let mut account = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::compatible_endpoint("gateway", &server.url),
         vec![manual],
@@ -3363,7 +3329,7 @@ async fn standard_catalog_and_sparse_user_edits_preserve_compatible_metadata() {
         .execute(None)
         .await
         .unwrap();
-    assert_eq!(updated(result)[0].base.slug, "manual");
+    assert_eq!(updated(result)[0].spec.metadata.model_id, "manual");
     let requests = server.finish().await;
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /models "));
@@ -3380,11 +3346,11 @@ async fn standard_catalog_and_sparse_user_edits_preserve_compatible_metadata() {
         .unwrap();
     account.set_model_catalog_overlay(updated(result)).unwrap();
     let model = account.effective_models(None).unwrap().remove(0);
-    assert_eq!(model.base.display_name, "Chosen name");
-    assert_eq!(model.base.fields["future_field"]["nested"][0], "unchanged");
+    assert_eq!(model.spec.metadata.display_name, "Chosen name");
+    assert_eq!(model.extensions["future_field"]["nested"][0], "unchanged");
     assert_eq!(model.supported_efforts(), ["future"]);
     assert_eq!(
-        model.base.supported_reasoning_levels.as_ref().unwrap()[0].fields["description"],
+        model.extensions["supported_reasoning_levels"][0]["description"],
         "Future tier"
     );
     assert_eq!(
@@ -3424,15 +3390,15 @@ async fn codex_audio_declaration_preserves_catalog_and_usable_inputs() {
         .selectable_catalog(Some(ModelType::Text))
         .unwrap()
         .into_iter()
-        .find(|entry| entry.model.base.slug == "gpt-6.3-astra")
+        .find(|entry| entry.model.spec.metadata.model_id == "gpt-6.3-astra")
         .unwrap()
         .model;
     assert_eq!(
-        astra.base.fields["input_modalities"],
+        astra.extensions["input_modalities"],
         json!(["text", "image", "audio"])
     );
     assert_eq!(astra.supported_efforts(), ["medium", "persistent"]);
-    let capabilities = &astra.extra.capabilities;
+    let capabilities = &astra.spec.capabilities;
     assert!(capabilities.supports_input_modality(ModelModality::Text));
     assert!(capabilities.supports_input_modality(ModelModality::Image));
     let audio = capabilities.input_capability(ModelModality::Audio).unwrap();
@@ -3459,20 +3425,20 @@ async fn codex_modalities_and_search_declarations_preserve_responses_document_in
         .remove(0);
     assert!(
         model
-            .extra
+            .spec
             .capabilities
             .supports_input_modality(ModelModality::File)
     );
     assert!(
         model
-            .extra
+            .spec
             .binding
             .request
             .media
             .iter()
             .any(|p| p.wire == MediaWireFormat::ResponsesInputFile)
     );
-    assert!(model.extra.capabilities.supports_web_search());
+    assert!(model.spec.capabilities.supports_web_search());
     assert!(
         model
             .observation
@@ -3545,14 +3511,14 @@ async fn generic_delegated_catalog_carries_token_without_subscription_headers() 
     let entry = |slug: &str| {
         catalog
             .iter()
-            .find(|entry| entry.model.base.slug == slug)
+            .find(|entry| entry.model.spec.metadata.model_id == slug)
             .unwrap_or_else(|| panic!("{slug} must survive the Codex catalog decode"))
     };
     let astra = &entry("gpt-6.3-astra").model;
     assert_eq!(astra.supported_efforts(), ["ultra", "persistent"]);
     assert!(
         astra
-            .extra
+            .spec
             .capabilities
             .input_capability(ModelModality::Audio)
             .is_some()
@@ -3562,7 +3528,7 @@ async fn generic_delegated_catalog_carries_token_without_subscription_headers() 
         .unwrap();
     assert!(tiers.candidates.iter().any(|tier| tier.id == "ultrafast"));
     assert_eq!(
-        entry("codex-auto-review").model.base.slug,
+        entry("codex-auto-review").model.spec.metadata.model_id,
         "codex-auto-review"
     );
 }

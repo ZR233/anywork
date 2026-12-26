@@ -15,6 +15,7 @@ mod tests {
         let mut raw_v34: toml::Value =
             toml::from_str(&main_from_config(&config).unwrap().encode().unwrap()).unwrap();
         raw_v34[VERSION_KEY] = 34.into();
+        crate::config::legacy_bundled_catalogs(&mut raw_v34);
         let routes_table = raw_v34["mode_model_routes"].as_table_mut().unwrap();
         routes_table.remove("mode.auto");
         let mut task_route = toml::Value::try_from(&default_route).unwrap();

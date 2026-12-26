@@ -97,7 +97,7 @@ pub(crate) mod tests {
         ) -> Result<Self> {
             use pl_model::{
                 config::{AccountConfig, AccountId, ModelRouteConfig},
-                model::{ModelDefinition, ModelTransportProfile},
+                model::{CatalogModel, ModelTransportProfile},
             };
             use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
             use pl_studio_runtime::{
@@ -135,14 +135,13 @@ pub(crate) mod tests {
             let provider = FixtureServer::start(script).await?;
 
             let initialized: Result<pl_studio_runtime::StudioRuntime> = async {
-                let mut model = ModelDefinition::compatible(MODEL);
+                let mut model = CatalogModel::compatible(MODEL);
                 model
-                    .extra
+                    .spec
                     .binding
                     .set_transport(ModelTransportProfile::responses_http());
-                model.extra.capabilities.instruction_snapshot_overrides = true;
-                model.base.model_messages.instructions_template =
-                    "Follow the finite conversation fixture.".into();
+                model.spec.capabilities.instruction_snapshot_overrides = true;
+                model.spec.metadata.instructions = "Follow the finite conversation fixture.".into();
                 let account_id = AccountId::new(ACCOUNT)?;
                 let mut config = StudioConfig::default_config()?;
                 config.models.accounts.clear();

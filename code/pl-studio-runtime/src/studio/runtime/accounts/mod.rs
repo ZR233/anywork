@@ -309,7 +309,7 @@ mod tests {
                         "Unrelated fixture",
                         "http://127.0.0.1:1",
                     ),
-                    vec![pl_model::model::ModelDefinition::compatible("manual-model")],
+                    vec![pl_model::model::CatalogModel::compatible("manual-model")],
                 ),
             );
             Ok(next)

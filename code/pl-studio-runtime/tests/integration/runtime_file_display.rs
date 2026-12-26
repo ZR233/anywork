@@ -49,15 +49,15 @@ async fn patch_journey(custom: bool) -> Result<()> {
                 pl_studio_runtime::config::ConfigPaths::from_config_dir(&env.home),
             );
             let mut config = store.load()?;
-            let mut model = pl_model::model::ModelDefinition::compatible(support::MODEL);
+            let mut model = pl_model::model::CatalogModel::compatible(support::MODEL);
             model
-                .extra
+                .spec
                 .binding
                 .set_transport(pl_model::model::ModelTransportProfile::responses_http());
-            model.extra.capabilities.instruction_snapshot_overrides = true;
-            model.extra.capabilities.tools.custom_tools = true;
-            model.extra.capabilities.tools.freeform_tools = true;
-            model.base.model_messages.instructions_template = "Lifecycle fixture model base".into();
+            model.spec.capabilities.instruction_snapshot_overrides = true;
+            model.spec.capabilities.tools.custom_tools = true;
+            model.spec.capabilities.tools.freeform_tools = true;
+            model.spec.metadata.instructions = "Lifecycle fixture model base".into();
             let mut endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
                 "root-fixture",
                 env.root_provider.base_url(),

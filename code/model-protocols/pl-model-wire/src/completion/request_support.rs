@@ -11,7 +11,7 @@ use crate::completion::{
     ContentPart, Message, MessageContent, MessageRole, ModelContextItem, ReasoningConfig,
     ToolCallCaller, ToolCallKind, ToolMediaContext,
 };
-use crate::model::info::ModelDefinition;
+use crate::model::info::ModelSpec;
 
 fn protocol_error(message: impl Into<String>) -> PureError {
     crate::provider_error::invalid_request(format!("request protocol error: {}", message.into()))
@@ -51,10 +51,10 @@ pub fn to_object_map<T: Serialize>(value: &T) -> Result<Map<String, Value>> {
 
 pub fn finalize_body(
     body: &mut Map<String, Value>,
-    model: &ModelDefinition,
+    model: &ModelSpec,
     reasoning: &Option<ReasoningConfig>,
 ) {
-    merge_base_body(body, &model.extra.binding.request.body);
+    merge_base_body(body, &model.binding.request.body);
     apply_parameters(body, model, reasoning);
 }
 
@@ -73,7 +73,7 @@ pub fn merge_base_body(target: &mut Map<String, Value>, source: &Map<String, Val
 
 pub fn apply_parameters(
     body: &mut Map<String, Value>,
-    model: &ModelDefinition,
+    model: &impl crate::model::ModelInfo,
     reasoning: &Option<ReasoningConfig>,
 ) {
     for parameter in model.parameters() {

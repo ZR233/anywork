@@ -248,7 +248,7 @@ pub(super) async fn responses(
         Ok((mut events, note)) => {
             crate::tool_directory::project_programs(&body, &mut events);
             record(&state, "POST", "/v1/responses", body, true, Some(note));
-            sse_reply(events, false, state.stopping.clone())
+            sse_reply(events, crate::SseEnd::Done, state.stopping.clone())
         }
         Err(error) => {
             record(

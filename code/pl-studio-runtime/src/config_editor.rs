@@ -5,10 +5,9 @@ use crate::{PureError, Result};
 
 use crate::config::{AccountId, ModelRouteConfig, ReasoningEffort, StudioConfig};
 use pl_model::config::{
-    AccountConfig, AccountModelCatalogConfig, AccountModelOverride, AccountTemplateId,
-    builtin_account_catalog,
+    AccountConfig, AccountModelConfig, AccountTemplateId, builtin_account_catalog,
 };
-use pl_model::model::ModelDefinition;
+use pl_model::model::CatalogModel;
 use pl_model::protocol::{ConnectionMode, ProtocolEndpoint, ProtocolId, WireApi};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,57 +43,35 @@ pub struct AccountEdit {
 impl AccountModelEdit {
     fn to_override(
         &self,
-        current: Option<&AccountModelOverride>,
+        current: Option<&AccountModelConfig>,
         inherited: WireApi,
-    ) -> Result<AccountModelOverride> {
+    ) -> Result<AccountModelConfig> {
         let id = non_empty_trimmed(&self.model_id, "model ID")?;
         if self.context_window == Some(0) || self.max_output_tokens == Some(0) {
             return Err(PureError::ConfigError(
                 "custom model budgets must be positive".into(),
             ));
         }
-        let mut declaration = current
-            .cloned()
-            .unwrap_or_else(|| ModelDefinition::compatible(&id).into());
-        if let Some(name) = trim_optional(Some(&self.display_name)) {
-            declaration
-                .base
-                .fields
-                .insert("display_name".into(), name.into());
-        } else {
-            declaration.base.fields.remove("display_name");
+        let mut declaration = current.cloned().unwrap_or_default();
+        declaration.manual = true;
+        let name = trim_optional(Some(&self.display_name));
+        if declaration.display_name.is_some() || name.as_deref() != Some(&id) {
+            declaration.display_name = name;
         }
-        if let Some(maximum) = self.context_window {
-            declaration
-                .base
-                .fields
-                .insert("max_context_window".into(), maximum.into());
-        } else {
-            declaration.base.fields.remove("max_context_window");
-        }
-        if let Some(limit) = self.max_output_tokens {
-            declaration
-                .extra
-                .insert("max_output_tokens".into(), limit.into());
-        } else {
-            declaration.extra.remove("max_output_tokens");
-        }
-        let existing = declaration
-            .extra
-            .get("binding")
-            .and_then(|b| b.pointer("/transport/protocol"))
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()?
-            .unwrap_or(inherited);
-        if self.protocol != existing {
-            if self.protocol == inherited {
-                declaration.extra.remove("binding");
-            } else {
-                declaration.extra.insert(
-                    "binding".into(),
-                    serde_json::json!({"transport": {"protocol": self.protocol}}),
-                );
-            }
+        declaration.max_context_window = self.context_window;
+        declaration.max_output_tokens = self.max_output_tokens;
+        if self.protocol
+            != declaration
+                .protocol
+                .as_ref()
+                .map(|p| p.api())
+                .unwrap_or(inherited)
+        {
+            declaration.protocol = (self.protocol != inherited)
+                .then(|| pl_model::model::ProtocolModel::for_api(self.protocol));
+            declaration.supported_connection_modes = None;
+            declaration.default_connection_mode = None;
+            declaration.media = None;
         }
         Ok(declaration)
     }
@@ -201,37 +178,34 @@ impl AccountEdit {
             .discovery_profile()?
             .map(|discovery| discovery.transport.protocol)
             .unwrap_or_default();
-        let previous = current
-            .map(AccountConfig::model_overrides)
-            .unwrap_or_default();
-        let declarations = self
-            .custom_models
-            .iter()
-            .map(|edit| {
-                let existing = previous
-                    .iter()
-                    .find(|model| model.base.slug == edit.model_id.trim());
-                edit.to_override(existing, default_protocol)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        match &mut config.catalog {
-            AccountModelCatalogConfig::Bundled {
-                additional_models,
-                connection_overrides,
-                ..
-            } => {
-                *additional_models = declarations;
-                *connection_overrides = self.model_connection_modes.clone();
-            }
-            AccountModelCatalogConfig::Explicit {
-                models,
-                connection_overrides,
-                ..
-            } => {
-                *models = declarations;
-                *connection_overrides = self.model_connection_modes.clone();
-            }
+        if let Some(current) = current {
+            config.catalog.models.clone_from(&current.catalog.models);
         }
+        config.catalog.models.retain(|_, item| !item.manual);
+        for edit in &self.custom_models {
+            let id = edit.model_id.trim();
+            if config.catalog.is_manual(id) {
+                return Err(PureError::ConfigError(format!("duplicate model: {id}")));
+            }
+            let existing = current.and_then(|a| a.catalog.models.get(id));
+            config
+                .catalog
+                .models
+                .insert(id.into(), edit.to_override(existing, default_protocol)?);
+        }
+        for patch in config.catalog.models.values_mut() {
+            patch.connection = None;
+        }
+        for (id, mode) in &self.model_connection_modes {
+            config
+                .catalog
+                .models
+                .entry(id.clone())
+                .or_default()
+                .connection = Some(*mode);
+        }
+        config.catalog.prune_empty();
+        config.clear_resolved_catalog();
         config.replace_model_auto_compact_overrides(self.model_auto_compact_limits.clone())?;
         if current.is_none() {
             config
@@ -337,7 +311,7 @@ pub fn remove_account(
         let models = replacement.effective_models(None)?;
         let model = models
             .iter()
-            .find(|model| model.base.slug == route.model_id)
+            .find(|model| model.spec.metadata.model_id == route.model_id)
             .or_else(|| models.first())
             .ok_or_else(|| {
                 PureError::ConfigError(format!(
@@ -356,7 +330,7 @@ pub fn remove_account(
             .cloned()
             .or_else(|| model.default_effort().map(ReasoningEffort::new));
         route.account_id = replacement_id.clone();
-        route.model_id = model.base.slug.clone();
+        route.model_id = model.spec.metadata.model_id.clone();
         route.effort = effort;
         Ok(())
     };
@@ -405,18 +379,18 @@ fn validate_account_key(key: &str) -> Result<String> {
 
 /// 只校验模型声明的结构完整性；具体模型选择属于角色/Mode/Thread 路由，
 /// 账号不保存第二份默认模型。
-fn validate_models(account_key: &str, models: &[ModelDefinition]) -> Result<()> {
+fn validate_models(account_key: &str, models: &[CatalogModel]) -> Result<()> {
     let mut model_ids = BTreeSet::new();
     for model in models {
-        if model.base.slug.trim().is_empty() {
+        if model.spec.metadata.model_id.trim().is_empty() {
             return Err(PureError::ConfigError(format!(
                 "account {account_key} has a model with empty model_id"
             )));
         }
-        if !model_ids.insert(model.base.slug.clone()) {
+        if !model_ids.insert(model.spec.metadata.model_id.clone()) {
             return Err(PureError::ConfigError(format!(
                 "account {account_key} has duplicate model model_id: {}",
-                model.base.slug
+                model.spec.metadata.model_id
             )));
         }
     }

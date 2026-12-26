@@ -84,13 +84,15 @@ pub(in crate::runtime) fn fixture_for(subscription: bool) -> (tempfile::TempDir,
             .unwrap(),
         ));
     }
-    let mut info = crate::model::ModelDefinition::compatible("fixture-model");
-    info.extra.binding.transport = crate::model::ModelTransportProfile::responses_http();
-    info.extra.binding.request = crate::model::ModelRequestProfile::responses();
-    info.extra.capabilities.tools.function_calling = true;
-    info.extra.capabilities.tools.custom_tools = true;
-    info.extra.capabilities.tools.freeform_tools = true;
-    info.extra.capabilities.reasoning = true;
+    let mut info = crate::model::CatalogModel::compatible("fixture-model");
+    info.spec
+        .binding
+        .set_transport(crate::model::ModelTransportProfile::responses_http());
+    info.spec.binding.request = crate::model::ModelRequestProfile::responses();
+    info.spec.capabilities.tools.function_calling = true;
+    info.spec.capabilities.tools.custom_tools = true;
+    info.spec.capabilities.tools.freeform_tools = true;
+    info.spec.capabilities.reasoning = true;
     (
         temp,
         ModelRuntime::bind_with_files(
@@ -119,10 +121,10 @@ fn message(role: MessageRole, text: &str) -> Message {
 
 pub(in crate::runtime) fn catalog(
     mut entry: serde_json::Value,
-    previous: Option<&[crate::model::ModelDefinition]>,
-) -> Vec<crate::model::ModelDefinition> {
+    previous: Option<&[crate::model::CatalogModel]>,
+) -> Vec<crate::model::CatalogModel> {
     entry["visibility"] = json!("list");
-    let records = pl_model_wire::generic_catalog::chatgpt_records(
+    let records = pl_model_openai_wire::catalog::chatgpt_records(
         &serde_json::to_vec(&json!({"models":[entry]})).unwrap(),
     )
     .unwrap();
@@ -183,7 +185,7 @@ fn service_tiers_catalog_presence_names_and_defaults() {
             None,
         );
         let tier = models[0]
-            .extra
+            .spec
             .parameters
             .iter()
             .find(|p| p.name == "service_tier");
@@ -217,7 +219,7 @@ fn service_tiers_catalog_presence_names_and_defaults() {
     );
     assert!(
         missing[0]
-            .extra
+            .spec
             .parameters
             .iter()
             .all(|p| p.name != "service_tier")
@@ -237,7 +239,7 @@ fn service_tiers_are_independent_from_reasoning_and_withdraw_explicitly() {
     assert_eq!(reasoning[0].supported_efforts(), ["low"]);
     assert!(
         reasoning[0]
-            .extra
+            .spec
             .parameters
             .iter()
             .any(|p| p.name == "service_tier")
@@ -247,7 +249,7 @@ fn service_tiers_are_independent_from_reasoning_and_withdraw_explicitly() {
         Some(&reasoning),
     );
     let tier = default_cleared[0]
-        .extra
+        .spec
         .parameters
         .iter()
         .find(|p| p.name == "service_tier")
@@ -261,7 +263,7 @@ fn service_tiers_are_independent_from_reasoning_and_withdraw_explicitly() {
     assert_eq!(cleared[0].supported_efforts(), ["low"]);
     assert!(
         cleared[0]
-            .extra
+            .spec
             .parameters
             .iter()
             .all(|p| p.name != "service_tier")
@@ -269,7 +271,7 @@ fn service_tiers_are_independent_from_reasoning_and_withdraw_explicitly() {
     let mut merged = initial[0].clone();
     let mut reasoning_only = reasoning[0].clone();
     reasoning_only
-        .extra
+        .spec
         .parameters
         .retain(|p| p.name == "effort");
     crate::model::observation::apply_field(
@@ -279,7 +281,7 @@ fn service_tiers_are_independent_from_reasoning_and_withdraw_explicitly() {
     );
     assert!(
         merged
-            .extra
+            .spec
             .parameters
             .iter()
             .any(|p| p.name == "service_tier")
@@ -292,7 +294,7 @@ fn service_tiers_are_independent_from_reasoning_and_withdraw_explicitly() {
     assert_eq!(merged.supported_efforts(), ["low"]);
     assert!(
         merged
-            .extra
+            .spec
             .parameters
             .iter()
             .all(|p| p.name != "service_tier")
@@ -335,7 +337,7 @@ fn service_tier_request_is_exact_optional_and_validated_before_io() {
     assert!(body(&runner, summary).get("service_tier").is_none());
     runner
         .model
-        .extra
+        .spec
         .binding
         .request
         .body
@@ -344,7 +346,7 @@ fn service_tier_request_is_exact_optional_and_validated_before_io() {
     let mut forged = runner.clone();
     let tier = forged
         .model
-        .extra
+        .spec
         .parameters
         .iter_mut()
         .find(|p| p.name == "service_tier")
@@ -369,6 +371,7 @@ fn body(runner: &ModelRuntime, request: CompletionRequest) -> serde_json::Value 
             .prepare_request_body(request, None, &InvocationPurpose::Completion)
             .unwrap()
             .0
+            .request
             .body,
     )
 }
@@ -509,7 +512,7 @@ fn siwc_rejects_explicit_parameters_and_all_override_sources_before_io() {
     for value in overrides {
         let overlay = value.as_object().unwrap().clone();
         let mut fixed = runner.clone();
-        fixed.model.extra.binding.request.body = overlay.clone();
+        fixed.model.spec.binding.request.body = overlay.clone();
         assert!(
             fixed
                 .prepare_request_body(request(), None, &InvocationPurpose::Completion)
@@ -524,16 +527,14 @@ fn siwc_rejects_explicit_parameters_and_all_override_sources_before_io() {
                 .collect(),
             remove: vec![],
         };
-        parameter
-            .model
-            .set_parameters(vec![crate::model::ModelParameter {
-                candidate_display_names: Default::default(),
-                name: "effort".into(),
-                label: None,
-                default: Some("low".into()),
-                candidates: vec!["low".into()],
-                wire: std::collections::BTreeMap::from([("low".into(), wire)]),
-            }]);
+        parameter.model.spec.parameters = vec![crate::model::ModelParameter {
+            candidate_display_names: Default::default(),
+            name: "effort".into(),
+            label: None,
+            default: Some("low".into()),
+            candidates: vec!["low".into()],
+            wire: std::collections::BTreeMap::from([("low".into(), wire)]),
+        }];
         let mut selected = request();
         selected.reasoning = Some(crate::completion::ReasoningConfig {
             effort: Some("low".into()),
@@ -547,35 +548,33 @@ fn siwc_rejects_explicit_parameters_and_all_override_sources_before_io() {
         );
     }
     let mut supported = runner.clone();
-    supported
-        .model
-        .set_parameters(vec![crate::model::ModelParameter {
-            candidate_display_names: Default::default(),
-            name: "effort".into(),
-            label: None,
-            default: Some("low".into()),
-            candidates: vec!["low".into()],
-            wire: std::collections::BTreeMap::from([(
-                "low".into(),
-                crate::model::ParameterWire {
-                    set: vec![
-                        crate::model::WireAssignment {
-                            path: "reasoning.effort".into(),
-                            value: json!("low"),
-                        },
-                        crate::model::WireAssignment {
-                            path: "store".into(),
-                            value: json!(false),
-                        },
-                        crate::model::WireAssignment {
-                            path: "stream".into(),
-                            value: json!(true),
-                        },
-                    ],
-                    remove: vec![],
-                },
-            )]),
-        }]);
+    supported.model.spec.parameters = vec![crate::model::ModelParameter {
+        candidate_display_names: Default::default(),
+        name: "effort".into(),
+        label: None,
+        default: Some("low".into()),
+        candidates: vec!["low".into()],
+        wire: std::collections::BTreeMap::from([(
+            "low".into(),
+            crate::model::ParameterWire {
+                set: vec![
+                    crate::model::WireAssignment {
+                        path: "reasoning.effort".into(),
+                        value: json!("low"),
+                    },
+                    crate::model::WireAssignment {
+                        path: "store".into(),
+                        value: json!(false),
+                    },
+                    crate::model::WireAssignment {
+                        path: "stream".into(),
+                        value: json!(true),
+                    },
+                ],
+                remove: vec![],
+            },
+        )]),
+    }];
     let mut selected = request();
     selected.reasoning = Some(crate::completion::ReasoningConfig {
         effort: Some("low".into()),
@@ -590,13 +589,13 @@ fn siwc_rejects_unsupported_tools_without_downgrading_callers_or_native_history(
     let mut unsupported_custom = runner.clone();
     unsupported_custom
         .model
-        .extra
+        .spec
         .capabilities
         .tools
         .custom_tools = false;
     unsupported_custom
         .model
-        .extra
+        .spec
         .capabilities
         .tools
         .freeform_tools = false;
@@ -622,7 +621,7 @@ fn siwc_rejects_unsupported_tools_without_downgrading_callers_or_native_history(
         },
     }];
     let mut search = runner.clone();
-    search.model.extra.capabilities.web_search = true;
+    search.model.spec.capabilities.web_search = true;
     search
         .endpoint
         .service_capabilities
@@ -633,7 +632,7 @@ fn siwc_rejects_unsupported_tools_without_downgrading_callers_or_native_history(
         "web_search"
     );
     let mut unconfirmed = search.clone();
-    unconfirmed.model.extra.capabilities.web_search = false;
+    unconfirmed.model.spec.capabilities.web_search = false;
     assert!(
         unconfirmed
             .prepare_request_body(search_request, None, &InvocationPurpose::Completion)
@@ -734,7 +733,8 @@ fn siwc_rejects_unsupported_tools_without_downgrading_callers_or_native_history(
     );
     let error = runner
         .prepare_request_body(selected, None, &InvocationPurpose::Completion)
-        .unwrap_err();
+        .err()
+        .expect("invalid encrypted reasoning");
     assert!(error.to_string().contains("encrypted reasoning"), "{error}");
 }
 
@@ -745,9 +745,9 @@ async fn siwc_thread_keeps_capacity_metadata_but_does_not_invent_an_output_limit
         model::{Model, ModelRequest, ToolCallMode},
     };
     let (_temp, mut runner) = fixture();
-    runner.model.extra.max_output_tokens = Some(4096);
-    if let crate::model::ModelProtocolOptions::Responses(options) =
-        &mut runner.model.extra.binding.request.protocol
+    runner.model.spec.max_output_tokens = Some(4096);
+    if let crate::model::ProtocolModel::Responses(options) =
+        &mut runner.model.spec.binding.request.protocol
     {
         options.max_tokens_field = crate::model::ResponsesMaxTokensField::MaxOutputTokens;
     }
@@ -760,7 +760,7 @@ async fn siwc_thread_keeps_capacity_metadata_but_does_not_invent_an_output_limit
         &pl_model_openai_wire::files::OpenAiFiles::new(),
     )
     .unwrap();
-    assert_eq!(runtime.model().extra.max_output_tokens, Some(4096));
+    assert_eq!(runtime.model().spec.max_output_tokens, Some(4096));
     let model = crate::runtime::ThreadModel::new(runtime, None);
     let mut session = model.open_session().await.unwrap();
     let prepared = session
@@ -814,6 +814,7 @@ fn siwc_uses_public_responses_without_private_defaults() {
         .prepare_request_body(req.clone(), None, &InvocationPurpose::Completion)
         .unwrap();
     assert_eq!(runner.endpoint.base_url, "https://api.openai.com/v1");
+    let prepared = prepared.request;
     assert_eq!(prepared.path_and_query, "/responses");
     assert!(prepared.extra_headers.is_empty());
     assert_eq!(prepared.body["model"], "fixture-model");
@@ -844,7 +845,7 @@ async fn siwc_direct_completion_rejects_route_overrides_before_credential_io() {
         }),
         ("Authorization", {
             let mut invalid = runner.clone();
-            invalid.model.extra.binding.request.headers =
+            invalid.model.spec.binding.request.headers =
                 [("aUtHoRiZaTiOn".into(), "Bearer override".into())].into();
             invalid
         }),
@@ -871,7 +872,7 @@ async fn siwc_direct_completion_rejects_route_overrides_before_credential_io() {
         }),
         ("model override", {
             let mut invalid = runner.clone();
-            invalid.model.extra.binding.request.api_model = Some("outside-catalog".into());
+            invalid.model.spec.binding.request.api_model = Some("outside-catalog".into());
             invalid
         }),
     ] {
@@ -922,7 +923,7 @@ fn responses_compaction_follows_the_same_policy_for_both_credentials() {
             route.remote_compaction_policy = policy;
             route.compaction_mode = resolve_compaction_mode(
                 policy,
-                route.model.extra.binding.transport.protocol,
+                route.model.spec.binding.api(),
                 route.endpoint.service_capabilities.remote_compaction,
             );
             let bound = ModelRuntime::bind_route_with_files(
@@ -957,7 +958,7 @@ fn resolved_route(runtime: &ModelRuntime) -> crate::config::ResolvedModelRoute {
 fn host_call_omits_max_tokens_on_chatgpt_subscription_routes() {
     for (subscription, expected) in [(true, None), (false, Some(16_384))] {
         let (_temp, mut runtime) = fixture_for(subscription);
-        runtime.model.extra.max_output_tokens = Some(16_384);
+        runtime.model.spec.max_output_tokens = Some(16_384);
         let route = resolved_route(&runtime);
         assert_eq!(
             crate::runtime::ModelTurnRequest::from_route(&route).max_tokens(),

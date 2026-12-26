@@ -1,8 +1,6 @@
 //! Optional discovery instances for directed native GUI observation.
 use anyhow::{Context, Result, bail, ensure};
-use pl_model::config::{
-    AccountCatalogRegistry, AccountId, AccountModelCatalogConfig, builtin_account_catalog,
-};
+use pl_model::config::{AccountCatalogRegistry, AccountId, builtin_account_catalog};
 use pl_model::protocol::ConnectionMode;
 use pl_provider_fixture::{
     MIMO_MEDIA_MODEL_IDS, MODEL_CATALOG_CONTROL_FILE_NAME, ModelCatalogControl,
@@ -98,15 +96,14 @@ pub(super) fn configure(
         account.base_url = format!("{}/{suffix}", base_url.trim_end_matches('/'));
         account.bearer_token_env = None;
         account.bearer_token = None;
-        if id == "catalog-openai"
-            && let AccountModelCatalogConfig::Bundled {
-                connection_overrides,
-                auto_compact_overrides,
-                ..
-            } = &mut account.catalog
-        {
-            connection_overrides.insert(route_model_id.clone(), ConnectionMode::Http);
-            auto_compact_overrides.insert(route_model_id.clone(), 12_000);
+        if id == "catalog-openai" {
+            let m = account
+                .catalog
+                .models
+                .entry(route_model_id.clone())
+                .or_default();
+            m.connection = Some(ConnectionMode::Http);
+            m.auto_compact_limit = Some(12_000);
         }
         config.models.accounts.insert(AccountId::new(id)?, account);
     }
@@ -564,23 +561,20 @@ pub(super) fn assert_route_preserved(home: &Path) -> Result<()> {
                 && route.model_id == WITHDRAWN_MODEL_ID),
         "routes were rewritten across catalog restart"
     );
-    match &openai.catalog {
-        AccountModelCatalogConfig::Bundled {
-            connection_overrides,
-            auto_compact_overrides,
-            ..
-        } => {
-            ensure!(
-                connection_overrides.get(WITHDRAWN_MODEL_ID) == Some(&ConnectionMode::Http),
-                "connection override for {WITHDRAWN_MODEL_ID} was removed"
-            );
-            ensure!(
-                auto_compact_overrides.get(WITHDRAWN_MODEL_ID) == Some(&12_000),
-                "auto-compact override for {WITHDRAWN_MODEL_ID} was removed"
-            );
-        }
-        _ => bail!("catalog-openai is no longer a bundled catalog"),
-    }
+    ensure!(
+        openai.catalog.bundled.is_some(),
+        "catalog-openai is no longer a bundled catalog"
+    );
+    let connection_overrides = openai.connection_overrides();
+    let auto_compact_overrides = openai.auto_compact_overrides();
+    ensure!(
+        connection_overrides.get(WITHDRAWN_MODEL_ID) == Some(&ConnectionMode::Http),
+        "connection override for {WITHDRAWN_MODEL_ID} was removed"
+    );
+    ensure!(
+        auto_compact_overrides.get(WITHDRAWN_MODEL_ID) == Some(&12_000),
+        "auto-compact override for {WITHDRAWN_MODEL_ID} was removed"
+    );
     Ok(())
 }
 

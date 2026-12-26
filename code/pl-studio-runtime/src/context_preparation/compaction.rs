@@ -78,15 +78,10 @@ pub(crate) fn preparer_with_history(
         context_window: route.context.context_window,
         options: policy(&instructions),
         instructions,
-        base_instructions: route
-            .model
-            .base
-            .model_messages
-            .instructions_template
-            .clone(),
-        wire_api: route.model.extra.binding.transport.protocol,
+        base_instructions: route.model.spec.metadata.instructions.clone(),
+        wire_api: route.model.spec.binding.api(),
         instruction_binding,
-        supports_function_calling: route.model.extra.capabilities.supports_function_calling(),
+        supports_function_calling: route.model.spec.capabilities.supports_function_calling(),
     })
 }
 

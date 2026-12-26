@@ -9,8 +9,8 @@ use pl_model::config::{
     model_descriptor, selection_guide_descriptor,
 };
 use pl_model::model::{
-    ModelDefinition, ModelSelectionGuide, ModelSelectionSource, ModelSelectionSourceKind,
-    ModelType, bundled_selection_guide,
+    CatalogModel, ModelSelectionGuide, ModelSelectionSource, ModelSelectionSourceKind, ModelType,
+    bundled_selection_guide,
 };
 use pretty_assertions::assert_eq;
 
@@ -27,7 +27,7 @@ fn member(account: &AccountConfig, model_id: &str) -> pl_model::config::AccountM
         .effective_catalog(None)
         .unwrap()
         .into_iter()
-        .find(|entry| entry.model.base.slug == model_id)
+        .find(|entry| entry.model.spec.metadata.model_id == model_id)
         .unwrap_or_else(|| panic!("{model_id} must stay in the effective catalog"))
 }
 
@@ -36,7 +36,7 @@ fn selectable_ids(account: &AccountConfig) -> Vec<String> {
         .selectable_catalog(Some(ModelType::Text))
         .unwrap()
         .into_iter()
-        .map(|entry| entry.model.base.slug)
+        .map(|entry| entry.model.spec.metadata.model_id)
         .collect()
 }
 
@@ -195,9 +195,9 @@ fn set_model_enabled_rejects_unknown_members_without_mutation() {
     let before = account.model_enabled_overrides().clone();
     assert!(account.set_model_enabled("not-a-member", false).is_err());
     assert!(account.set_model_enabled("not-a-member", true).is_err());
-    assert_eq!(account.model_enabled_overrides(), &before);
+    assert_eq!(account.model_enabled_overrides(), before);
     account.set_model_enabled("gpt-6-luna", false).unwrap();
-    assert_eq!(account.model_enabled_overrides(), &before);
+    assert_eq!(account.model_enabled_overrides(), before);
     account.set_model_enabled("gpt-6-luna", true).unwrap();
     account.set_model_enabled("gpt-6-luna", true).unwrap();
     assert_eq!(
@@ -218,9 +218,9 @@ fn disabled_member_survives_withdrawal_and_reappearance() {
 
     let withdrawn = inventory
         .iter()
-        .filter(|model| model.base.slug != "gpt-6-luna")
+        .filter(|model| model.spec.metadata.model_id != "gpt-6-luna")
         .cloned()
-        .collect::<Vec<ModelDefinition>>();
+        .collect::<Vec<CatalogModel>>();
     account.set_model_catalog_overlay(withdrawn).unwrap();
     assert_eq!(
         account.model_enabled_overrides().get("gpt-6-luna"),
@@ -252,7 +252,7 @@ fn disabled_route_is_unavailable_but_declarations_stay_intact() {
         .effective_models(None)
         .unwrap()
         .into_iter()
-        .find(|model| model.base.slug == "gpt-6-astra")
+        .find(|model| model.spec.metadata.model_id == "gpt-6-astra")
         .unwrap()
         .default_effort()
         .map(ReasoningEffort::new);
@@ -299,7 +299,7 @@ fn disabled_route_is_unavailable_but_declarations_stay_intact() {
     );
     config.validate().unwrap();
     let resolved = config.resolve(&role).unwrap();
-    assert_eq!(resolved.model.base.slug, "gpt-6-astra");
+    assert_eq!(resolved.model.spec.metadata.model_id, "gpt-6-astra");
 }
 
 /// 已解析目录缓存不能把禁用成员重新投影成可用。
@@ -324,7 +324,7 @@ fn resolved_catalog_cache_keeps_disabled_members_unselectable() {
             .selectable_catalog(None)
             .unwrap()
             .iter()
-            .any(|entry| entry.model.base.slug == "gpt-6-astra")
+            .any(|entry| entry.model.spec.metadata.model_id == "gpt-6-astra")
     );
 
     // 目录 overlay 更新同样不复活禁用成员。
@@ -348,40 +348,46 @@ fn resolved_catalog_cache_keeps_disabled_members_unselectable() {
 #[test]
 fn models_with_unknown_context_are_selectable_until_withdrawn() {
     let mut account = openai_account();
-    let mut online = ModelDefinition::compatible("online-unknown-context");
-    online.base.context_window = None;
-    online.base.max_context_window = None;
+    let mut online = CatalogModel::compatible("online-unknown-context");
+    online.spec.metadata.context_window = None;
+    online.spec.metadata.max_context_window = None;
     online
-        .extra
+        .spec
         .binding
         .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
     account
         .set_model_catalog_overlay(vec![online.clone()])
         .unwrap();
-    account.set_model_enabled(&online.base.slug, true).unwrap();
-    assert!(member(&account, &online.base.slug).enabled);
-    assert!(selectable_ids(&account).contains(&online.base.slug));
+    account
+        .set_model_enabled(&online.spec.metadata.model_id, true)
+        .unwrap();
+    assert!(member(&account, &online.spec.metadata.model_id).enabled);
+    assert!(selectable_ids(&account).contains(&online.spec.metadata.model_id));
     account.set_model_catalog_overlay(Vec::new()).unwrap();
     assert!(
         account
             .effective_catalog(None)
             .unwrap()
             .iter()
-            .all(|entry| entry.model.base.slug != online.base.slug)
+            .all(|entry| entry.model.spec.metadata.model_id != online.spec.metadata.model_id)
     );
-    assert!(account.set_model_enabled(&online.base.slug, true).is_err());
     assert!(
         account
-            .model_selection_guide(&online.base.slug)
+            .set_model_enabled(&online.spec.metadata.model_id, true)
+            .is_err()
+    );
+    assert!(
+        account
+            .model_selection_guide(&online.spec.metadata.model_id)
             .unwrap()
             .is_none()
     );
     account
         .set_model_catalog_overlay(vec![online.clone()])
         .unwrap();
-    assert!(member(&account, &online.base.slug).enabled);
+    assert!(member(&account, &online.spec.metadata.model_id).enabled);
     assert_eq!(
-        member(&account, &online.base.slug).origin,
+        member(&account, &online.spec.metadata.model_id).origin,
         pl_model::config::AccountModelOrigin::Online
     );
 }
@@ -539,7 +545,7 @@ fn billing_kind_freezes_accounting_without_erasing_reference_prices() {
         );
     }
     let mut detached_catalog = frozen.model.clone();
-    detached_catalog.extra.standard_tariffs = Vec::new();
+    detached_catalog.rates.standard_tariffs = Vec::new();
     assert_eq!(
         account_usage(
             usage.clone(),
@@ -579,7 +585,7 @@ fn selection_guides_require_catalog_membership_and_explicit_sharing() {
 /// 撤下、手工同 ID 覆盖、显式自定义目录都必须是 `None`；目录读取失败必须上报错误，
 /// 不能被伪装成「没有资料」。
 #[test]
-fn account_selection_guide_requires_current_non_manual_member() {
+fn account_selection_guide_requires_exact_bound_member() {
     let account = openai_account();
     let guide = account
         .model_selection_guide("gpt-6-astra")
@@ -599,7 +605,7 @@ fn account_selection_guide_requires_current_non_manual_member() {
         .set_model_catalog_overlay(
             inventory
                 .iter()
-                .filter(|model| model.base.slug != "gpt-6-luna")
+                .filter(|model| model.spec.metadata.model_id != "gpt-6-luna")
                 .cloned()
                 .collect(),
         )
@@ -611,13 +617,13 @@ fn account_selection_guide_requires_current_non_manual_member() {
             .is_some()
     );
 
-    // 同 ID 的手工覆盖由用户定义语义，不附内置资料。
+    // 同 ID 的手工覆盖仍然匹配账号绑定的内置目录。
     let mut manual = inventory
         .iter()
-        .find(|model| model.base.slug == "gpt-6-astra")
+        .find(|model| model.spec.metadata.model_id == "gpt-6-astra")
         .unwrap()
         .clone();
-    manual.base.display_name = "Astra (local proxy)".into();
+    manual.spec.metadata.display_name = "Astra (local proxy)".into();
     let overridden = AccountConfig::from_bundled_catalog(
         pl_model::protocol::providers::openai::endpoint(None),
         ModelCatalogId::new("openai").unwrap(),
@@ -631,7 +637,7 @@ fn account_selection_guide_requires_current_non_manual_member() {
         overridden
             .model_selection_guide("gpt-6-astra")
             .unwrap()
-            .is_none()
+            .is_some()
     );
 
     // 显式自定义目录没有内置资料。
@@ -649,15 +655,10 @@ fn account_selection_guide_requires_current_non_manual_member() {
     // 目录读取失败上报错误，而不是返回 None。
     let mut broken = inventory
         .iter()
-        .find(|model| model.base.slug == "gpt-6-astra")
+        .find(|model| model.spec.metadata.model_id == "gpt-6-astra")
         .unwrap()
         .clone();
-    broken
-        .extra
-        .binding
-        .transport
-        .supported_connection_modes
-        .clear();
+    broken.spec.binding.supported_connection_modes.clear();
     let broken = AccountConfig::from_bundled_catalog(
         pl_model::protocol::providers::openai::endpoint(None),
         ModelCatalogId::new("openai").unwrap(),
@@ -781,17 +782,17 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
     let mut account = openai_account();
     let expected = member(&account, "gpt-6-luna")
         .model
-        .extra
+        .rates
         .standard_tariffs
         .into_iter()
         .next()
         .unwrap();
-    let mut discovered = ModelDefinition::compatible("gpt-6-luna");
+    let mut discovered = CatalogModel::compatible("gpt-6-luna");
     discovered
-        .extra
+        .spec
         .binding
         .set_transport(account.discovery_profile().unwrap().unwrap().transport);
-    discovered.extra.pricing = ModelPricing::rates(
+    discovered.rates.pricing = ModelPricing::rates(
         Currency::new("USD").unwrap(),
         vec![TokenPriceTier::flat(
             Decimal::ZERO,
@@ -800,7 +801,7 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
             None,
         )],
     );
-    discovered.extra.account_pricing_source = Some(TariffSource {
+    discovered.rates.account_pricing_source = Some(TariffSource {
         kind: TariffSourceKind::ProviderDiscovery,
         reference: "https://reseller.test/models".into(),
         verified_at: 10,
@@ -810,12 +811,12 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
         effective_until: None,
     });
     let mut alias = discovered.clone();
-    alias.base.slug = "gpt-6-luna-alias".into();
+    alias.spec.metadata.model_id = "gpt-6-luna-alias".into();
     account
         .set_model_catalog_overlay(vec![discovered.clone(), alias])
         .unwrap();
     let known = member(&account, "gpt-6-luna");
-    assert_eq!(known.model.extra.standard_tariffs.first(), Some(&expected));
+    assert_eq!(known.model.rates.standard_tariffs.first(), Some(&expected));
     let view = model_descriptor(&known);
     assert_eq!(
         view.standard_pricing.into_iter().next().unwrap().source,
@@ -828,7 +829,7 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
     assert!(
         member(&account, "gpt-6-luna-alias")
             .model
-            .extra
+            .rates
             .standard_tariffs
             .is_empty()
     );
@@ -839,7 +840,7 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
         Vec::new(),
     );
     discovered
-        .extra
+        .spec
         .binding
         .set_transport(other_vendor.discovery_profile().unwrap().unwrap().transport);
     other_vendor
@@ -848,7 +849,7 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
     assert!(
         member(&other_vendor, "gpt-6-luna")
             .model
-            .extra
+            .rates
             .standard_tariffs
             .is_empty()
     );
@@ -892,10 +893,13 @@ fn official_catalogs_keep_vendor_identity_sources_and_exact_rates_separate() {
         let account = template.account;
         for entry in account.effective_catalog(None).unwrap() {
             let model = entry.model;
-            for tariff in model.extra.standard_tariffs {
+            for tariff in model.rates.standard_tariffs {
                 tariffs += 1;
                 providers.insert(tariff.model_identity.provider_id().to_owned());
-                assert_eq!(tariff.model_identity.model_id(), model.base.slug);
+                assert_eq!(
+                    tariff.model_identity.model_id(),
+                    model.spec.metadata.model_id
+                );
                 assert_eq!(
                     tariff.source.kind,
                     pl_model::model::TariffSourceKind::Official
@@ -909,8 +913,8 @@ fn official_catalogs_keep_vendor_identity_sources_and_exact_rates_separate() {
                     assert!(tier["outputPerMtok"].is_string());
                 }
             }
-            assert_eq!(model.extra.pricing, pl_model::model::ModelPricing::Unknown);
-            assert!(model.extra.account_pricing_source.is_none());
+            assert_eq!(model.rates.pricing, pl_model::model::ModelPricing::Unknown);
+            assert!(model.rates.account_pricing_source.is_none());
         }
     }
     assert!(tariffs > 0);

@@ -1,10 +1,8 @@
 //! One-run account assembly over the product's existing provider templates.
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
-use pl_model::config::{
-    AccountId, AccountModelCatalogConfig, ModelRouteConfig, builtin_account_catalog,
-};
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::config::{AccountId, ModelRouteConfig, builtin_account_catalog};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_studio_runtime::StudioConfig;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -76,30 +74,28 @@ impl DirectArgs {
         let mut model = account
             .effective_models(None)?
             .into_iter()
-            .find(|model| model.base.slug == model_id)
-            .unwrap_or_else(|| ModelDefinition::compatible(model_id));
+            .find(|model| model.spec.metadata.model_id == model_id)
+            .unwrap_or_else(|| CatalogModel::compatible(model_id));
         if let Some(api) = self.api {
-            model.extra.binding.set_transport(match api {
+            model.spec.binding.set_transport(match api {
                 Api::ChatCompletions => ModelTransportProfile::chat_completions_http(),
                 Api::Responses => ModelTransportProfile::responses_http(),
             });
         } else if !account
             .effective_models(None)?
             .iter()
-            .any(|model| model.base.slug == model_id)
+            .any(|model| model.spec.metadata.model_id == model_id)
             && let Some(discovery) = account.discovery_profile()?
         {
-            model.extra.binding.set_transport(discovery.transport);
+            model.spec.binding.set_transport(discovery.transport);
         }
-        match &mut account.catalog {
-            AccountModelCatalogConfig::Bundled {
-                additional_models, ..
-            } => additional_models.push(model.into()),
-            AccountModelCatalogConfig::Explicit { models, .. } => models.push(model.into()),
-        }
+        account.catalog.insert_manual(model);
         // Automatic delegation can only choose the explicitly requested model in this run.
         for model in account.effective_models(None)? {
-            account.set_model_enabled(&model.base.slug, model.base.slug == model_id)?;
+            account.set_model_enabled(
+                &model.spec.metadata.model_id,
+                model.spec.metadata.model_id == model_id,
+            )?;
         }
         let id = AccountId::new(format!("run-{}", uuid::Uuid::new_v4()))?;
         account.validate_declarations(&id)?;

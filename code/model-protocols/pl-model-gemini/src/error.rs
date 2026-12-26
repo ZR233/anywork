@@ -110,7 +110,11 @@ impl GoogleError {
             match self.status.as_deref() {
                 Some("UNAUTHENTICATED") => (Kind::Authentication, false),
                 Some("PERMISSION_DENIED") => (Kind::Authorization, false),
-                Some("RESOURCE_EXHAUSTED") if daily_quota => (Kind::Quota, false),
+                Some("RESOURCE_EXHAUSTED")
+                    if daily_quota || input.failure_status(http_status) == Some(402) =>
+                {
+                    (Kind::Quota, false)
+                }
                 Some("RESOURCE_EXHAUSTED") => (Kind::Unknown, true),
                 Some("INTERNAL" | "UNAVAILABLE" | "ABORTED") => (Kind::ServiceBusy, true),
                 Some("DEADLINE_EXCEEDED") => (Kind::Transport, true),
@@ -307,6 +311,15 @@ mod tests {
             }]
         }}));
         assert!(!parsed.retryable);
+    }
+
+    #[test]
+    fn depleted_prepayment_is_permanent_even_without_quota_details() {
+        let error = decode(&serde_json::json!([{"error":{
+            "code":402, "status":"RESOURCE_EXHAUSTED","message":"Your prepayment credits are depleted."
+        }}]));
+        assert_eq!(error.kind, Kind::Quota);
+        assert!(!error.retryable);
     }
 
     #[test]

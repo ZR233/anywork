@@ -20,7 +20,7 @@ use pl_protocol::{PureError, Result};
 
 use super::{AccountConfig, AccountTemplateId, ModelCatalogId, ModelDescriptor};
 use super::{AccountModelEntry, AccountModelOrigin};
-use crate::model::{ModelDefinition, ModelModality};
+use crate::model::{CatalogModel, ModelModality};
 use crate::protocol::{
     ConnectionMode, ProtocolEndpoint, ProtocolServiceCapabilities, wire_transport_profile_revision,
 };
@@ -32,7 +32,7 @@ const MIMO_TOKEN_PLAN_BASE_URL: &str = "https://token-plan-cn.xiaomimimo.com/v1"
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelCatalog {
     pub id: ModelCatalogId,
-    pub models: Vec<ModelDefinition>,
+    pub models: Vec<CatalogModel>,
     pub discovery: Option<ModelCatalogDiscovery>,
 }
 
@@ -279,11 +279,7 @@ impl AccountCatalogRegistry {
         // 不携带 icon_key，UI 对这类供应商回退到名称首字母。
         compatible.icon_key = None;
         compatible.account.bearer_token_env = None;
-        compatible.account.catalog = super::AccountModelCatalogConfig::Explicit {
-            models: Vec::new(),
-            connection_overrides: BTreeMap::new(),
-            auto_compact_overrides: BTreeMap::new(),
-        };
+        compatible.account.catalog = Default::default();
         templates.push(compatible);
 
         Ok(Self {
@@ -313,17 +309,17 @@ impl AccountCatalogRegistry {
                 })?;
             for model in &catalog.models {
                 model
-                    .extra
+                    .spec
                     .binding
-                    .transport
-                    .validate(&model.base.slug)
+                    .transport()
+                    .validate(&model.spec.metadata.model_id)
                     .map_err(|error| PureError::ConfigError(error.to_string()))?;
             }
             if !template.suggested_model_id.is_empty()
                 && !catalog
                     .models
                     .iter()
-                    .any(|model| model.base.slug == template.suggested_model_id)
+                    .any(|model| model.spec.metadata.model_id == template.suggested_model_id)
             {
                 return Err(PureError::ConfigError(format!(
                     "account template {} references missing suggested model: {}",
@@ -353,7 +349,7 @@ impl AccountCatalogRegistry {
                     catalog
                         .models
                         .iter()
-                        .any(|model| model.base.slug == bundled.model_id)
+                        .any(|model| model.spec.metadata.model_id == bundled.model_id)
                 }) {
                     return Err(PureError::ConfigError(format!(
                         "selection guide references unknown model: {catalog_id}/{}",
@@ -424,14 +420,10 @@ impl AccountCatalogRegistry {
             .map_err(|error| PureError::ConfigError(error.to_string()))?;
         for catalog in self.model_catalogs.values() {
             for model in &catalog.models {
-                for mode in &model.extra.binding.transport.supported_connection_modes {
+                for mode in &model.spec.binding.supported_connection_modes {
                     canonical.push(0);
                     canonical.extend_from_slice(
-                        wire_transport_profile_revision(
-                            model.extra.binding.transport.protocol,
-                            *mode,
-                        )
-                        .as_bytes(),
+                        wire_transport_profile_revision(model.spec.binding.api(), *mode).as_bytes(),
                     );
                 }
             }
@@ -454,14 +446,10 @@ pub fn builtin_model_catalog(id: &ModelCatalogId) -> Result<ModelCatalog> {
         .ok_or_else(|| PureError::ConfigError(format!("unknown model catalog: {id}")))
 }
 
-fn model_catalog(
-    id: &str,
-    models: Vec<ModelDefinition>,
-    model_ids: &[&str],
-) -> Result<ModelCatalog> {
+fn model_catalog(id: &str, models: Vec<CatalogModel>, model_ids: &[&str]) -> Result<ModelCatalog> {
     let models = models
         .into_iter()
-        .filter(|model| model_ids.contains(&model.base.slug.as_str()))
+        .filter(|model| model_ids.contains(&model.spec.metadata.model_id.as_str()))
         .collect();
     Ok(ModelCatalog {
         id: ModelCatalogId::new(id).expect("static model catalog id is valid"),
@@ -477,7 +465,7 @@ fn zhipu_responses_catalog() -> ModelCatalog {
     let model_ids = zhipu_responses_default_model_ids();
     let models = zhipu_responses_models()
         .into_iter()
-        .filter(|model| model_ids.contains(&model.base.slug.as_str()))
+        .filter(|model| model_ids.contains(&model.spec.metadata.model_id.as_str()))
         .collect();
     ModelCatalog {
         id: ModelCatalogId::new("zhipu-responses").expect("static model catalog id is valid"),
@@ -583,9 +571,14 @@ fn connection_mode_descriptor(mode: ConnectionMode) -> ConnectionModeDescriptor 
 /// runtime binding details. Unknown budgets and pricing remain `None`.
 pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
     let model = &entry.model;
-    let capabilities = &model.extra.capabilities;
+    use crate::model::ModelInfo;
+    let capabilities = model.spec.capabilities();
+    let metadata = model.spec.metadata();
     let reasoning = model
-        .effort_parameter()
+        .spec
+        .parameters()
+        .iter()
+        .find(|p| p.name == "effort")
         .map(|parameter| ModelReasoningDescriptor {
             parameter: parameter.name.clone(),
             label: parameter
@@ -596,7 +589,7 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
             candidates: parameter.candidates.clone(),
         });
     let standard_pricing = model
-        .extra
+        .rates
         .standard_tariffs
         .iter()
         .filter(|tariff| tariff.source.kind == crate::model::TariffSourceKind::Official)
@@ -609,12 +602,12 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
         })
         .collect();
     let account_pricing = model
-        .extra
+        .rates
         .account_pricing_source
         .as_ref()
-        .and_then(|source| model.extra.pricing.catalog_pricing(source).ok().flatten());
+        .and_then(|source| model.rates.pricing.catalog_pricing(source).ok().flatten());
     ModelDescriptor {
-        model_id: model.base.slug.clone(),
+        model_id: metadata.model_id.clone(),
         type_support: vec![entry.type_support(crate::model::ModelType::Text)],
         origin: match entry.origin {
             AccountModelOrigin::Bundled => crate::config::ModelOriginDto::Bundled,
@@ -622,31 +615,29 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
             AccountModelOrigin::Manual => crate::config::ModelOriginDto::Manual,
         },
         enabled: entry.enabled,
-        display_name: if model.base.display_name.is_empty() {
-            model.base.slug.clone()
+        display_name: if metadata.display_name.is_empty() {
+            metadata.model_id.clone()
         } else {
-            model.base.display_name.clone()
+            metadata.display_name.clone()
         },
-        description: model.base.description.clone(),
-        context_window: model.base.context_window,
+        description: metadata.description.clone(),
+        context_window: metadata.context_window,
         max_context_window: entry.context.context_window,
         context: entry.context.clone(),
-        max_output_tokens: model.extra.max_output_tokens,
+        max_output_tokens: model.spec.max_output_tokens(),
         transport: ModelTransportDescriptor {
-            protocol: model.extra.binding.transport.protocol.label().to_owned(),
+            protocol: model.spec.binding.api().label().to_owned(),
             connection_modes: model
-                .extra
+                .spec
                 .binding
-                .transport
                 .supported_connection_modes
                 .iter()
                 .copied()
                 .map(connection_mode_descriptor)
                 .collect(),
             default_connection_mode: model
-                .extra
+                .spec
                 .binding
-                .transport
                 .default_connection_mode
                 .label()
                 .to_owned(),
@@ -664,7 +655,7 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
             reasoning: capabilities.reasoning,
             web_search: capabilities.web_search,
             function_calling: capabilities.tools.function_calling,
-            parallel_tool_calls: model.base.supports_parallel_tool_calls.unwrap_or_default(),
+            parallel_tool_calls: metadata.supports_parallel_tool_calls.unwrap_or_default(),
             custom_tools: capabilities.tools.custom_tools,
             freeform_tools: capabilities.tools.freeform_tools,
             instruction_snapshot_overrides: capabilities.instruction_snapshot_overrides,
@@ -672,8 +663,8 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
         },
         reasoning,
         service_tiers: model
-            .extra
-            .parameters
+            .spec
+            .parameters()
             .iter()
             .find(|parameter| parameter.name == "service_tier" && !parameter.candidates.is_empty())
             .map(|parameter| super::ModelServiceTierParameterDescriptor {

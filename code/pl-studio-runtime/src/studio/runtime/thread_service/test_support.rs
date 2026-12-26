@@ -4,7 +4,7 @@ use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
 use crate::{StudioHostKind, StudioRuntimeOptions};
 use anyhow::Result;
 use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig};
-use pl_model::model::ModelDefinition;
+use pl_model::model::CatalogModel;
 
 pub(in crate::studio) fn options(home: &Path) -> StudioRuntimeOptions {
     StudioRuntimeOptions {
@@ -21,7 +21,7 @@ pub(in crate::studio) async fn configure(
     let endpoint = pl_provider_fixture::FixtureServer::start(Vec::new()).await?;
     let config = standalone_config(
         endpoint.base_url(),
-        ModelDefinition::compatible("standalone-model"),
+        CatalogModel::compatible("standalone-model"),
     )?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(home),
@@ -33,9 +33,9 @@ pub(in crate::studio) async fn configure(
 
 pub(in crate::studio::runtime) fn standalone_config(
     endpoint: String,
-    model: ModelDefinition,
+    model: CatalogModel,
 ) -> Result<StudioConfig> {
-    let model_id = model.base.slug.clone();
+    let model_id = model.spec.metadata.model_id.clone();
     let account_id = AccountId::new("standalone-fixture")?;
     let route = ModelRouteConfig {
         account_id: account_id.clone(),

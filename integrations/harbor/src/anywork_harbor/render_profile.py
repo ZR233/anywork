@@ -10,7 +10,7 @@ from .artifacts import validate_billing_policy
 from .costs import decimal_text
 from .pricing import PricingTable
 
-CONFIG_SCHEMA_VERSION = 37
+CONFIG_SCHEMA_VERSION = 40
 
 
 def load_profile(path: Path) -> dict:
@@ -37,31 +37,39 @@ def validate_profile(config: dict) -> None:
             raise ValueError("评测不支持 OAuth 账号")
         if account.get("bearer_token") or account.get("http_headers"):
             raise ValueError("配置不能携带内联凭据或凭据头；使用 bearer_token_env")
-        if account["catalog"]["source"] != "explicit":
+        catalog = account["catalog"]
+        if "bundled" in catalog or "source" in catalog:
             raise ValueError("评测要求冻结的显式模型目录")
-        if not account["catalog"]["models"]:
-            raise ValueError("显式模型目录不能为空")
-        for model in account["catalog"]["models"]:
-            if not isinstance(model.get("base", {}).get("slug"), str) or not model["base"]["slug"]:
-                raise ValueError("当前显式模型必须包含 base.slug")
+        models = catalog.get("models")
+        if not isinstance(models, dict) or not models:
+            raise ValueError("显式模型目录必须是非空型号表")
+        for model_id, model in models.items():
+            if (
+                not model_id.strip()
+                or model_id != model_id.strip()
+                or not isinstance(model, dict)
+                or model.get("manual") is not True
+            ):
+                raise ValueError("显式模型必须有精确型号并声明 manual = true")
+            if model.get("headers"):
+                raise ValueError("配置不能携带模型凭据头")
 
 
 def freeze_selection_references(config: dict, pricing: PricingTable) -> None:
     """只修改即将冻结的副本。保留已有简介，账号实际费率不进入选模参考。"""
     descriptions = PricingTable.from_file()
     for account in config["models"]["accounts"].values():
-        for model in account["catalog"]["models"]:
-            base = model["base"]
-            rate = pricing.exact(base["slug"])
+        for model_id, model in account["catalog"]["models"].items():
+            rate = pricing.exact(model_id)
             # A custom comparison table can omit summaries. Never fill its missing prices.
-            if not (base.get("description") or "").strip():
+            if not (model.get("description") or "").strip():
                 guide = (
                     rate
                     if rate and rate.summary
-                    else descriptions and descriptions.exact(base["slug"])
+                    else descriptions and descriptions.exact(model_id)
                 )
                 if guide and guide.summary:
-                    base["description"] = guide.summary
+                    model["description"] = guide.summary
             if rate is None:
                 continue
             model["reference_usd_per_mtok"] = {
@@ -78,7 +86,7 @@ def render_profile(
     validate_profile(config)
     config = copy.deepcopy(config)
     account = config["models"]["accounts"].get(account_id)
-    if account is None or model_id not in {m["base"]["slug"] for m in account["catalog"]["models"]}:
+    if account is None or model_id not in account["catalog"]["models"]:
         raise ValueError("所选账号/模型不在冻结原生目录中")
     route = {"account_id": account_id, "model_id": model_id}
     if effort is not None:

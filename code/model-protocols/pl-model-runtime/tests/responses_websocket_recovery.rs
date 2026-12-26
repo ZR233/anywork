@@ -7,7 +7,7 @@ use pl_model_runtime::runtime::{
 use pl_model_wire::completion::{
     CompletionRequest, CompletionTraceContext, Message, MessageContent, MessageRole,
 };
-use pl_model_wire::model::{ModelDefinition, ModelTransportProfile};
+use pl_model_wire::model::{CatalogModel, ModelTransportProfile};
 use pl_model_wire::provider_error::{
     ClassifiedProviderError, ErrorDecodeError, ProviderErrorInput, ProviderErrorPolicy,
 };
@@ -39,9 +39,9 @@ fn runtime(
 ) -> ModelRuntime {
     let mut endpoint = pl_model_openai::endpoint::endpoint(Some(fixture.base_url()));
     endpoint.bearer_token = token.map(str::to_owned);
-    let mut model = ModelDefinition::compatible(MODEL);
+    let mut model = CatalogModel::compatible(MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
     ModelRuntime::bind_with_files(

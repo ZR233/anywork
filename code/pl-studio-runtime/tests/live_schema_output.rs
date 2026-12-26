@@ -48,13 +48,13 @@ async fn live_schema_tool_output_continues() -> Result<()> {
     let model = account
         .effective_models(None)?
         .into_iter()
-        .find(|model| model.base.slug == model_id)
+        .find(|model| model.spec.metadata.model_id == model_id)
         .context("selected model is not in this account's catalog")?;
     ensure!(
-        model.extra.binding.transport.protocol == WireApi::Responses,
+        model.spec.binding.api() == WireApi::Responses,
         "selected model does not use the Responses protocol"
     );
-    let connection_mode = model.extra.binding.transport.default_connection_mode;
+    let connection_mode = model.spec.binding.default_connection_mode;
     let runtime =
         pl_model::runtime::new_with_account_id(&account_id, account.to_endpoint()?, model)?;
 

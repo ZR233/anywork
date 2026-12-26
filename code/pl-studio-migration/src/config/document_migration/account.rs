@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::wire::ConnectionMode;
 use pl_model::config::{
-    AccountAuthenticationMethod, AccountCapabilitySelection, AccountModelCatalogConfig,
-    AccountTemplateId,
+    AccountAuthenticationMethod, AccountCapabilitySelection, AccountTemplateId,
 };
 use pl_model::model::BillingPolicy;
 use pl_model::protocol::ProtocolId;
@@ -282,7 +281,7 @@ macro_rules! frozen_account {
             pub apply_patch_tool_type: Option<pl_model::protocol::ApplyPatchToolType>,
             #[serde(default)]
             pub capabilities: AccountCapabilitySelection,
-            pub catalog: AccountModelCatalogConfig,
+            pub catalog: Catalog<serde_json::Value>,
             #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
             pub model_enabled_overrides: BTreeMap<String, bool>,
             $($extra)*
@@ -305,6 +304,18 @@ frozen_account!(
 
 frozen_account!(
     Account38,
+    #[serde(default, skip_serializing_if = "pl_model::config::RemoteCompactionPolicy::is_auto")]
+    pub remote_compaction_policy: pl_model::config::RemoteCompactionPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt_account: Option<pl_studio_protocol::ChatGptAccountInfo>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chatgpt_needs_migration: bool,
+);
+
+frozen_account!(
+    Account39,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub response_idle_timeout_secs:Option<u64>,
     #[serde(default, skip_serializing_if = "pl_model::config::RemoteCompactionPolicy::is_auto")]
     pub remote_compaction_policy: pl_model::config::RemoteCompactionPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]

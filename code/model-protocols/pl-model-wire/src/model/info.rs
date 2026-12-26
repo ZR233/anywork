@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -10,50 +10,106 @@ use crate::model::parameter::ModelParameter;
 use crate::model::profile_error::ModelProfileError;
 use crate::protocol::{ConnectionMode, WireApi};
 
-/// One model declaration shared by bundled, discovered and manually supplied members.
+/// 只保存通过目录解析的单条声明，协议决定由哪个供应商解析器重放。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelDefinition {
-    pub base: super::CodexModel,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub extra: ModelExtras,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observation: Option<super::ModelObservation>,
+pub struct NativeDeclaration {
+    pub format: CatalogFormat,
+    pub fields: Map<String, Value>,
 }
 
-/// Runtime bindings and metadata with no corresponding Codex field.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CatalogFormat {
+    OpenAi,
+    Codex,
+    Gemini,
+    Vertex,
+    Subscription,
+    MiniMax,
+}
+
+impl NativeDeclaration {
+    pub fn envelope(&self) -> &'static str {
+        match self.format {
+            CatalogFormat::OpenAi | CatalogFormat::MiniMax => "data",
+            CatalogFormat::Gemini | CatalogFormat::Codex | CatalogFormat::Subscription => "models",
+            CatalogFormat::Vertex => "publisherModels",
+        }
+    }
+    /// 同一格式的后续记录完全覆盖旧声明后即可丢弃旧记录。缺失与显式 null 仍可区分。
+    pub fn supersedes(&self, old: &Self) -> bool {
+        fn covers(next: &Map<String, Value>, old: &Map<String, Value>) -> bool {
+            old.iter().all(|(key, value)| {
+                next.get(key).is_some_and(|new| match (new, value) {
+                    (Value::Object(n), Value::Object(o)) => covers(n, o),
+                    (Value::Array(n), Value::Array(o))
+                        if matches!(
+                            key.as_str(),
+                            "parameters" | "reasoningEfforts" | "service_tiers"
+                        ) =>
+                    {
+                        !o.iter().any(|item| item.get("default").is_some())
+                            || n.iter().any(|item| item.get("default").is_some())
+                    }
+                    _ => true,
+                })
+            })
+        }
+        self.format == old.format && covers(&self.fields, &old.fields)
+    }
+}
+
+/// 模型目录条目。协议调用只接收 spec，无法将报价或目录扩展序列化进请求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    pub spec: ModelSpec,
+    /// 来源目录的原生记录，仅用于重放供应商解析器，不进入请求或账号配置。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declarations: Vec<NativeDeclaration>,
+    #[serde(default)]
+    pub rates: ModelRates,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<super::ModelObservation>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extensions: Map<String, Value>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ModelExtras {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_temperature: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "is_default")]
-    /// Account-specific rate candidate; never an official standard tariff.
-    pub pricing: super::ModelPricing,
-    #[serde(
-        skip_serializing_if = "Vec::is_empty",
-        alias = "standard_tariff",
-        deserialize_with = "pl_model_types::model::deserialize_standard_tariffs"
-    )]
+pub struct ModelRates {
+    pub identity: Option<super::CanonicalModelId>,
+    pub explicit_reference: bool,
     pub standard_tariffs: Vec<super::StandardTariff>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: super::ModelPricing,
     pub account_pricing_source: Option<super::TariffSource>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelSpec {
+    pub metadata: super::ModelMetadata,
+    pub default_temperature: Option<f32>,
+    pub max_output_tokens: Option<u64>,
     pub parameters: Vec<ModelParameter>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub effort_wire: BTreeMap<String, super::ParameterWire>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort_label: Option<String>,
-    #[serde(skip_serializing_if = "is_default")]
     pub binding: ModelBinding,
-    #[serde(skip_serializing_if = "is_default")]
     pub capabilities: ModelCapabilities,
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
+impl super::ModelInfo for ModelSpec {
+    fn metadata(&self) -> &super::ModelMetadata {
+        &self.metadata
+    }
+    fn capabilities(&self) -> &ModelCapabilities {
+        &self.capabilities
+    }
+    fn parameters(&self) -> &[ModelParameter] {
+        &self.parameters
+    }
+    fn max_output_tokens(&self) -> Option<u64> {
+        self.max_output_tokens
+    }
 }
 
 pub use pl_model_types::model::{TruncationMode, TruncationPolicy};
@@ -77,16 +133,18 @@ pub enum AutoCompactDefaultPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelBinding {
-    pub transport: ModelTransportProfile,
+    pub supported_connection_modes: Vec<ConnectionMode>,
+    pub default_connection_mode: ConnectionMode,
     pub request: ModelRequestProfile,
 }
 
 impl Default for ModelBinding {
     fn default() -> Self {
         Self {
-            transport: Default::default(),
+            supported_connection_modes: vec![ConnectionMode::Http],
+            default_connection_mode: ConnectionMode::Http,
             request: ModelRequestProfile {
-                protocol: ModelProtocolOptions::ChatCompletions(ChatRequestOptions {
+                protocol: ProtocolModel::ChatCompletions(ChatRequestOptions {
                     include_usage: true,
                     ..Default::default()
                 }),
@@ -99,30 +157,48 @@ impl Default for ModelBinding {
 impl ModelBinding {
     /// Changes wire API and its protocol-specific defaults together, preserving same-API options.
     pub fn set_transport(&mut self, transport: ModelTransportProfile) {
-        let matches = matches!(
-            (&self.request.protocol, transport.protocol),
-            (ModelProtocolOptions::Responses(_), WireApi::Responses)
-                | (
-                    ModelProtocolOptions::ChatCompletions(_),
-                    WireApi::ChatCompletions
-                )
-                | (
-                    ModelProtocolOptions::GeminiGenerateContent(_),
-                    WireApi::GeminiGenerateContent
-                )
-        );
-        if !matches {
-            self.request.protocol = match transport.protocol {
-                WireApi::Responses => ModelProtocolOptions::Responses(Default::default()),
-                WireApi::ChatCompletions => {
-                    ModelProtocolOptions::ChatCompletions(Default::default())
-                }
-                WireApi::GeminiGenerateContent => {
-                    ModelProtocolOptions::GeminiGenerateContent(Default::default())
-                }
-            };
+        if self.api() != transport.protocol {
+            self.request.protocol = ProtocolModel::for_api(transport.protocol);
         }
-        self.transport = transport;
+        self.supported_connection_modes = transport.supported_connection_modes;
+        self.default_connection_mode = transport.default_connection_mode;
+    }
+
+    pub fn api(&self) -> WireApi {
+        self.request.protocol.api()
+    }
+
+    pub fn transport(&self) -> ModelTransportProfile {
+        ModelTransportProfile {
+            protocol: self.api(),
+            supported_connection_modes: self.supported_connection_modes.clone(),
+            default_connection_mode: self.default_connection_mode,
+        }
+    }
+}
+
+impl ProtocolModel {
+    /// 标准思考强度字段由实际调用协议决定。个别型号可在参数中声明特殊映射。
+    pub fn effort_path(&self) -> &'static str {
+        match self {
+            Self::Responses(_) => "reasoning.effort",
+            Self::ChatCompletions(_) => "reasoning_effort",
+            Self::GeminiGenerateContent(_) => "generationConfig.thinkingConfig.thinkingLevel",
+        }
+    }
+    pub fn for_api(api: WireApi) -> Self {
+        match api {
+            WireApi::Responses => Self::Responses(Default::default()),
+            WireApi::ChatCompletions => Self::ChatCompletions(Default::default()),
+            WireApi::GeminiGenerateContent => Self::GeminiGenerateContent(Default::default()),
+        }
+    }
+    pub fn api(&self) -> WireApi {
+        match self {
+            Self::Responses(_) => WireApi::Responses,
+            Self::ChatCompletions(_) => WireApi::ChatCompletions,
+            Self::GeminiGenerateContent(_) => WireApi::GeminiGenerateContent,
+        }
     }
 }
 
@@ -182,7 +258,7 @@ pub struct ModelRequestProfile {
     pub headers: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub body: Map<String, Value>,
-    pub protocol: ModelProtocolOptions,
+    pub protocol: ProtocolModel,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<ModelMediaInputProfile>,
     #[serde(default, skip_serializing_if = "MediaMixPolicy::is_default")]
@@ -195,7 +271,7 @@ impl ModelRequestProfile {
         self.api_model.is_none()
             && self.headers.is_empty()
             && self.body.is_empty()
-            && self.protocol == ModelProtocolOptions::default()
+            && self.protocol == ProtocolModel::default()
             && self.media.is_empty()
             && self.media_mix_policy.is_default()
     }
@@ -210,12 +286,12 @@ impl ModelRequestProfile {
 /// Only options belonging to the selected wire API are representable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "api", rename_all = "camelCase")]
-pub enum ModelProtocolOptions {
+pub enum ProtocolModel {
     Responses(ResponsesRequestOptions),
     ChatCompletions(ChatRequestOptions),
     GeminiGenerateContent(GeminiRequestOptions),
 }
-impl Default for ModelProtocolOptions {
+impl Default for ProtocolModel {
     fn default() -> Self {
         Self::ChatCompletions(ChatRequestOptions::default())
     }
@@ -233,8 +309,14 @@ pub enum SessionAffinityFormat {
 
 /// Responses-only request controls.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResponsesRequestOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_verbosity: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_verbosity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_affinity_format: Option<SessionAffinityFormat>,
     pub programmatic_tool_calling: bool,
@@ -244,8 +326,10 @@ pub struct ResponsesRequestOptions {
 }
 /// Chat-only request controls. Usage requests are independent of tool streaming.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatRequestOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interleaved: Option<super::ReasoningInterleaved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_session_affinity_headers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,18 +362,18 @@ const fn default_true() -> bool {
 impl ModelRequestProfile {
     pub fn responses() -> Self {
         Self {
-            protocol: ModelProtocolOptions::Responses(ResponsesRequestOptions::default()),
+            protocol: ProtocolModel::Responses(ResponsesRequestOptions::default()),
             ..Self::default()
         }
     }
     pub fn gemini() -> Self {
         Self {
-            protocol: ModelProtocolOptions::GeminiGenerateContent(GeminiRequestOptions::default()),
+            protocol: ProtocolModel::GeminiGenerateContent(GeminiRequestOptions::default()),
             ..Self::default()
         }
     }
     pub fn supports_programmatic_tool_calling(&self) -> bool {
-        matches!(&self.protocol, ModelProtocolOptions::Responses(options) if options.programmatic_tool_calling)
+        matches!(&self.protocol, ProtocolModel::Responses(options) if options.programmatic_tool_calling)
     }
 }
 
@@ -392,13 +476,13 @@ impl ResponsesMaxTokensField {
     }
 }
 
-impl ModelDefinition {
+impl CatalogModel {
     pub fn validate_media_contract(&self) -> Result<(), ModelProfileError> {
         let mut modalities = Vec::new();
-        for capability in &self.extra.capabilities.input {
+        for capability in &self.spec.capabilities.input {
             if modalities.contains(&capability.modality) {
                 return Err(ModelProfileError::DuplicateInputModality {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
@@ -406,55 +490,55 @@ impl ModelDefinition {
             if capability.modality == ModelModality::Text {
                 if !capability.sources.is_empty() {
                     return Err(ModelProfileError::TextInputDeclaresMediaSources {
-                        model: self.base.slug.clone(),
+                        model: self.spec.metadata.model_id.clone(),
                     });
                 }
                 continue;
             }
             let profile = self
-                .extra
+                .spec
                 .binding
                 .request
                 .media_profile(capability.modality)
                 .ok_or_else(|| ModelProfileError::ModalityWithoutMediaProfile {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 })?;
             if capability.sources.is_empty() {
                 return Err(ModelProfileError::ModalityWithoutAdmittedSources {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
             if profile.first_send.is_empty() || profile.replay.is_empty() {
                 return Err(ModelProfileError::MissingSendOrReplayRepresentations {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
             if profile.wire.modality() != profile.modality {
                 return Err(ModelProfileError::WireModalityMismatch {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                     wire: profile.wire,
                 });
             }
-            if profile.wire.protocol() != self.extra.binding.transport.protocol {
+            if profile.wire.protocol() != self.spec.binding.api() {
                 return Err(ModelProfileError::WireProtocolMismatch {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     wire: profile.wire,
-                    protocol: self.extra.binding.transport.protocol,
+                    protocol: self.spec.binding.api(),
                 });
             }
             if has_duplicates(&profile.first_send) || has_duplicates(&profile.replay) {
                 return Err(ModelProfileError::RepeatedMediaRepresentation {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
             if profile.replay.contains(&MediaRepresentation::RemoteUrl) {
                 return Err(ModelProfileError::ReplayUsesRemoteUrl {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
@@ -469,7 +553,7 @@ impl ModelDefinition {
                 })
             {
                 return Err(ModelProfileError::LocalSourceWithoutDurableRepresentation {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
@@ -479,7 +563,7 @@ impl ModelDefinition {
                     .contains(&crate::model::ModelInputSource::RemoteUrl)
             {
                 return Err(ModelProfileError::RemoteUrlStrategyWithoutAdmission {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
@@ -489,27 +573,27 @@ impl ModelDefinition {
                 .all(|representation| *representation == MediaRepresentation::RemoteUrl)
             {
                 return Err(ModelProfileError::ReplayNotDurable {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: capability.modality,
                 });
             }
         }
         let mut profile_modalities = Vec::new();
-        for profile in &self.extra.binding.request.media {
+        for profile in &self.spec.binding.request.media {
             if profile_modalities.contains(&profile.modality) {
                 return Err(ModelProfileError::DuplicateMediaProfile {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: profile.modality,
                 });
             }
             profile_modalities.push(profile.modality);
             if !self
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(profile.modality)
             {
                 return Err(ModelProfileError::MediaProfileForUndeclaredModality {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     modality: profile.modality,
                 });
             }
@@ -522,9 +606,9 @@ impl ModelDefinition {
     /// Returns the inconsistent transport, media or tariff contract, or a
     /// non-positive default auto-compact token limit.
     pub fn validate(&self) -> Result<(), ModelProfileError> {
-        if self.base.auto_compact_token_limit == Some(0) {
+        if self.spec.metadata.auto_compact_token_limit == Some(0) {
             return Err(ModelProfileError::InvalidAutoCompactTokenLimit {
-                model: self.base.slug.clone(),
+                model: self.spec.metadata.model_id.clone(),
             });
         }
         if self
@@ -532,16 +616,16 @@ impl ModelDefinition {
             .unavailable
             == Some(crate::model::ModelContextUnavailable::InvalidParameters)
             || self
-                .extra
+                .spec
                 .default_temperature
                 .is_some_and(|t| !t.is_finite() || t < 0.0)
         {
             return Err(ModelProfileError::InvalidBudget {
-                model: self.base.slug.clone(),
+                model: self.spec.metadata.model_id.clone(),
             });
         }
         let mut names = std::collections::BTreeSet::new();
-        for parameter in self.parameters() {
+        for parameter in &self.spec.parameters {
             let mut candidates = std::collections::BTreeSet::new();
             if parameter.name.trim().is_empty()
                 || !names.insert(parameter.name.clone())
@@ -567,45 +651,28 @@ impl ModelDefinition {
                 })
             {
                 return Err(ModelProfileError::InvalidParameter {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                 });
             }
         }
-        self.extra.binding.transport.validate(&self.base.slug)?;
-        if !matches!(
-            (
-                &self.extra.binding.request.protocol,
-                self.extra.binding.transport.protocol
-            ),
-            (ModelProtocolOptions::Responses(_), WireApi::Responses)
-                | (
-                    ModelProtocolOptions::ChatCompletions(_),
-                    WireApi::ChatCompletions
-                )
-                | (
-                    ModelProtocolOptions::GeminiGenerateContent(_),
-                    WireApi::GeminiGenerateContent
-                )
-        ) {
-            return Err(ModelProfileError::ProtocolOptionsMismatch {
-                model: self.base.slug.clone(),
-                protocol: self.extra.binding.transport.protocol,
-            });
-        }
-        for tariff in &self.extra.standard_tariffs {
+        self.spec
+            .binding
+            .transport()
+            .validate(&self.spec.metadata.model_id)?;
+        for tariff in &self.rates.standard_tariffs {
             tariff
                 .pricing
                 .validate()
                 .map_err(|source| ModelProfileError::InvalidPricing {
-                    model: self.base.slug.clone(),
+                    model: self.spec.metadata.model_id.clone(),
                     source,
                 })?;
         }
-        self.extra
+        self.rates
             .pricing
             .validate()
             .map_err(|source| ModelProfileError::InvalidPricing {
-                model: self.base.slug.clone(),
+                model: self.spec.metadata.model_id.clone(),
                 source,
             })?;
         self.validate_media_contract()
@@ -620,21 +687,26 @@ impl ModelDefinition {
         use crate::model::{
             ModelContextAdjustment, ModelContextResolution, ModelContextUnavailable,
         };
-        let window = self.base.context_window.or(self.base.max_context_window);
+        let window = self
+            .spec
+            .metadata
+            .context_window
+            .or(self.spec.metadata.max_context_window);
         let invalid = [
-            self.base.context_window,
-            self.base.max_context_window,
-            self.extra.max_output_tokens,
-            self.base.auto_compact_token_limit,
+            self.spec.metadata.context_window,
+            self.spec.metadata.max_context_window,
+            self.spec.max_output_tokens,
+            self.spec.metadata.auto_compact_token_limit,
             override_limit,
         ]
         .contains(&Some(0))
             || self
-                .base
+                .spec
+                .metadata
                 .context_window
-                .zip(self.base.max_context_window)
+                .zip(self.spec.metadata.max_context_window)
                 .is_some_and(|(current, maximum)| current > maximum);
-        let capacity = self.base.max_context_window.or(window);
+        let capacity = self.spec.metadata.max_context_window.or(window);
         let fallback_limit = match default_policy {
             AutoCompactDefaultPolicy::Bundled => None,
             AutoCompactDefaultPolicy::UnbundledOrManual => {
@@ -642,7 +714,11 @@ impl ModelDefinition {
             }
         };
         let default_ceiling = window.map(ninety_percent);
-        let configured_default = self.base.auto_compact_token_limit.or(fallback_limit);
+        let configured_default = self
+            .spec
+            .metadata
+            .auto_compact_token_limit
+            .or(fallback_limit);
         let default_limit = match (configured_default, default_ceiling) {
             (Some(limit), Some(ceiling)) => Some(limit.min(ceiling)),
             (limit, ceiling) => limit.or(ceiling),
@@ -659,103 +735,32 @@ impl ModelDefinition {
     }
 
     pub fn max_auto_compact_override(&self) -> Option<u64> {
-        self.base
+        self.spec
+            .metadata
             .max_context_window
-            .or(self.base.context_window)
+            .or(self.spec.metadata.context_window)
             .map(ninety_percent)
     }
 
     /// A manually entered model starts with unknown capacities.
     pub fn compatible(model_id: &str) -> Self {
         Self {
-            observation: None,
-            base: super::CodexModel {
-                slug: model_id.to_owned(),
+            spec: ModelSpec {
+                metadata: super::ModelMetadata {
+                    model_id: model_id.to_owned(),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            extra: Default::default(),
+            rates: Default::default(),
+            observation: None,
+            declarations: Vec::new(),
+            extensions: Map::new(),
         }
     }
 
-    /// 返回名为 "effort" 的参数声明，若模型未声明则返回 None。
-    pub fn effort_parameter(&self) -> Option<ModelParameter> {
-        let levels = self.base.supported_reasoning_levels.as_ref()?;
-        if levels.is_empty() {
-            return None;
-        }
-        let path = match self.extra.binding.transport.protocol {
-            WireApi::Responses => "reasoning.effort",
-            WireApi::ChatCompletions => "reasoning_effort",
-            WireApi::GeminiGenerateContent => "generationConfig.thinkingConfig.thinkingLevel",
-        };
-        let candidates: Vec<_> = levels.iter().map(|level| level.effort.clone()).collect();
-        let wire = candidates
-            .iter()
-            .map(|id| {
-                let rule = self.extra.effort_wire.get(id).cloned().unwrap_or_else(|| {
-                    super::ParameterWire {
-                        set: vec![super::WireAssignment {
-                            path: path.into(),
-                            value: Value::String(id.clone()),
-                        }],
-                        remove: Vec::new(),
-                    }
-                });
-                (id.clone(), rule)
-            })
-            .collect();
-        Some(ModelParameter {
-            name: "effort".into(),
-            label: self.extra.effort_label.clone(),
-            default: self.base.default_reasoning_level.clone(),
-            candidates,
-            wire,
-            candidate_display_names: Default::default(),
-        })
-    }
-
-    pub fn parameters(&self) -> impl Iterator<Item = ModelParameter> + '_ {
-        self.effort_parameter()
-            .into_iter()
-            .chain(self.extra.parameters.iter().cloned())
-    }
-
-    /// Split a protocol parameter projection back into Codex reasoning metadata and wire bindings.
-    pub fn set_parameters(&mut self, parameters: Vec<ModelParameter>) {
-        let old = self.base.supported_reasoning_levels.take();
-        self.base.default_reasoning_level = None;
-        self.extra.effort_wire.clear();
-        self.extra.effort_label = None;
-        self.extra.parameters.clear();
-        for parameter in parameters {
-            if parameter.name != "effort" {
-                self.extra.parameters.push(parameter);
-                continue;
-            }
-            self.base.default_reasoning_level = parameter.default;
-            self.extra.effort_label = parameter.label;
-            self.base.supported_reasoning_levels = Some(
-                parameter
-                    .candidates
-                    .into_iter()
-                    .map(|effort| {
-                        old.as_ref()
-                            .and_then(|levels| levels.iter().find(|level| level.effort == effort))
-                            .cloned()
-                            .unwrap_or_else(|| super::ReasoningLevel {
-                                effort,
-                                ..Default::default()
-                            })
-                    })
-                    .collect(),
-            );
-            let standard = self.effort_parameter().map(|p| p.wire).unwrap_or_default();
-            self.extra.effort_wire = parameter
-                .wire
-                .into_iter()
-                .filter(|(candidate, rule)| standard.get(candidate) != Some(rule))
-                .collect();
-        }
+    pub fn effort_parameter(&self) -> Option<&ModelParameter> {
+        self.spec.parameters.iter().find(|p| p.name == "effort")
     }
 
     /// 返回 effort 参数的候选值字符串列表（GUI 下拉渲染用）。

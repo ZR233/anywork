@@ -172,13 +172,13 @@ pub fn unavailable_placeholder(
         Some(account) => account
             .effective_catalog(None)?
             .into_iter()
-            .find(|entry| entry.model.base.slug == selector.model_id),
+            .find(|entry| entry.model.spec.metadata.model_id == selector.model_id),
         None => None,
     };
     let (model, context) = match entry {
         Some(entry) => (entry.model, entry.context),
         None => {
-            let model = pl_model::model::ModelDefinition::compatible(&selector.model_id);
+            let model = pl_model::model::CatalogModel::compatible(&selector.model_id);
             let context =
                 model.resolve_context(None, pl_model::model::AutoCompactDefaultPolicy::Bundled);
             (model, context)
@@ -201,7 +201,7 @@ pub fn unavailable_placeholder(
     let remote_compaction_policy = pl_model::config::RemoteCompactionPolicy::Auto;
     let compaction_mode = pl_model::config::resolve_compaction_mode(
         remote_compaction_policy,
-        model.extra.binding.transport.protocol,
+        model.spec.binding.api(),
         endpoint.service_capabilities.remote_compaction,
     );
     Ok(pl_model::config::ResolvedModelRoute {

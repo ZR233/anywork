@@ -35,7 +35,7 @@ mod tests {
     use any_agent::context::ContextContent;
     use pl_model::{
         config::{AccountConfig, AccountId, ModelRouteConfig},
-        model::{ModelDefinition, ModelTransportProfile},
+        model::{CatalogModel, ModelTransportProfile},
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
     use pl_studio_connectors::channel_output::{
@@ -142,12 +142,12 @@ mod tests {
             ),
         ])
         .await?;
-        let mut definition = ModelDefinition::compatible("fixture-model");
+        let mut definition = CatalogModel::compatible("fixture-model");
         definition
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
-        definition.extra.binding.request.api_model = None;
+        definition.spec.binding.request.api_model = None;
         let account = AccountId::new("memory-fixture")?;
         let mut config = crate::StudioConfig::default_config()?;
         config.models.accounts.insert(

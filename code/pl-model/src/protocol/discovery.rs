@@ -5,8 +5,8 @@ use pl_model_wire::{adapter::Adapter, catalog_http::CatalogResponse, discovery::
 
 use super::{ProtocolEndpoint, ProtocolId};
 use crate::{
-    config::{AccountConfig, AccountModelCatalogConfig},
-    model::ModelDefinition,
+    config::AccountConfig,
+    model::{CatalogFormat, CatalogModel, NativeDeclaration},
 };
 use reqwest::Url;
 use sha2::{Digest, Sha256};
@@ -17,7 +17,7 @@ use std::{
 
 pub use pl_protocol::ProviderFailureKind;
 
-pub use pl_model_wire::discovery::ModelCatalogQueryError;
+pub use pl_model_wire::discovery::{DiscoveryPolicy, ModelCatalogQueryError};
 
 const MAX_DISCOVERY_PAGES: usize = 8;
 const MAX_DISCOVERY_TOTAL_BYTES: usize = 4 * 1024 * 1024;
@@ -28,7 +28,7 @@ pub struct ModelCatalogQueryCache {
     pub identity: String,
     pub etag: Option<String>,
     /// Successful route declarations, including supported online token pricing.
-    pub models: Vec<ModelDefinition>,
+    pub models: Vec<CatalogModel>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +36,7 @@ pub enum ModelCatalogQueryResult {
     Updated {
         identity: String,
         etag: Option<String>,
-        models: Vec<ModelDefinition>,
+        models: Vec<CatalogModel>,
     },
     NotModified {
         identity: String,
@@ -52,7 +52,7 @@ pub struct ModelCatalogQuery {
     identity: String,
     /// 上一版查询身份，仅用于配置迁移定位旧缓存文件。
     legacy_v1_identity: String,
-    defaults: Vec<ModelDefinition>,
+    defaults: Vec<CatalogModel>,
     adapter: &'static Adapter,
     discovery: crate::config::ModelCatalogDiscovery,
 }
@@ -87,14 +87,14 @@ impl ModelCatalogQuery {
             .discovery_profile()
             .map_err(|_| ModelCatalogQueryError::Configuration)?
             .ok_or(ModelCatalogQueryError::Unsupported)?;
-        let (catalog_id, defaults) = match &account.catalog {
-            AccountModelCatalogConfig::Bundled { catalog, .. } => (
+        let (catalog_id, defaults) = match &account.catalog.bundled {
+            Some(catalog) => (
                 catalog.as_str(),
                 account
                     .bundled_models(catalog)
                     .map_err(|_| ModelCatalogQueryError::Configuration)?,
             ),
-            AccountModelCatalogConfig::Explicit { .. } => ("", Vec::new()),
+            None => ("", Vec::new()),
         };
         let endpoint = account
             .to_endpoint_with_registry(registry)
@@ -217,7 +217,7 @@ impl ModelCatalogQuery {
                 .map_err(|_| ModelCatalogQueryError::Protocol)?;
             if cache.models.iter().any(|model| {
                 !valid_discovery_transport(
-                    &model.extra.binding.transport,
+                    &model.spec.binding.transport(),
                     &self.discovery.transport,
                 )
             }) {
@@ -244,6 +244,82 @@ impl ModelCatalogQuery {
             return Err(ModelCatalogQueryError::Timeout);
         }
         result
+    }
+
+    fn parse_page(
+        &self,
+        bytes: &[u8],
+    ) -> Result<pl_model_wire::discovery::ParsedCatalogPage, ModelCatalogQueryError> {
+        use pl_model_wire::discovery::ParsedCatalogPage;
+        if self.subscription {
+            Ok(ParsedCatalogPage {
+                records: pl_model_openai::catalog::chatgpt_records(bytes)?,
+                next_page_token: None,
+            })
+        } else {
+            (self.adapter.parse_catalog_page)(bytes)
+        }
+    }
+
+    pub fn protocol(&self) -> &ProtocolId {
+        &self.adapter.id
+    }
+
+    /// 缓存和网络共用供应商解析与校验，按当前目录重新推导没有声明的默认值。
+    pub fn restore(
+        &self,
+        id: &str,
+        rows: Vec<NativeDeclaration>,
+        observation: crate::model::ModelObservation,
+    ) -> Result<CatalogModel, ModelCatalogQueryError> {
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            if (row.format == CatalogFormat::Subscription) != self.subscription {
+                return Err(ModelCatalogQueryError::CacheIdentity);
+            }
+            let format = row.format;
+            let bytes = serde_json::to_vec(&serde_json::json!({(row.envelope()):[row.fields]}))
+                .map_err(|_| ModelCatalogQueryError::Protocol)?;
+            let page = self.parse_page(&bytes)?;
+            if page.records.len() != 1
+                || page.records[0].id != id
+                || page.records[0].native.as_ref().map(|r| r.format) != Some(format)
+            {
+                return Err(ModelCatalogQueryError::Protocol);
+            }
+            records.extend(page.records);
+        }
+        let defaults = self
+            .defaults
+            .iter()
+            .find(|d| d.spec.metadata.model_id == id)
+            .map(std::slice::from_ref)
+            .unwrap_or_default();
+        let mut restored = models(
+            records,
+            &self.discovery,
+            self.adapter.discovery,
+            None,
+            defaults,
+        )?;
+        if self.subscription {
+            bind_subscription_transport(&mut restored, &self.discovery.transport);
+        }
+        let mut model = restored.pop().ok_or(ModelCatalogQueryError::Protocol)?;
+        if let Some(facts) = &mut model.observation {
+            for (key, order) in &mut facts.fields {
+                *order = observation.fields.get(key).copied().unwrap_or_default();
+            }
+            for (key, d) in &mut facts.parameter_defaults {
+                if let Some(saved) = observation.parameter_defaults.get(key) {
+                    d.order = saved.order;
+                }
+            }
+            if facts.price_order.is_some() {
+                facts.price_order = observation.price_order.or(facts.price_order);
+            }
+        }
+        Ok(model)
     }
 
     async fn execute_inner(
@@ -274,7 +350,9 @@ impl ModelCatalogQuery {
         let (bytes, page1_etag) = match response {
             CatalogResponse::Updated { bytes, etag } => (bytes, etag),
             CatalogResponse::NotModified { etag } => {
-                let previous = previous.ok_or(ModelCatalogQueryError::UnexpectedNotModified)?;
+                let previous = previous
+                    .filter(|_| previous_etag.is_some())
+                    .ok_or(ModelCatalogQueryError::UnexpectedNotModified)?;
                 return Ok(ModelCatalogQueryResult::NotModified {
                     identity: self.identity.clone(),
                     etag: etag.or_else(|| previous.etag.clone()),
@@ -282,14 +360,7 @@ impl ModelCatalogQuery {
             }
         };
         let mut total_bytes = bytes.len();
-        let first_page = if self.subscription {
-            pl_model_wire::discovery::ParsedCatalogPage {
-                records: pl_model_wire::generic_catalog::chatgpt_records(&bytes)?,
-                next_page_token: None,
-            }
-        } else {
-            (self.adapter.parse_catalog_page)(&bytes)?
-        };
+        let first_page = self.parse_page(&bytes)?;
         let mut all_records = first_page.records;
         let mut next_token = first_page.next_page_token;
         let mut page_count = 1_usize;
@@ -304,7 +375,7 @@ impl ModelCatalogQuery {
                     return Err(ModelCatalogQueryError::Protocol);
                 }
                 if page_count >= MAX_DISCOVERY_PAGES {
-                    break;
+                    return Err(ModelCatalogQueryError::TooLarge);
                 }
                 let mut next_url = self.url.clone();
                 next_url
@@ -319,7 +390,7 @@ impl ModelCatalogQuery {
                     .checked_add(bytes.len())
                     .filter(|&sum| sum <= MAX_DISCOVERY_TOTAL_BYTES)
                     .ok_or(ModelCatalogQueryError::TooLarge)?;
-                let page = (self.adapter.parse_catalog_page)(&bytes)?;
+                let page = self.parse_page(&bytes)?;
                 all_records.extend(page.records);
                 next_token = page.next_page_token;
                 page_count += 1;
@@ -352,11 +423,11 @@ impl ModelCatalogQuery {
 /// observed member must bind that transport even when its slug matches a bundled definition
 /// declared for another protocol or connection mode.
 fn bind_subscription_transport(
-    models: &mut [ModelDefinition],
+    models: &mut [CatalogModel],
     transport: &crate::model::ModelTransportProfile,
 ) {
     for model in models {
-        model.extra.binding.set_transport(transport.clone());
+        model.spec.binding.set_transport(transport.clone());
         pl_model_wire::protocol::chatgpt::restrict_inputs(model);
     }
 }
@@ -450,20 +521,20 @@ fn discovery_transport_id(profile: &crate::model::ModelTransportProfile) -> &'st
 #[cfg(test)]
 mod tests {
     use super::bind_subscription_transport;
-    use crate::model::ModelDefinition;
+    use crate::model::CatalogModel;
     use crate::model::ModelTransportProfile;
 
     #[test]
     fn subscription_catalog_never_advertises_native_audio() {
-        let mut models = vec![ModelDefinition::compatible("gpt-6.3-astra")];
+        let mut models = vec![CatalogModel::compatible("gpt-6.3-astra")];
         let model = &mut models[0];
         model
-            .extra
+            .spec
             .capabilities
             .input
             .push(pl_model_wire::discovery::responses_audio_input());
         model
-            .extra
+            .spec
             .binding
             .request
             .media
@@ -472,13 +543,13 @@ mod tests {
         let model = &models[0];
         assert!(
             !model
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(crate::model::ModelModality::Audio)
         );
         assert!(
             model
-                .extra
+                .spec
                 .binding
                 .request
                 .media
@@ -491,14 +562,14 @@ mod tests {
     fn subscription_observation_binds_the_responses_transport() {
         // A slug that also exists as a bundled Chat Completions definition must still be bound
         // to Responses once it is observed through a SIWC subscription catalog.
-        let mut models = vec![ModelDefinition::compatible("gpt-image-2")];
+        let mut models = vec![CatalogModel::compatible("gpt-image-2")];
         models[0]
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::chat_completions_http());
         bind_subscription_transport(&mut models, &ModelTransportProfile::responses_http());
         assert_eq!(
-            models[0].extra.binding.transport,
+            models[0].spec.binding.transport(),
             ModelTransportProfile::responses_http()
         );
     }

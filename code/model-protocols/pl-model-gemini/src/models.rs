@@ -1,20 +1,19 @@
 use std::sync::LazyLock;
 
 use pl_model_wire::model::{
-    BundledModelDefinition, CodexModel, ModelDefinition, ModelDefinitionError, TruncationPolicy,
+    BundledModelDefinition, CatalogModel, ModelDefinitionError, ModelMetadata, TruncationPolicy,
     capabilities::{
         ModelCapabilities, ModelInputCapability, ModelInputLimits, ModelInputSource, ModelModality,
         ToolCapabilities,
     },
+    effort_parameter,
     family::{ModelFamily, ModelInstanceSpec},
     info::{
         GeminiRequestOptions, MediaRepresentation, MediaWireFormat, ModelMediaInputProfile,
-        ModelProtocolOptions, ModelRequestProfile, ModelTransportProfile, TruncationMode,
+        ModelRequestProfile, ModelTransportProfile, ProtocolModel, TruncationMode,
     },
-    parameter::{ModelParameter, ParameterWire, WireAssignment},
     pricing::{ModelPricing, TokenPriceTier},
 };
-use serde_json::Value;
 
 pub const RECOMMENDED_MODEL: &str = "gemini-4-hydrogen";
 
@@ -103,7 +102,7 @@ const MODELS: &[Definition] = &[
 ];
 
 impl Definition {
-    fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
+    fn instantiate(&self, family: &ModelFamily) -> CatalogModel {
         let pricing = Some(pl_model_wire::model::StandardTariff {
             reference_only: false,
             requires_cache_write_usage: false,
@@ -124,6 +123,7 @@ impl Definition {
             },
         });
         let mut model = family.instantiate(ModelInstanceSpec {
+            provider_id: "google",
             model_id: self.id,
             display_name: self.name,
             description: self.description,
@@ -132,37 +132,13 @@ impl Definition {
             max_output_tokens: Some(self.max_output),
             standard_tariffs: pricing.into_iter().collect(),
         });
-        model.base.auto_compact_token_limit = Some(self.auto_compact_token_limit);
-        model.set_parameters(vec![thinking_effort_parameter(
+        model.spec.metadata.auto_compact_token_limit = Some(self.auto_compact_token_limit);
+        model.spec.parameters = vec![effort_parameter(
+            model.spec.binding.request.protocol.effort_path(),
             self.thinking_levels,
-            self.default_thinking_level,
-        )]);
+            Some(self.default_thinking_level),
+        )];
         model
-    }
-}
-
-fn thinking_effort_parameter(candidates: &[&str], default: &str) -> ModelParameter {
-    ModelParameter {
-        name: "effort".into(),
-        label: None,
-        default: Some(default.to_owned()),
-        candidates: candidates.iter().map(|&c| c.to_owned()).collect(),
-        candidate_display_names: Default::default(),
-        wire: candidates
-            .iter()
-            .map(|&c| {
-                (
-                    c.to_owned(),
-                    ParameterWire {
-                        set: vec![WireAssignment {
-                            path: "generationConfig.thinkingConfig.thinkingLevel".into(),
-                            value: Value::String(c.to_owned()),
-                        }],
-                        remove: Vec::new(),
-                    },
-                )
-            })
-            .collect(),
     }
 }
 
@@ -213,12 +189,12 @@ fn family() -> ModelFamily {
                 function_calling: true,
                 ..Default::default()
             },
-            interleaved: None,
+
             prompt_cache: Default::default(),
             instruction_snapshot_overrides: false,
             native_context_family: Some(NATIVE_CONTEXT_FAMILY.to_owned()),
         },
-        base: CodexModel {
+        metadata: ModelMetadata {
             supports_parallel_tool_calls: Some(true),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,
@@ -229,7 +205,7 @@ fn family() -> ModelFamily {
         parameters: Vec::new(),
         transport: ModelTransportProfile::gemini_http(),
         request_profile: ModelRequestProfile {
-            protocol: ModelProtocolOptions::GeminiGenerateContent(GeminiRequestOptions::default()),
+            protocol: ProtocolModel::GeminiGenerateContent(GeminiRequestOptions::default()),
             media: vec![
                 inline_profile(ModelModality::Image, MediaWireFormat::GeminiInlineImage),
                 inline_profile(ModelModality::File, MediaWireFormat::GeminiInlineFile),
@@ -256,6 +232,8 @@ pub fn bundled_definition() -> Result<BundledModelDefinition, ModelDefinitionErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pl_model_wire::model::WireAssignment;
+    use serde_json::Value;
 
     #[test]
     fn bundled_models_validate_cleanly_with_gemini_4_inventory_and_pricing() {
@@ -266,7 +244,7 @@ mod tests {
         let slugs: Vec<&str> = bundled
             .models
             .iter()
-            .map(|model| model.base.slug.as_str())
+            .map(|model| model.spec.metadata.model_id.as_str())
             .collect();
         assert_eq!(
             slugs,
@@ -304,12 +282,18 @@ mod tests {
             bundled.models.iter().zip(expected)
         {
             model.validate().unwrap();
-            assert_eq!(model.base.slug, slug);
-            assert_eq!(model.base.context_window, Some(UNIFIED_CONTEXT_WINDOW));
-            assert_eq!(model.base.max_context_window, Some(UNIFIED_CONTEXT_WINDOW));
-            assert_eq!(model.extra.max_output_tokens, Some(STREAMING_MAX_OUTPUT));
+            assert_eq!(model.spec.metadata.model_id, slug);
             assert_eq!(
-                model.base.auto_compact_token_limit,
+                model.spec.metadata.context_window,
+                Some(UNIFIED_CONTEXT_WINDOW)
+            );
+            assert_eq!(
+                model.spec.metadata.max_context_window,
+                Some(UNIFIED_CONTEXT_WINDOW)
+            );
+            assert_eq!(model.spec.max_output_tokens, Some(STREAMING_MAX_OUTPUT));
+            assert_eq!(
+                model.spec.metadata.auto_compact_token_limit,
                 Some(DEFAULT_AUTO_COMPACT_TOKEN_LIMIT)
             );
             assert_eq!(
@@ -349,7 +333,7 @@ mod tests {
                 assert!(wire.remove.is_empty());
             }
 
-            let tariff = model.extra.standard_tariffs.first().unwrap();
+            let tariff = model.rates.standard_tariffs.first().unwrap();
             assert_eq!(tariff.model_identity.provider_id(), "google");
             assert_eq!(tariff.model_identity.model_id(), slug);
             let ModelPricing::Rates {

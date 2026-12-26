@@ -26,12 +26,10 @@ pub enum ModelMetadataField {
     ProgrammaticToolCalling,
     Parameters,
     ServiceTiers,
-    Interleaved,
     PromptCache,
     InstructionSnapshotOverrides,
     NativeContextFamily,
     TruncationPolicy,
-    BaseInstructions,
 }
 
 /// Zero is an uncommitted response field; the host stamps it when accepting the response.

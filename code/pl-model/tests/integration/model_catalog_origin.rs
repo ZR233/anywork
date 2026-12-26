@@ -1,12 +1,12 @@
 //! Effective catalog origin, membership and catalog-declared discovery.
 use pl_model::{
     config::{
-        AccountConfig, AccountId, AccountModelCatalogConfig, AccountModelOrigin, AccountTemplateId,
-        AgentModelConfig, AgentRoleId, ModelCatalogId, ModelRouteConfig, builtin_account_catalog,
+        AccountConfig, AccountId, AccountModelOrigin, AccountTemplateId, AgentModelConfig,
+        AgentRoleId, ModelCatalogId, ModelRouteConfig, builtin_account_catalog,
         builtin_model_catalog, model_descriptor,
     },
     model::{
-        ModelDefinition, ModelPricing, ModelTransportProfile, ModelType, bundled_model_definition,
+        CatalogModel, ModelPricing, ModelTransportProfile, ModelType, bundled_model_definition,
     },
     protocol::{
         ProtocolId,
@@ -81,7 +81,7 @@ fn mimo_provider(url: &str) -> AccountConfig {
     )
 }
 
-fn updated(result: ModelCatalogQueryResult) -> Vec<ModelDefinition> {
+fn updated(result: ModelCatalogQueryResult) -> Vec<CatalogModel> {
     match result {
         ModelCatalogQueryResult::Updated { models, .. } => models,
         _ => panic!("expected updated catalog"),
@@ -116,7 +116,7 @@ fn account_template_descriptor_projects_owned_protocol_capabilities_and_revision
             .effective_models(None)
             .unwrap()
             .iter()
-            .any(|model| model.base.slug == descriptor.suggested_model_id)
+            .any(|model| model.spec.metadata.model_id == descriptor.suggested_model_id)
     );
 
     // Metadata is projected from the owned account/catalog, not inferred from its template ID.
@@ -163,18 +163,17 @@ async fn overlay_enables_online_and_manual_members_and_keeps_exact_price_join() 
     let withdrawn = definition
         .models
         .iter()
-        .find(|model| model.base.slug != known.base.slug)
+        .find(|model| model.spec.metadata.model_id != known.spec.metadata.model_id)
         .unwrap();
     let server =
-        Server::json(json!({"data":[{"id": known.base.slug}, {"id":"online-only"}]})).await;
+        Server::json(json!({"data":[{"id": known.spec.metadata.model_id}, {"id":"online-only"}]}))
+            .await;
     let mut config = openai_provider(&server.url);
-    let mut manual = ModelDefinition::compatible("manual");
-    manual.extra.pricing = known.extra.pricing.clone();
-    if let AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut config.catalog
+    let mut manual = CatalogModel::compatible("manual");
+    manual.rates.pricing = known.rates.pricing.clone();
     {
-        additional_models.push(manual.clone().into());
+        let catalog = &mut config.catalog;
+        catalog.insert_manual(manual.clone());
     }
     let observed = updated(
         ModelCatalogQuery::for_account(&config)
@@ -187,7 +186,7 @@ async fn overlay_enables_online_and_manual_members_and_keeps_exact_price_join() 
     let catalog = config.effective_catalog(None).unwrap();
     let missing = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == withdrawn.base.slug)
+        .find(|entry| entry.model.spec.metadata.model_id == withdrawn.spec.metadata.model_id)
         .unwrap();
     assert_eq!(missing.origin, AccountModelOrigin::Bundled);
     assert!(!missing.enabled);
@@ -198,25 +197,26 @@ async fn overlay_enables_online_and_manual_members_and_keeps_exact_price_join() 
     );
     let known_entry = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == known.base.slug)
+        .find(|entry| entry.model.spec.metadata.model_id == known.spec.metadata.model_id)
         .unwrap();
     assert_eq!(known_entry.origin, AccountModelOrigin::Online);
-    assert_eq!(known_entry.model.extra.pricing, known.extra.pricing);
+    assert_eq!(known_entry.model.rates.pricing, known.rates.pricing);
     let unknown = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "online-only")
+        .find(|entry| entry.model.spec.metadata.model_id == "online-only")
         .unwrap();
     assert_eq!(unknown.origin, AccountModelOrigin::Online);
-    assert_eq!(unknown.model.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(unknown.model.rates.pricing, ModelPricing::Unknown);
     let manual_entry = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "manual")
+        .find(|entry| entry.model.spec.metadata.model_id == "manual")
         .unwrap();
     assert_eq!(manual_entry.origin, AccountModelOrigin::Manual);
     manual
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
+    manual.spec.metadata.display_name = manual.spec.metadata.model_id.clone();
     assert_eq!(manual_entry.model, manual);
     assert_eq!(
         model_descriptor(manual_entry).origin,
@@ -231,14 +231,18 @@ fn every_bundled_model_has_an_official_usd_base_quote() {
     assert!(!catalog.model_catalogs.is_empty());
     for (id, catalog) in catalog.model_catalogs {
         for model in &catalog.models {
-            let tariffs = &model.extra.standard_tariffs;
+            let tariffs = &model.rates.standard_tariffs;
             let verified_at = tariffs
                 .iter()
                 .map(|t| t.source.verified_at)
                 .max()
                 .unwrap_or_default();
-            let quote = pl_model::model::official_usd_quote(tariffs, verified_at)
-                .unwrap_or_else(|reason| panic!("{id}/{}: {reason:?}", model.base.slug));
+            let quote = pl_model::model::official_usd_quote(
+                model.rates.identity.as_ref(),
+                tariffs,
+                verified_at,
+            )
+            .unwrap_or_else(|reason| panic!("{id}/{}: {reason:?}", model.spec.metadata.model_id));
             assert_eq!(quote.currency, "USD");
             assert!(!quote.source.is_empty());
         }
@@ -251,21 +255,26 @@ fn astra_63_has_a_sourced_guide_and_standard_base_rates() {
     let model = catalog
         .models
         .iter()
-        .find(|model| model.base.slug == "gpt-6.3-astra")
+        .find(|model| model.spec.metadata.model_id == "gpt-6.3-astra")
         .unwrap();
-    let guide = pl_model::model::bundled_selection_guide("openai", &model.base.slug).unwrap();
+    let guide =
+        pl_model::model::bundled_selection_guide("openai", &model.spec.metadata.model_id).unwrap();
     assert!(
         guide
             .sources
             .iter()
             .any(|source| source.url.ends_with("/gpt-6.3-astra"))
     );
-    assert_eq!(model.base.context_window, Some(1_050_000));
-    assert_eq!(model.base.max_context_window, Some(1_050_000));
-    assert_eq!(model.extra.max_output_tokens, Some(128_000));
-    let rates = pl_model::model::official_usd_quote(&model.extra.standard_tariffs, 1_797_206_400)
-        .unwrap()
-        .rates;
+    assert_eq!(model.spec.metadata.context_window, Some(1_050_000));
+    assert_eq!(model.spec.metadata.max_context_window, Some(1_050_000));
+    assert_eq!(model.spec.max_output_tokens, Some(128_000));
+    let rates = pl_model::model::official_usd_quote(
+        model.rates.identity.as_ref(),
+        &model.rates.standard_tariffs,
+        1_797_206_400,
+    )
+    .unwrap()
+    .rates;
     assert_eq!(rates.input_per_mtok.to_string(), "8");
     assert_eq!(rates.output_per_mtok.to_string(), "40");
     assert_eq!(rates.cache_read_per_mtok.unwrap().to_string(), "0.4");
@@ -275,17 +284,29 @@ fn astra_63_has_a_sourced_guide_and_standard_base_rates() {
 #[test]
 fn reference_price_never_changes_billing_or_supplies_an_official_tariff() {
     let edit = |price: &str| {
-        serde_json::from_value::<pl_model::config::AccountModelOverride>(json!({
-            "base": {"slug":"manual"},
+        serde_json::from_value::<pl_model::config::AccountModelConfig>(json!({
+            "manual":true,
             "reference_usd_per_mtok":{"input":price,"output":"1","cacheRead":"0"}
         }))
         .unwrap()
     };
-    let mut model = ModelDefinition::compatible("manual");
+    let mut model = CatalogModel::compatible("manual");
     let original = model.clone();
-    edit("0.03").apply(&mut model).unwrap();
+    edit("0.03")
+        .apply(
+            &mut model,
+            pl_model::protocol::discovery::DiscoveryPolicy::COMPATIBLE,
+        )
+        .unwrap();
     assert_eq!(model, original);
-    assert!(edit("-0.02").apply(&mut model).is_err());
+    assert!(
+        edit("-0.02")
+            .apply(
+                &mut model,
+                pl_model::protocol::discovery::DiscoveryPolicy::COMPATIBLE
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -294,9 +315,9 @@ fn glm_turbo_usd_reference_preserves_the_local_tariff() {
     let model = catalog.model_catalogs[&ModelCatalogId::new("zhipu").unwrap()]
         .models
         .iter()
-        .find(|model| model.base.slug == "glm-5-turbo")
+        .find(|model| model.spec.metadata.model_id == "glm-5-turbo")
         .unwrap();
-    let tariffs = &model.extra.standard_tariffs;
+    let tariffs = &model.rates.standard_tariffs;
     let currency = |reference_only| {
         tariffs
             .iter()
@@ -306,9 +327,10 @@ fn glm_turbo_usd_reference_preserves_the_local_tariff() {
     };
     assert_eq!(currency(false), ["CNY"]);
     assert_eq!(currency(true), ["USD"]);
-    let rates = pl_model::model::official_usd_quote(tariffs, 1_797_206_400)
-        .unwrap()
-        .rates;
+    let rates =
+        pl_model::model::official_usd_quote(model.rates.identity.as_ref(), tariffs, 1_797_206_400)
+            .unwrap()
+            .rates;
     assert_eq!(rates.input_per_mtok.to_string(), "1.2");
     assert_eq!(rates.output_per_mtok.to_string(), "4");
     assert_eq!(rates.cache_read_per_mtok.unwrap().to_string(), "0.24");
@@ -317,12 +339,10 @@ fn glm_turbo_usd_reference_preserves_the_local_tariff() {
 #[test]
 fn bundled_without_overlay_keeps_bundled_origin_and_manual_members() {
     let mut config = openai_provider("http://127.0.0.1:1");
-    let manual = ModelDefinition::compatible("manual");
-    if let AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut config.catalog
+    let manual = CatalogModel::compatible("manual");
     {
-        additional_models.push(manual.clone().into());
+        let catalog = &mut config.catalog;
+        catalog.insert_manual(manual.clone());
     }
     let catalog = config.effective_catalog(None).unwrap();
     assert!(
@@ -331,7 +351,7 @@ fn bundled_without_overlay_keeps_bundled_origin_and_manual_members() {
             .any(|entry| entry.origin == AccountModelOrigin::Bundled)
     );
     assert!(catalog.iter().any(|entry| {
-        entry.origin == AccountModelOrigin::Manual && entry.model.base.slug == "manual"
+        entry.origin == AccountModelOrigin::Manual && entry.model.spec.metadata.model_id == "manual"
     }));
     assert!(
         catalog
@@ -346,13 +366,11 @@ async fn same_id_manual_model_hides_online_entry() {
     let server =
         Server::json(json!({"data":[{"id": model_id, "display_name":"Provider display"}]})).await;
     let mut config = openai_provider(&server.url);
-    let mut manual = ModelDefinition::compatible(model_id);
-    manual.base.display_name = "Authoritative manual".into();
-    if let AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut config.catalog
+    let mut manual = CatalogModel::compatible(model_id);
+    manual.spec.metadata.display_name = "Authoritative manual".into();
     {
-        additional_models.push(manual.clone().into());
+        let catalog = &mut config.catalog;
+        catalog.insert_manual(manual.clone());
     }
     let observed = updated(
         ModelCatalogQuery::for_account(&config)
@@ -365,11 +383,14 @@ async fn same_id_manual_model_hides_online_entry() {
     let catalog = config.effective_catalog(None).unwrap();
     let matches: Vec<_> = catalog
         .iter()
-        .filter(|entry| entry.model.base.slug == model_id)
+        .filter(|entry| entry.model.spec.metadata.model_id == model_id)
         .collect();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].origin, AccountModelOrigin::Manual);
-    assert_eq!(matches[0].model.base.display_name, "Authoritative manual");
+    assert_eq!(
+        matches[0].model.spec.metadata.display_name,
+        "Authoritative manual"
+    );
 
     let account_id = pl_model::config::AccountId::new("manual-display").unwrap();
     let mut canonical = AgentModelConfig {
@@ -381,9 +402,12 @@ async fn same_id_manual_model_hides_online_entry() {
         .effective_models(None)
         .unwrap()
         .into_iter()
-        .find(|model| model.base.slug == model_id)
+        .find(|model| model.spec.metadata.model_id == model_id)
         .unwrap();
-    assert_eq!(canonical_model.base.display_name, "Authoritative manual");
+    assert_eq!(
+        canonical_model.spec.metadata.display_name,
+        "Authoritative manual"
+    );
     server.finish().await;
 }
 
@@ -395,18 +419,16 @@ async fn removing_same_id_manual_restores_online_entry() {
     let server = Server::json(json!({
         "data":[
             {"id": model_id, "display_name":"Restored provider name"},
-            {"id": known.base.slug}
+            {"id": known.spec.metadata.model_id}
         ]
     }))
     .await;
     let mut config = openai_provider(&server.url);
-    let mut manual = ModelDefinition::compatible(model_id);
-    manual.base.display_name = "Temporary manual".into();
-    if let AccountModelCatalogConfig::Bundled {
-        additional_models, ..
-    } = &mut config.catalog
+    let mut manual = CatalogModel::compatible(model_id);
+    manual.spec.metadata.display_name = "Temporary manual".into();
     {
-        additional_models.push(manual.into());
+        let catalog = &mut config.catalog;
+        catalog.insert_manual(manual);
     }
     let observed = updated(
         ModelCatalogQuery::for_account(&config)
@@ -419,7 +441,7 @@ async fn removing_same_id_manual_restores_online_entry() {
     let before = config.effective_catalog(None).unwrap();
     let matches: Vec<_> = before
         .iter()
-        .filter(|entry| entry.model.base.slug == model_id)
+        .filter(|entry| entry.model.spec.metadata.model_id == model_id)
         .collect();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].origin, AccountModelOrigin::Manual);
@@ -435,7 +457,7 @@ async fn removing_same_id_manual_restores_online_entry() {
     let after = account.effective_catalog(None).unwrap();
     let restored = after
         .iter()
-        .filter(|entry| entry.model.base.slug == model_id)
+        .filter(|entry| entry.model.spec.metadata.model_id == model_id)
         .collect::<Vec<_>>();
     // Restored same-model_id overlay members are not in the bundled membership/price
     // table, so pricing is Unknown. A bundled priced model_id cannot be used as the
@@ -445,24 +467,24 @@ async fn removing_same_id_manual_restores_online_entry() {
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].origin, AccountModelOrigin::Online);
     assert_eq!(
-        restored[0].model.base.display_name,
+        restored[0].model.spec.metadata.display_name,
         "Restored provider name"
     );
-    assert_eq!(restored[0].model.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(restored[0].model.rates.pricing, ModelPricing::Unknown);
     let priced = after
         .iter()
-        .find(|entry| entry.model.base.slug == known.base.slug)
+        .find(|entry| entry.model.spec.metadata.model_id == known.spec.metadata.model_id)
         .unwrap();
     assert_eq!(priced.origin, AccountModelOrigin::Online);
-    assert_eq!(priced.model.extra.pricing, known.extra.pricing);
+    assert_eq!(priced.model.rates.pricing, known.rates.pricing);
     server.finish().await;
 }
 
 #[test]
 fn explicit_catalog_is_entirely_manual() {
     let models = vec![
-        ModelDefinition::compatible("one"),
-        ModelDefinition::compatible("two"),
+        CatalogModel::compatible("one"),
+        CatalogModel::compatible("two"),
     ];
     let config = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::endpoint(None),
@@ -472,7 +494,7 @@ fn explicit_catalog_is_entirely_manual() {
     assert_eq!(
         catalog
             .iter()
-            .map(|entry| (entry.model.base.slug.as_str(), entry.origin))
+            .map(|entry| (entry.model.spec.metadata.model_id.as_str(), entry.origin))
             .collect::<Vec<_>>(),
         vec![
             ("one", AccountModelOrigin::Manual),
@@ -540,29 +562,39 @@ fn explicit_catalog_is_entirely_manual() {
 #[test]
 fn remove_manual_model_clears_overrides_and_rejects_non_manual_ids() {
     let mut config = openai_provider("http://127.0.0.1:1");
-    let bundled_slug = config.effective_models(None).unwrap()[0].base.slug.clone();
-    let mut keep = ModelDefinition::compatible("keep-manual");
-    keep.base.display_name = "Keep".into();
-    let mut remove = ModelDefinition::compatible("remove-manual");
-    remove.base.display_name = "Remove".into();
-    if let AccountModelCatalogConfig::Bundled {
-        additional_models,
-        connection_overrides,
-        auto_compact_overrides,
-        ..
-    } = &mut config.catalog
+    let bundled_slug = config.effective_models(None).unwrap()[0]
+        .spec
+        .metadata
+        .model_id
+        .clone();
+    let mut keep = CatalogModel::compatible("keep-manual");
+    keep.spec.metadata.display_name = "Keep".into();
+    let mut remove = CatalogModel::compatible("remove-manual");
+    remove.spec.metadata.display_name = "Remove".into();
     {
-        additional_models.extend([keep.clone().into(), remove.clone().into()]);
-        connection_overrides.insert(
-            "remove-manual".into(),
-            pl_model::protocol::ConnectionMode::Http,
-        );
-        connection_overrides.insert(
-            "keep-manual".into(),
-            pl_model::protocol::ConnectionMode::Http,
-        );
-        auto_compact_overrides.insert("remove-manual".into(), 1_234);
-        auto_compact_overrides.insert("keep-manual".into(), 2_000);
+        let catalog = &mut config.catalog;
+        catalog.insert_manual(keep.clone());
+        catalog.insert_manual(remove.clone());
+        catalog
+            .models
+            .entry("remove-manual".into())
+            .or_default()
+            .connection = Some(pl_model::protocol::ConnectionMode::Http);
+        catalog
+            .models
+            .entry("keep-manual".into())
+            .or_default()
+            .connection = Some(pl_model::protocol::ConnectionMode::Http);
+        catalog
+            .models
+            .entry("remove-manual".into())
+            .or_default()
+            .auto_compact_limit = Some(1_234);
+        catalog
+            .models
+            .entry("keep-manual".into())
+            .or_default()
+            .auto_compact_limit = Some(2_000);
     }
     let before = config.clone();
     config.remove_manual_model("remove-manual").unwrap();
@@ -570,10 +602,11 @@ fn remove_manual_model_clears_overrides_and_rejects_non_manual_ids() {
     assert!(
         catalog
             .iter()
-            .all(|entry| entry.model.base.slug != "remove-manual")
+            .all(|entry| entry.model.spec.metadata.model_id != "remove-manual")
     );
     assert!(catalog.iter().any(|entry| {
-        entry.origin == AccountModelOrigin::Manual && entry.model.base.slug == "keep-manual"
+        entry.origin == AccountModelOrigin::Manual
+            && entry.model.spec.metadata.model_id == "keep-manual"
     }));
     assert!(!config.connection_overrides().contains_key("remove-manual"));
     assert!(
@@ -607,28 +640,36 @@ fn remove_manual_model_clears_overrides_and_rejects_non_manual_ids() {
 
 #[test]
 fn remove_manual_model_applies_to_explicit_catalog() {
-    let keep = ModelDefinition::compatible("keep");
-    let remove = ModelDefinition::compatible("remove");
+    let keep = CatalogModel::compatible("keep");
+    let remove = CatalogModel::compatible("remove");
     let mut config = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::endpoint(None),
         vec![keep.clone(), remove.clone()],
     );
-    if let AccountModelCatalogConfig::Explicit {
-        connection_overrides,
-        auto_compact_overrides,
-        ..
-    } = &mut config.catalog
     {
-        connection_overrides.insert("remove".into(), pl_model::protocol::ConnectionMode::Http);
-        auto_compact_overrides.insert("remove".into(), 4_321);
-        auto_compact_overrides.insert("keep".into(), 3_000);
+        let catalog = &mut config.catalog;
+        catalog
+            .models
+            .entry("remove".into())
+            .or_default()
+            .connection = Some(pl_model::protocol::ConnectionMode::Http);
+        catalog
+            .models
+            .entry("remove".into())
+            .or_default()
+            .auto_compact_limit = Some(4_321);
+        catalog
+            .models
+            .entry("keep".into())
+            .or_default()
+            .auto_compact_limit = Some(3_000);
     }
     config.remove_manual_model("remove").unwrap();
     let catalog = config.effective_catalog(None).unwrap();
     assert_eq!(
         catalog
             .iter()
-            .map(|entry| entry.model.base.slug.as_str())
+            .map(|entry| entry.model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         vec!["keep"]
     );
@@ -642,12 +683,12 @@ fn remove_manual_model_applies_to_explicit_catalog() {
     ));
 }
 
-fn manual_model(model_id: &str) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.base.context_window = None;
-    model.extra.max_output_tokens = None;
+fn manual_model(model_id: &str) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.metadata.context_window = None;
+    model.spec.max_output_tokens = None;
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
     model
@@ -670,7 +711,7 @@ fn historical_cache_preserves_complete_membership() {
         .unwrap()
         .into_iter()
         .filter(|entry| entry.origin == AccountModelOrigin::Online)
-        .map(|entry| entry.model.base.slug)
+        .map(|entry| entry.model.spec.metadata.model_id)
         .collect::<Vec<_>>();
     assert_eq!(
         ids,
@@ -702,7 +743,7 @@ fn online_and_manual_members_share_one_route() {
             .unwrap()
             .iter()
             .filter(|entry| entry.origin != AccountModelOrigin::Bundled)
-            .map(|entry| (entry.model.base.slug.as_str(), entry.origin))
+            .map(|entry| (entry.model.spec.metadata.model_id.as_str(), entry.origin))
             .collect::<Vec<_>>(),
         vec![
             ("gpt-6-astra", AccountModelOrigin::Online),
@@ -716,19 +757,20 @@ fn discovery_preserves_manual_members_of_all_compatible_accounts() {
     let mut zhipu = AccountConfig::from_bundled_catalog(
         pl_model::protocol::providers::glm::endpoint(None),
         ModelCatalogId::new("zhipu").unwrap(),
-        vec![ModelDefinition::compatible("gpt-image-manual")],
+        vec![CatalogModel::compatible("gpt-image-manual")],
     );
     assert!(zhipu.discovery_profile().unwrap().is_some());
     zhipu.set_model_catalog_overlay(Vec::new()).unwrap();
     assert!(zhipu.effective_catalog(None).unwrap().iter().any(|entry| {
-        entry.model.base.slug == "gpt-image-manual" && entry.origin == AccountModelOrigin::Manual
+        entry.model.spec.metadata.model_id == "gpt-image-manual"
+            && entry.origin == AccountModelOrigin::Manual
     }));
     // openai-compatible 是用户完全自定义的显式目录，同样不排除任何条目。
     let mut compatible = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::compatible_endpoint("Custom", "http://127.0.0.1:1"),
         vec![
-            ModelDefinition::compatible("gpt-image-2"),
-            ModelDefinition::compatible("text-embedding-3-large"),
+            CatalogModel::compatible("gpt-image-2"),
+            CatalogModel::compatible("text-embedding-3-large"),
         ],
     );
     assert!(compatible.discovery_profile().unwrap().is_some());
@@ -738,7 +780,7 @@ fn discovery_preserves_manual_members_of_all_compatible_accounts() {
             .effective_catalog(None)
             .unwrap()
             .iter()
-            .map(|entry| entry.model.base.slug.as_str())
+            .map(|entry| entry.model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         vec!["gpt-image-2", "text-embedding-3-large"]
     );
@@ -778,7 +820,7 @@ async fn discovery_keeps_all_model_families_and_exact_case() {
     assert_eq!(
         models
             .iter()
-            .map(|model| model.base.slug.as_str())
+            .map(|model| model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         vec![
             "gpt-6-astra",
@@ -819,7 +861,8 @@ async fn discovery_keeps_manual_members_and_complete_online_inventory() {
         bundled.models.len()
     );
     assert!(defaults.iter().any(|entry| {
-        entry.origin == AccountModelOrigin::Manual && entry.model.base.slug == "gpt-image-manual"
+        entry.origin == AccountModelOrigin::Manual
+            && entry.model.spec.metadata.model_id == "gpt-image-manual"
     }));
     let models = updated(
         ModelCatalogQuery::for_account(&config)
@@ -834,7 +877,7 @@ async fn discovery_keeps_manual_members_and_complete_online_inventory() {
         catalog
             .iter()
             .filter(|entry| entry.origin != AccountModelOrigin::Bundled)
-            .map(|entry| (entry.model.base.slug.as_str(), entry.origin))
+            .map(|entry| (entry.model.spec.metadata.model_id.as_str(), entry.origin))
             .collect::<Vec<_>>(),
         vec![
             ("gpt-6-astra", AccountModelOrigin::Online),
@@ -875,7 +918,7 @@ async fn discovery_keeps_mimo_media_models() {
     assert_eq!(
         models
             .iter()
-            .map(|model| model.base.slug.as_str())
+            .map(|model| model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         vec![
             "fixture-mimo-chat",
@@ -944,44 +987,118 @@ async fn chat_discovery_profile_accepts_chat_transport_and_joins_exact_prices() 
             .unwrap(),
     );
     assert_eq!(
-        models[0].extra.binding.transport,
+        models[0].spec.binding.transport(),
         ModelTransportProfile::chat_completions_http()
     );
     config.set_model_catalog_overlay(models).unwrap();
     let catalog = config.effective_catalog(None).unwrap();
     let joined = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "fixture-mimo-chat")
+        .find(|entry| entry.model.spec.metadata.model_id == "fixture-mimo-chat")
         .unwrap();
     assert_eq!(joined.origin, AccountModelOrigin::Online);
-    assert_eq!(joined.model.extra.pricing, price);
+    assert_eq!(joined.model.rates.pricing, price);
     let unknown = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "mimo-chat-only")
+        .find(|entry| entry.model.spec.metadata.model_id == "mimo-chat-only")
         .unwrap();
-    assert_eq!(unknown.model.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(unknown.model.rates.pricing, ModelPricing::Unknown);
     server.finish().await;
 }
 
 #[test]
 fn unknown_online_price_is_not_zero_and_descriptor_keeps_origin() {
     let mut config = openai_provider("http://127.0.0.1:1");
-    let mut observed = ModelDefinition::compatible("online-only");
+    let mut observed = CatalogModel::compatible("online-only");
     observed
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
-    observed.base.context_window = None;
-    observed.extra.max_output_tokens = None;
+    observed.spec.metadata.context_window = None;
+    observed.spec.max_output_tokens = None;
     config.set_model_catalog_overlay(vec![observed]).unwrap();
     let catalog = config.effective_catalog(None).unwrap();
     let entry = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "online-only")
+        .find(|entry| entry.model.spec.metadata.model_id == "online-only")
         .unwrap();
     assert_eq!(entry.origin, AccountModelOrigin::Online);
-    assert_eq!(entry.model.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(entry.model.rates.pricing, ModelPricing::Unknown);
     let descriptor = model_descriptor(entry);
     assert_eq!(descriptor.origin, pl_model::config::ModelOriginDto::Online);
     assert!(descriptor.standard_pricing.is_empty());
+}
+
+#[test]
+fn alias_only_shares_reference_material_and_keeps_prices_account_local() {
+    use pl_model::{
+        model::{AccountTariff, BillingPolicy},
+        protocol::WireApi,
+    };
+    let alias = "fast-gemini";
+    let mut account = AccountConfig::from_explicit_models(
+        pl_model::protocol::providers::openai::compatible_endpoint("Gateway", "http://127.0.0.1:1"),
+        vec![],
+    );
+    account.billing_policy = Some(BillingPolicy::Metered {
+        tariff: AccountTariff::Unknown,
+    });
+    let reference = json!({"catalog":"gemini","model_id":"gemini-4-hydrogen"});
+    account.catalog.models.insert(
+        alias.into(),
+        serde_json::from_value(json!({"reference":reference})).unwrap(),
+    );
+    assert!(account.effective_catalog(None).unwrap().is_empty());
+    assert!(account.model_selection_guide(alias).unwrap().is_none());
+    let mut online = CatalogModel::compatible(alias);
+    online.spec.metadata.context_window = Some(12345);
+    let mut priced = account.clone();
+    let pricing: ModelPricing = serde_json::from_value(json!({"kind":"rates","currency":"USD",
+        "tiers":[{"inputFrom":0,"outputFrom":0,"inputPerMtok":"0.20","outputPerMtok":"0.80"}]}))
+    .unwrap();
+    priced.catalog.models.get_mut(alias).unwrap().pricing = Some(pricing.clone());
+    for a in [&mut account, &mut priced] {
+        a.set_model_catalog_overlay(vec![online.clone()]).unwrap();
+        let entry = a.effective_catalog(None).unwrap().pop().unwrap();
+        assert_eq!(entry.origin, AccountModelOrigin::Online);
+        assert_eq!(entry.model.spec.binding.api(), WireApi::ChatCompletions);
+        assert_eq!(entry.model.spec.metadata.model_id, alias);
+        assert_eq!(entry.model.spec.metadata.context_window, Some(12345));
+        let rates = &entry.model.rates;
+        assert_eq!(rates.identity.as_ref().unwrap().provider_id(), "google");
+        assert!(!rates.standard_tariffs.is_empty());
+        assert!(rates.standard_tariffs.iter().all(|t| t.reference_only));
+        assert!(a.model_selection_guide(alias).unwrap().is_some());
+    }
+    let unpriced = account.effective_catalog(None).unwrap().pop().unwrap();
+    assert_eq!(
+        unpriced.billing_policy,
+        BillingPolicy::Metered {
+            tariff: AccountTariff::Unknown
+        }
+    );
+    let custom = priced.effective_catalog(None).unwrap().pop().unwrap();
+    assert!(
+        matches!(custom.billing_policy,BillingPolicy::Metered{tariff:AccountTariff::Custom(t)} if t.pricing == pricing)
+    );
+    assert_eq!(
+        serde_json::to_value(&priced.catalog.models[alias]).unwrap(),
+        json!({"reference":reference,"pricing":pricing})
+    );
+    priced.set_model_catalog_overlay(vec![]).unwrap();
+    assert!(priced.effective_catalog(None).unwrap().is_empty());
+    priced
+        .catalog
+        .models
+        .get_mut(alias)
+        .unwrap()
+        .reference
+        .as_mut()
+        .unwrap()
+        .model_id = "Gemini-4-Hydrogen".into();
+    assert!(
+        priced
+            .validate_declarations(&AccountId::new("gateway").unwrap())
+            .is_err()
+    );
 }

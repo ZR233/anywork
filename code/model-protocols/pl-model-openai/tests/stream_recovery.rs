@@ -9,7 +9,7 @@ use pl_model_wire::completion::stream::{
 use pl_model_wire::completion::{
     CompletionFailure, CompletionRequest, CompletionResponse, Message, MessageContent, MessageRole,
 };
-use pl_model_wire::model::{ModelDefinition, ModelTransportProfile};
+use pl_model_wire::model::{CatalogModel, ModelTransportProfile};
 use pl_model_wire::protocol::WireApi;
 use pl_model_wire::provider_error::{
     ErrorObservedAt, ObservedRetry, ProviderErrorContext, ProviderErrorEntry, StreamFrameContext,
@@ -36,8 +36,8 @@ async fn complete(
         "http://{}",
         listener.local_addr().unwrap()
     )));
-    let mut model = ModelDefinition::compatible("fixture");
-    model.extra.binding.set_transport(transport);
+    let mut model = CatalogModel::compatible("fixture");
+    model.spec.binding.set_transport(transport);
     let runtime = ModelRuntime::bind_with_files(
         "fixture",
         endpoint,
@@ -288,8 +288,7 @@ async fn failed_terminal_responses_output_is_observed_but_not_committed() {
                 redact: &str::to_owned,
             },
         };
-        let mut decoder = ADAPTER
-            .codec
+        let mut decoder = pl_model_openai_wire::OPENAI_WIRE_CODEC
             .new_stream_decoder(WireApi::Responses, &Default::default());
         let frame = decoder.decode_frame(&data, &context).unwrap();
         assert!(frame.reached_terminal);
@@ -435,8 +434,7 @@ fn eof_synthesizes_success_only_for_chat_with_an_observed_finish_reason() {
             1,
         ),
     ] {
-        let mut decoder = ADAPTER
-            .codec
+        let mut decoder = pl_model_openai_wire::OPENAI_WIRE_CODEC
             .new_stream_decoder(wire_api, &Default::default());
         if let Some(frame) = frame {
             let context = StreamFrameContext {

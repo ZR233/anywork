@@ -1,5 +1,5 @@
 use pl_model_wire::completion::{CompletionRequest, ToolFormat};
-use pl_model_wire::model::info::ModelDefinition;
+use pl_model_wire::model::info::ModelSpec;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -25,7 +25,7 @@ impl From<&ToolFormat> for ToolFormatBody {
 /// 注入 base body 后应用 parameter wire 与 service_tier，完成 OpenAI 请求体动态字段组装。
 pub(super) fn finalize_body(
     body: &mut Map<String, Value>,
-    model: &ModelDefinition,
+    model: &ModelSpec,
     request: &CompletionRequest,
 ) {
     pl_model_wire::completion::request_support::finalize_body(body, model, &request.reasoning);

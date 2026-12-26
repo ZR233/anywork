@@ -426,7 +426,7 @@ impl crate::studio::runtime::AccountServices {
             .and_then(|route| {
                 models
                     .iter()
-                    .find(|model| model.base.slug == route.model_id)
+                    .find(|model| model.spec.metadata.model_id == route.model_id)
             })
             .or_else(|| {
                 current
@@ -438,20 +438,22 @@ impl crate::studio::runtime::AccountServices {
                     .and_then(|route| {
                         models
                             .iter()
-                            .find(|model| model.base.slug == route.model_id)
+                            .find(|model| model.spec.metadata.model_id == route.model_id)
                     })
             })
             .or_else(|| models.first())
             .ok_or_else(|| invalid_settings_argument("Default account has no usable models"))?;
         let effort = current_route
-            .and_then(|route| (route.model_id == model.base.slug).then_some(route.effort.as_ref()))
+            .and_then(|route| {
+                (route.model_id == model.spec.metadata.model_id).then_some(route.effort.as_ref())
+            })
             .flatten()
             .map(|effort| effort.as_str());
         let route = validated_route(
             &current.config,
             "Default account",
             account_id.as_str(),
-            &model.base.slug,
+            &model.spec.metadata.model_id,
             effort,
         )?;
         let mut next = current.config.clone();
@@ -890,7 +892,7 @@ fn validate_route(
     let models = account.effective_models(None)?;
     let model = models
         .iter()
-        .find(|model| model.base.slug == model_id)
+        .find(|model| model.spec.metadata.model_id == model_id)
         .ok_or_else(|| {
             crate::StudioError::invalid_argument(format!(
                 "{subject} references missing model: {account_id}.{model_id}"
@@ -931,7 +933,7 @@ mod tests {
 
     #[test]
     fn route_switch_uses_only_target_effort_candidates() -> Result<()> {
-        use pl_model::{config::AccountConfig, model::ModelDefinition};
+        use pl_model::{config::AccountConfig, model::CatalogModel};
         let mut config = StudioConfig::default_config()?;
         let target = AccountId::new("effort-target")?;
         let previous = ModelRouteConfig {
@@ -939,20 +941,16 @@ mod tests {
             model_id: "reasoning".into(),
             effort: Some(ReasoningEffort::new("max")),
         };
-        let mut model = ModelDefinition::compatible("reasoning");
-        model.base.supported_reasoning_levels = Some(
-            ["low", "high"]
-                .into_iter()
-                .map(|effort| pl_model::model::ReasoningLevel {
-                    effort: effort.into(),
-                    ..Default::default()
-                })
-                .collect(),
-        );
-        model.base.default_reasoning_level = Some("high".into());
+        let mut model = CatalogModel::compatible("reasoning");
+        model.spec.capabilities.reasoning = true;
+        model.spec.parameters = vec![pl_model::model::effort_parameter(
+            "reasoning_effort",
+            &["low", "high"],
+            Some("high"),
+        )];
         let mut first = model.clone();
-        first.base.slug = "first".into();
-        first.base.default_reasoning_level = None;
+        first.spec.metadata.model_id = "first".into();
+        first.spec.parameters[0].default = None;
         config.models.accounts.insert(
             target.clone(),
             AccountConfig::from_explicit_models(
@@ -960,7 +958,7 @@ mod tests {
                     "effort-target",
                     "http://localhost/v1",
                 ),
-                vec![model, first, ModelDefinition::compatible("plain")],
+                vec![model, first, CatalogModel::compatible("plain")],
             ),
         );
         for (id, effort, expected) in [

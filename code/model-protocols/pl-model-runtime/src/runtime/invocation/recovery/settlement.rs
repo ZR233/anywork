@@ -43,11 +43,24 @@ impl Invocation<'_> {
             billing_context.service_tier = (tier != "default").then(|| tier.to_owned());
         }
         if reported.is_some_and(|observation| {
-            observation.sent_model != billing_context.model_identity.model_id()
+            let model = &self.runtime.model;
+            let canonical = billing_context.model_identity.model_id();
+            let sent = if model.rates.explicit_reference {
+                model
+                    .spec
+                    .binding
+                    .request
+                    .api_model
+                    .as_deref()
+                    .unwrap_or(&model.spec.metadata.model_id)
+            } else {
+                canonical
+            };
+            observation.sent_model != sent
                 || observation
                     .reported_model
                     .as_deref()
-                    .is_some_and(|model| model != billing_context.model_identity.model_id())
+                    .is_some_and(|reported| reported != canonical && reported != sent)
         }) {
             billing_context.standard_tariffs = Vec::new();
         }
@@ -196,7 +209,7 @@ impl Invocation<'_> {
                 purpose: Some(context.billing_purpose.to_owned()),
                 account_id: self.runtime.account_id.clone(),
                 account_display_name: None,
-                model_id: Some(self.runtime.model.base.slug.clone()),
+                model_id: Some(self.runtime.model.spec.metadata.model_id.clone()),
                 model_observation,
                 effort: request
                     .reasoning

@@ -2,7 +2,7 @@
 use super::{AdapterError, failure};
 use crate::{
     completion::{AttachmentInput, AttachmentModality, AttachmentSource, CompletionRequest},
-    model::{ModelDefinition, ModelInputSource, ModelModality},
+    model::{CatalogModel, ModelInputSource, ModelModality},
 };
 use pl_model_types::{
     context::{ContextContent, OpaquePayload, ResourceReference},
@@ -10,10 +10,10 @@ use pl_model_types::{
 };
 use std::collections::BTreeMap;
 
-pub(super) fn tool_projection(model: &ModelDefinition) -> Result<OpaquePayload, ModelError> {
+pub(super) fn tool_projection(model: &CatalogModel) -> Result<OpaquePayload, ModelError> {
     use crate::completion::tool_projection::{ImageProjection, ToolProjection};
     let image = model
-        .extra
+        .spec
         .capabilities
         .input_capability(ModelModality::Image)
         .filter(|capability| {

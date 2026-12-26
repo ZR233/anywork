@@ -301,13 +301,11 @@ pub fn account_usage(
 
 /// Resolve the official USD baseline for model selection using zero for every token counter.
 pub fn official_usd_quote(
+    identity: Option<&CanonicalModelId>,
     tariffs: &[StandardTariff],
     at: i64,
 ) -> Result<ModelPriceQuote, CostUnknownReason> {
-    let identity = &tariffs
-        .first()
-        .ok_or(CostUnknownReason::MissingPrice)?
-        .model_identity;
+    let identity = identity.ok_or(CostUnknownReason::MissingPrice)?;
     let zero = UsageReport {
         input_tokens: Some(0),
         output_tokens: Some(0),

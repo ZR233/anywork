@@ -6,7 +6,7 @@ use pl_model_wire::completion::{
     ToolResultRecord, ToolSpec,
     stream::{event::ModelStreamEvent, replay::ReplayCollector},
 };
-use pl_model_wire::model::{InferenceAccounting, ModelDefinition, ModelProtocolOptions};
+use pl_model_wire::model::{CatalogModel, InferenceAccounting, ProtocolModel};
 use pl_model_wire::protocol::WireApi;
 use pl_model_wire::wire_codec::{EncodeHttpRequestInput, VisibleOutputProtocol, WireCodec};
 use serde_json::{Value, json};
@@ -61,14 +61,15 @@ fn gemini_declares_tagged_union_fields_without_losing_branch_semantics() {
     for (choice, expected_mode) in [("auto", "VALIDATED"), ("required", "ANY"), ("none", "NONE")] {
         request.tool_choice = choice.into();
         let encoded = GEMINI_WIRE_CODEC
-            .encode_http_request(EncodeHttpRequestInput {
+            .prepare_attempt(EncodeHttpRequestInput {
                 endpoint: &endpoint,
-                model: &model,
+                model: &model.spec,
                 request: &request,
                 prompt_cache_key: None,
                 compaction_body: None,
                 is_compaction: false,
             })
+            .map(|attempt| attempt.request)
             .unwrap();
         assert_eq!(
             encoded.body["toolConfig"]["functionCallingConfig"]["mode"],
@@ -112,14 +113,15 @@ fn gemini_refuses_root_unions_that_cannot_declare_equivalent_named_parameters() 
             }])
             .build();
         let error = GEMINI_WIRE_CODEC
-            .encode_http_request(EncodeHttpRequestInput {
+            .prepare_attempt(EncodeHttpRequestInput {
                 endpoint: &endpoint,
-                model: &model,
+                model: &model.spec,
                 request: &request,
                 prompt_cache_key: None,
                 compaction_body: None,
                 is_compaction: false,
             })
+            .map(|attempt| attempt.request)
             .unwrap_err();
         assert!(
             error.to_string().contains("closed object branches"),
@@ -177,10 +179,7 @@ fn google_rpc_stream_failures_preserve_protocol_classification() {
             false,
         ),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let frame = json!({"error":{"code":code,"status":status,"message":"provider detail"}});
         let decoded = decoder
             .decode_frame(&frame.to_string(), &stream_context("google-request"))
@@ -222,14 +221,16 @@ fn rejects_interrupted_gemini_tool_batches_and_duplicate_ids_in_the_same_batch()
         ..message(MessageRole::Assistant, "")
     };
     let encode = |messages| {
-        GEMINI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
-            endpoint: &endpoint,
-            model: &model,
-            request: &CompletionRequest::builder().messages(messages).build(),
-            prompt_cache_key: None,
-            compaction_body: None,
-            is_compaction: false,
-        })
+        GEMINI_WIRE_CODEC
+            .prepare_attempt(EncodeHttpRequestInput {
+                endpoint: &endpoint,
+                model: &model.spec,
+                request: &CompletionRequest::builder().messages(messages).build(),
+                prompt_cache_key: None,
+                compaction_body: None,
+                is_compaction: false,
+            })
+            .map(|attempt| attempt.request)
     };
     let first = [("a", "a"), ("b", "b")];
     let invalid = [
@@ -278,7 +279,7 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
     let model = bundled
         .models
         .iter()
-        .find(|m| m.base.slug == "gemini-4-hydrogen")
+        .find(|m| m.spec.metadata.model_id == "gemini-4-hydrogen")
         .unwrap()
         .clone();
     let ep = endpoint::vertex_endpoint(None);
@@ -419,14 +420,15 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
     }
 
     let prepared = GEMINI_WIRE_CODEC
-        .encode_http_request(EncodeHttpRequestInput {
+        .prepare_attempt(EncodeHttpRequestInput {
             endpoint: &ep,
-            model: &model,
+            model: &model.spec,
             request: &req,
             prompt_cache_key: None,
             compaction_body: None,
             is_compaction: false,
         })
+        .map(|attempt| attempt.request)
         .unwrap();
 
     assert_eq!(
@@ -466,14 +468,16 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
     assert!(fr_parts[1]["functionResponse"].get("id").is_none());
 
     let encode = |request: &CompletionRequest| {
-        GEMINI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
-            endpoint: &ep,
-            model: &model,
-            request,
-            prompt_cache_key: None,
-            compaction_body: None,
-            is_compaction: false,
-        })
+        GEMINI_WIRE_CODEC
+            .prepare_attempt(EncodeHttpRequestInput {
+                endpoint: &ep,
+                model: &model.spec,
+                request,
+                prompt_cache_key: None,
+                compaction_body: None,
+                is_compaction: false,
+            })
+            .map(|attempt| attempt.request)
     };
     let prepared_image = req.wire_parts.remove(&(0, 1)).unwrap();
     assert!(
@@ -506,14 +510,15 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
     };
     message.tool_result.as_mut().unwrap().name = "another_tool".into();
     let error = GEMINI_WIRE_CODEC
-        .encode_http_request(EncodeHttpRequestInput {
+        .prepare_attempt(EncodeHttpRequestInput {
             endpoint: &ep,
-            model: &model,
+            model: &model.spec,
             request: &req,
             prompt_cache_key: None,
             compaction_body: None,
             is_compaction: false,
         })
+        .map(|attempt| attempt.request)
         .unwrap_err();
     assert!(
         error
@@ -584,10 +589,7 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
 fn sse_decoder_preserves_trailing_thought_signature_and_tool_calls() {
     use pl_model_wire::completion::stream::event::ToolInputDeltaPayload;
 
-    let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-        pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-        &Default::default(),
-    );
+    let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
     let mut collector = ReplayCollector::default();
 
     let thought = json!({"text":"Let me think.","thought":true});
@@ -692,10 +694,7 @@ fn malformed_stop_fields_are_permanent_protocol_failures() {
         r#"{"candidates":[{"finishReason":42}]}"#,
         r#"{"promptFeedback":{"blockReason":42}}"#,
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let error = decoder
             .decode_frame(frame, &stream_context("req-invalid-stop"))
             .unwrap_err();
@@ -805,10 +804,7 @@ fn sse_error_preserves_google_retry_info() {
             RetryDisposition::Permanent,
         ),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let mut details = details.as_array().unwrap().clone();
         details
             .push(json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"45s"}));
@@ -859,15 +855,17 @@ fn refuses_gemini_streamed_function_arguments_in_request_and_response() {
     let mut model = bundled_definition().unwrap().models.remove(0);
     let endpoint = endpoint::vertex_endpoint(None);
     let request = CompletionRequest::builder().build();
-    let encode = |model: &ModelDefinition| {
-        GEMINI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
-            endpoint: &endpoint,
-            model,
-            request: &request,
-            prompt_cache_key: None,
-            compaction_body: None,
-            is_compaction: false,
-        })
+    let encode = |model: &CatalogModel| {
+        GEMINI_WIRE_CODEC
+            .prepare_attempt(EncodeHttpRequestInput {
+                endpoint: &endpoint,
+                model: &model.spec,
+                request: &request,
+                prompt_cache_key: None,
+                compaction_body: None,
+                is_compaction: false,
+            })
+            .map(|attempt| attempt.request)
     };
     for (tool, calling, stream) in [
         (
@@ -896,7 +894,7 @@ fn refuses_gemini_streamed_function_arguments_in_request_and_response() {
             "stream_function_call_arguments",
         ),
     ] {
-        model.extra.binding.request.body = json!({(tool):{(calling):{(stream):true}}})
+        model.spec.binding.request.body = json!({(tool):{(calling):{(stream):true}}})
             .as_object()
             .unwrap()
             .clone();
@@ -911,14 +909,14 @@ fn refuses_gemini_streamed_function_arguments_in_request_and_response() {
         json!({"toolConfig":{"functionCallingConfig":{"streamFunctionCallArguments":false},"function_calling_config":{"streamFunctionCallArguments":true}}}),
         json!({"toolConfig":{"functionCallingConfig":{"streamFunctionCallArguments":false}},"tool_config":{"functionCallingConfig":{"streamFunctionCallArguments":true}}}),
     ] {
-        model.extra.binding.request.body = body.as_object().unwrap().clone();
+        model.spec.binding.request.body = body.as_object().unwrap().clone();
         let error = encode(&model).unwrap_err();
         assert!(
             error.to_string().contains("streamFunctionCallArguments"),
             "{error}"
         );
     }
-    model.extra.binding.request.body = json!({
+    model.spec.binding.request.body = json!({
         "tool_config":{"function_calling_config":{"stream_function_call_arguments":false}},
         "labels":{"stream_function_call_arguments":"true"},
     })
@@ -940,10 +938,7 @@ fn refuses_gemini_streamed_function_arguments_in_request_and_response() {
         json!({"name":"lookup","args":{},"partial_args":[{"json_path":"$.q","string_value":"look"}]}),
         json!({"name":"lookup","args":{},"willContinue":false,"will_continue":true}),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let frame = json!({"candidates":[{"content":{"role":"model","parts":[
             {"functionCall":function_call},
         ]},"finishReason":"STOP"}]});
@@ -971,10 +966,7 @@ fn refuses_gemini_streamed_function_arguments_in_request_and_response() {
         json!({"functionCall":{"name":"lookup","args":{"q":"complete"},"willContinue":false,"partialArgs":[]}}),
         json!({"function_call":{"name":"lookup","args":{"q":"complete"},"will_continue":false,"partial_args":[]}}),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let full_call = json!({"candidates":[{"content":{"role":"model","parts":[part]},"finishReason":"STOP"}]});
         let decoded = decoder
             .decode_frame(
@@ -1025,14 +1017,16 @@ fn rejects_gemini_argument_fragments_in_public_replay() {
         observation: Default::default(),
     };
     let encode = |request: &CompletionRequest| {
-        GEMINI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
-            endpoint: &endpoint,
-            model: &model,
-            request,
-            prompt_cache_key: None,
-            compaction_body: None,
-            is_compaction: false,
-        })
+        GEMINI_WIRE_CODEC
+            .prepare_attempt(EncodeHttpRequestInput {
+                endpoint: &endpoint,
+                model: &model.spec,
+                request,
+                prompt_cache_key: None,
+                compaction_body: None,
+                is_compaction: false,
+            })
+            .map(|attempt| attempt.request)
     };
     let full =
         json!({"functionCall":{"name":"lookup","args":{},"partialArgs":[],"willContinue":false}});
@@ -1074,10 +1068,7 @@ fn rejects_gemini_argument_fragments_in_public_replay() {
 #[test]
 fn gemini_tool_calls_do_not_make_an_abnormal_stream_successful() {
     for finish_reason in [None, Some("MAX_TOKENS"), Some("SAFETY")] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let mut candidate = json!({"content":{"role":"model","parts":[
             {"functionCall":{"name":"lookup","args":{"q":"ready"}}},
         ]}});
@@ -1110,10 +1101,7 @@ fn rejects_malformed_gemini_function_call_identity_before_ready() {
         (json!({"name":"lookup","id":42}), "id must be a string"),
         (json!({"args":{}}), "missing name"),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
-            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
-            &Default::default(),
-        );
+        let mut decoder = GEMINI_WIRE_CODEC.stream_decoder();
         let frame = json!({"candidates":[{"content":{"role":"model","parts":[
             {"functionCall":call},
         ]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7}});
@@ -1172,26 +1160,27 @@ fn rejects_cross_owner_thought_signature_replay_and_invalid_model_path() {
         .unwrap();
     assert!(
         GEMINI_WIRE_CODEC
-            .validate_context(&ep, &model, "current-account", &req)
+            .validate_context(&ep, &model.spec, "current-account", &req)
             .is_err()
     );
 
-    model.extra.binding.request.api_model = Some("../evil/path".into());
+    model.spec.binding.request.api_model = Some("../evil/path".into());
     assert!(
         GEMINI_WIRE_CODEC
-            .encode_http_request(EncodeHttpRequestInput {
+            .prepare_attempt(EncodeHttpRequestInput {
                 endpoint: &ep,
-                model: &model,
+                model: &model.spec,
                 request: &CompletionRequest::builder().build(),
                 prompt_cache_key: None,
                 compaction_body: None,
                 is_compaction: false,
             })
+            .map(|attempt| attempt.request)
             .is_err()
     );
     assert!(matches!(
-        model.extra.binding.request.protocol,
-        ModelProtocolOptions::GeminiGenerateContent(_)
+        model.spec.binding.request.protocol,
+        ProtocolModel::GeminiGenerateContent(_)
     ));
 }
 
@@ -1201,7 +1190,7 @@ fn tool_media_after_function_response_uses_separate_user_turn() {
     let model = bundled
         .models
         .iter()
-        .find(|m| m.base.slug == "gemini-4-hydrogen")
+        .find(|m| m.spec.metadata.model_id == "gemini-4-hydrogen")
         .unwrap()
         .clone();
     let ep = endpoint::vertex_endpoint(None);
@@ -1307,14 +1296,15 @@ fn tool_media_after_function_response_uses_separate_user_turn() {
     );
 
     let prepared = GEMINI_WIRE_CODEC
-        .encode_http_request(EncodeHttpRequestInput {
+        .prepare_attempt(EncodeHttpRequestInput {
             endpoint: &ep,
-            model: &model,
+            model: &model.spec,
             request: &req,
             prompt_cache_key: None,
             compaction_body: None,
             is_compaction: false,
         })
+        .map(|attempt| attempt.request)
         .unwrap();
 
     assert_eq!(prepared.visible_output, VisibleOutputProtocol::TaggedText);

@@ -1327,7 +1327,7 @@ mod current_tests {
     use pl_model_wire::provider_error::{
         ErrorObservedAt, ProviderErrorContext, ProviderErrorEntry, StreamFrameContext,
     };
-    use pl_model_wire::wire_codec::{WireCodec, WireStreamDecoder};
+    use pl_model_wire::wire_codec::WireStreamDecoder;
     use serde_json::json;
 
     fn feed(

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncReadExt;
 
-use crate::{model::ModelDefinition, protocol::WireApi};
+use crate::{model::CatalogModel, protocol::WireApi};
 
 pub struct FileUploadRequest<'a> {
     pub client: &'a reqwest::Client,
@@ -81,7 +81,7 @@ pub trait ProtocolFiles: Send + Sync + std::fmt::Debug {
     fn bind(
         &self,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &CatalogModel,
     ) -> pl_protocol::Result<BoundMethods<NativeFileIo, WirePart>>;
 }
 
@@ -181,7 +181,7 @@ pub trait NativeFileSources: Send + Sync {
 pub struct NativeFileIo {
     pub client: reqwest::Client,
     pub endpoint: ProtocolEndpoint,
-    pub model: ModelDefinition,
+    pub model: CatalogModel,
     pub cancellation: CancellationToken,
     pub location_resolver: Option<Arc<dyn LocationResolver>>,
     pub sources: Arc<dyn NativeFileSources>,
@@ -265,7 +265,7 @@ impl NativeFileIo {
         let uploaded = (service.upload)(FileUploadRequest {
             client: &self.client,
             endpoint: &self.endpoint,
-            model_headers: &self.model.extra.binding.request.headers,
+            model_headers: &self.model.spec.binding.request.headers,
             input: self.input(file),
             source,
             now: self.now,

@@ -4,7 +4,7 @@ use crate::completion::{
     CompletionFailure, CompletionRequest, ModelCompactionRequest, ModelCompactionResponse,
 };
 use crate::model::{BillingContext, BillingPolicy, CanonicalModelId};
-use crate::model::{ModelCapabilities, ModelDefinition};
+use crate::model::{CatalogModel, ModelCapabilities};
 use crate::protocol::{ProtocolEndpoint, WireApi};
 use pl_model_wire::files::{
     LocationResolver, NativeFileIo, WirePart, attachment_delivery::BoundMethods,
@@ -28,7 +28,7 @@ pub struct ModelRuntime {
     pub(super) http_client: reqwest::Client,
     #[cfg(test)]
     pub(super) http_fixture_origin: Option<reqwest::Url>,
-    pub(super) model: ModelDefinition,
+    pub(super) model: CatalogModel,
     pub(super) codec: &'static dyn WireCodec,
     pub(super) error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
     pub(super) clock: Arc<dyn super::InferenceClock>,
@@ -51,8 +51,8 @@ impl ModelRuntime {
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
-        pl_model_wire::service_tiers::validate(&route.model, route.service_tier.as_deref())?;
-        route.endpoint.validate_chatgpt_binding(&route.model)?;
+        pl_model_wire::service_tiers::validate(&route.model.spec, route.service_tier.as_deref())?;
+        route.endpoint.validate_chatgpt_binding(&route.model.spec)?;
         let files = files.bind(&route.endpoint, &route.model)?;
         let runtime = Self::bind_inner(
             route.account_id.as_str(),
@@ -100,12 +100,12 @@ impl ModelRuntime {
     pub fn bind_with_files(
         account_id: impl Into<String>,
         endpoint: ProtocolEndpoint,
-        model: ModelDefinition,
+        model: CatalogModel,
         codec: &'static dyn WireCodec,
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
-        endpoint.validate_chatgpt_binding(&model)?;
+        endpoint.validate_chatgpt_binding(&model.spec)?;
         let files = files.bind(&endpoint, &model)?;
         Self::bind_inner(
             account_id,
@@ -121,7 +121,7 @@ impl ModelRuntime {
     fn bind_inner(
         account_id: impl Into<String>,
         endpoint: ProtocolEndpoint,
-        model: ModelDefinition,
+        model: CatalogModel,
         codec: &'static dyn WireCodec,
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: BoundMethods<NativeFileIo, WirePart>,
@@ -130,10 +130,10 @@ impl ModelRuntime {
         model
             .validate()
             .map_err(|error| PureError::ConfigError(error.to_string()))?;
-        if !codec.supports_wire_api(model.extra.binding.transport.protocol) {
+        if !codec.supports_wire_api(model.spec.binding.api()) {
             return Err(PureError::ConfigError(format!(
                 "bound wire codec does not support wire API `{:?}`",
-                model.extra.binding.transport.protocol
+                model.spec.binding.api()
             )));
         }
         let account_id = account_id.into();
@@ -159,7 +159,7 @@ impl ModelRuntime {
             remote_compaction_policy: crate::config::RemoteCompactionPolicy::Auto,
             compaction_mode: crate::config::resolve_compaction_mode(
                 crate::config::RemoteCompactionPolicy::Auto,
-                model.extra.binding.transport.protocol,
+                model.spec.binding.api(),
                 endpoint.service_capabilities.remote_compaction,
             ),
             account_id: account_id.clone(),
@@ -176,18 +176,13 @@ impl ModelRuntime {
                 account_id: crate::config::AccountId::new(account_id.clone())
                     .map_err(|error| PureError::ConfigError(error.to_string()))?,
                 account_model_id: None,
-                model_identity: model
-                    .extra
-                    .standard_tariffs
-                    .first()
-                    .map(|tariff| tariff.model_identity.clone())
-                    .unwrap_or(
-                        CanonicalModelId::new("unresolved", model.base.slug.clone())
-                            .map_err(|error| PureError::ConfigError(error.to_string()))?,
-                    ),
+                model_identity: model.rates.identity.clone().unwrap_or(
+                    CanonicalModelId::new("unresolved", model.spec.metadata.model_id.clone())
+                        .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                ),
                 started_at: 0,
                 service_tier: None,
-                standard_tariffs: model.extra.standard_tariffs.clone(),
+                standard_tariffs: model.rates.standard_tariffs.clone(),
                 billing_policy: BillingPolicy::Unknown,
             },
             model,
@@ -197,7 +192,7 @@ impl ModelRuntime {
         })
     }
 
-    pub fn model(&self) -> &ModelDefinition {
+    pub fn model(&self) -> &CatalogModel {
         &self.model
     }
     pub fn endpoint(&self) -> &ProtocolEndpoint {
@@ -208,7 +203,7 @@ impl ModelRuntime {
     }
     pub fn effective_model_capabilities(&self) -> ModelCapabilities {
         self.model
-            .extra
+            .spec
             .capabilities
             .clone()
             .with_native_custom_tools(self.endpoint.uses_native_custom_tools())
@@ -220,27 +215,20 @@ impl ModelRuntime {
         let mut hasher = DefaultHasher::new();
         self.account_id.hash(&mut hasher);
         self.endpoint.connection_fingerprint().hash(&mut hasher);
-        model_info.base.slug.hash(&mut hasher);
+        model_info.spec.metadata.model_id.hash(&mut hasher);
+        model_info.spec.binding.api().hash(&mut hasher);
         model_info
-            .extra
+            .spec
             .binding
-            .transport
-            .protocol
-            .hash(&mut hasher);
-        model_info
-            .extra
-            .binding
-            .transport
             .default_connection_mode
             .hash(&mut hasher);
         model_info
-            .extra
+            .spec
             .binding
-            .transport
             .supported_connection_modes
             .hash(&mut hasher);
         let mut headers = model_info
-            .extra
+            .spec
             .binding
             .request
             .headers
@@ -262,7 +250,7 @@ impl ModelRuntime {
         self.endpoint.connection_fingerprint().hash(&mut hasher);
         // Upload services also receive the configured request headers.
         let headers: std::collections::BTreeMap<_, _> =
-            self.model.extra.binding.request.headers.iter().collect();
+            self.model.spec.binding.request.headers.iter().collect();
         headers.hash(&mut hasher);
         hasher.finish()
     }
@@ -293,12 +281,11 @@ impl ModelRuntime {
     pub fn compaction(&self) -> Option<RemoteCompaction<'_>> {
         let runtime = self;
         (runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
-            && runtime.model().extra.binding.transport.protocol == WireApi::Responses
+            && runtime.model().spec.binding.api() == WireApi::Responses
             && runtime
                 .model()
-                .extra
+                .spec
                 .binding
-                .transport
                 .supported_connection_modes
                 .contains(&crate::protocol::ConnectionMode::Http))
         .then_some(RemoteCompaction { runtime })

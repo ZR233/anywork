@@ -1,5 +1,5 @@
 use super::{AccountId, AccountModelKey, AgentRoleId, ReasoningEffort};
-use crate::{model::ModelDefinition, protocol::ProtocolEndpoint};
+use crate::{model::CatalogModel, protocol::ProtocolEndpoint};
 use serde::{Deserialize, Serialize};
 
 /// Account-owned intent for native remote context compaction.
@@ -50,7 +50,7 @@ pub struct ResolvedModelRoute {
     pub role: AgentRoleId,
     pub account_id: AccountId,
     pub endpoint: ProtocolEndpoint,
-    pub model: ModelDefinition,
+    pub model: CatalogModel,
     pub context: crate::model::ModelContextResolution,
     pub effort: Option<ReasoningEffort>,
     pub service_tier: Option<String>,
@@ -65,7 +65,7 @@ impl ResolvedModelRoute {
     /// # Errors
     /// Rejects an ID outside this model's catalog or an invalid wire assignment.
     pub fn with_service_tier(mut self, requested: Option<&str>) -> pl_protocol::Result<Self> {
-        crate::service_tiers::validate(&self.model, requested)?;
+        crate::service_tiers::validate(&self.model.spec, requested)?;
         self.service_tier = requested.map(str::to_owned);
         self.billing_context.service_tier = self.service_tier.clone();
         Ok(self)
@@ -75,7 +75,7 @@ impl ResolvedModelRoute {
     pub fn key(&self) -> AccountModelKey {
         AccountModelKey {
             account_id: self.account_id.as_str().to_owned(),
-            model_id: self.model.base.slug.clone(),
+            model_id: self.model.spec.metadata.model_id.clone(),
         }
     }
 

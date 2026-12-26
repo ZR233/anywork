@@ -1,11 +1,11 @@
 //! Session affinity on compatible inference requests, separate from body cache fields.
 use super::ProtocolEndpoint;
-use crate::model::ModelDefinition;
+use crate::model::CatalogModel;
 
 impl ProtocolEndpoint {
     /// Names populated from the runtime scope. Account and model headers are checked separately.
-    pub fn session_affinity_headers(&self, model: &ModelDefinition) -> &'static [&'static str] {
-        use crate::model::{ModelProtocolOptions, SessionAffinityFormat::*};
+    pub fn session_affinity_headers(&self, model: &CatalogModel) -> &'static [&'static str] {
+        use crate::model::{ProtocolModel, SessionAffinityFormat::*};
         const RESPONSES: &[&str] = &["session-id", "x-client-request-id"];
         let url = reqwest::Url::parse(&self.base_url).ok();
         let host = url
@@ -14,8 +14,8 @@ impl ProtocolEndpoint {
             .unwrap_or_default();
         let router = matches!(host, "openrouter.ai" | "api.openrouter.ai");
         let default_format = if router { OpenRouter } else { OpenAi };
-        match &model.extra.binding.request.protocol {
-            ModelProtocolOptions::Responses(options) => {
+        match &model.spec.binding.request.protocol {
+            ProtocolModel::Responses(options) => {
                 if !self
                     .effective_prompt_cache_policy(model)
                     .uses_prompt_cache_key()
@@ -36,7 +36,7 @@ impl ProtocolEndpoint {
                     OpenRouter => &["x-session-id"],
                 }
             }
-            ModelProtocolOptions::ChatCompletions(options) => {
+            ProtocolModel::ChatCompletions(options) => {
                 let enabled = router
                     || matches!(
                         host,
@@ -55,7 +55,7 @@ impl ProtocolEndpoint {
                     OpenRouter => &["x-session-id"],
                 }
             }
-            ModelProtocolOptions::GeminiGenerateContent(_) => &[],
+            ProtocolModel::GeminiGenerateContent(_) => &[],
         }
     }
 }

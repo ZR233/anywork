@@ -5,7 +5,7 @@ use pl_protocol::Result;
 use serde::Serialize;
 
 use crate::completion::CompletionRequest;
-use crate::model::info::{MaxTokensField, ModelDefinition};
+use crate::model::info::{MaxTokensField, ModelSpec};
 use crate::protocol::InstructionWireRole;
 
 use super::body::ToolFormatBody;
@@ -44,12 +44,11 @@ struct ChatStreamOptions {
 impl ChatRequestBody {
     pub(super) fn from_request(
         request: &CompletionRequest,
-        model: &ModelDefinition,
+        model: &ModelSpec,
         instruction_role: InstructionWireRole,
         preflight: bool,
     ) -> Result<Self> {
-        let crate::model::ModelProtocolOptions::ChatCompletions(options) =
-            &model.extra.binding.request.protocol
+        let crate::model::ProtocolModel::ChatCompletions(options) = &model.binding.request.protocol
         else {
             return Err(protocol_error("Chat request requires Chat options"));
         };
@@ -68,9 +67,7 @@ impl ChatRequestBody {
                 else {
                     return Ok((None, None));
                 };
-                match model
-                    .extra
-                    .capabilities
+                match options
                     .interleaved
                     .as_ref()
                     .map(|capability| &capability.field)
@@ -181,12 +178,11 @@ impl ChatRequestBody {
 
         Ok(Self {
             model: model
-                .extra
                 .binding
                 .request
                 .api_model
                 .clone()
-                .unwrap_or_else(|| model.base.slug.clone()),
+                .unwrap_or_else(|| model.metadata.model_id.clone()),
             messages,
             stream: true,
             stream_options: options.include_usage.then_some(ChatStreamOptions {

@@ -2,7 +2,7 @@ use super::config_store;
 use anyhow::Result;
 use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
 };
 use pl_studio_runtime::{ConfigPaths, StudioConfig};
 use std::{path::PathBuf, process::Stdio};
@@ -30,9 +30,9 @@ impl Environment {
         std::fs::create_dir_all(&task)?;
         let mut config = StudioConfig::default_config()?;
         config.models.accounts.clear();
-        let mut model = ModelDefinition::compatible(MODEL);
+        let mut model = CatalogModel::compatible(MODEL);
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let account_id = AccountId::new(format!("cli-fixture-{}", uuid::Uuid::new_v4()))?;

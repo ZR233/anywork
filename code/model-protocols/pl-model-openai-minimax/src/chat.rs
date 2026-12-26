@@ -12,7 +12,7 @@ pub(crate) fn body_policy(
 ) -> Result<()> {
     let invalid = |message| invalid_request(message).into();
     let sent_model = body.get("model").and_then(Value::as_str);
-    let adaptive_only = [Some(input.model.base.slug.as_str()), sent_model]
+    let adaptive_only = [Some(input.model.metadata.model_id.as_str()), sent_model]
         .into_iter()
         .flatten()
         .any(|id| models::MODEL_IDS.contains(&id));

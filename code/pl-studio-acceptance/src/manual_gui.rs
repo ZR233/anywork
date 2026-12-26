@@ -25,7 +25,7 @@ use pl_dev_support::process::OwnedChild as Child;
 use pl_dev_support::{paths, process};
 use pl_model::config::{AccountConfig, AccountId, AgentRoleId};
 use pl_model::model::{
-    MediaRepresentation, MediaWireFormat, ModelDefinition, ModelInputCapability, ModelInputSource,
+    CatalogModel, MediaRepresentation, MediaWireFormat, ModelInputCapability, ModelInputSource,
     ModelMediaInputProfile, ModelModality, ModelTransportProfile,
 };
 use pl_studio_runtime::config::{
@@ -2607,10 +2607,10 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
             .into_iter()
             .map(|mut model| {
                 model
-                    .extra
+                    .spec
                     .binding
                     .set_transport(ModelTransportProfile::responses_http());
-                model.extra.binding.request.api_model = None;
+                model.spec.binding.request.api_model = None;
                 model
             })
             .collect();
@@ -2886,29 +2886,33 @@ fn build_fixture_executable(workspace: &Path) -> Result<PathBuf> {
 /// shares one model/account/route fact source.
 fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Result<StudioConfig> {
     let mut config = StudioConfig::default_config()?;
-    let mut model = ModelDefinition::compatible("fixture-model");
-    model.extra.capabilities.interleaved = Some(pl_model::model::ReasoningInterleaved {
-        field: pl_model::model::reasoning_fields::REASONING_CONTENT,
-    });
-    model.base.display_name = "Local GUI fixture".into();
+    let mut model = CatalogModel::compatible("fixture-model");
+    if let pl_model::model::ProtocolModel::ChatCompletions(options) =
+        &mut model.spec.binding.request.protocol
+    {
+        options.interleaved = Some(pl_model::model::ReasoningInterleaved {
+            field: pl_model::model::reasoning_fields::REASONING_CONTENT,
+        });
+    }
+    model.spec.metadata.display_name = "Local GUI fixture".into();
     if ready.scenario == "timeline-history-20k" {
-        model.base.context_window = Some(1_050_000);
-        model.base.max_context_window = Some(1_050_000);
-        model.extra.max_output_tokens = Some(128_000);
+        model.spec.metadata.context_window = Some(1_050_000);
+        model.spec.metadata.max_context_window = Some(1_050_000);
+        model.spec.max_output_tokens = Some(128_000);
     }
     if matches!(
         ready.scenario.as_str(),
         "storage-compaction" | "call-lifecycle-recovery" | "plan-recovery"
     ) {
-        model.base.context_window = Some(1_000_000);
-        model.base.max_context_window = Some(1_000_000);
-        model.base.auto_compact_token_limit = Some(1);
+        model.spec.metadata.context_window = Some(1_000_000);
+        model.spec.metadata.max_context_window = Some(1_000_000);
+        model.spec.metadata.auto_compact_token_limit = Some(1);
     }
-    model.extra.binding.set_transport(profile);
-    model.extra.binding.request.api_model = None;
+    model.spec.binding.set_transport(profile);
+    model.spec.binding.request.api_model = None;
     if ready.scenario == "tool-scroll" {
         model
-            .extra
+            .spec
             .capabilities
             .input
             .push(ModelInputCapability::media(
@@ -2916,7 +2920,7 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
                 vec![ModelInputSource::Local],
             ));
         model
-            .extra
+            .spec
             .binding
             .request
             .media
@@ -2939,13 +2943,13 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
         // Distinct metadata in the same isolated account exercises the real
         // settings projection without creating system credential accounts.
         let mut preset = models[0].clone();
-        preset.base.slug = "fixture-preset".into();
-        preset.base.display_name = "Fixture with a model preset".into();
-        preset.base.context_window = Some(64_000);
-        preset.base.max_context_window = Some(64_000);
-        preset.base.auto_compact_token_limit = Some(24_000);
+        preset.spec.metadata.model_id = "fixture-preset".into();
+        preset.spec.metadata.display_name = "Fixture with a model preset".into();
+        preset.spec.metadata.context_window = Some(64_000);
+        preset.spec.metadata.max_context_window = Some(64_000);
+        preset.spec.metadata.auto_compact_token_limit = Some(24_000);
         preset
-            .extra
+            .spec
             .capabilities
             .input
             .push(ModelInputCapability::media(
@@ -2953,7 +2957,7 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
                 vec![ModelInputSource::Local],
             ));
         preset
-            .extra
+            .spec
             .binding
             .request
             .media
@@ -2966,9 +2970,9 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
         let mut file_input =
             ModelInputCapability::media(ModelModality::File, vec![ModelInputSource::Local]);
         file_input.limits.media_types = vec!["application/pdf".into()];
-        preset.extra.capabilities.input.push(file_input);
+        preset.spec.capabilities.input.push(file_input);
         preset
-            .extra
+            .spec
             .binding
             .request
             .media
@@ -2979,11 +2983,11 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
                 replay: vec![MediaRepresentation::DataUrl],
             });
         let mut unknown = models[0].clone();
-        unknown.base.slug = "fixture-unknown".into();
-        unknown.base.display_name = "Fixture with unknown context capacity".into();
-        unknown.base.context_window = None;
-        unknown.base.max_context_window = None;
-        unknown.base.auto_compact_token_limit = None;
+        unknown.spec.metadata.model_id = "fixture-unknown".into();
+        unknown.spec.metadata.display_name = "Fixture with unknown context capacity".into();
+        unknown.spec.metadata.context_window = None;
+        unknown.spec.metadata.max_context_window = None;
+        unknown.spec.metadata.auto_compact_token_limit = None;
         models.extend([preset, unknown]);
     }
     let account = AccountConfig::from_explicit_models(endpoint, models);

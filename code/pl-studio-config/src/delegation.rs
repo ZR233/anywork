@@ -41,7 +41,7 @@ pub fn resolve_child_selection(
 ) -> Result<pl_model::config::ResolvedModelRoute> {
     let route = config.models.resolve_route(role, selector)?;
     validate_credential(&route)?;
-    if !route.model.extra.capabilities.tools.function_calling {
+    if !route.model.spec.capabilities.tools.function_calling {
         return Err(PureError::ConfigError(
             "child model requires tool calling".into(),
         ));

@@ -67,7 +67,7 @@ def test_current_billing_policy_is_preserved_without_materializing_inference(tmp
         rendered = render_profile(
             load_profile(path), variant, "fixture", "vendor/harbor-fixture", "high"
         )
-        assert rendered["schema_version"] == 37
+        assert rendered["schema_version"] == 40
         assert rendered["models"]["accounts"]["fixture"] == account
         assert ("billing_policy" in rendered["models"]["accounts"]["fixture"]) == (
             policy is not None
@@ -75,15 +75,15 @@ def test_current_billing_policy_is_preserved_without_materializing_inference(tmp
     assert config == original
 
 
-@pytest.mark.parametrize("version", [33, 36, 38, 37.0, "37"])
+@pytest.mark.parametrize("version", [33, 36, 39, 41, 40.0, "40"])
 def test_profile_rejects_old_future_and_noninteger_schema(tmp_path, version):
     config = load_profile(PROFILE)
     config["schema_version"] = version
     path = tmp_path / "config.toml"
     path.write_text(tomlkit.dumps(config))
-    with pytest.raises(ValueError, match="schema_version=37"):
+    with pytest.raises(ValueError, match="schema_version=40"):
         load_profile(path)
-    with pytest.raises(ValueError, match="schema_version=37"):
+    with pytest.raises(ValueError, match="schema_version=40"):
         render_profile(config, "B", "fixture", "vendor/harbor-fixture", None)
 
 
@@ -117,11 +117,11 @@ def test_profile_rejects_legacy_account_and_model_fields(tmp_path):
     del account["billing_kind"]
     account["catalog"]["models"] = [{"model_id": "vendor/harbor-fixture"}]
     path.write_text(tomlkit.dumps(config))
-    with pytest.raises(ValueError, match="base.slug"):
+    with pytest.raises(ValueError, match="非空型号表"):
         load_profile(path)
 
 
-def test_render_cli_writes_v36_current_model_definition(tmp_path):
+def test_render_cli_writes_current_manual_model(tmp_path):
     output = tmp_path / "rendered.toml"
     assert (
         main(
@@ -141,9 +141,9 @@ def test_render_cli_writes_v36_current_model_definition(tmp_path):
         == 0
     )
     rendered = load_profile(output)
-    model = rendered["models"]["accounts"]["fixture"]["catalog"]["models"][0]
-    assert model["base"]["slug"] == "vendor/harbor-fixture"
-    assert model["extra"]["binding"]["transport"]["default_connection_mode"] == "http"
+    model = rendered["models"]["accounts"]["fixture"]["catalog"]["models"]["vendor/harbor-fixture"]
+    assert model["manual"] is True
+    assert model["default_connection_mode"] == "http"
     assert rendered["models"]["accounts"]["fixture"]["billing_policy"] == {"kind": "noCharge"}
     with pytest.raises(FileExistsError):
         main(
@@ -165,33 +165,32 @@ def test_render_cli_writes_v36_current_model_definition(tmp_path):
 def test_selection_uses_exact_reference_and_keeps_description_and_private_pricing():
     config = load_profile(PROFILE)
     models = config["models"]["accounts"]["fixture"]["catalog"]["models"]
-    template = models.pop()
+    template = models.pop("vendor/harbor-fixture")
     for slug in (
         "gpt-6.3-astra",
         "deepseek-flash",
         "deepseek-flash-vendor",
         "other/deepseek-flash",
     ):
-        model = copy.deepcopy(template)
-        model["base"]["slug"] = slug
-        models.append(model)
-    models[0]["base"]["description"] = "Existing account description"
+        models[slug] = copy.deepcopy(template)
+    models["gpt-6.3-astra"]["description"] = "Existing account description"
     original = copy.deepcopy(config)
     freeze_selection_references(config, PricingTable.from_file())
-    astra, flash, suffix, alias = models
-    assert astra["base"]["description"] == "Existing account description"
+    astra, flash, suffix, alias = models.values()
+    assert astra["description"] == "Existing account description"
     assert astra["reference_usd_per_mtok"]["input"] == "8"
     assert astra["reference_usd_per_mtok"]["output"] == "40"
-    assert flash["base"]["description"].strip()
+    assert flash["description"].strip()
     assert flash["reference_usd_per_mtok"]["cacheRead"] == "0.006"
-    assert all(model["extra"] == template["extra"] for model in models)
-    assert [suffix, alias] == original["models"]["accounts"]["fixture"]["catalog"]["models"][2:]
+    assert all(model["pricing"] == template["pricing"] for model in models.values())
+    original_models = original["models"]["accounts"]["fixture"]["catalog"]["models"]
+    assert [suffix, alias] == list(original_models.values())[2:]
 
 
 def test_summary_is_independent_of_custom_rates_and_missing_price_stays_unknown(tmp_path):
     config = load_profile(PROFILE)
-    model = config["models"]["accounts"]["fixture"]["catalog"]["models"][0]
-    model["base"]["slug"] = "deepseek-flash"
+    models = config["models"]["accounts"]["fixture"]["catalog"]["models"]
+    model = models["deepseek-flash"] = models.pop("vendor/harbor-fixture")
     source = {
         "schemaVersion": 1,
         "version": "test",
@@ -202,7 +201,7 @@ def test_summary_is_independent_of_custom_rates_and_missing_price_stays_unknown(
     path = tmp_path / "test.json"
     path.write_text(json.dumps(source))
     freeze_selection_references(config, PricingTable.from_file(path))
-    assert model["base"]["description"]
+    assert model["description"]
     assert "reference_usd_per_mtok" not in model
     source["models"].append(
         {
@@ -220,3 +219,11 @@ def test_summary_is_independent_of_custom_rates_and_missing_price_stays_unknown(
     path.write_text(json.dumps(source))
     with pytest.raises(ValueError, match="不能为负"):
         PricingTable.from_file(path)
+
+
+@pytest.mark.parametrize("entry", ["alias", {"manual": False}, {"pricing": {"kind": "unknown"}}])
+def test_frozen_catalog_requires_a_manual_entry_for_each_id(entry):
+    config = load_profile(PROFILE)
+    config["models"]["accounts"]["fixture"]["catalog"]["models"]["extra"] = entry
+    with pytest.raises(ValueError, match="manual = true"):
+        render_profile(config, "B", "fixture", "vendor/harbor-fixture", None)

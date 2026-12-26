@@ -120,13 +120,13 @@ impl StudioActivationFactory<crate::session::NativeResources> for ReactivationFa
         let sink = ThreadStorageSink::new(self.0.clone(), protocol)
             .await
             .map_err(storage_error)?;
-        let model_info = pl_model::model::ModelDefinition::compatible("reactivated-model");
+        let model_info = pl_model::model::CatalogModel::compatible("reactivated-model");
         let account_id =
             pl_model::config::AccountId::new("reactivation-account").map_err(storage_error)?;
         let route = pl_model::config::ResolvedModelRoute {
             billing_context: crate::test_support::unknown_billing_context(
                 &account_id,
-                &model_info.base.slug,
+                &model_info.spec.metadata.model_id,
             ),
             role: crate::config::root_agent_route_id(),
             account_id,
@@ -155,7 +155,7 @@ impl StudioActivationFactory<crate::session::NativeResources> for ReactivationFa
             id: id.clone(),
             parent_id: None,
             model: Some(any_agent::thread::RuntimeModel::new(
-                route.model.base.slug.clone(),
+                route.model.spec.metadata.model_id.clone(),
                 any_agent::model::ModelFactory::new(model),
                 None,
             )),

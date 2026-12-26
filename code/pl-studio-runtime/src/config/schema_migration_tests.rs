@@ -99,6 +99,7 @@ mod startup_tests {
             .expect("encode");
         let mut document: toml::Value = toml::from_str(&base).expect("parse");
         document["schema_version"] = toml::Value::Integer(34);
+        crate::config::legacy_bundled_catalogs(&mut document);
         let legacy_34 = toml::to_string(&document).expect("encode v34");
         let (_dir, store) = make_fixture(&legacy_34);
 
@@ -150,6 +151,7 @@ mod startup_tests {
         let base = pl_studio_config::current_document::main::serialize_persisted_config(&config)?;
         let mut document: toml::Value = toml::from_str(&base)?;
         document["schema_version"] = 36.into();
+        crate::config::legacy_bundled_catalogs(&mut document);
         document.as_table_mut().unwrap().insert(
             "runtime".into(),
             toml::from_str("openai_compaction_mode = 'local'")?,

@@ -187,11 +187,7 @@ fn native_model_changed(
                 || previous.model != next.model
                 || previous.context != next.context
                 || previous.billing_context != next.billing_context
-                || (previous
-                    .model
-                    .extra
-                    .capabilities
-                    .supports_function_calling()
+                || (previous.model.spec.capabilities.supports_function_calling()
                     && search_dialects.iter().any(|dialect| {
                         #[cfg(test)]
                         {
@@ -332,7 +328,7 @@ impl ConfigRuntime {
     ) -> anyhow::Result<pl_model::runtime::ModelRuntime> {
         let state = self.state.clone();
         let account_id = route.account_id.clone();
-        let model_id = route.model.base.slug.clone();
+        let model_id = route.model.spec.metadata.model_id.clone();
         let mut runtime = pl_model::runtime::from_route(route)?;
         if let Some(budget) = &self.run_budget {
             runtime = runtime.with_run_budget(budget.clone());
@@ -1233,31 +1229,25 @@ fn validate_changed_selections(old: &StudioConfig, next: &StudioConfig) -> Resul
     }
     for (id, account) in &next.models.accounts {
         let models = account.effective_models(None)?;
-        for (model_id, mode) in account.connection_overrides() {
-            if old
-                .models
-                .accounts
-                .get(id)
-                .and_then(|old| old.connection_overrides().get(model_id))
-                == Some(mode)
+        for (model_id, mode) in &account.connection_overrides() {
+            if old.models.accounts.get(id).and_then(|old| {
+                old.catalog
+                    .models
+                    .get(model_id)
+                    .and_then(|m| m.connection.as_ref())
+            }) == Some(mode)
             {
                 continue;
             }
             let model = models
                 .iter()
-                .find(|model| model.base.slug == *model_id)
+                .find(|model| model.spec.metadata.model_id == *model_id)
                 .ok_or_else(|| {
                     PureError::ConfigError(
                         "new connection override references unavailable model".into(),
                     )
                 })?;
-            if !model
-                .extra
-                .binding
-                .transport
-                .supported_connection_modes
-                .contains(mode)
-            {
+            if !model.spec.binding.supported_connection_modes.contains(mode) {
                 return Err(PureError::ConfigError(
                     "new connection override is unsupported".into(),
                 ));

@@ -149,7 +149,7 @@ Harbor 固定提交为 `06d0e86a8cfbac213548e0caec533afc5d81ff31`，依赖锁定
 
 `anywk-bench prepare/run` 与 `anywk-bench-summary` 负责冻结输入、单 trial 顺序投放、检查点与全量统计。单模型 A/B 比较执行框架，C/D 比较同候选配置的自动策略及开发集历史。种子持原生排他锁复制当前 `data/`，检查格式、清理与来源；不复制配置/凭据，禁止测试集反哺。费用未知、清理失败或产物失效停止后续投放；已完成尝试不覆盖，中断不自动重跑。开发期手动对照还支持直连参数模式（`--direct` / `--provider` / `--base-url` / `--api-key-env` / `--api`，映射到 `anywk exec --no-user-config`，仅用于 A/B/S 单模型对照，不向计划或容器写入明文密钥）、独立测外部基线（`--variants A`，无需提供 Anywork 二进制，可按需透传 `--codex-auth-file` 复用本机 Codex 登录态）以及 `--task-id` 子集筛选（明确标为 `subset`，不冒充官方完整成绩）；预算停机支持显式切换 `--cost-stop-basis reference`，使用版本化参考单价表 `benchmarks/harbor/pricing/reference-rates.json` 折算双端参考费用（与原生 Standard / Actual 分离展示）。
 
-评测准备时将选定参考表复制到计划目录并记录 SHA-256。自动选模的原生评测按完整 `base.slug` 精确匹配，给冻结目录写入选模参考价，已有模型描述优先于参考表内的简介。自定义表缺简介时可使用项目表同一型号的简介，缺价时不补项目表价格。报告统计可使用原有的供应商前缀与版本回退，模型选择不使用这些回退。历史种子的候选目录身份按实际冻结后的配置校验。
+评测准备时将选定参考表复制到计划目录并记录 SHA-256。自动选模的原生评测按 `catalog.models` 的完整型号键 精确匹配，给冻结目录写入选模参考价，已有模型描述优先于参考表内的简介。自定义表缺简介时可使用项目表同一型号的简介，缺价时不补项目表价格。报告统计可使用原有的供应商前缀与版本回退，模型选择不使用这些回退。历史种子的候选目录身份按实际冻结后的配置校验。
 
 开发基准 `dev` 按题固定数据集、包摘要、工作目录和 Cargo 清单。Senior SWE-Bench v2026.06.2 的 `snorkel-ai/posthog-feat-personhog-writer-add` 覆盖耦合修改，SWE-Marathon 修订 2 的 `abundant/kubernetes-rust-rewrite` 要求在同一 Rust 工作区内实现 Kubernetes 的多个组件，由原题验题器检查集成行为。原题和各自的资源、时限、验题方式保持不变，主指标为 `reward`。每题各组共享相同的 Rust 语言服务配置。默认 S/B 各一次，主模型相同且推理强度为 `low`。S 禁用委派。B 自主决定是否探索、并行实施或审查。显式配置 `delegation.mode = "automatic"` 时允许 B 从冻结目录选择子模型，单独核对根线程路由，记录各线程模型与缓存。题目预期不进入智能体输入。`full` 继续覆盖 Terminal-Bench 4.0.0，`smoke` 继续使用本地夹具。看板按数据集和测例集合筛选同一批任务的历史记录，初始展示最新一组。
 

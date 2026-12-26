@@ -1,6 +1,6 @@
 //! Stable account cache hints, independent of execution and diagnostic identities.
 use crate::{
-    model::ModelDefinition,
+    model::CatalogModel,
     protocol::{ProtocolEndpoint, WireApi},
 };
 use pl_model_types::model::CacheScopeId;
@@ -29,7 +29,7 @@ impl PromptCacheScope {
         &self,
         account_id: &str,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &CatalogModel,
     ) -> pl_protocol::Result<Option<String>> {
         if self.id.as_str().trim().is_empty()
             || self.purpose.as_ref().is_some_and(|p| p.trim().is_empty())
@@ -51,15 +51,15 @@ impl PromptCacheScope {
         &self,
         account_id: &str,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &CatalogModel,
     ) -> String {
         let isolation = binding_cache_namespace(account_id, endpoint);
         cache_digest(
             &isolation,
             self.id.as_str(),
             self.purpose.as_deref(),
-            &model.base.slug,
-            model.extra.binding.transport.protocol,
+            &model.spec.metadata.model_id,
+            model.spec.binding.api(),
         )
     }
 }

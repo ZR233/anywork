@@ -6,7 +6,6 @@ use pl_model_wire::{
 };
 
 pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy {
-    responses_effort: true,
     unknown_input: &[ModelModality::Text, ModelModality::Image],
     ..DiscoveryPolicy::COMPATIBLE
 };
@@ -25,7 +24,7 @@ pub static ADAPTER: Adapter = Adapter {
     prepare_request: None,
     hosted_search_label: None,
     on_base_url_override: Some(crate::endpoint::gateway_defaults),
-    parse_catalog_page: pl_model_wire::generic_catalog::openai_page,
+    parse_catalog_page: pl_model_openai_wire::catalog::openai_page,
 };
 
 pub static COMPATIBLE_ADAPTER: Adapter = Adapter {
@@ -42,5 +41,5 @@ pub static COMPATIBLE_ADAPTER: Adapter = Adapter {
     prepare_request: None,
     hosted_search_label: None,
     on_base_url_override: Some(crate::endpoint::gateway_defaults),
-    parse_catalog_page: pl_model_wire::generic_catalog::page,
+    parse_catalog_page: pl_model_openai_wire::catalog::page,
 };

@@ -6,7 +6,7 @@ use super::{FileUploadService, NativeFileIo, WirePart};
 use crate::{
     completion::AttachmentInput,
     model::{
-        MediaMixPolicy, MediaRepresentation, MediaWireFormat, ModelDefinition, ModelInputLimits,
+        CatalogModel, MediaMixPolicy, MediaRepresentation, MediaWireFormat, ModelInputLimits,
         ModelInputSource, ModelModality,
     },
     protocol::{FileUploadCapability, ProtocolEndpoint, WireApi},
@@ -49,7 +49,7 @@ type UploadSemantics = fn(&AttachmentInput) -> &'static str;
 /// and host safety limits. A location quote is gated by the caller's explicit location facts.
 pub fn bind_media(
     endpoint: &ProtocolEndpoint,
-    model: &ModelDefinition,
+    model: &CatalogModel,
     format: FormatMedia,
     supported: fn(MediaWireFormat, MediaRepresentation) -> bool,
     upload: Option<(&'static FileUploadService, UploadSemantics)>,
@@ -83,7 +83,7 @@ impl Default for MediaDeliveryPolicy {
 
 pub fn bind_media_with_policy(
     endpoint: &ProtocolEndpoint,
-    model: &ModelDefinition,
+    model: &CatalogModel,
     format: FormatMedia,
     supported: fn(MediaWireFormat, MediaRepresentation) -> bool,
     upload: Option<(&'static FileUploadService, UploadSemantics)>,
@@ -95,8 +95,8 @@ pub fn bind_media_with_policy(
             "endpoint declares file upload without a protocol implementation".into(),
         ));
     }
-    let wire = model.extra.binding.transport.protocol;
-    let request = &model.extra.binding.request;
+    let wire = model.spec.binding.api();
+    let request = &model.spec.binding.request;
     let mut methods = Vec::new();
     let mut limits = vec![
         (BATCH_BYTES, MAX_BATCH_BYTES),
@@ -118,7 +118,7 @@ pub fn bind_media_with_policy(
         {
             continue;
         };
-        let Some(capability) = model.extra.capabilities.input_capability(profile.modality) else {
+        let Some(capability) = model.spec.capabilities.input_capability(profile.modality) else {
             continue;
         };
         let spec = modality_keys(modality);
@@ -174,7 +174,7 @@ pub fn bind_media_with_policy(
         }
     }
     if model
-        .extra
+        .spec
         .capabilities
         .supports_input_modality(ModelModality::Text)
     {

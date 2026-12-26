@@ -1,15 +1,14 @@
 //! Online catalog service-tier declarations and exact request selection.
 use std::collections::BTreeMap;
 
-use crate::model::{ModelDefinition, ModelParameter, wire_set_one};
+use crate::model::{CatalogModel, ModelParameter, wire_set_one};
 use pl_protocol::{PureError, Result};
 use serde::Deserialize;
 
 /// Whether a request on this route can select an explicit service tier.
-pub fn has_selectable_tier(model: &ModelDefinition) -> bool {
+pub fn has_selectable_tier(model: &impl crate::model::ModelInfo) -> bool {
     model
-        .extra
-        .parameters
+        .parameters()
         .iter()
         .find(|parameter| parameter.name == "service_tier")
         .is_some_and(|parameter| {
@@ -24,13 +23,12 @@ pub fn has_selectable_tier(model: &ModelDefinition) -> bool {
 ///
 /// # Errors
 /// Returns a configuration error if the candidate or its exact wire assignment is invalid.
-pub fn validate(model: &ModelDefinition, requested: Option<&str>) -> Result<()> {
+pub fn validate(model: &impl crate::model::ModelInfo, requested: Option<&str>) -> Result<()> {
     let Some(requested) = requested else {
         return Ok(());
     };
     if !model
-        .extra
-        .parameters
+        .parameters()
         .iter()
         .find(|parameter| parameter.name == "service_tier")
         .is_some_and(|parameter| {
@@ -66,12 +64,12 @@ impl ServiceTierDeclaration {
 
     pub fn apply(
         self,
-        model: &mut ModelDefinition,
+        model: &mut CatalogModel,
     ) -> std::result::Result<(), crate::discovery::ModelCatalogQueryError> {
         use crate::discovery::ModelCatalogQueryError::Protocol;
         if let Some(tiers) = self.service_tiers {
             let previous_default = model
-                .extra
+                .spec
                 .parameters
                 .iter()
                 .find(|p| p.name == "service_tier")
@@ -88,7 +86,7 @@ impl ServiceTierDeclaration {
                 candidates.push(tier.id);
             }
             model
-                .extra
+                .spec
                 .parameters
                 .retain(|parameter| parameter.name != "service_tier");
             if !candidates.is_empty() {
@@ -96,7 +94,7 @@ impl ServiceTierDeclaration {
                     .iter()
                     .map(|id| (id.clone(), wire_set_one("service_tier", id)))
                     .collect();
-                model.extra.parameters.push(ModelParameter {
+                model.spec.parameters.push(ModelParameter {
                     name: "service_tier".into(),
                     label: None,
                     default: previous_default.filter(|value| candidates.contains(value)),
@@ -108,7 +106,7 @@ impl ServiceTierDeclaration {
         }
         if let Some(default) = self.default_service_tier {
             let parameter = model
-                .extra
+                .spec
                 .parameters
                 .iter_mut()
                 .find(|p| p.name == "service_tier");

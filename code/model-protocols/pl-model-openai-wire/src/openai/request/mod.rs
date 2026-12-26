@@ -2,7 +2,7 @@ use pl_model_wire::completion::CompletionRequest;
 use pl_model_wire::completion::request_support::{
     merge_base_body, messages_after_last_compaction, to_object_map, validate_tool_history,
 };
-use pl_model_wire::model::info::{ModelDefinition, ResponsesMaxTokensField};
+use pl_model_wire::model::info::{ModelSpec, ResponsesMaxTokensField};
 use pl_model_wire::protocol::{InstructionWireRole, WireApi};
 use pl_protocol::{PureError, Result};
 use serde::Serialize;
@@ -89,15 +89,14 @@ pub fn build_openai_request_body(
     endpoint: WireApi,
     instruction_role: InstructionWireRole,
     request: &CompletionRequest,
-    model: &ModelDefinition,
+    model: &ModelSpec,
     prompt_cache_key: Option<&str>,
     chatgpt: bool,
 ) -> Result<OpenAiRequestBody> {
     validate_request_history(model, request)?;
     match endpoint {
         WireApi::Responses => {
-            let crate::model::ModelProtocolOptions::Responses(options) =
-                &model.extra.binding.request.protocol
+            let crate::model::ProtocolModel::Responses(options) = &model.binding.request.protocol
             else {
                 return Err(protocol_error(
                     "Responses request requires Responses options",
@@ -133,7 +132,7 @@ pub fn build_openai_request_body(
     }
 }
 
-fn validate_request_history(model: &ModelDefinition, request: &CompletionRequest) -> Result<()> {
+fn validate_request_history(model: &ModelSpec, request: &CompletionRequest) -> Result<()> {
     pl_model_wire::service_tiers::validate(model, request.service_tier.as_deref())?;
     request.validate_replay_spans()?;
     validate_tool_history(&messages_after_last_compaction(&request.input))
@@ -141,7 +140,7 @@ fn validate_request_history(model: &ModelDefinition, request: &CompletionRequest
 
 fn build_chat(
     request: &CompletionRequest,
-    model: &ModelDefinition,
+    model: &ModelSpec,
     instruction_role: InstructionWireRole,
     preflight: bool,
 ) -> Result<OpenAiRequestBody> {
@@ -175,7 +174,8 @@ pub(crate) fn build_protected_chat(
     let parameter_overrides_messages = effort.is_some_and(|effort| {
         input
             .model
-            .parameters()
+            .parameters
+            .iter()
             .filter(|parameter| parameter.name == "effort")
             .any(|parameter| {
                 parameter.wire_for(effort).is_some_and(|wire| {
@@ -186,15 +186,7 @@ pub(crate) fn build_protected_chat(
                 })
             })
     });
-    if input
-        .model
-        .extra
-        .binding
-        .request
-        .body
-        .contains_key("messages")
-        || parameter_overrides_messages
-    {
+    if input.model.binding.request.body.contains_key("messages") || parameter_overrides_messages {
         return Err(protocol_error(
             "this Chat dialect requires typed messages; request body and parameters cannot override messages",
         ));

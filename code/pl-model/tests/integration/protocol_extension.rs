@@ -1,7 +1,7 @@
 use pl_model::{
     completion::{CompletionRequest, Message, MessageContent, MessageRole, SystemPrompt},
     config::{AccountConfig, ModelCatalogId},
-    model::{ModelDefinition, ModelRequestProfile, ModelTransportProfile},
+    model::{CatalogModel, ModelRequestProfile, ModelTransportProfile},
     protocol::{
         ApiKeyHeaderScheme, InstructionWireRole, ProtocolEndpoint, ProtocolId, ProtocolRegistry,
         discovery::{ModelCatalogQuery, ModelCatalogQueryResult},
@@ -144,9 +144,9 @@ async fn registered_error_policy_controls_http_and_stream_failures_without_runti
         let adapters = [&EXTENSION];
         let registry = ProtocolRegistry::new(&adapters).unwrap();
         let endpoint = ProtocolEndpoint::new(EXTENSION.id.clone(), "Fixture", fixture.base_url());
-        let mut model = ModelDefinition::compatible("fixture-model");
+        let mut model = CatalogModel::compatible("fixture-model");
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let runtime = new_with_registry("fixture", endpoint, model, registry).unwrap();
@@ -224,9 +224,9 @@ async fn extension_policy_keeps_unknown_and_malformed_failures_distinct() {
         let adapters = [&EXTENSION];
         let registry = ProtocolRegistry::new(&adapters).unwrap();
         let endpoint = ProtocolEndpoint::new(EXTENSION.id.clone(), "Fixture", fixture.base_url());
-        let mut model = ModelDefinition::compatible("fixture-model");
+        let mut model = CatalogModel::compatible("fixture-model");
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let runtime = new_with_registry("fixture", endpoint, model, registry).unwrap();
@@ -298,7 +298,7 @@ async fn a_registered_derivative_owns_its_catalog_and_request_policy() {
         .effective_catalog_with_registry(None, registry)
         .unwrap()
         .into_iter()
-        .find(|entry| entry.model.base.slug == "fixture-model")
+        .find(|entry| entry.model.spec.metadata.model_id == "fixture-model")
         .expect("discovered model must be usable")
         .model;
     let mut endpoint = account.to_endpoint_with_registry(registry).unwrap();
@@ -334,7 +334,7 @@ fn protocol_config_preserves_unknown_ids_until_assembly() {
         "https://fixture.invalid",
     );
     let original =
-        AccountConfig::from_explicit_models(endpoint, vec![ModelDefinition::compatible("fixture")]);
+        AccountConfig::from_explicit_models(endpoint, vec![CatalogModel::compatible("fixture")]);
     let account: AccountConfig =
         serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
     assert_eq!(account.protocol.as_str(), "fixture_openai_derivative");
@@ -469,13 +469,10 @@ mod file_extension {
         fn bind(
             &self,
             endpoint: &ProtocolEndpoint,
-            model: &ModelDefinition,
+            model: &CatalogModel,
         ) -> pl_model::Result<BoundMethods<NativeFileIo, WirePart>> {
             assert_eq!(endpoint.service_capabilities.files, UPLOAD.id);
-            assert_eq!(
-                model.extra.binding.transport.protocol,
-                WireApi::ChatCompletions
-            );
+            assert_eq!(model.spec.binding.api(), WireApi::ChatCompletions);
             BoundMethods::new(
                 vec![
                     Method::new(Delivery::Upload),
@@ -610,9 +607,9 @@ mod file_extension {
             fixture.base_url(),
         );
         endpoint.service_capabilities.files = UPLOAD.id.clone();
-        let mut model = ModelDefinition::compatible("fixture-model");
+        let mut model = CatalogModel::compatible("fixture-model");
         model
-            .extra
+            .spec
             .capabilities
             .input
             .push(ModelInputCapability::media(
@@ -620,7 +617,7 @@ mod file_extension {
                 vec![ModelInputSource::Local],
             ));
         model
-            .extra
+            .spec
             .binding
             .request
             .media

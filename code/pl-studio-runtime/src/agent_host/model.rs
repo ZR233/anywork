@@ -38,9 +38,9 @@ pub(crate) fn configured_model(
 pub(crate) fn model_identity(route: &ResolvedModelRoute) -> String {
     // The key has the existing model-binding identity domain. It never enters model context/logs.
     let mut identity = serde_json::json!({
-        "account": route.account_id, "endpoint": route.endpoint, "model": route.model.base.slug,
+        "account": route.account_id, "endpoint": route.endpoint, "model": route.model.spec,
         "effort": route.effort, "billingContext": route.billing_context, "contextPolicy": route.context,
-        "modelDefinition": route.model, "remoteCompactionPolicy": route.remote_compaction_policy,
+        "explicitReference": route.model.rates.explicit_reference, "remoteCompactionPolicy": route.remote_compaction_policy,
     });
     if route.response_idle_timeout != pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT {
         identity["responseIdleTimeout"] = serde_json::json!(route.response_idle_timeout.as_secs());
@@ -49,4 +49,24 @@ pub(crate) fn model_identity(route: &ResolvedModelRoute) -> String {
         identity["serviceTier"] = serde_json::Value::String(service_tier.clone());
     }
     crate::hash::canonical_json_hash(&identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catalog_refresh_only_rebinds_a_model_when_its_effective_settings_change() -> Result<()> {
+        let config = crate::config::StudioConfig::default_config()?;
+        let mut route = config.models.resolve_route(
+            crate::config::root_agent_route_id(),
+            &config.mode_model_routes[&crate::mode::ThreadModeId::auto()],
+        )?;
+        let initial = model_identity(&route);
+        route.model.observation = Some(Default::default());
+        route.model.extensions.insert("priority".into(), 123.into());
+        assert_eq!(model_identity(&route), initial);
+        route.model.spec.metadata.instructions.push_str("more");
+        assert_ne!(model_identity(&route), initial);
+        Ok(())
+    }
 }

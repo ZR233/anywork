@@ -82,7 +82,7 @@ fn validate_media<'a>(
             && modality == crate::AttachmentModality::Image
             && !route
                 .model
-                .extra
+                .spec
                 .capabilities
                 .supports_input_modality(pl_model::model::ModelModality::Image)
         {

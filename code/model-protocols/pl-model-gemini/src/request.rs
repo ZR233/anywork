@@ -7,7 +7,7 @@ use pl_model_wire::completion::request_support::{
 use pl_model_wire::completion::{
     CompletionRequest, ContentPart, MessageRole, ModelContextItem, ToolSpec,
 };
-use pl_model_wire::model::{ModelDefinition, ModelProtocolOptions};
+use pl_model_wire::model::{ModelSpec, ProtocolModel};
 use pl_model_wire::wire_codec::{PreparedHttpRequest, VisibleOutputProtocol};
 use pl_protocol::{PureError, Result};
 use serde_json::{Map, Value, json};
@@ -58,15 +58,13 @@ pub fn validate_model_path_segment(model: &str) -> Result<String> {
 
 pub fn build_http_request(
     request: &CompletionRequest,
-    model: &ModelDefinition,
+    model: &ModelSpec,
 ) -> Result<PreparedHttpRequest> {
     request.validate_replay_spans()?;
     let messages = messages_after_last_compaction(&request.input);
     validate_tool_history(&messages)?;
 
-    let ModelProtocolOptions::GeminiGenerateContent(options) =
-        &model.extra.binding.request.protocol
-    else {
+    let ProtocolModel::GeminiGenerateContent(options) = &model.binding.request.protocol else {
         return Err(protocol_error(
             "Gemini request requires gemini_generate_content protocol options",
         ));
@@ -78,12 +76,11 @@ pub fn build_http_request(
     }
 
     let raw_model = model
-        .extra
         .binding
         .request
         .api_model
         .as_deref()
-        .unwrap_or(&model.base.slug);
+        .unwrap_or(&model.metadata.model_id);
     let sent_model = validate_model_path_segment(raw_model)?;
     let include_ids = requires_tool_call_id(&sent_model);
     let path_and_query = format!("/models/{sent_model}:streamGenerateContent?alt=sse");
@@ -289,7 +286,7 @@ pub fn build_http_request(
     if let Some(max_tokens) = request.max_tokens {
         generation_config.insert("maxOutputTokens".into(), json!(max_tokens));
     }
-    if options.include_thoughts && model.extra.capabilities.reasoning {
+    if options.include_thoughts && model.capabilities.reasoning {
         generation_config.insert("thinkingConfig".into(), json!({ "includeThoughts": true }));
     }
     if !generation_config.is_empty() {
@@ -297,7 +294,7 @@ pub fn build_http_request(
     }
 
     for reserved in ["systemInstruction", "system_instruction"] {
-        if model.extra.binding.request.body.contains_key(reserved)
+        if model.binding.request.body.contains_key(reserved)
             || parameter_writes_path(model, request, reserved)
         {
             return Err(protocol_error(
@@ -476,14 +473,14 @@ fn enables_streamed_function_arguments(body: &Map<String, Value>) -> bool {
 }
 
 fn parameter_writes_path(
-    model: &ModelDefinition,
+    model: &ModelSpec,
     request: &CompletionRequest,
     reserved_root: &str,
 ) -> bool {
     let Some(effort) = request.reasoning.as_ref().and_then(|r| r.effort.as_deref()) else {
         return false;
     };
-    model.parameters().any(|parameter| {
+    model.parameters.iter().any(|parameter| {
         parameter.name == "effort"
             && parameter.wire_for(effort).is_some_and(|wire| {
                 wire.set

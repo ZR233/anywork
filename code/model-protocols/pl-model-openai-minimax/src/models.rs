@@ -17,7 +17,7 @@ pub(crate) const VIDEO_TYPES: &[&str] = &[
     "video/x-matroska",
 ];
 
-pub fn models(region: Region) -> Vec<ModelDefinition> {
+pub fn models(region: Region) -> Vec<CatalogModel> {
     const VERIFIED_AT: i64 = 1_796_601_600; // 2026-12-07 UTC
     const CONTEXT_WINDOW: u64 = 1_000_000;
     const COMPACTION_HEADROOM: u64 = 2_048;
@@ -46,6 +46,7 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
         .map(
             |(index, (&model_id, (display_name, description, max_output_tokens)))| {
                 let mut model = family.instantiate(ModelInstanceSpec {
+                    provider_id: "minimax",
                     model_id,
                     display_name,
                     description,
@@ -85,7 +86,7 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
                         .collect(),
                 });
                 // Reserve the ordinary request's output budget plus MiniMax Code 0.8.0 headroom.
-                model.base.auto_compact_token_limit =
+                model.spec.metadata.auto_compact_token_limit =
                     Some(CONTEXT_WINDOW - (max_output_tokens + COMPACTION_HEADROOM));
                 model
             },
@@ -125,12 +126,10 @@ fn family() -> ModelFamily {
                 function_calling: true,
                 ..Default::default()
             },
-            interleaved: Some(ReasoningInterleaved {
-                field: reasoning_fields::REASONING_CONTENT,
-            }),
+
             ..Default::default()
         },
-        base: CodexModel {
+        metadata: ModelMetadata {
             supports_parallel_tool_calls: Some(false),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,
@@ -169,8 +168,11 @@ fn family() -> ModelFamily {
     }
 }
 
-pub(crate) fn chat_options() -> ModelProtocolOptions {
-    ModelProtocolOptions::ChatCompletions(ChatRequestOptions {
+pub(crate) fn chat_options() -> ProtocolModel {
+    ProtocolModel::ChatCompletions(ChatRequestOptions {
+        interleaved: Some(ReasoningInterleaved {
+            field: reasoning_fields::REASONING_CONTENT,
+        }),
         max_tokens_field: MaxTokensField::MaxCompletionTokens,
         include_usage: true,
         ..Default::default()

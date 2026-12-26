@@ -1,8 +1,8 @@
 use pl_model::config::{
-    AccountConfig, AccountId, AccountModelCatalogConfig, AgentModelConfig, AgentRoleId,
-    ModelRouteAvailability, ModelRouteConfig, RemoteCompactionPolicy, builtin_account_catalog,
+    AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteAvailability,
+    ModelRouteConfig, RemoteCompactionPolicy, builtin_account_catalog,
 };
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_model::protocol::discovery::ModelCatalogQuery;
 use pl_protocol::PureError;
 use serde_json::json;
@@ -13,10 +13,10 @@ mod siwc;
 
 use siwc::account;
 
-fn observed(slug: &str) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(slug);
+fn observed(slug: &str) -> CatalogModel {
+    let mut model = CatalogModel::compatible(slug);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     model
@@ -44,19 +44,19 @@ fn subscription_catalog_controls_selection_and_isolated_binding() {
             .effective_catalog(None)
             .unwrap()
             .into_iter()
-            .map(|entry| entry.model.base.slug)
+            .map(|entry| entry.model.spec.metadata.model_id)
             .collect::<Vec<_>>()
     };
     assert_eq!(slugs(&selected), ["z-first", "a-second"]);
     let endpoint = selected.to_endpoint().unwrap();
     assert!(
         endpoint
-            .validate_chatgpt_binding(&observed("z-first"))
+            .validate_chatgpt_binding(&observed("z-first").spec)
             .is_ok()
     );
     assert!(
         endpoint
-            .validate_chatgpt_binding(&observed("unlisted"))
+            .validate_chatgpt_binding(&observed("unlisted").spec)
             .is_err()
     );
     assert!(
@@ -98,7 +98,7 @@ fn subscription_catalog_controls_selection_and_isolated_binding() {
     );
     assert!(
         endpoint
-            .validate_chatgpt_binding(&observed("z-first"))
+            .validate_chatgpt_binding(&observed("z-first").spec)
             .is_ok()
     );
 
@@ -112,7 +112,7 @@ fn subscription_catalog_controls_selection_and_isolated_binding() {
         assert_eq!(slugs(&rejected), ["a-second"]);
         assert!(
             endpoint
-                .validate_chatgpt_binding(&observed("z-first"))
+                .validate_chatgpt_binding(&observed("z-first").spec)
                 .is_ok()
         );
         let account_id = AccountId::new("candidate").unwrap();
@@ -135,7 +135,7 @@ fn subscription_catalog_controls_selection_and_isolated_binding() {
     assert_eq!(slugs(&selected), ["z-first", "a-second"]);
     assert!(
         endpoint
-            .validate_chatgpt_binding(&observed("z-first"))
+            .validate_chatgpt_binding(&observed("z-first").spec)
             .is_ok()
     );
 
@@ -145,7 +145,7 @@ fn subscription_catalog_controls_selection_and_isolated_binding() {
         .unwrap();
     assert!(
         endpoint
-            .validate_chatgpt_binding(&observed("z-first"))
+            .validate_chatgpt_binding(&observed("z-first").spec)
             .is_ok()
     );
     accepted.commit_chatgpt_catalog_overlay().unwrap();
@@ -153,14 +153,14 @@ fn subscription_catalog_controls_selection_and_isolated_binding() {
     assert_eq!(slugs(&selected), ["a-second"]);
     assert!(
         endpoint
-            .validate_chatgpt_binding(&observed("z-first"))
+            .validate_chatgpt_binding(&observed("z-first").spec)
             .is_err()
     );
     assert!(
         selected
             .to_endpoint()
             .unwrap()
-            .validate_chatgpt_binding(&observed("z-first"))
+            .validate_chatgpt_binding(&observed("z-first").spec)
             .is_err()
     );
     selected
@@ -256,14 +256,9 @@ fn subscription_config_rejects_custom_headers_in_account_and_model_declarations(
 
         let mut account = binding.clone();
         let mut model = observed("configured");
-        model.extra.binding.request.headers = headers;
-        let AccountModelCatalogConfig::Bundled {
-            additional_models, ..
-        } = &mut account.catalog
-        else {
-            panic!("the OpenAI template has a bundled catalog")
-        };
-        additional_models.push(model.into());
+        model.spec.binding.request.headers = headers;
+        assert!(account.catalog.bundled.is_some());
+        account.catalog.insert_manual(model);
         assert!(
             matches!(
                 account.validate_declarations(&account_id),
@@ -305,22 +300,19 @@ fn migrated_legacy_connection_persists_without_credentials_or_inference() {
     .unwrap();
     let legacy = &mut encoded["accounts"]["legacy"];
     assert_eq!(legacy["chatgpt_needs_migration"], true);
-    legacy["model_enabled_overrides"] = json!({(model_id): true});
-    legacy["catalog"]["connection_overrides"] = json!({(model_id): "http"});
-    legacy["catalog"]["auto_compact_overrides"] = json!({(model_id): 32000});
     let mut old_alias = observed(model_id);
-    old_alias.extra.binding.request.api_model = Some("old-wire-model-alias".into());
+    old_alias.spec.binding.request.api_model = Some("old-wire-model-alias".into());
     old_alias
-        .extra
+        .spec
         .binding
         .request
         .headers
         .insert("ChatGPT-Account-Id".into(), "old-workspace".into());
-    legacy["catalog"]["additional_models"] =
-        serde_json::to_value(vec![pl_model::config::AccountModelOverride::from(
-            old_alias,
-        )])
-        .unwrap();
+    let mut patch = pl_model::config::AccountModelConfig::from(old_alias);
+    patch.enabled = Some(true);
+    patch.connection = Some(pl_model::protocol::ConnectionMode::Http);
+    patch.auto_compact_limit = Some(32000);
+    legacy["catalog"]["models"] = json!({(model_id):patch});
     let mut config: AgentModelConfig = serde_json::from_value(encoded.clone()).unwrap();
     config.validate_declarations().unwrap();
     config.reconcile_model_catalog().unwrap();
@@ -383,7 +375,7 @@ fn static_api_key_catalog_rejects_an_unknown_enablement_override() {
     let id = AccountId::new("static").unwrap();
     account.validate_declarations(&id).unwrap();
     let mut encoded = serde_json::to_value(account).unwrap();
-    encoded["model_enabled_overrides"] = json!({"retained-model": true});
+    encoded["catalog"]["models"]["retained-model"]["enabled"] = true.into();
     let account: AccountConfig = serde_json::from_value(encoded).unwrap();
     assert!(
         matches!(account.validate_declarations(&id), Err(PureError::ConfigError(message))

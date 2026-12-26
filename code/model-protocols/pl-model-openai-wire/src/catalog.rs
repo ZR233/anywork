@@ -1,8 +1,10 @@
 //! OpenAI Models API (`data`/`id`) and the currently deployed Codex rich `models`/`slug`
 //! declaration. Codex-only defaults belong to this boundary only.
-use crate::discovery::reasoning::ReasoningDeclaration;
-use crate::discovery::{Capabilities, ModelCatalogQueryError, Record, nullable, presentation_name};
-use crate::model::*;
+use pl_model_wire::discovery::reasoning::ReasoningDeclaration;
+use pl_model_wire::discovery::{
+    Capabilities, ModelCatalogQueryError, Record, nullable, presentation_name,
+};
+use pl_model_wire::model::*;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -11,6 +13,24 @@ struct Envelope {
     models: Option<Vec<serde_json::Value>>,
     error: Option<serde::de::IgnoredAny>,
     success: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct AdvertisedBinding {
+    transport: ModelTransportProfile,
+    request: ModelRequestProfile,
+}
+impl AdvertisedBinding {
+    fn resolve(self) -> Result<ModelBinding, ModelCatalogQueryError> {
+        if self.transport.protocol != self.request.protocol.api() {
+            return Err(ModelCatalogQueryError::Protocol);
+        }
+        Ok(ModelBinding {
+            supported_connection_modes: self.transport.supported_connection_modes,
+            default_connection_mode: self.transport.default_connection_mode,
+            request: self.request,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -38,14 +58,18 @@ struct WireRecord {
     #[serde(flatten)]
     reasoning: ReasoningDeclaration,
     #[serde(flatten)]
-    service_tiers: crate::service_tiers::ServiceTierDeclaration,
-    binding: Option<ModelBinding>,
+    service_tiers: pl_model_wire::service_tiers::ServiceTierDeclaration,
+    binding: Option<AdvertisedBinding>,
     capabilities: Option<Capabilities>,
     supports_parallel_tool_calls: Option<bool>,
     supports_function_calling: Option<bool>,
     supports_temperature: Option<bool>,
     supports_streaming: Option<bool>,
     supports_reasoning: Option<bool>,
+    support_verbosity: Option<bool>,
+    default_verbosity: Option<String>,
+    default_reasoning_summary: Option<String>,
+    truncation_policy: Option<TruncationPolicy>,
 }
 
 impl WireRecord {
@@ -70,7 +94,6 @@ impl WireRecord {
     fn into_record(self) -> Result<Record, ModelCatalogQueryError> {
         let id = self.identifier()?;
         Ok(Record {
-            codex: None,
             id,
             display_name: presentation_name(self.display_name, self.name),
             description: self.description,
@@ -86,12 +109,16 @@ impl WireRecord {
             supports_temperature: self.supports_temperature,
             supports_streaming: self.supports_streaming,
             supports_reasoning: self.supports_reasoning,
+            verbosity: self.support_verbosity,
+            default_verbosity: self.default_verbosity,
+            default_summary: self.default_reasoning_summary,
+            truncation_policy: self.truncation_policy,
             reasoning: self.reasoning,
             service_tiers: self.service_tiers,
-            binding: self.binding,
+            binding: self.binding.map(AdvertisedBinding::resolve).transpose()?,
             capabilities: self.capabilities,
             pricing: None,
-            thinking_base_body: false,
+            ..Record::default()
         })
     }
 }
@@ -100,7 +127,7 @@ impl WireRecord {
 pub fn chatgpt_records(bytes: &[u8]) -> Result<Vec<Record>, ModelCatalogQueryError> {
     #[derive(Deserialize)]
     struct Catalog {
-        models: Vec<Listing>,
+        models: Vec<serde_json::Map<String, serde_json::Value>>,
         error: Option<serde::de::IgnoredAny>,
         success: Option<bool>,
     }
@@ -116,18 +143,22 @@ pub fn chatgpt_records(bytes: &[u8]) -> Result<Vec<Record>, ModelCatalogQueryErr
     if response.error.is_some() || response.success == Some(false) {
         return Err(ModelCatalogQueryError::Protocol);
     }
-    response
-        .models
-        .into_iter()
-        .filter(|row| row.visibility == "list")
-        .map(|row| {
-            let mut wire = row.metadata;
-            wire.slug = Some(row.slug);
-            // Admission concerns a slug, not an advertised alternate route or request override.
-            wire.binding = None;
-            wire.into_record()
-        })
-        .collect()
+    let mut records = Vec::new();
+    for mut fields in response.models {
+        fields.remove("binding");
+        let listing: Listing = serde_json::from_value(serde_json::Value::Object(fields.clone()))
+            .map_err(|_| ModelCatalogQueryError::Protocol)?;
+        if listing.visibility != "list" {
+            continue;
+        }
+        let mut wire = listing.metadata;
+        wire.slug = Some(listing.slug);
+        records.push(
+            wire.into_record()?
+                .with_native(CatalogFormat::Subscription, fields),
+        );
+    }
+    Ok(records)
 }
 
 pub fn records(bytes: &[u8]) -> Result<Vec<Record>, ModelCatalogQueryError> {
@@ -149,11 +180,24 @@ pub fn with_standard_records(
     if envelope.error.is_some() || envelope.success == Some(false) {
         return Err(ModelCatalogQueryError::Protocol);
     }
-    match (envelope.data, envelope.models) {
-        (Some(records), None) => records.into_iter().map(standard).collect(),
-        (None, Some(records)) => records.into_iter().map(rich_record).collect(),
-        _ => Err(ModelCatalogQueryError::Protocol),
-    }
+    let (rows, format) = match (envelope.data, envelope.models) {
+        (Some(records), None) => (records, CatalogFormat::OpenAi),
+        (None, Some(records)) => (records, CatalogFormat::Codex),
+        _ => return Err(ModelCatalogQueryError::Protocol),
+    };
+    rows.into_iter()
+        .map(|row| {
+            let record = if format == CatalogFormat::Codex {
+                rich_record(row.clone())?
+            } else {
+                standard(row.clone())?
+            };
+            let serde_json::Value::Object(fields) = row else {
+                return Err(ModelCatalogQueryError::Protocol);
+            };
+            Ok(record.with_native(format, fields))
+        })
+        .collect()
 }
 
 pub fn standard_record(value: serde_json::Value) -> Result<Record, ModelCatalogQueryError> {
@@ -166,7 +210,7 @@ pub fn standard_record(value: serde_json::Value) -> Result<Record, ModelCatalogQ
 pub fn rich_record(value: serde_json::Value) -> Result<Record, ModelCatalogQueryError> {
     let mut declarations = value.clone();
     // Some Codex-compatible catalogs publish a display default alongside an empty effort list.
-    // The default is retained in the base, but no selectable wire parameter exists.
+    // The original declaration is retained, but no selectable wire parameter exists.
     if declarations
         .get("supported_reasoning_levels")
         .and_then(|v| v.as_array())
@@ -219,46 +263,33 @@ pub fn rich_record(value: serde_json::Value) -> Result<Record, ModelCatalogQuery
     {
         normalized.supports_function_calling = Some(true);
     }
-    normalized.codex = Some(codex_base(value, &normalized.id)?);
-    Ok(normalized)
-}
-
-fn codex_base(
-    mut value: serde_json::Value,
-    id: &str,
-) -> Result<CodexModel, ModelCatalogQueryError> {
-    let object = value
-        .as_object_mut()
-        .ok_or(ModelCatalogQueryError::Protocol)?;
-    object.insert("slug".into(), id.into());
-    for key in [
-        "id",
-        "model_id",
-        "modelId",
-        "binding",
-        "capabilities",
-        "pricing",
-        "parameters",
-        "max_output_tokens",
-        "default_temperature",
-    ] {
-        object.remove(key);
-    }
-    for key in ["model_messages", "display_name", "truncation_policy"] {
-        if object.get(key).is_some_and(serde_json::Value::is_null) {
-            object.remove(key);
+    if let serde_json::Value::Object(mut fields) = value {
+        for key in [
+            "id",
+            "slug",
+            "model_id",
+            "modelId",
+            "binding",
+            "capabilities",
+            "pricing",
+            "parameters",
+            "max_output_tokens",
+            "default_temperature",
+            "display_name",
+            "description",
+            "context_window",
+            "max_context_window",
+            "auto_compact_token_limit",
+            "truncation_policy",
+            "default_verbosity",
+            "support_verbosity",
+            "default_reasoning_summary",
+        ] {
+            fields.remove(key);
         }
+        normalized.extensions = fields;
     }
-    if let Some(messages) = object
-        .get_mut("model_messages")
-        .and_then(|v| v.as_object_mut())
-        && messages
-            .get("instructions_template")
-            .is_some_and(|v| v.is_null())
-    {
-        messages.remove("instructions_template");
-    }
-    serde_json::from_value(value).map_err(|_| ModelCatalogQueryError::Protocol)
+    Ok(normalized)
 }
 
 fn known_modalities(names: Vec<String>) -> Vec<ModelModality> {
@@ -268,8 +299,10 @@ fn known_modalities(names: Vec<String>) -> Vec<ModelModality> {
         .collect()
 }
 
-pub fn page(bytes: &[u8]) -> Result<crate::discovery::ParsedCatalogPage, ModelCatalogQueryError> {
-    Ok(crate::discovery::ParsedCatalogPage {
+pub fn page(
+    bytes: &[u8],
+) -> Result<pl_model_wire::discovery::ParsedCatalogPage, ModelCatalogQueryError> {
+    Ok(pl_model_wire::discovery::ParsedCatalogPage {
         records: records(bytes)?,
         next_page_token: None,
     })
@@ -277,8 +310,8 @@ pub fn page(bytes: &[u8]) -> Result<crate::discovery::ParsedCatalogPage, ModelCa
 
 pub fn openai_page(
     bytes: &[u8],
-) -> Result<crate::discovery::ParsedCatalogPage, ModelCatalogQueryError> {
-    Ok(crate::discovery::ParsedCatalogPage {
+) -> Result<pl_model_wire::discovery::ParsedCatalogPage, ModelCatalogQueryError> {
+    Ok(pl_model_wire::discovery::ParsedCatalogPage {
         records: openai_records(bytes)?,
         next_page_token: None,
     })
@@ -309,7 +342,7 @@ mod siwc_tests {
             rows[0].capabilities.as_ref().unwrap().web_search,
             Some(false)
         );
-        assert!(rows[0].codex.is_none());
+        assert!(rows[0].extensions.is_empty());
         assert!(chatgpt_records(br#"{"data":[{"id":"not-listed"}]}"#).is_err());
     }
 }

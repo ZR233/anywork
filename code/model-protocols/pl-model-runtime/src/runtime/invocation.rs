@@ -200,8 +200,8 @@ impl std::fmt::Debug for ModelRuntime {
         formatter
             .debug_struct("ModelRuntime")
             .field("account", &self.account_id)
-            .field("model", &self.model.base.slug)
-            .field("transport", &self.model.extra.binding.transport)
+            .field("model", &self.model.spec.metadata.model_id)
+            .field("transport", &self.model.spec.binding.transport())
             .field("billing_context", &self.billing_context)
             .finish_non_exhaustive()
     }

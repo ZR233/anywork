@@ -486,27 +486,23 @@ impl ProtocolEndpoint {
         Ok(())
     }
 
-    pub fn validate_chatgpt_binding(
-        &self,
-        model: &crate::model::ModelDefinition,
-    ) -> crate::Result<()> {
+    pub fn validate_chatgpt_binding(&self, model: &crate::model::ModelSpec) -> crate::Result<()> {
         self.validate_service_capabilities()?;
         if let Some(policy) = self.chatgpt_subscription() {
-            self.validate_bound_headers(&model.extra.binding.request.headers)?;
-            policy.validate_model(&model.base.slug, false)?;
+            self.validate_bound_headers(&model.binding.request.headers)?;
+            policy.validate_model(&model.metadata.model_id, false)?;
             if model
-                .extra
                 .binding
                 .request
                 .api_model
                 .as_deref()
-                .is_some_and(|id| id != model.base.slug)
+                .is_some_and(|id| id != model.metadata.model_id)
             {
                 return Err(crate::PureError::ConfigError(
                     "ChatGPT request.model must match the selected official catalog slug".into(),
                 ));
             }
-            let transport = &model.extra.binding.transport;
+            let transport = &model.binding.transport();
             if transport.protocol != WireApi::Responses
                 || transport.default_connection_mode != ConnectionMode::Http
                 || transport.supported_connection_modes.as_slice() != [ConnectionMode::Http]
@@ -637,10 +633,10 @@ impl ProtocolEndpoint {
 
     pub fn effective_prompt_cache_policy(
         &self,
-        model: &crate::model::ModelDefinition,
+        model: &crate::model::CatalogModel,
     ) -> EffectivePromptCachePolicy {
         match (
-            model.extra.binding.transport.protocol,
+            model.spec.binding.api(),
             self.service_capabilities.prompt_cache.dialect,
         ) {
             (_, PromptCacheDialect::ImplicitPrefix) => EffectivePromptCachePolicy::ImplicitPrefix,
@@ -653,14 +649,14 @@ impl ProtocolEndpoint {
 
     pub fn instruction_update_strategy(
         &self,
-        model: &crate::model::ModelDefinition,
+        model: &crate::model::CatalogModel,
     ) -> InstructionUpdateStrategy {
-        let role = self.instruction_wire_role(model.extra.binding.transport.protocol);
+        let role = self.instruction_wire_role(model.spec.binding.api());
         let accepts = self
             .service_capabilities
             .history_instruction_role
             .accepts(role);
-        if accepts && model.extra.capabilities.instruction_snapshot_overrides {
+        if accepts && model.spec.capabilities.instruction_snapshot_overrides {
             InstructionUpdateStrategy::AppendFullSnapshot
         } else {
             InstructionUpdateStrategy::ReplacePrefix

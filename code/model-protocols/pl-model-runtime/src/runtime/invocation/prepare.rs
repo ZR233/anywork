@@ -2,7 +2,7 @@
 use crate::completion::{CompletionFailure, CompletionRequest, InferenceModelObservation};
 use crate::runtime::invocation_context::InvocationPurpose;
 use crate::runtime::{ModelInvocationContext, ModelRuntime};
-use pl_model_wire::wire_codec::{EncodeHttpRequestInput, PreparedHttpRequest};
+use pl_model_wire::wire_codec::{EncodeHttpRequestInput, PreparedAttempt};
 use pl_protocol::{PureError, Result};
 
 impl ModelRuntime {
@@ -12,10 +12,10 @@ impl ModelRuntime {
         context: &ModelInvocationContext,
     ) -> std::result::Result<(), (CompletionFailure, bool)> {
         self.endpoint
-            .validate_chatgpt_binding(&self.model)
+            .validate_chatgpt_binding(&self.model.spec)
             .map_err(|error| (error.into(), false))?;
         self.endpoint
-            .validate_bound_headers(&self.model.extra.binding.request.headers)
+            .validate_bound_headers(&self.model.spec.binding.request.headers)
             .map_err(|error| (error.into(), true))?;
         let prepare = self.prepare_file_parts(request, context);
         let result = if let Some(token) = &context.cancellation {
@@ -54,7 +54,7 @@ impl ModelRuntime {
         request: CompletionRequest,
         prompt_cache_key: Option<&str>,
         purpose: &InvocationPurpose,
-    ) -> Result<(PreparedHttpRequest, InferenceModelObservation)> {
+    ) -> Result<(PreparedAttempt, InferenceModelObservation)> {
         if request.service_tier.is_some() && !matches!(purpose, InvocationPurpose::Completion) {
             return Err(PureError::ConfigError(
                 "service_tier is only supported for completions".into(),
@@ -72,19 +72,19 @@ impl ModelRuntime {
             self.codec,
             request,
         )?;
-        let prepared = self.codec.encode_http_request(EncodeHttpRequestInput {
+        let prepared = self.codec.prepare_attempt(EncodeHttpRequestInput {
             endpoint: &self.endpoint,
-            model: &self.model,
+            model: &self.model.spec,
             request: &request,
             prompt_cache_key,
             compaction_body: None,
             is_compaction: matches!(purpose, InvocationPurpose::RemoteCompaction),
         })?;
-        let sent_model = prepared.sent_model.clone();
+        let sent_model = prepared.request.sent_model.clone();
         Ok((
             prepared,
             InferenceModelObservation {
-                configured_model: self.model.base.slug.clone(),
+                configured_model: self.model.spec.metadata.model_id.clone(),
                 sent_model,
                 reported_model: None,
                 reported_service_tier: None,

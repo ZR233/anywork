@@ -73,9 +73,9 @@ impl ModelCallBinding {
     pub(super) fn capture(runtime: &ModelRuntime, purpose: &str) -> Self {
         Self {
             account_id: runtime.account_id().to_owned(),
-            model_id: runtime.model().base.slug.clone(),
+            model_id: runtime.model().spec.metadata.model_id.clone(),
             protocol: runtime.endpoint().protocol.clone(),
-            wire_api: runtime.model().extra.binding.transport.protocol,
+            wire_api: runtime.model().spec.binding.api(),
             isolation: crate::runtime::binding_cache_namespace(
                 runtime.account_id(),
                 runtime.endpoint(),
@@ -416,7 +416,7 @@ pub(in crate::runtime) fn requested_service_tier(
 ) -> String {
     match request.service_tier.as_deref() {
         Some(id) => format!("tier:{id}"),
-        None if pl_model_wire::service_tiers::has_selectable_tier(runtime.model()) => {
+        None if pl_model_wire::service_tiers::has_selectable_tier(&runtime.model().spec) => {
             "standard".into()
         }
         None => "notApplicable".into(),

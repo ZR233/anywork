@@ -1,7 +1,5 @@
 //! openai-deepseek model protocol.
 
-pub mod deepseek_catalog;
-
 pub mod tools;
 pub mod upload;
 

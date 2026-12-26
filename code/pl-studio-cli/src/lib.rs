@@ -741,7 +741,7 @@ mod tests {
     use super::*;
     use pl_model::{
         config::{AccountConfig, AccountId, ModelRouteConfig},
-        model::{ModelDefinition, ModelTransportProfile},
+        model::{CatalogModel, ModelTransportProfile},
     };
 
     #[tokio::test]
@@ -754,9 +754,9 @@ mod tests {
             let server = pl_provider_fixture::FixtureServer::start(Vec::new()).await?;
             let mut config = pl_studio_runtime::StudioConfig::default_config()?;
             config.models.accounts.clear();
-            let mut model = ModelDefinition::compatible("startup-test");
+            let mut model = CatalogModel::compatible("startup-test");
             model
-                .extra
+                .spec
                 .binding
                 .set_transport(ModelTransportProfile::responses_http());
             let account_id = AccountId::new(format!("cli-startup-{}", uuid::Uuid::new_v4()))?;

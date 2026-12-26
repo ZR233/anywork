@@ -30,12 +30,12 @@ pub(super) fn write(home: &Path, ready: &FixtureReady) -> Result<()> {
     }
     let disabled = model("delegation-disabled");
     let mut no_text = model("delegation-no-text");
-    no_text.extra.capabilities.output = vec![ModelModality::Image];
+    no_text.spec.capabilities.output = vec![ModelModality::Image];
     let mut unknown = model("delegation-unknown-context");
-    unknown.base.context_window = None;
-    unknown.base.max_context_window = None;
+    unknown.spec.metadata.context_window = None;
+    unknown.spec.metadata.max_context_window = None;
     let mut no_tools = model("delegation-no-tools");
-    no_tools.extra.capabilities.tools.function_calling = false;
+    no_tools.spec.capabilities.tools.function_calling = false;
     a_models.extend([disabled, no_text, unknown, no_tools]);
     let mut a = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::compatible_endpoint(
@@ -135,19 +135,19 @@ pub(super) fn write(home: &Path, ready: &FixtureReady) -> Result<()> {
     persist_config(home, &config)
 }
 
-fn model(id: &str) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(id);
-    model.base.display_name = if id == SHARED_MODEL {
+fn model(id: &str) -> CatalogModel {
+    let mut model = CatalogModel::compatible(id);
+    model.spec.metadata.display_name = if id == SHARED_MODEL {
         "Delegation same-name model · 长名称用于窄窗口身份核对".into()
     } else {
         id.into()
     };
-    model.base.description = Some("DELEGATION_INVENTORY_ONLY: custom synthetic model; price, suitability and external benchmarks are unverified.".into());
-    model.base.context_window = Some(1_000_000);
-    model.base.max_context_window = Some(1_000_000);
+    model.spec.metadata.description = Some("DELEGATION_INVENTORY_ONLY: custom synthetic model; price, suitability and external benchmarks are unverified.".into());
+    model.spec.metadata.context_window = Some(1_000_000);
+    model.spec.metadata.max_context_window = Some(1_000_000);
     if matches!(id, SHARED_MODEL | OTHER_MODEL) {
         // Synthetic account rates are not official standard tariffs.
-        model.extra.pricing = ModelPricing::rates(
+        model.rates.pricing = ModelPricing::rates(
             Currency::new("USD").expect("fixture currency"),
             vec![TokenPriceTier::flat(
                 Decimal::new(2, 0),
@@ -156,7 +156,7 @@ fn model(id: &str) -> ModelDefinition {
                 Some(Decimal::new(3, 0)),
             )],
         );
-        model.extra.account_pricing_source = Some(TariffSource {
+        model.rates.account_pricing_source = Some(TariffSource {
             kind: TariffSourceKind::AccountConfiguration,
             reference: "https://example.invalid/synthetic-reference-prices".into(),
             verified_at: 1,
@@ -167,14 +167,14 @@ fn model(id: &str) -> ModelDefinition {
         });
     }
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     if id == OTHER_MODEL {
-        model.base.context_window = None;
-        model.base.auto_compact_token_limit = Some(700_000);
-        model.extra.capabilities.reasoning = true;
-        model.set_parameters(vec![ModelParameter {
+        model.spec.metadata.context_window = None;
+        model.spec.metadata.auto_compact_token_limit = Some(700_000);
+        model.spec.capabilities.reasoning = true;
+        model.spec.parameters = vec![ModelParameter {
             name: "effort".into(),
             label: None,
             default: Some("low".into()),
@@ -195,7 +195,7 @@ fn model(id: &str) -> ModelDefinition {
                     )
                 })
                 .collect(),
-        }]);
+        }];
     }
     model
 }
@@ -220,11 +220,8 @@ mod tests {
         let [restored] = models.as_slice() else {
             anyhow::bail!("expected one explicit delegation model")
         };
-        assert_eq!(restored.extra.pricing, original.extra.pricing);
-        assert_eq!(
-            restored.base.default_reasoning_level.as_deref(),
-            Some("low")
-        );
+        assert_eq!(restored.rates.pricing, original.rates.pricing);
+        assert_eq!(restored.default_effort().as_deref(), Some("low"));
         assert_eq!(restored.effort_parameter(), original.effort_parameter());
         Ok(())
     }

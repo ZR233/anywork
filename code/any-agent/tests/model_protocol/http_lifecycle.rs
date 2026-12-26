@@ -1,5 +1,5 @@
 use pl_model::completion::{CompletionRequest, Message, MessageContent, MessageRole};
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_model::runtime::{ModelInvocationContext, ModelRuntime, ModelSession};
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde_json::json;
@@ -27,12 +27,12 @@ fn runtime(base: String, native: bool) -> ModelRuntime {
 }
 
 fn runtime_with_endpoint(endpoint: pl_model::protocol::ProtocolEndpoint) -> ModelRuntime {
-    let mut model = ModelDefinition::compatible("http-model");
+    let mut model = CatalogModel::compatible("http-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    model.extra.capabilities.web_search = true;
+    model.spec.capabilities.web_search = true;
     pl_model::runtime::new_with_account_id("fixture", endpoint, model).unwrap()
 }
 

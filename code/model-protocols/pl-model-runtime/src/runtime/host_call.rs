@@ -45,13 +45,14 @@ impl ModelTurnRequest {
         let max_tokens = if route.endpoint.authorization.is_some() {
             None
         } else {
-            route.model.extra.max_output_tokens
+            route.model.spec.max_output_tokens
         };
         Self::new()
             .with_parallel_tool_calls(
                 route
                     .model
-                    .base
+                    .spec
+                    .metadata
                     .supports_parallel_tool_calls
                     .unwrap_or_default(),
             )

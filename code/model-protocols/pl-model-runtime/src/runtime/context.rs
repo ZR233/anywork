@@ -13,7 +13,7 @@ impl ModelRuntime {
     /// Rejects incompatible native material without rewriting or dropping history.
     pub fn validate_context(&self, items: &[ModelContextItem]) -> Result<()> {
         self.codec
-            .validate_context_items(self.model().extra.binding.transport.protocol, items)
+            .validate_context_items(self.model().spec.binding.api(), items)
     }
     /// Projects tools and checks capabilities before the caller admits this frozen request.
     ///
@@ -44,23 +44,24 @@ impl ModelRuntime {
         if request.attachments.is_empty() && request.wire_parts.is_empty() {
             return Ok(());
         }
-        self.codec.preflight(self.endpoint(), self.model(), request)
+        self.codec
+            .preflight(self.endpoint(), &self.model().spec, request)
     }
 }
 
 pub(super) fn project_request(
     endpoint: &crate::protocol::ProtocolEndpoint,
-    model: &crate::model::ModelDefinition,
+    model: &crate::model::CatalogModel,
     account_id: &str,
     codec: &dyn WireCodec,
     mut request: crate::completion::CompletionRequest,
 ) -> Result<crate::completion::CompletionRequest> {
     endpoint.validate_service_capabilities()?;
-    pl_model_wire::service_tiers::validate(model, request.service_tier.as_deref())?;
+    pl_model_wire::service_tiers::validate(&model.spec, request.service_tier.as_deref())?;
     let isolation = crate::runtime::binding_cache_namespace(account_id, endpoint);
-    codec.validate_context(endpoint, model, &isolation, &request)?;
+    codec.validate_context(endpoint, &model.spec, &isolation, &request)?;
     let capabilities = model
-        .extra
+        .spec
         .capabilities
         .clone()
         .with_native_custom_tools(endpoint.uses_native_custom_tools());
@@ -114,7 +115,7 @@ pub(super) fn project_request(
     }
 
     request.validate_with_attachment_policy(
-        &model.base,
+        &model.spec.metadata,
         &capabilities,
         !request.attachments.is_empty(),
     )?;

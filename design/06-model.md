@@ -95,7 +95,7 @@ Responses 的工具输出声明与实际载体必须一致。按配对调用的�
 
 - **基础能力**：流式输出（`streaming`）、采样温度控制（`temperature`）、推理思考（`reasoning`）、联网搜索（`web_search`）。
 - **输入与输出模态**：`input` 与 `output` 集合，取值为 `text`、`image`、`audio`、`video`、`pdf`。
-- **工具调用能力**：函数调用（`function_calling`）、并行工具调用（`base.supports_parallel_tool_calls`）、自定义工具（`custom_tools`）、自由格式工具（`freeform_tools`）、编程式工具调用（`programmatic_tool_calling`）。
+- **工具调用能力**：函数调用（`function_calling`）、并行工具调用（`supports_parallel_tool_calls`）、自定义工具（`custom_tools`）、自由格式工具（`freeform_tools`）、编程式工具调用（`programmatic_tool_calling`）。
 - **交错推理字段**：`interleaved.field`，当前支持 `reasoning`、`reasoning_content`、`reasoning_details`。
 
 Studio 读取能力矩阵用于会话装配校验与界面展示：图片输入要求目标模型声明 `image` 输入能力，工具调用需匹配工具能力，推理强度配置需匹配 `reasoning` 能力；厂商私有差异归对应协议 crate，`any-agent` 消费统一的模型契约。
@@ -194,7 +194,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 `pl-model` 内部支持 Responses API、Chat Completions API 与原生 Gemini GenerateContent API 三类线协议，核心层仅消费统一绑定后的运行时、规范完成请求/响应及厂商无关的模型事件。厂商适配器、线协议与物理连接模式是三个正交维度：Responses 支持 WebSocket 或 HTTP（SSE），Chat Completions 与 Gemini GenerateContent 仅支持 HTTP（SSE）；线协议由模型绑定声明，厂商适配器由账号选择，因此同一账号下的不同模型可各自使用不同的线协议而不改变账号身份。
 
-每个模型声明必填的传输档案（`transport profile`），包含协议类型（`protocol`）、支持的连接模式集合（`supported_connection_modes`）与默认连接模式（`default_connection_mode`）。账号模型目录支持按 `model_id` 保存连接模式覆盖项（`connection_overrides`）。配置保存阶段严格拦截非法组合（如 `Chat + WebSocket`、`GeminiGenerateContent + WebSocket`、支持列表为空、默认模式不在支持列表中、或覆盖项指向未知/不支持的连接模式），校验失败返回携带 `model_id` 与涉事模态/协议上下文的类型化错误。若在线目录更新导致用户原先保存的合法选择变为不可用，系统保留该用户配置并报告外部绑定不可用，不将其判为用户数据损坏，也不静默篡改用户选择。
+模型的 `ModelBinding` 保存连接候选、默认连接和请求配置。请求配置由 `ProtocolModel` 区分 Responses、Chat Completions 和 Gemini GenerateContent，协议种类只由这个枚举决定。`ModelTransportProfile` 是目录发现和构造时使用的传输要求。账号在 `catalog.models."<型号>".connection` 保存连接偏好。配置保存阶段严格拦截非法组合（如 `Chat + WebSocket`、`GeminiGenerateContent + WebSocket`、支持列表为空、默认模式不在支持列表中、或覆盖项指向未知/不支持的连接模式），校验失败返回携带 `model_id` 与涉事模态/协议上下文的类型化错误。若在线目录更新导致用户原先保存的合法选择变为不可用，系统保留该用户配置并报告外部绑定不可用，不将其判为用户数据损坏，也不静默篡改用户选择。
 
 各厂商默认连接绑定如下：
 - **OpenAI**：使用 Responses 协议，同时支持 WebSocket 与 HTTP 且默认采用 WebSocket；当切换为 HTTP 时仍调用 `/responses` 端点消费 SSE，绝不隐式降级为 Chat Completions。
@@ -223,7 +223,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 - **永久错误与瞬态传输故障判别**：鉴权失败、配置错误、请求参数非法等永久性错误立即返回，不消耗重试预算。HTTP 流式请求首先按本节规则校验响应媒体类型：除上述官方 ChatGPT 会话的缺失响应头适配外，非 `text/event-stream` 的响应即使状态码为 `2xx`，也必须从有界响应体中提取厂商结构化错误并保留业务错误码与消息，未识别的非流式响应直接报告协议不匹配。在响应流建立后，底层字节流读取中断或传输层分块解码失败归类为**瞬态传输故障**（不因底层网络库报错文案含“body decode error”而误判为永久协议错误，亦不依赖英文错误文本匹配）；而完整字节交付后的 JSON 语法错误或模型事件结构错误仍归为永久协议错误。已建立响应流读取失败时，诊断记录保留实际 HTTP 版本、已接收字节数、读取耗时、清洗后的请求标识（至多 128 字节安全字符）及至多 8 层底层错误类别（仅记录已知网络库与系统 I/O 错误分类，不输出原始错误正文、URL 或鉴权头）。
 - **OpenAI 网关错误**。OpenAI 官方与通用 OpenAI 兼容适配器遇到 HTTP 502 时，即使响应体没有可识别的错误结构，也会将其归类为暂时服务故障。HTTP 请求和 WebSocket 握手共用这项判定。已识别的永久错误优先，重发仍受统一预算、等待时间和副作用保护约束。
 - **流内上游错误与请求追踪**：Responses 的 `error` 与 `response.failed` 按各自协议位置提取结构化错误；兼容端点返回的 `upstream_error` 作为可恢复的上游服务故障使用同一重试预算，明确的鉴权、权限与请求配置错误优先于通用上游错误码；不根据消息文本分类，也不将其他未知错误一律视为可重试。响应生命周期 `status` 的非数字枚举不得遮蔽独立的 `status_code`。HTTP 响应头中的已校验、脱敏请求标识同时进入传输读错与已解析的流内失败回执；成功的外层 HTTP 状态不代替流内业务错误状态。
-- **协议拥有错误分类**：流解码器直接交付完整的类型化失败，内容归一化与累积器不得再次从厂商错误码推导并覆盖分类。Gemini 的 Google RPC 错误保留协议层已确定的鉴权、权限、非法请求、限流或暂时服务失败及重试语义；例如 `INVALID_ARGUMENT` 是不可重试的非法请求，`RESOURCE_EXHAUSTED`／`UNAVAILABLE` 按供应商结构化原因分类。流内 RPC 的数值码不冒充外层 HTTP 状态，错误码与实际请求标识继续进入原始回执。
+- **协议拥有错误分类**：流解码器直接交付完整的类型化失败，内容归一化与累积器不得再次从厂商错误码推导并覆盖分类。Gemini 的 Google RPC 错误保留协议层已确定的鉴权、权限、非法请求、限流或暂时服务失败及重试语义；例如 `INVALID_ARGUMENT` 是不可重试的非法请求，`RESOURCE_EXHAUSTED`／`UNAVAILABLE` 按供应商结构化原因分类。`RESOURCE_EXHAUSTED` 伴随 HTTP 402 表示额度不足，即使缺少配额详情也不重试。流内 RPC 的数值码不冒充外层 HTTP 状态，错误码与实际请求标识继续进入原始回执。
 - **生成格式错误**：Gemini 的结构化 `finishReason = MALFORMED_RESPONSE` 表示模型生成了格式异常的响应，归为可重试的协议失败，复用同一冻结输入、退避和重试预算；保留原始错误码与请求标识。[官方结束原因](https://aistudio.google.com/api-reference/generate-content#Resource:Candidate)仅定义该异常，重新生成是本产品在副作用保护下采用的恢复策略。`MALFORMED_FUNCTION_CALL`、安全拦截、输出上限、未知结束原因及客户端 JSON 解码错误不因此变为可重试。 `FINISH_REASON_UNSPECIFIED` 是未使用的默认枚举值，中间帧仍可继续交付后续签名与内容；若流结束仍无有效结束原因，则以协议失败保留该原始值和已观察用量，不能当作成功回放。
 - **安全重放边界与副作用保护**：普通文本、推理思考及尚未交付执行的本地工具参数，失败尝试完成终态投递后，允许因可重试故障重发同一冻结输入。Usage 表示已知消耗，不单独证明副作用，也不单独禁止重试。托管工具可能已执行、上传结果未知、原生压缩结果条目已经到达或完整终态已经接纳时禁止自动重放。压缩仅收到开始/模型元数据时仍可按同一机制恢复。附件刷新只能失效明确过期的已知引用，不清除 Pending/未知提交；OAuth 一次性提交由认证所有者处理。
 - **观察代次与用量隔离**：透明重试维持逻辑请求与已准备输入，子尝试拥有稳定身份、独立观察代次及累积器（见 [16](./16-core-contracts.md) §16.3）。复用模型 Current 生产者的前序代次捕获，失败片段保留展示；失败的已知用量、完整性和冻结价格通过 `ApiCallEventSink::try_admit_receipt` 非阻塞投递终态并返回受理结果（`ReceiptTicket` 或 `ReceiptAdmissionError`，禁止静默丢弃），下一次发送按重放条件和预算推进。累计用量帧只更新 `OwnerObservation` 唯一权威的 `ApiLiveCut`（严格按 `(turn_id, request_id, transport_attempt)` 归属，结束/取消/非法样本清除为 `None` 并递增 `revision`，旧尝试迟到回调不得复活已清除样本），经 `API_LIVE_CHANGED`（`pl-bus` `Signal`）唤醒按需读取。调用库按子尝试身份累计实际费用，缺失用量保持未知。上下文大小与成功速度使用当前/最终成功子尝试的事实，不使用累计花费 token 或退避时间。取消、预算耗尽及修复失败均保留原材料，成功子尝试推进模型上下文和本地工具执行。
@@ -276,13 +276,15 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 产品宿主负责读取并校验本地配置文件，解析出完整的模型路由后再交由 `pl-model` 构造运行时；`any-agent` 与 `pl-model` 均不直接读取 `~/.anywork/config.toml`。可调用模型统一使用 `AccountModelKey(account_id, model_id)` 复合身份，其中 `model_id`（JSON 协议字段为 `modelId`）按原始字符串大小写敏感精确匹配。内置只读模型定义可被多个账号模板引用，但在线目录观察、用户覆盖项、显示名称、上下文预算、模态能力、可调参数候选及默认值、凭据、传输方式与价格均严格限制在各自账号内部解析，绝不跨账号借用或覆盖。
 
-手填、在线、内置模型都生成同一个 `ModelDefinition`。它有三个部分：
+模型从目录到调用分为三步。
 
-| 成员 | 内容与所有者 |
-| --- | --- |
-| `base` | OpenAI 官方模型目录的一条模型记录。唯一必填字段是 `slug`。名称、描述、`visibility`、`supported_reasoning_levels[].effort`、`default_reasoning_level`、上下文字段、`model_messages`、`truncation_policy` 和供应商增加的其他 JSON 字段按原字段名保存。推理档位为字符串，顺序与描述随模型更新。`supports_parallel_tool_calls` 直接供路由、界面和请求校验读取。 |
-| `extra` | 可选的项目扩展。包括 `pricing`、`max_output_tokens`、`default_temperature`、传输和请求绑定 `binding`、本地可实际编码的媒体和工具能力 `capabilities`、非标准推理档位编码 `effort_wire`、参数名称 `effort_label` 及其他参数 `parameters`。 |
-| `observation` | 在线缓存中记录哪些字段由服务端声明、获取顺序及独立的参数默认值。用户配置只保存声明的 `base`、`extra` 和账号上的独立覆盖。 |
+1. 各供应商的解析器读取自己的原生声明。OpenAI 兼容协议处理 `data/id` 和 `models/slug`，Gemini 处理 `models/name` 和 Vertex 的 `publisherModels`。内置型号由各自的型号表构造。原生记录保留供应商扩展，只有明确声明的字段参与覆盖。
+2. 账号按精确型号取内置、在线和 `manual = true` 的成员并集，订阅名单另受授权约束。内置定义提供默认值，在线声明更新已提供的字段，`catalog.models` 中的显式字段最后生效。省略 `manual` 的补充项不会创建成员。`CatalogModel` 组合可调用的 `ModelSpec`、独立的 `ModelRates` 和观测资料，直接查询与目录重建使用相同的解析规则。
+3. `ModelInfo` 只为通用读取提供元数据、能力、输出上限和参数。编码器接收 `ModelSpec`，读取实际调用协议的选项。`WireCodec::prepare_attempt` 为本次发送同时构造请求与独占的响应解码器，重试重新构造。账号价格、选模资料与原生目录扩展均留在调用协议之外。
+
+思考强度、服务档位、输出详细程度等开放值保留供应商字符串。`ModelParameter` 同时持有有序候选、默认值、展示名称及必要的编码规则。界面直接使用候选值，路由对当前型号做精确校验。增加档位无需修改枚举。默认按调用协议选择字段，供应商的特殊规则由该适配器声明。例如 DeepSeek 标准目录使用顶层 `reasoning_effort`，通用 Responses 使用 `reasoning.effort`。协议分支、连接模式及需要专用处理的媒体编码依然由类型约束。
+
+`reference = { catalog = "gemini", model_id = "gemini-4-hydrogen" }` 可为代理别名指定标准型号。缺省只在账号绑定的内置目录中精确匹配，显式引用必须指向现有内置型号。引用仅提供官方标准价格与只读选模资料，不替换请求型号、协议、权限、能力及预算。账号实际费用遵循本账号策略，配置单价优先于同账号在线报价，引用的官方表只作比较。已冻结的历史账单保持原样。
 
 订阅账号的目录只使用官方 `GET https://api.openai.com/v1/models`（携带所选账号自身令牌），禁止 `client_version` 参数、Codex 亲和身份头、自定义 host 或查询参数。订阅认证、刷新、撤销、目录与推理的 HTTP 请求和其他供应商一致，由 reqwest 按系统及环境代理设置选择连接路径，不单独配置代理或强制直连。代理不改变官方 HTTPS 目标、证书校验与禁止重定向的要求。解码记录 `slug`、`display_name`、`visibility` 以及服务端声明的上下文与能力；界面按官方顺序展示 `visibility = list` 的模型，选择与调用只接受该账号最近一次成功官方目录准入的 `slug`，不以内置名单或手工填写扩大权限，`visibility` 非 `list` 的成员不出现在新会话可选目录，也不主动调用隐藏模型。目录先以账号资格决定集合与顺序，再按 `slug` 合并内置元数据（价格参考、阈值、安全能力与用户元数据覆盖）及既有启用状态。换账号或注册变更清理对应目录身份，同一注册内的刷新不串用资格缓存；已授权注册的最后成功快照遇暂时错误可标记陈旧后继续使用，新注册首次查询失败时不得用本地名单填补，权限失效、退出或注册变更不得沿用旧快照。成功目录剔除失去资格的模型，历史引用保持可读，下一次调用明确要求重新选择模型。普通 API Key 与其他兼容端点的目录机制保持现状。
 
@@ -292,7 +294,7 @@ MiniMax 使用官方标准 `GET /models`。该目录只提供模型标识等基�
 
 模型基础提示词可由同账号的手填模型定义或内置目录提供。账号应用在线目录时忽略 `model_messages.instructions_template`，实时查询和已保存的在线目录缓存遵循同一规则。基础提示词的选用顺序见 [20.6 提示词配置](./20-config.md#206-提示词配置)。
 
-展示名称按「已有手动模型定义的名称 → 在线名称 → 同账号内置名称 → 原始 `model_id`」解析。手动定义复用现有 `additional_models` 或显式模型定义的 `display_name`，不新增独立的内置或在线模型改名设置；在线名称不能覆盖已有手动名称。没有手动名称时，在线 `display_name` 或其协议别名明确提供的非空白值优先，即使该值恰好等于原始 `model_id` 也原样展示；仅在在线未提供名称、为空或仅含空白时回退内置名称。字段是否由在线明确声明与解码器的默认名称须区分，不能仅凭名称与 ID 相同判定缺失。不改变有效名称的大小写、空格或标点，不根据模型 ID 猜测命名，也不得从其他账号补齐名称。此规则同时适用于新发现与既有成功缓存，直接账号查询和规范目录重建须保持一致；不重写在线观察、用户配置、路由或历史快照，模型身份与其他字段的合成规则不受影响。
+展示名称依次采用本账号显式填写的 `display_name`、在线名称、同账号内置名称和原始 `model_id`。没有手动名称时，在线 `display_name` 或其协议别名明确提供的非空白值优先，即使该值恰好等于原始 `model_id` 也原样展示；仅在在线未提供名称、为空或仅含空白时回退内置名称。字段是否由在线明确声明与解码器的默认名称须区分，不能仅凭名称与 ID 相同判定缺失。不改变有效名称的大小写、空格或标点，不根据模型 ID 猜测命名，也不得从其他账号补齐名称。此规则同时适用于新发现与既有成功缓存，直接账号查询和规范目录重建须保持一致；不重写在线观察、用户配置、路由或历史快照，模型身份与其他字段的合成规则不受影响。
 
 账号模型目录将当前在线声明中带整数 `priority` 的模型排在前面，数值越小越靠前。同优先级和未标记成员各自沿用原有的 `model_id` 顺序，整个目录没有可用优先级时也沿用该顺序。优先级来自同一账号最新一次成功的在线目录，沿用 OpenAI 模型目录的字段语义。账号管理与会话模型选择使用同一顺序，会话仍按文本资格和启用状态过滤。
 
@@ -302,7 +304,7 @@ MiniMax 使用官方标准 `GET /models`。该目录只提供模型标识等基�
 
 Native 账号的 `enabled` 是独立于单模型开关的执行准入条件，缺省为 `true`。禁用账号不修改凭据、目录、模型覆盖、保存的路由或预设；账号管理仍可查看和编辑。重新启用仅移除账号这一层限制。
 
-账号配置通过 `model_enabled_overrides` 保存按精确 `model_id` 标识的显式启用意图，`true` 表示强制开启，`false` 表示关闭。缺项时，模型层根据当前账号最后一次成功的在线目录解析默认值：在线成员与独立手填成员默认开启，在线目录中缺席的内置 ID 默认关闭。同 ID 的手动元数据编辑沿用该内置 ID 的默认状态。成功空名单也适用该规则。首次成功前或不支持发现时，使用内置声明并默认开启。查询失败保留上次成功目录及其默认状态。
+账号配置通过 `catalog.models."<型号>".enabled` 保存按精确 `model_id` 标识的显式启用意图，`true` 表示强制开启，`false` 表示关闭。缺项时，模型层根据当前账号最后一次成功的在线目录解析默认值：在线成员与独立手填成员默认开启，在线目录中缺席的内置 ID 默认关闭。同 ID 的手动元数据编辑沿用该内置 ID 的默认状态。成功空名单也适用该规则。首次成功前或不支持发现时，使用内置声明并默认开启。查询失败保留上次成功目录及其默认状态。
 
 线上缺席的内置项仍保留在管理目录中，用户可以从账号模型页开启。显式开关在来源变化、重启及模型重新出现后继续生效；覆盖本身不能创建未知成员，也不能保留已撤下的在线独有模型。管理页直接消费后端解析的 `enabled`。
 
@@ -323,7 +325,7 @@ Native 账号的 `enabled` 是独立于单模型开关的执行准入条件，�
 
 - 最大上下文取 `max_context_window`，缺失时取 `context_window`。两者都缺失时保留未知，允许发起文本调用。
 - 默认自动压缩阈值全协议（Gemini、OpenAI 及兼容协议等）共享同一解析实现，均以 `context_window`（缺失时取 `max_context_window`）乘以 9 再除以 10 向下取整作为 90% 安全上限：
-  - **内置模型及命中内置 ID 的目录成员**（含在 `Bundled` 目录中用 `additional_models` 仅做同 ID 微调的成员）：当存在显式 `auto_compact_token_limit`（如内置 Gemini 4 的 `512,000` 或在线字段）且同时已知上下文窗口时取显式值与 90% 上限的较小值；未声明显式值时取 90% 上限；两者皆缺失时不启用自动压缩。
+  - **内置模型及命中内置 ID 的目录成员**（含在绑定内置目录的账号中用 `catalog.models` 仅做同 ID 微调的成员）：当存在显式 `auto_compact_token_limit`（如内置 Gemini 4 的 `512,000` 或在线字段）且同时已知上下文窗口时取显式值与 90% 上限的较小值；未声明显式值时取 90% 上限；两者皆缺失时不启用自动压缩。
   - **在线发现但无内置对应的模型，以及非内置手动配置模型**：未显式声明 `auto_compact_token_limit` 时，采用 `256,000`（`DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT`）作为默认回退阈值——若已声明上下文窗口，则取 `min(256,000, floor(window × 9 / 10))`（若 90% 向下取整为 `0` 则保持不启用）；若上下文窗口未知，则直接取 `256,000` 并保持 `context_window` 未知，且不将该回退值回写进用户配置文件。若显式声明了 `auto_compact_token_limit`，则遵循显式值（已知上下文时仍受 90% 安全上限约束）。
 - 用户可按账号和模型保存正整数阈值，最大为最大上下文的 90%（含边界，向下取整）。新阈值超限会提示修改。目录之后降容会约束生效阈值，保留用户原设置。删除覆盖即恢复当时的目录默认。最大输出只描述一次生成的输出限制。
 - **请求期冻结**：每次模型调用在请求准备阶段将已解析的 `context_window`、`max_context_window` 与 `auto_compact_limit` 一并冻结到请求及结果回执中，历史记录解码时若缺失这些可选字段则保持为未知，绝不读取当前目录或当前配置回填历史。
@@ -347,16 +349,20 @@ Native 账号的 `enabled` 是独立于单模型开关的执行准入条件，�
 
 ## 6.8 模型可调参数
 
-推理强度（`effort`）并非全局固定的静态枚举，而是由模型自身声明的可调参数（通用参数机制的首个应用，同一结构可扩展至 `thinking`、`verbosity` 等参数）。模型目录独占维护参数的候选值域、显示名称、默认候选值以及线协议写入规则表（`wire` 规则），角色路由仅保存当前选中的候选值：
+推理强度（`effort`）由型号声明。模型目录维护候选值、显示名称、默认值和请求写入规则（`wire`）。角色路由只保存选中的候选值。
 
 - **声明结构与选择优先级**：每个参数声明包含参数名（如 `effort`）、可选显示名、有序候选值列表、可选默认候选值以及按候选值索引的静态写入规则表。生效候选值的选择优先级依次为：有效的用户显式选择 > 配置默认值 > 模型声明默认值 > 候选列表首项。若模型未声明 `effort` 参数，则角色路由中的对应选择必须为空，最终请求体亦不注入任何默认推理字段。
 - **点分路径写入与移除规则**：每条写入规则由 `set` 列表（形如 `reasoning.effort`、`thinking.type` 的嵌套点分路径及目标字符串值）和 `remove` 列表（待移除的点分路径）组成。组装请求体时按点分路径逐层写入或移除 JSON 字段，移除不存在的字段时静默忽略。
+
+在线目录、账号补充的候选值和手动型号共用实际调用协议的参数映射。供应商适配器可以指定该协议使用的字段和启用思考所需的请求选项，账号显式提供的 `wire` 优先。Gemini 目录中的 `thinking` 只声明思考能力，不能据此推断支持哪些强度。仅声明能力时，按协议选项发送 `includeThoughts`，不写入 `thinkingLevel`。
 
 各厂商协议的 `effort` 线协议映射规则如下（本文为唯一权威源）：
 
 | 厂商协议 / 模型系列 | 候选值域（`candidates`） | 字段写入规则（`set`） | 字段移除规则（`remove`） |
 | --- | --- | --- | --- |
-| OpenAI | 模型有效声明的候选集（内置源自协议 crate 的 Rust 声明，在线源自 API） | `reasoning.effort` = 选中值 | — |
+| Gemini GenerateContent | 型号声明的字符串 | `generationConfig.thinkingConfig.thinkingLevel` = 选中值 | — |
+| 通用 Chat Completions | 型号声明的字符串 | `reasoning_effort` = 选中值 | — |
+| OpenAI Responses | 模型有效声明的候选集（内置源自协议 crate 的 Rust 声明，在线源自 API） | `reasoning.effort` = 选中值 | — |
 | DeepSeek | 模型有效声明的候选集（内置源自协议 crate 的 Rust 声明，在线源自 API） | `reasoning_effort` = 选中值（存在 `effort` 时固定注入 `thinking.type = enabled` 作为基础请求体） | — |
 | 智谱通用模型 | `none` / `enabled` | `thinking.type` = 选中值 | — |
 | `GLM-5.2` | `none` / `high` / `max` | `high` / `max`：设置 `reasoning_effort` + `thinking.type = enabled` + `thinking.clear_thinking = false`；`none`：设置 `thinking.type = disabled` | `none` 时移除 `reasoning_effort` |
@@ -379,7 +385,7 @@ Native 账号的 `enabled` 是独立于单模型开关的执行准入条件，�
 
 ### 模型家族预设
 
-同一厂商旗下的模型通常共享能力矩阵、截断策略、可调参数声明与基础请求体。保留在 Rust 源码中的内置目录使用模型家族（`ModelFamily`）预设封装共性配置，具体型号仅声明差异字段（如 MiMo、智谱文本及视觉系列、智谱 Coding Plan Responses 系列）；OpenAI 与 DeepSeek 的内置默认定义则直接以统一模型声明数据文件发布。模型计价（`ModelPricing`）独立于模型家族定义。
+内置目录使用 `ModelFamily` 共享能力、截断策略、可调参数与基础请求体。各供应商按型号声明差异、标准身份和标准费率。`ModelFamily::instantiate` 分别生成调用配置与计价资料。推理和自动审查使用相同的调用身份，目录记录的获取时间和排序变化不会引起模型重新绑定。
 
 ### 完整助手回放（Assistant Replay）
 

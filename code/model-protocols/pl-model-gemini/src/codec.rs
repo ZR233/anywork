@@ -1,9 +1,7 @@
 use pl_model_wire::completion::{CompletionRequest, ModelContextItem};
-use pl_model_wire::model::ModelDefinition;
+use pl_model_wire::model::ModelSpec;
 use pl_model_wire::protocol::{ProtocolEndpoint, WireApi};
-use pl_model_wire::wire_codec::{
-    EncodeHttpRequestInput, PreparedHttpRequest, WireCodec, WireStreamDecoder,
-};
+use pl_model_wire::wire_codec::{EncodeHttpRequestInput, WireCodec};
 use pl_protocol::{PureError, Result};
 
 use crate::request::build_http_request;
@@ -14,10 +12,15 @@ pub static GEMINI_WIRE_CODEC: GeminiWireCodec = GeminiWireCodec;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GeminiWireCodec;
 
+impl GeminiWireCodec {
+    pub fn stream_decoder(&self) -> Box<dyn pl_model_wire::wire_codec::WireStreamDecoder> {
+        Box::new(GeminiStreamDecoder::new())
+    }
+}
 impl WireCodec for GeminiWireCodec {
     fn foreign_call_id(
         &self,
-        _model: &ModelDefinition,
+        _model: &ModelSpec,
         source: WireApi,
         call: &pl_model_wire::completion::ToolCall,
     ) -> String {
@@ -62,11 +65,11 @@ impl WireCodec for GeminiWireCodec {
     fn validate_context(
         &self,
         _endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &ModelSpec,
         isolation: &str,
         request: &CompletionRequest,
     ) -> Result<()> {
-        self.validate_context_items(model.extra.binding.transport.protocol, &request.input)?;
+        self.validate_context_items(model.binding.api(), &request.input)?;
         if request.replay_spans.iter().any(|span| {
             span.source_isolation
                 .as_deref()
@@ -89,23 +92,18 @@ impl WireCodec for GeminiWireCodec {
         Ok(())
     }
 
-    fn encode_http_request(
+    fn prepare_attempt(
         &self,
         input: EncodeHttpRequestInput<'_>,
-    ) -> Result<PreparedHttpRequest> {
+    ) -> Result<pl_model_wire::wire_codec::PreparedAttempt> {
         if input.is_compaction || input.compaction_body.is_some() {
             return Err(PureError::ConfigError(
                 "Gemini generateContent does not support remote compaction".into(),
             ));
         }
-        build_http_request(input.request, input.model)
-    }
-
-    fn new_stream_decoder(
-        &self,
-        _api: WireApi,
-        _request_body: &serde_json::Map<String, serde_json::Value>,
-    ) -> Box<dyn WireStreamDecoder> {
-        Box::new(GeminiStreamDecoder::new())
+        Ok(pl_model_wire::wire_codec::PreparedAttempt {
+            request: build_http_request(input.request, input.model)?,
+            decoder: self.stream_decoder(),
+        })
     }
 }

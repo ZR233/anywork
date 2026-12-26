@@ -1,6 +1,6 @@
 use pl_model::{
     completion::{CompletionRequest, Message, MessageContent, MessageRole},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     runtime::{ModelInvocationContext, ModelSession},
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
@@ -23,15 +23,15 @@ fn request(prompt: &str) -> CompletionRequest {
         .build()
 }
 
-fn model(model_id: &str, profile: ModelTransportProfile) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.extra.binding.set_transport(profile);
+fn model(model_id: &str, profile: ModelTransportProfile) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.binding.set_transport(profile);
     model
 }
 
 async fn complete(
     fixture: &FixtureServer,
-    model: ModelDefinition,
+    model: CatalogModel,
     request: CompletionRequest,
     session: ModelSession,
 ) -> pl_model::completion::CompletionResponse {

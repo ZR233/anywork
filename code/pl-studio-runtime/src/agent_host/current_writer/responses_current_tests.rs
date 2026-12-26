@@ -25,7 +25,7 @@ use any_agent::{
 use anyhow::{Context, Result, bail, ensure};
 use pl_model::{
     completion::{ModelStreamCurrent, ModelStreamCurrentState, ModelStreamToolInputPhase},
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     runtime::ThreadModel,
 };
 use pl_provider_fixture::{
@@ -335,8 +335,8 @@ async fn responses_http_sse_keeps_open_stream_volatile_and_saves_final_handoff()
     let mut owners = Vec::new();
     let mut turn: Option<TurnTask> = None;
     let exercise = timeout(DEADLINE, async {
-        let mut model = ModelDefinition::compatible("current-model");
-        model.extra.binding.set_transport(ModelTransportProfile::responses_http());
+        let mut model = CatalogModel::compatible("current-model");
+        model.spec.binding.set_transport(ModelTransportProfile::responses_http());
         let factory = ModelFactory::new(ThreadModel::new(pl_model::runtime::new_with_account_id(
             "fixture", pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()), model,
         )?, None));

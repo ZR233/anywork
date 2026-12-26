@@ -2,6 +2,7 @@
 #[cfg(feature = "config-document-migration")]
 mod account;
 mod billing;
+mod catalog;
 #[cfg(feature = "config-document-migration")]
 pub(crate) mod chatgpt;
 #[cfg(feature = "config-document-migration")]
@@ -34,6 +35,9 @@ fn identity<T: PartialEq>(old: Option<T>, new: Option<T>, field: &str) -> Result
 }
 
 pub fn migrate_cached_model(value: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    if value.get("base").is_some() {
+        return catalog::upgrade_cached(value);
+    }
     let legacy: wire::ModelInfo = serde_json::from_value(value)?;
     let observation = legacy.observation.clone();
     let binding = serde_json::to_value(&legacy.binding)?;
@@ -46,5 +50,5 @@ pub fn migrate_cached_model(value: serde_json::Value) -> anyhow::Result<serde_js
     if let Some(observation) = observation {
         next["observation"] = serde_json::to_value(observation)?;
     }
-    Ok(next)
+    catalog::upgrade_cached(next)
 }

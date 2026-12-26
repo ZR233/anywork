@@ -36,12 +36,13 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 启动时校验版本键并直接解码当前主配置和用户 Profile。Settings、Catalog、附件清单和会话布局各自采用同样的当前版本读取方式。升级入口复用已构建的迁移链。配置迁移准备阶段共享同一次主文档解析的结果，用于目标配置与旧资源提取。
 
 现役配置迁移窗口（更早的历史版本已在截断点正式退役，遇到时按 fail-closed 返回明确错误，绝不删除或静默覆盖磁盘原件）：
-- **主配置 `34 → 35 → 36 → 37 → 38 → 39`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
+- **主配置 `34 → 35 → 36 → 37 → 38 → 39 → 40`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
   - `34 → 35`：将内建工作模式路由从 `mode.simple` 与 `mode.task` 收敛为唯一的 `mode.auto`（优先继承原 `mode.task` 路由，缺失时回退原 `mode.simple` 路由），移除旧双模式路由键。
   - `35 → 36`：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered`、`subscription`、`noCharge`、`unknown`），保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 默认保持 `overage = unknown`，同时模型费率字段升级为精确十进制 `Decimal`。
   - `36 → 37`：为 Native 账号引入账号级 `remote_compaction_policy` 并迁出旧全局压缩策略。
   - `37 → 38`：将 OpenAI 订阅认证演进为 `chatGpt` SIWC 注册，旧 Codex 订阅标记为需重新授权并退役旧凭据。
   - `38 → 39`：为 Native 账号引入可选 `response_idle_timeout_secs`（`15..=3600` 秒）；既有账号显式迁移为 `None`（运行时继承统一的 300 秒默认响应空闲超时）。
+  - `39 → 40` 将手填模型、开关、连接方式和压缩阈值按精确型号汇入同一张表。旧手填项保留成员身份，单独保存的设置不会新增成员。保留账号、凭据关联、配置费率来源、默认档位和特殊请求映射。
 - **用户 Profile `1 → 2 → 3`**（并继续保留专属无版本旧 `provider/model` 单文件导入）：`1 → 2` 将 Native 账号、模型、effort 与指令迁入封闭 `binding`；`2 → 3` 移除 ACP 进程内 `connection_revision`，改为直接引用稳定用户级 ACP ID。
 
 （早期 `18 → 33` 主配置链、`planner`/`Provider→Account` 术语迁移及 `[mcp]` 单文件拆迁已在历史版本完成；现行代码不再内置这些前置链路。）
@@ -68,7 +69,7 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 
 文件级 schema 规则统一见 [17.11](./17-studio-storage.md#现役-toml-文档的独立格式迁移)。主配置与用户 Profile 各有独立整数版本，以对应代码为准，不以主配置版本判断 Profile 是否需升级。Profile 1→2 把原 Native 账号、模型、effort 与指令完整迁入封闭 `binding`，保留显示信息、启用状态、工作区模式和凭据关联；后续 ACP 绑定迁移移除旧进程内连接修订，只引用用户级接入 ID，不制造 Native 占位值。主配置已经是当前版本时，后来导入的旧 Profile 仍在启动/显式导入边界独立升级。普通查询与订阅只读取已发布的 definition/binding 描述，不执行迁移写回；Native 历史的冻结 Profile 格式不受本配置迁移影响。
 
-Profile 的专属无版本 DTO 分别接收 `provider` / `account_id` 与 `model` / `model_id`：单旧键、单新键、同值双键或能确定唯一完整身份的混合可导入；冲突、缺身份、类型错误及未知结构均拒绝。已有根版本绝不回退无版本导入。格式升级保留 `enabled=false` 等用户选择；主配置 26→27 仅将原禁用模型转换为 `model_enabled_overrides=false`，不为其他模型补造显式 true。
+Profile 的专属无版本 DTO 分别接收 `provider` / `account_id` 与 `model` / `model_id`：单旧键、单新键、同值双键或能确定唯一完整身份的混合可导入；冲突、缺身份、类型错误及未知结构均拒绝。已有根版本绝不回退无版本导入。格式升级保留 `enabled=false` 等用户选择，未设置开关的型号仍然沿用目录默认值。
 
 联合引用校验针对真正待提交的迁移候选。已经是当前格式且不需要替换的 Profile 只验证版本、结构与字段；若其账号或模型已由正常设置操作删除，继续沿用 Profile 目录的不可用诊断和可编辑状态，不将该资源的路由不可用升级为整个应用启动失败。禁用 Profile 同样保留这一行为；待导入或升级的候选仍须在提交前通过联合引用校验。
 
@@ -100,13 +101,13 @@ Antigravity 是普通定义的内置启动模板，其受管安装、固定发�
 
 所有已启用的 ACP 账户在产品装配完成及有效配置提交后后台准备同一受管实例并检查既有登录态，普通 command 与已准备的模板采用同一生命周期。缺失程序、安装或不兼容协议明确阻塞；不自动安装或交互登录。临时连接故障在旧资源回收后持续退避重连，禁用、删除、连接定义变化及退出取消重连和所属操作；不重放活动会话或结果未知的请求。此行为不增加配置字段或改变文件格式，不阻塞产品启动，查询与订阅仍是纯读取。连接与认证状态分别观察，详见 [28](./28-acp.md)。
 
-每个原生账号的模型目录独立保存按 `model_id` 索引的自动压缩阈值覆盖值（正整数词元数），内置（`bundled`）、附加（`additional`）与显式（`explicit`）模型共用同一解析规则。缺省时采用模型目录给出的 Codex 默认压缩阈值。显式阈值受最大上下文的 90% 约束，恢复默认只删除该模型的覆盖。配置格式 34 使用 `base.slug` 标识手填模型。未编辑的内置与在线字段只在运行时合成，详细结构与公式见 [模型协议](./06-model.md#上下文窗口自动压缩阈值与远程压缩)。
+各账号在 `catalog.models."<型号>".auto_compact_limit` 保存压缩阈值。显式阈值为正整数，不能超过最大上下文的 90%。恢复默认只删除该字段。未编辑的内置与在线字段只在运行时合成，详细结构与公式见 [模型协议](./06-model.md#上下文窗口自动压缩阈值与远程压缩)。
 
 账号详情的阈值输入与比例预设仅建立呈现草稿，点击「保存」才提交该模型的设置意图；「恢复自动」显式清除覆盖。配置所有者继续接受精确正整数并沿现有模型策略解析最终有效值，界面不另建安全上限算法或把所有模板默认值固定成同一比例。有效值与保存意图因安全策略不同须明确展示，不能静默改写用户输入；该交互不改变配置格式、命令身份或既有 CAS 顺序。
 
 模块职责边界如下：
 - **`pl-model`**：拥有产品无关的模型配置值对象，包括角色路由配置（`account_id`、`model_id`、`effort` 的校验与解析）、账号配置与模型路由配置，负责将路由解析为运行时端点与唯一选中的不可变模型信息，不执行文件 I/O 或路径定位。
-- **`pl-studio-migration` / `pl-studio-runtime`**：`pl-studio-migration` 拥有现役主配置与用户智能体模板 TOML 编解码及 `34→36` / `1→3` 类型迁移链；`pl-studio-runtime` 拥有配置文件路径、可恢复迁移协调与系统凭据联合提交、默认值、系统指令、技能、MCP、运行时声明、`disabled_system_agents`、UI 配置与逐文件保存，并在同一发布边界区分磁盘期望配置与非持久化在线模型目录覆盖层（overlay），保存操作绝不将在线发现的模型写入 `additional_models` 或转存为自定义模型。
+- **`pl-studio-migration` / `pl-studio-runtime`**：`pl-studio-migration` 拥有现役主配置与用户智能体模板 TOML 编解码及 `34→40` / `1→3` 类型迁移链；`pl-studio-runtime` 拥有配置文件路径、可恢复迁移协调与系统凭据联合提交、默认值、系统指令、技能、MCP、运行时声明、`disabled_system_agents`、UI 配置与逐文件保存，并在同一发布边界区分磁盘期望配置与非持久化在线模型目录覆盖层（overlay），保存操作只写入用户明确配置的字段，在线成员不会自动变成手填成员。
 
 `[ui]` 配置段持有界面偏好，包括 `follow_active_turn`（默认 `true`）、`compact_timeline`（默认 `false`）及侧栏布局和固定项目／会话选择；视觉主题不属于持久化配置项。
 
@@ -117,7 +118,7 @@ Antigravity 是普通定义的内置启动模板，其受管安装、固定发�
 ### 20.2.1 账号与模型启用、计费类别及分发默认设置
 
 - **Native 账号启用（`enabled`）**：位于单个账号配置，省略为 `true`，`false` 禁止使用该账号执行模型请求但保留配置、凭据与选择。设置写入复用账号配置的原所有者和修订校验，仅提交账号启用意图，不批量改写单模型覆盖。保存后账号观察和有效模型选择资格均更新；现有会话的下一次模型调用也受此约束（见 [模型选择资格](./06-model.md#模型启用状态与统一选择资格)）。ACP 沿用独立的连接准入规则。
-- **模型启用覆盖（`model_enabled_overrides`）**：保存精确 `model_id` 到布尔值的映射，缺省为空。条目为强制开启或关闭，缺项使用 [模型目录默认规则](./06-model.md#模型启用状态与统一选择资格)。成功在线目录中缺席的内置模型默认关闭，仍可在账号模型页手动开启。来源变化、成功空名单或重启保留已保存意图。模型启用状态切换复用独立类型化变更命令（携带 `operationId`、`accountId`、`modelId` 与 `enabled`），只更新指定成员的覆盖，提交后同时推进设置水位与目录资格水位。模型配置快照以 `modelEnabledOverrides` 发布期望配置，目录快照发布已解析的 `enabled`。既有路由因禁用而不可用时保留原选择并标记 `unavailable`。
+- **模型启用覆盖（`catalog.models."<型号>".enabled`）**：保存精确 `model_id` 到布尔值的映射，缺省为空。条目为强制开启或关闭，缺项使用 [模型目录默认规则](./06-model.md#模型启用状态与统一选择资格)。成功在线目录中缺席的内置模型默认关闭，仍可在账号模型页手动开启。来源变化、成功空名单或重启保留已保存意图。模型启用状态切换复用独立类型化变更命令（携带 `operationId`、`accountId`、`modelId` 与 `enabled`），只更新指定成员的覆盖，提交后同时推进设置水位与目录资格水位。模型配置快照以 `modelEnabledOverrides` 发布期望配置，目录快照发布已解析的 `enabled`。既有路由因禁用而不可用时保留原选择并标记 `unavailable`。
 - **账号计费策略（`billing_policy`）**：作为账号实际计费意图的唯一持久化事实源，区分 `metered | subscription | noCharge | unknown`。按量策略携带费率来源，订阅策略明确超额部分为未知、套餐内包含或按量结算；订阅身份本身不证明零费用。省略策略时按明确模板与权威端点自动推导，显式策略优先且不被端点变化静默覆盖；显式 `unknown` 与省略不同，自动推导结果不回写为用户覆盖。`billingKind` 继续作为展示和筛选用的类别投影，不再将旧 `billing_kind` 作为现行配置字段。公开标准价与该策略分开，不因选模统一 USD 而改变实际扣费语义。
 - **子智能体分发默认设置（`[delegation]`）**：保存 `mode = profile | automatic`（默认 `profile`）与 `preference = economy | balanced | fast`（默认 `balanced`）。两个字段各自使用独立的类型化设置命令，仅改变未来新建会话的默认值；已建会话在创建准入时冻结解析后的非空枚举，后续不再回读全局默认设置（见 [12](./12-collaboration.md) §12.7）。
 
@@ -186,8 +187,7 @@ template = "deepseek"
 protocol = "deep_seek"
 
 [models.accounts.deepseek.catalog]
-source = "bundled"
-catalog = "deepseek"
+bundled = "deepseek"
 ```
 
 ## 20.5 账号与模型目录
@@ -205,12 +205,12 @@ Runtime 发布的目录修订同时覆盖完整的能力补齐后快照与 `pl-m
 `models.accounts` 支持保存多个账号实例，同一账号模板可重复创建多个实例（唯一性仅约束映射表键名）。每个账号实例持久化以下内容：
 - **协议与模板身份**：明确的厂商协议适配选择 `protocol`、可选的 `template` 模板身份（完全自定义账号可不保存 `template`）。
 - **实例连接字段**：显示名称 `name`、服务端点 `base_url`、环境变量引用 `bearer_token_env`、自定义请求头 `http_headers`、工具协议策略 `tool_wire_policy` 与补丁工具类型 `apply_patch_tool_type`。`apply_patch_tool_type = "freeform"` 表示该实例允许把内置补丁工具下发为 freeform（custom）工具；缺省值或非原生 custom 线协议时使用函数回退声明（形态与判定条件见 [09](./09-tool-runtime.md) §9.8）。
-- **模型目录（`catalog`）**：分为 `Bundled { catalog, additional_models, connection_overrides }` 或 `Explicit { models, connection_overrides }`。
+- **模型目录（`catalog`）** 可用 `bundled` 绑定内置目录。`models` 以精确型号为键，每项仅记录用户显式设置。`manual = true` 创建手动成员，省略时仅补充内置或在线成员。`reference` 可指定内置目录与标准型号，`pricing` 保存账号单价。账号编辑界面保留未编辑的配置字段。
 - **端点服务能力（`capabilities`）**：分为 `TemplateDefaults`（判别值为 `capabilities.source = "template_defaults"`，默认继承权威模板声明的服务能力）或显式声明的服务能力（自定义账号默认无附加服务能力）。
 
 账号声明的保存资格与模型的路由可用性分开校验。Native 账号允许在尚未配置任何模型时保存，空 `Explicit` 目录本身不构成声明错误；保存、启动及重载保留这个空目录，不补造模型、在线发现能力或默认路由。名称、端点、协议、模板、凭据和覆盖仍遵循既有校验，已有路由与模型引用的完整性约束不因允许空目录而放宽。没有可用模型的账号不能设为默认，也不能解析为可执行路由；创建后设默认仍是创建确认后的独立操作，失败保留已创建身份，用户补齐模型后仅重试剩余意图。
 
-路由解析根据当前路由选中的模型绑定与连接覆盖（`connection_overrides`）确定传输协议（`Responses`、`ChatCompletions` 或 `GeminiGenerateContent`）与连接方式（`HTTP` 或 `WS`），再结合账号的厂商协议适配、端点地址、凭据头方案（`AuthorizationBearer` 或 Google `XGoogApiKey`）、凭据与服务能力组装为运行时路由；合法传输组合矩阵为 `Responses + WS/HTTP`、`ChatCompletions + HTTP` 与 `GeminiGenerateContent + HTTP`。内置 `vertex-ai`（环境变量 `GCP_API_KEY`，关闭在线 `/models` 发现）与 `gemini`（环境变量 `GEMINI_API_KEY`，支持 `/models` 分页发现）两个模板共用 `protocol = "gemini"`。
+路由解析根据当前路由选中的模型绑定与连接覆盖（`catalog.models."<型号>".connection`）确定传输协议（`Responses`、`ChatCompletions` 或 `GeminiGenerateContent`）与连接方式（`HTTP` 或 `WS`），再结合账号的厂商协议适配、端点地址、凭据头方案（`AuthorizationBearer` 或 Google `XGoogApiKey`）、凭据与服务能力组装为运行时路由；合法传输组合矩阵为 `Responses + WS/HTTP`、`ChatCompletions + HTTP` 与 `GeminiGenerateContent + HTTP`。内置 `vertex-ai`（环境变量 `GCP_API_KEY`，关闭在线 `/models` 发现）与 `gemini`（环境变量 `GEMINI_API_KEY`，支持 `/models` 分页发现）两个模板共用 `protocol = "gemini"`。
 
 MiniMax 的按量模板 `minimax`／`minimax-cn` 与订阅模板 `minimax-m-plan`／`minimax-cn-m-plan` 同用 `protocol = "minimax"` 与 HTTP Chat Completions。按量和订阅凭据独立，模板决定默认计费意图和用量查询种类；明确属于另一类型的 Key 被拒绝，不根据 Key 选择或切换付费模板。两种计费方式共用同区模型定义和参考费率，订阅默认不生成按量费用估算；用户显式选择 `metered` 时，参考价只用于[本地费用估算](./06-model.md#本地费用估算与历史账单不可变性)，不改变凭据、用量查询或实际扣费。需要更换区域时选择对应的模板和凭据，不把另一地区的费率和端点混用。原生视频上传仅在官方端点使用，账号端点改为网关时不继承超出通用聊天 API 的上传能力。
 
@@ -234,13 +234,13 @@ MiniMax 账号用量按模板和地区分派：按量读同区官方 `/account/q
 
 使用 API Key 或 ChatGPT 订阅访问官方 OpenAI API（`https://api.openai.com/v1`）时，自动添加的 `x-client-request-id` 按[请求追踪约定](https://developers.openai.com/api/reference/overview)为每次 HTTP 请求或 WebSocket 握手生成独立 UUID，重试也会更新。它不参与连接复用判断。兼容网关沿用会话标识。
 
-手填模型通过 `extra.binding.request.protocol` 配置。Chat Completions 的 `sendSessionAffinityHeaders` 显式开关优先于默认值，开启后仍不写入请求体缓存键。普通 Responses 和 Chat Completions 的 `sessionAffinityFormat` 可选 `openai`、`openai-nosession` 或 `openrouter`。其中 `openai-nosession` 仅省略 `session-id` 或 `session_id`，其他头保持 OpenAI 格式。Responses 禁用显式缓存键时同时停用自动会话头。订阅格式固定。自动识别使用解析出的主机名，不从模型名和路径中的域名片段推断。
+手填模型通过 `catalog.models."<型号>".protocol` 配置。Chat Completions 的 `sendSessionAffinityHeaders` 显式开关优先于默认值，开启后仍不写入请求体缓存键。普通 Responses 和 Chat Completions 的 `sessionAffinityFormat` 可选 `openai`、`openai-nosession` 或 `openrouter`。其中 `openai-nosession` 仅省略 `session-id` 或 `session_id`，其他头保持 OpenAI 格式。Responses 禁用显式缓存键时同时停用自动会话头。订阅格式固定。自动识别使用解析出的主机名，不从模型名和路径中的域名片段推断。
 
-内置、在线和手填模型统一解析为 `ModelDefinition`。账号配置中的手填条目以 `base.slug` 为身份，可按需声明 Codex 基础字段与项目扩展字段。项目能力声明补充可发送的模态、来源、编码与体积限制，纯文本路由只需账号连接信息与模型标识。完整字段与合成顺序见[模型定义](./06-model.md#67-模型目录启用资格与远程压缩)。
+手填、内置和在线成员共用账号内的一次解析。`ModelSpec` 保存实际调用属性，`ModelRates` 保存标准身份和报价。完整字段与合成顺序见[模型定义](./06-model.md#67-模型目录启用资格与远程压缩)。
 
 公开标准费率使用 `standard_tariffs` 列表；每项独立保留币种、来源、核验日期和阶梯/时段条件。旧单表仅在相应版本解码或迁移边界转为列表，不丢失原币种和条件，不补造缺失的 USD 价格。现行运行模型与目录消费列表，历史账单保留既有冻结快照，不因格式升级重新计价。账号实际费率仍由 `billing_policy` 的费率选择表达，不将多币种参考表混为多笔实际扣费。
 
-自动分发仍保持不计费、订阅、按量的经济性优先顺序。同类价格比较使用共享解析器按当前时间、零 token 取得的官网 USD 基准单价，既不换汇比较本币裸数值，也不估算未来上下文费用。显式声明的模型还可在与 `base`、`extra` 同级的 `reference_usd_per_mtok` 中提供独立的选模参考价。该字段对主智能体可见，包含每百万 token 的 `input`、`output` 和可选 `cacheRead`、`cacheWrite` 非负十进制字符串，仅在缺少官方报价时展示。此价格不证明账户额度、认证可用性或实际扣费。计价与快照细节统一见[本地费用估算与历史账单不可变性](./06-model.md#本地费用估算与历史账单不可变性)。
+自动分发仍保持不计费、订阅、按量的经济性优先顺序。同类价格比较使用共享解析器按当前时间、零 token 取得的官网 USD 基准单价，既不换汇比较本币裸数值，也不估算未来上下文费用。账号可以在 `catalog.models."<型号>".reference_usd_per_mtok` 中提供独立的选模参考价。该字段对主智能体可见，包含每百万 token 的 `input`、`output` 和可选 `cacheRead`、`cacheWrite` 非负十进制字符串，仅在缺少官方报价时展示。此价格不证明账户额度、认证可用性或实际扣费。计价与快照细节统一见[本地费用估算与历史账单不可变性](./06-model.md#本地费用估算与历史账单不可变性)。
 
 展示名称沿用同一优先级。已有手动模型的 `display_name` 优先于在线名称；没有手动名称时优先采用明确的非空白在线名称，缺失时才使用内置名称及原始 ID，具体规则由 [06](./06-model.md#67-模型目录启用资格与远程压缩) 统一定义。账号编辑页已支持手动模型的显示名称，不另设内置或在线模型的独立改名开关。
 

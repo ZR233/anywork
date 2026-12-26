@@ -13,14 +13,14 @@ pub fn supports_input(modality: crate::model::ModelModality) -> bool {
     matches!(modality, Text | Image | File)
 }
 
-pub fn restrict_inputs(model: &mut crate::model::ModelDefinition) {
+pub fn restrict_inputs(model: &mut crate::model::CatalogModel) {
     model
-        .extra
+        .spec
         .capabilities
         .input
         .retain(|input| supports_input(input.modality));
     model
-        .extra
+        .spec
         .binding
         .request
         .media

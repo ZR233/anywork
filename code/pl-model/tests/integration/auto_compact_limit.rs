@@ -7,20 +7,20 @@ use pl_model::config::{
     ModelRouteConfig,
 };
 use pl_model::model::{
-    AutoCompactDefaultPolicy, DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT, ModelDefinition,
+    AutoCompactDefaultPolicy, CatalogModel, DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT,
 };
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
-fn model(model_id: &str, capacity: Option<u64>) -> ModelDefinition {
-    let mut model = ModelDefinition::compatible(model_id);
-    model.base.context_window = capacity;
-    model.base.max_context_window = capacity;
-    model.extra.max_output_tokens = None;
+fn model(model_id: &str, capacity: Option<u64>) -> CatalogModel {
+    let mut model = CatalogModel::compatible(model_id);
+    model.spec.metadata.context_window = capacity;
+    model.spec.metadata.max_context_window = capacity;
+    model.spec.max_output_tokens = None;
     model
 }
 
-fn provider(models: Vec<ModelDefinition>) -> AccountConfig {
+fn provider(models: Vec<CatalogModel>) -> AccountConfig {
     AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::compatible_endpoint(
             "Fixture",
@@ -37,12 +37,12 @@ fn config(provider: AccountConfig) -> AgentModelConfig {
     }
 }
 
-fn resolved(account: &AccountConfig, model: &ModelDefinition) -> Option<u64> {
+fn resolved(account: &AccountConfig, model: &CatalogModel) -> Option<u64> {
     account
         .effective_catalog(None)
         .unwrap()
         .into_iter()
-        .find(|entry| entry.model.base.slug == model.base.slug)
+        .find(|entry| entry.model.spec.metadata.model_id == model.spec.metadata.model_id)
         .unwrap()
         .context
         .auto_compact_limit
@@ -53,7 +53,7 @@ fn catalog_filter_route_and_descriptor_share_context_resolution() {
     use pl_model::model::ModelContextUnavailable;
     use pl_model::{config::model_descriptor, model::ModelType};
     let mut exhausted = model("exhausted", Some(100));
-    exhausted.extra.max_output_tokens = Some(100);
+    exhausted.spec.max_output_tokens = Some(100);
     let account = provider(vec![
         model("unknown", None),
         exhausted,
@@ -67,7 +67,7 @@ fn catalog_filter_route_and_descriptor_share_context_resolution() {
             .effective_models(Some(ModelType::Text))
             .unwrap()
             .iter()
-            .map(|model| model.base.slug.as_str())
+            .map(|model| model.spec.metadata.model_id.as_str())
             .collect::<Vec<_>>(),
         ["exhausted", "tiny", "unknown", "valid"]
     );
@@ -82,7 +82,7 @@ fn catalog_filter_route_and_descriptor_share_context_resolution() {
         let config = config(account.clone());
         let route = ModelRouteConfig {
             account_id: AccountId::new("fixture").unwrap(),
-            model_id: entry.model.base.slug.clone(),
+            model_id: entry.model.spec.metadata.model_id.clone(),
             effort: None,
         };
         assert_eq!(
@@ -91,7 +91,7 @@ fn catalog_filter_route_and_descriptor_share_context_resolution() {
                 .is_ok(),
             available
         );
-        match entry.model.base.slug.as_str() {
+        match entry.model.spec.metadata.model_id.as_str() {
             "unknown" => {
                 assert_eq!(entry.context.context_window, None);
                 assert_eq!(
@@ -111,7 +111,7 @@ fn catalog_filter_route_and_descriptor_share_context_resolution() {
         }
     }
     let mut inconsistent = model("invalid", Some(100));
-    inconsistent.base.max_context_window = Some(99);
+    inconsistent.spec.metadata.max_context_window = Some(99);
     assert_eq!(
         inconsistent
             .resolve_context(None, AutoCompactDefaultPolicy::Bundled)
@@ -123,13 +123,13 @@ fn catalog_filter_route_and_descriptor_share_context_resolution() {
 #[test]
 fn route_defaults_reserve_output_within_the_current_capacity() {
     let mut preset = model("preset", Some(400_000));
-    preset.base.auto_compact_token_limit = Some(150_000);
+    preset.spec.metadata.auto_compact_token_limit = Some(150_000);
     let mut current_window = model("current", Some(100_000));
-    current_window.base.max_context_window = Some(400_000);
+    current_window.spec.metadata.max_context_window = Some(400_000);
     let mut maximum_only = model("maximum", None);
-    maximum_only.base.max_context_window = Some(200_000);
+    maximum_only.spec.metadata.max_context_window = Some(200_000);
     let mut reserved = model("reserved", Some(400_000));
-    reserved.extra.max_output_tokens = Some(128_000);
+    reserved.spec.max_output_tokens = Some(128_000);
     let config = config(provider(vec![
         preset,
         model("derived", Some(400_000)),
@@ -176,7 +176,7 @@ fn unknown_or_floor_zero_capacity_never_enables_compaction() {
                 model.resolve_context(Some(12), policy).auto_compact_limit,
                 None
             );
-            model.base.auto_compact_token_limit = Some(20);
+            model.spec.metadata.auto_compact_token_limit = Some(20);
 
             assert_eq!(model.resolve_context(None, policy).auto_compact_limit, None);
             assert_eq!(
@@ -225,7 +225,7 @@ fn unknown_or_floor_zero_capacity_never_enables_compaction() {
     );
     let mut no_input_budget = model("no-input-budget", Some(100));
     for output in [100, 101] {
-        no_input_budget.extra.max_output_tokens = Some(output);
+        no_input_budget.spec.max_output_tokens = Some(output);
         for policy in [
             AutoCompactDefaultPolicy::Bundled,
             AutoCompactDefaultPolicy::UnbundledOrManual,
@@ -243,15 +243,18 @@ fn unknown_or_floor_zero_capacity_never_enables_compaction() {
 #[test]
 fn overrides_clamp_restore_and_remain_isolated_without_mutating_model_presets() {
     let mut preset = model("first", Some(400_000));
-    preset.base.auto_compact_token_limit = Some(150_000);
-    preset.extra.max_output_tokens = Some(200_000);
+    preset.spec.metadata.auto_compact_token_limit = Some(150_000);
+    preset.spec.max_output_tokens = Some(200_000);
     let mut first = provider(vec![preset, model("second", Some(400_000))]);
     let second_provider = first.clone();
     first
         .set_model_auto_compact_override("first", Some(350_000))
         .unwrap();
     let declared = first.effective_models(None).unwrap();
-    assert_eq!(declared[0].base.auto_compact_token_limit, Some(150_000));
+    assert_eq!(
+        declared[0].spec.metadata.auto_compact_token_limit,
+        Some(150_000)
+    );
     assert_eq!(resolved(&first, &declared[0]), Some(350_000));
     assert_eq!(
         resolved(&first, &declared[1]),
@@ -327,12 +330,14 @@ fn override_edits_are_atomic_and_persist_only_valid_selections() {
     config(restored).validate().unwrap();
     for invalid in [json!({"selected": 0}), json!({"missing": 123})] {
         let mut corrupted = stored.clone();
-        corrupted["catalog"]["auto_compact_overrides"] = invalid;
+        for (id, limit) in invalid.as_object().unwrap() {
+            corrupted["catalog"]["models"][id]["auto_compact_limit"] = limit.clone();
+        }
         let parsed: AccountConfig = serde_json::from_value(corrupted).unwrap();
         assert!(config(parsed).validate().is_err());
     }
     let mut invalid_preset = model("invalid", Some(400_000));
-    invalid_preset.base.auto_compact_token_limit = Some(0);
+    invalid_preset.spec.metadata.auto_compact_token_limit = Some(0);
     assert!(invalid_preset.validate().is_err());
     assert!(config(provider(vec![invalid_preset])).validate().is_err());
 }
@@ -340,24 +345,24 @@ fn override_edits_are_atomic_and_persist_only_valid_selections() {
 #[test]
 fn explicit_threshold_uses_the_maximum_capacity_for_admission_and_execution() {
     let mut astra = model("gpt-6.2-astra", Some(272_000));
-    astra.base.max_context_window = Some(872_000);
-    astra.extra.max_output_tokens = Some(128_000);
+    astra.spec.metadata.max_context_window = Some(872_000);
+    astra.spec.max_output_tokens = Some(128_000);
     let mut account = provider(vec![astra.clone()]);
     assert_eq!(resolved(&account, &astra), Some(244_800));
     account
-        .set_model_auto_compact_override(&astra.base.slug, Some(700_000))
+        .set_model_auto_compact_override(&astra.spec.metadata.model_id, Some(700_000))
         .unwrap();
     assert_eq!(resolved(&account, &astra), Some(700_000));
     account
-        .set_model_auto_compact_override(&astra.base.slug, Some(784_800))
+        .set_model_auto_compact_override(&astra.spec.metadata.model_id, Some(784_800))
         .unwrap();
     assert!(
         account
-            .set_model_auto_compact_override(&astra.base.slug, Some(784_801))
+            .set_model_auto_compact_override(&astra.spec.metadata.model_id, Some(784_801))
             .is_err()
     );
     account
-        .set_model_auto_compact_override(&astra.base.slug, None)
+        .set_model_auto_compact_override(&astra.spec.metadata.model_id, None)
         .unwrap();
     assert_eq!(resolved(&account, &astra), Some(244_800));
 }
@@ -372,7 +377,7 @@ fn manual_unknown_context_defaults_to_256k_without_polluting_config_and_survives
     let stored = serde_json::to_value(&*account).unwrap();
     assert_eq!(
         stored["catalog"]["models"],
-        json!([{"base": {"slug": "manual-unknown"}}]),
+        json!({"manual-unknown":{"manual":true}}),
         "256K fallback must stay out of serialized manual model declarations"
     );
 
@@ -440,19 +445,19 @@ fn manual_unknown_context_defaults_to_256k_without_polluting_config_and_survives
 #[test]
 fn explicit_auto_compact_limit_on_manual_model_is_never_clamped_down_to_fallback() {
     let mut large_explicit = model("manual-explicit-large", Some(1_000_000));
-    large_explicit.base.auto_compact_token_limit = Some(400_000);
+    large_explicit.spec.metadata.auto_compact_token_limit = Some(400_000);
     let mut unknown_explicit = model("manual-explicit-unknown", None);
-    unknown_explicit.base.auto_compact_token_limit = Some(400_000);
+    unknown_explicit.spec.metadata.auto_compact_token_limit = Some(400_000);
 
     let account = provider(vec![large_explicit, unknown_explicit]);
     let catalog = account.effective_catalog(None).unwrap();
     let large = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "manual-explicit-large")
+        .find(|entry| entry.model.spec.metadata.model_id == "manual-explicit-large")
         .unwrap();
     let unknown = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "manual-explicit-unknown")
+        .find(|entry| entry.model.spec.metadata.model_id == "manual-explicit-unknown")
         .unwrap();
     assert_eq!(large.context.auto_compact_limit, Some(400_000));
     assert_eq!(unknown.context.auto_compact_limit, Some(400_000));
@@ -467,7 +472,7 @@ fn unified_256k_fallback_applies_across_openai_compatible_and_gemini_protocols()
             .effective_catalog(None)
             .unwrap()
             .into_iter()
-            .find(|entry| entry.model.base.slug == model_id)
+            .find(|entry| entry.model.spec.metadata.model_id == model_id)
             .unwrap_or_else(|| panic!("missing model {model_id}"))
             .context
             .auto_compact_limit
@@ -478,8 +483,8 @@ fn unified_256k_fallback_applies_across_openai_compatible_and_gemini_protocols()
     //    - new manual model uses UnbundledOrManual (256K fallback)
     //    - online models matching bundled keep bundled policy (or online 90% / explicit limit)
     //    - online models without bundled match use min(256K, 90%) or 256K when context unknown
-    let mut bundled_override = ModelDefinition::compatible("gpt-6.2-sol");
-    bundled_override.base.display_name = "Custom GPT-6.2 Sol".into();
+    let mut bundled_override = CatalogModel::compatible("gpt-6.2-sol");
+    bundled_override.spec.metadata.display_name = "Custom GPT-6.2 Sol".into();
     let custom_manual = model("my-custom-openai-model", Some(500_000));
     let mut openai = AccountConfig::from_bundled_catalog(
         pl_model::protocol::providers::openai::endpoint(None),
@@ -491,29 +496,32 @@ fn unified_256k_fallback_applies_across_openai_compatible_and_gemini_protocols()
         .unwrap()
         .models
         .into_iter()
-        .find(|m| m.base.slug == "gpt-6.2-astra")
+        .find(|m| m.spec.metadata.model_id == "gpt-6.2-astra")
         .unwrap();
-    let mut online_unbundled_unknown = ModelDefinition::compatible("ft:gpt-unknown");
+    let mut online_unbundled_unknown = CatalogModel::compatible("ft:gpt-unknown");
     online_unbundled_unknown
-        .extra
+        .spec
         .binding
-        .set_transport(online_bundled_match.extra.binding.transport.clone());
+        .set_transport(online_bundled_match.spec.binding.transport().clone());
     let mut online_unbundled_small = model("ft:gpt-small", Some(128_000));
     online_unbundled_small
-        .extra
+        .spec
         .binding
-        .set_transport(online_bundled_match.extra.binding.transport.clone());
+        .set_transport(online_bundled_match.spec.binding.transport().clone());
     let mut online_unbundled_large = model("ft:gpt-large", Some(1_000_000));
     online_unbundled_large
-        .extra
+        .spec
         .binding
-        .set_transport(online_bundled_match.extra.binding.transport.clone());
+        .set_transport(online_bundled_match.spec.binding.transport().clone());
     let mut online_unbundled_explicit = model("ft:gpt-explicit", Some(1_000_000));
-    online_unbundled_explicit.base.auto_compact_token_limit = Some(400_000);
     online_unbundled_explicit
-        .extra
+        .spec
+        .metadata
+        .auto_compact_token_limit = Some(400_000);
+    online_unbundled_explicit
+        .spec
         .binding
-        .set_transport(online_bundled_match.extra.binding.transport.clone());
+        .set_transport(online_bundled_match.spec.binding.transport().clone());
 
     openai
         .set_model_catalog_overlay(vec![
@@ -528,19 +536,19 @@ fn unified_256k_fallback_applies_across_openai_compatible_and_gemini_protocols()
     // 2. Gemini Bundled account:
     //    - bundled/online bundled match "gemini-4-hydrogen" stays 512_000
     //    - online unbundled models follow min(256K, 90%) or 256K
-    let mut gemini_override = ModelDefinition::compatible("gemini-4-carbon");
-    gemini_override.base.display_name = "Custom Gemini 4 Carbon".into();
+    let mut gemini_override = CatalogModel::compatible("gemini-4-carbon");
+    gemini_override.spec.metadata.display_name = "Custom Gemini 4 Carbon".into();
     let mut gemini_manual = model("my-gemini-manual", None);
     let gemini_bundled = bundled_model_definition("gemini")
         .unwrap()
         .models
         .into_iter()
-        .find(|m| m.base.slug == "gemini-4-hydrogen")
+        .find(|m| m.spec.metadata.model_id == "gemini-4-hydrogen")
         .unwrap();
     gemini_manual
-        .extra
+        .spec
         .binding
-        .set_transport(gemini_bundled.extra.binding.transport.clone());
+        .set_transport(gemini_bundled.spec.binding.transport().clone());
     let mut gemini = AccountConfig::from_bundled_catalog(
         pl_model::protocol::providers::gemini::gemini_api_endpoint(None),
         ModelCatalogId::new("gemini").unwrap(),
@@ -548,19 +556,19 @@ fn unified_256k_fallback_applies_across_openai_compatible_and_gemini_protocols()
     );
     let mut gemini_online_large = model("gemini-4.5-pro", Some(1_048_576));
     gemini_online_large
-        .extra
+        .spec
         .binding
-        .set_transport(gemini_bundled.extra.binding.transport.clone());
+        .set_transport(gemini_bundled.spec.binding.transport().clone());
     let mut gemini_online_small = model("gemini-4.5-nano", Some(128_000));
     gemini_online_small
-        .extra
+        .spec
         .binding
-        .set_transport(gemini_bundled.extra.binding.transport.clone());
-    let mut gemini_online_unknown = ModelDefinition::compatible("gemini-exp-unknown");
+        .set_transport(gemini_bundled.spec.binding.transport().clone());
+    let mut gemini_online_unknown = CatalogModel::compatible("gemini-exp-unknown");
     gemini_online_unknown
-        .extra
+        .spec
         .binding
-        .set_transport(gemini_bundled.extra.binding.transport.clone());
+        .set_transport(gemini_bundled.spec.binding.transport().clone());
     gemini
         .set_model_catalog_overlay(vec![
             gemini_bundled,
@@ -572,7 +580,7 @@ fn unified_256k_fallback_applies_across_openai_compatible_and_gemini_protocols()
 
     // 3. OpenAI-compatible Explicit account with both online discovery and manual entries
     let mut compat = provider(vec![model("compat-manual-unknown", None)]);
-    let compat_online_unknown = ModelDefinition::compatible("compat-online-unknown");
+    let compat_online_unknown = CatalogModel::compatible("compat-online-unknown");
     let compat_online_small = model("compat-online-small", Some(200_000));
     let compat_online_large = model("compat-online-large", Some(1_000_000));
     compat

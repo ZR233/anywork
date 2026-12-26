@@ -17,8 +17,6 @@ pub struct ModelCapabilities {
     pub output: Vec<ModelModality>,
     #[serde(default)]
     pub tools: ToolCapabilities,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interleaved: Option<ReasoningInterleaved>,
     #[serde(default)]
     pub prompt_cache: PromptCacheModelCapabilities,
     #[serde(default, rename = "instructionSnapshotOverrides")]
@@ -52,7 +50,6 @@ impl ModelCapabilities {
                 freeform_tools: false,
                 programmatic_tool_calling: false,
             },
-            interleaved: None,
             prompt_cache: PromptCacheModelCapabilities::default(),
             instruction_snapshot_overrides: false,
             native_context_family: None,

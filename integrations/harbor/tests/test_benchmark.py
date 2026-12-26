@@ -369,8 +369,8 @@ def test_dev_freezes_both_datasets_and_changes_only_dispatch(tmp_path, monkeypat
     profile = load_profile(output / "profile-B.toml")
     assert profile["delegation"]["mode"] == "automatic"
     assert profile["mode_model_routes"]["mode.auto"]["effort"] == "low"
-    frozen = profile["models"]["accounts"]["fixture"]["catalog"]["models"][0]
-    assert frozen["base"]["description"] == "Test model"
+    frozen = profile["models"]["accounts"]["fixture"]["catalog"]["models"]["vendor/harbor-fixture"]
+    assert frozen["description"] == "Test model"
     assert frozen["reference_usd_per_mtok"] == {
         "input": "2", "output": "4", "cacheRead": "0.1", "cacheWrite": "0",
     }

@@ -4,15 +4,14 @@ use pl_model_wire::model::{
     BundledModelDefinition, MediaSendOrder, ModelDefinitionError,
     capabilities::{
         ModelCapabilities, ModelInputCapability, ModelInputLimits, ModelInputSource, ModelModality,
-        ReasoningInterleaved, ToolCapabilities,
+        ToolCapabilities,
     },
     effort_parameter,
     family::{ModelFamily, ModelInstanceSpec},
     info::{MediaWireFormat, ModelRequestProfile, ModelTransportProfile, TruncationMode},
     pricing::{DailyPriceWindow, ModelPricing, TokenPriceTier, WeeklyPriceAdjustment},
-    reasoning_fields::REASONING_CONTENT,
 };
-use pl_model_wire::model::{CodexModel, TruncationPolicy};
+use pl_model_wire::model::{ModelMetadata, TruncationPolicy};
 use serde_json::{Map, Value};
 
 const FLASH: &str = "deepseek-flash";
@@ -137,9 +136,7 @@ fn text_family() -> ModelFamily {
         capabilities: ModelCapabilities {
             temperature: false,
             reasoning: true,
-            interleaved: Some(ReasoningInterleaved {
-                field: REASONING_CONTENT,
-            }),
+
             instruction_snapshot_overrides: true,
             tools: ToolCapabilities {
                 function_calling: true,
@@ -147,7 +144,7 @@ fn text_family() -> ModelFamily {
             },
             ..ModelCapabilities::text_only()
         },
-        base: CodexModel {
+        metadata: ModelMetadata {
             supports_parallel_tool_calls: Some(true),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,
@@ -199,6 +196,7 @@ static CATALOG: LazyLock<Result<BundledModelDefinition, ModelDefinitionError>> =
     LazyLock::new(|| {
         let text = text_family();
         let flash = image_family(text.clone()).instantiate(ModelInstanceSpec {
+            provider_id: "deepseek",
             model_id: FLASH,
             display_name: "DeepSeek V4.1 Flash",
             description: "DeepSeek fast multimodal reasoning model with thinking mode.",
@@ -217,6 +215,7 @@ static CATALOG: LazyLock<Result<BundledModelDefinition, ModelDefinitionError>> =
             ),
         });
         let pro = text.instantiate(ModelInstanceSpec {
+            provider_id: "deepseek",
             model_id: "deepseek-v4-pro",
             display_name: "DeepSeek V4 Pro",
             description: "DeepSeek flagship reasoning model with thinking mode.",

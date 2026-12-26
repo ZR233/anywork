@@ -1,7 +1,5 @@
 //! Product model assembly over the shared invocation runtime.
-use crate::{
-    Result, config::ResolvedModelRoute, model::ModelDefinition, protocol::ProtocolEndpoint,
-};
+use crate::{Result, config::ResolvedModelRoute, model::CatalogModel, protocol::ProtocolEndpoint};
 pub use pl_model_runtime::runtime::*;
 pub use pl_model_wire::files::LocationResolver;
 
@@ -28,7 +26,7 @@ pub fn from_route(route: &ResolvedModelRoute) -> Result<ModelRuntime> {
 pub fn new_with_account_id(
     account_id: impl Into<String>,
     endpoint: ProtocolEndpoint,
-    model: ModelDefinition,
+    model: CatalogModel,
 ) -> Result<ModelRuntime> {
     new_with_registry(
         account_id,
@@ -41,7 +39,7 @@ pub fn new_with_account_id(
 pub fn new_with_registry(
     account_id: impl Into<String>,
     mut endpoint: ProtocolEndpoint,
-    mut model: ModelDefinition,
+    mut model: CatalogModel,
     registry: crate::protocol::ProtocolRegistry<'_>,
 ) -> Result<ModelRuntime> {
     let adapter = registry.resolve(&endpoint.protocol)?;

@@ -7,7 +7,7 @@
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
 use pl_model::config::{AccountConfig, AccountId};
-use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use pl_studio_runtime::{
     CreateThreadRequest, NewThreadModelRoute, StudioPromptInput, SubmitPromptRequest,
@@ -466,9 +466,9 @@ fn write_seed_config(home: &Path, base_url: &str) -> Result<()> {
         )),
     );
     let mut config = store.load_or_default()?;
-    let mut model = ModelDefinition::compatible(MODEL);
+    let mut model = CatalogModel::compatible(MODEL);
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let account_id = AccountId::new(ACCOUNT)?;

@@ -1,8 +1,8 @@
 //! xAI `/models`: `data`/`id`、`context_length`、官方 token 价格单位与
 //! `capabilities.reasoning_effort` / `default_reasoning_effort`。
+use pl_model_openai_wire::catalog::{standard_record, with_standard_records};
 use pl_model_wire::discovery::reasoning::ReasoningDeclaration;
 use pl_model_wire::discovery::{ModelCatalogQueryError, Record, nullable};
-use pl_model_wire::generic_catalog::{standard_record, with_standard_records};
 use pl_model_wire::model::*;
 use serde::Deserialize;
 

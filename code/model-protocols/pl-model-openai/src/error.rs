@@ -402,8 +402,7 @@ mod tests {
                     kind == Kind::ServiceBusy && !matches!(actual_http_status, 401 | 403)
                 );
             }
-            let mut decoder = crate::adapter::ADAPTER
-                .codec
+            let mut decoder = pl_model_openai_wire::codec::OPENAI_WIRE_CODEC
                 .new_stream_decoder(WireApi::Responses, &Default::default());
             let frame = decoder
                 .decode_frame(
@@ -789,8 +788,7 @@ mod tests {
                 "billing_hard_limit_reached",
             ),
         ] {
-            let mut decoder = adapter
-                .codec
+            let mut decoder = pl_model_openai_wire::codec::OPENAI_WIRE_CODEC
                 .new_stream_decoder(WireApi::Responses, &Default::default());
             let decoded = decoder.decode_frame(&value.to_string(), &context).unwrap();
             let Some(ModelStreamEvent::Failed { failure }) = decoded.events.last() else {
@@ -839,8 +837,7 @@ mod tests {
             (Value::Null, json!({"input_tokens":0}), Some(0)),
             (Value::Null, Value::Null, None),
         ] {
-            let mut decoder = adapter
-                .codec
+            let mut decoder = pl_model_openai_wire::codec::OPENAI_WIRE_CODEC
                 .new_stream_decoder(WireApi::Responses, &Default::default());
             let completed = json!({"type":"response.completed","usage":outer,"response":{"id":"complete","usage":inner}});
             let decoded = decoder
@@ -896,8 +893,7 @@ mod tests {
                 redact: &str::to_owned,
             },
         };
-        let mut decoder = adapter
-            .codec
+        let mut decoder = pl_model_openai_wire::codec::OPENAI_WIRE_CODEC
             .new_stream_decoder(WireApi::ChatCompletions, &Default::default());
         let partial = decoder.decode_frame(
             r#"{"id":"chat-1","choices":[{"delta":{"content":"partial"},"finish_reason":""}],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#,
@@ -984,7 +980,8 @@ mod tests {
                 Kind::Protocol,
             ),
         ] {
-            let mut decoder = adapter.codec.new_stream_decoder(api, &Default::default());
+            let mut decoder = pl_model_openai_wire::codec::OPENAI_WIRE_CODEC
+                .new_stream_decoder(api, &Default::default());
             let context = StreamFrameContext {
                 policy: adapter.error_policy,
                 entry: ProviderErrorEntry::Sse,

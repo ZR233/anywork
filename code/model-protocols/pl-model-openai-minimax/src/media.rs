@@ -4,7 +4,7 @@ use pl_model_wire::{
         MediaDelivery, MediaDeliveryPolicy, NativeFileIo, ProtocolFiles, WirePart,
         attachment_delivery::BoundMethods, bind_media_with_policy,
     },
-    model::{MediaRepresentation, MediaWireFormat, ModelDefinition},
+    model::{CatalogModel, MediaRepresentation, MediaWireFormat},
     protocol::{FileUploadCapability, ProtocolEndpoint, WireApi},
 };
 use pl_protocol::{PureError, Result};
@@ -19,7 +19,7 @@ impl ProtocolFiles for MiniMaxFiles {
     fn bind(
         &self,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &CatalogModel,
     ) -> Result<BoundMethods<NativeFileIo, WirePart>> {
         if endpoint.service_capabilities.files != FileUploadCapability::NONE
             && !upload::is_official(endpoint)

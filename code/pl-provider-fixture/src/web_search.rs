@@ -463,7 +463,7 @@ pub(super) async fn responses(
         );
         return sse_reply(
             responses_text("Fixture Session", "title-response", "fixture-model"),
-            false,
+            crate::SseEnd::Done,
             state.stopping.clone(),
         );
     }
@@ -553,7 +553,7 @@ pub(super) async fn responses(
                 true,
                 Some("search_tools_selected"),
             );
-            return sse_reply(events, false, state.stopping.clone());
+            return sse_reply(events, crate::SseEnd::Done, state.stopping.clone());
         }
         Ok(None) => {}
         Ok(Some(_)) => unreachable!("selection uses SSE"),
@@ -572,7 +572,7 @@ pub(super) async fn responses(
                     "search-selection-failed",
                     "fixture-model",
                 ),
-                false,
+                crate::SseEnd::Done,
                 state.stopping.clone(),
             );
         }
@@ -602,7 +602,7 @@ pub(super) async fn responses(
                             "search-negative-failed",
                             "fixture-model",
                         ),
-                        false,
+                        crate::SseEnd::Done,
                         state.stopping.clone(),
                     );
                 }
@@ -625,7 +625,7 @@ pub(super) async fn responses(
                     true,
                     Some("search_absence_query"),
                 );
-                return sse_reply(events, false, state.stopping.clone());
+                return sse_reply(events, crate::SseEnd::Done, state.stopping.clone());
             }
         }
     }
@@ -791,7 +791,7 @@ pub(super) async fn responses(
                     );
                     return sse_reply(
                         empty_model_events("spawn-child-pending", "fixture-model"),
-                        false,
+                        crate::SseEnd::Done,
                         state.stopping.clone(),
                     );
                 }
@@ -960,7 +960,7 @@ pub(super) async fn responses(
         return if pending {
             sse_reply(
                 empty_model_events("search-pending", "fixture-model"),
-                false,
+                crate::SseEnd::Done,
                 state.stopping.clone(),
             )
         } else {
@@ -986,7 +986,7 @@ pub(super) async fn responses(
             vec![
                 json!({"type":"response.created","response":{"id":"fixture-slow","model":"fixture-model"}}),
             ],
-            true,
+            crate::SseEnd::Hang,
             state.stopping.clone(),
         );
     }
@@ -1008,7 +1008,7 @@ pub(super) async fn responses(
             }],
         );
         crate::tool_directory::project_programs(&body, &mut events);
-        return sse_reply(events, false, state.stopping.clone());
+        return sse_reply(events, crate::SseEnd::Done, state.stopping.clone());
     }
     let answer = if prompt.trim().is_empty() {
         "fixture answer".to_owned()
@@ -1017,7 +1017,7 @@ pub(super) async fn responses(
     };
     sse_reply(
         responses_text(&answer, "fixture-answer", "fixture-model"),
-        false,
+        crate::SseEnd::Done,
         state.stopping.clone(),
     )
 }

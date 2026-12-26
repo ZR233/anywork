@@ -449,7 +449,7 @@ pub(super) async fn responses(
             responses_text(&decision.text, &id, &request.model)
         };
         crate::tool_directory::project_programs(&body, &mut events);
-        Ok(sse_reply(events, false, state.stopping.clone()))
+        Ok(sse_reply(events, crate::SseEnd::Done, state.stopping.clone()))
     }.await;
     match result {
         Ok(response) => response,

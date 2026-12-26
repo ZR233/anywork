@@ -62,7 +62,7 @@ mod projection {
     };
     use pl_model::{
         config::{AccountConfig, AccountId, ModelRouteConfig},
-        model::ModelDefinition,
+        model::CatalogModel,
     };
     use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 
@@ -88,8 +88,8 @@ mod projection {
         let account_id = AccountId::new("inventory")?;
         let mut models: Vec<_> = (0..13)
             .map(|index| {
-                let mut model = ModelDefinition::compatible(&format!("model-{index:02}"));
-                model.base.description = Some(if index == 12 {
+                let mut model = CatalogModel::compatible(&format!("model-{index:02}"));
+                model.spec.metadata.description = Some(if index == 12 {
                     "界".repeat(300)
                 } else {
                     "Synthetic candidate description".into()
@@ -97,7 +97,7 @@ mod projection {
                 model
             })
             .collect();
-        models.push(ModelDefinition::compatible("disabled"));
+        models.push(CatalogModel::compatible("disabled"));
         let mut account = AccountConfig::from_explicit_models(
             pl_model::protocol::providers::openai::compatible_endpoint(
                 "Inventory",
@@ -107,8 +107,8 @@ mod projection {
         );
         account.set_model_enabled("disabled", false)?;
         config.models.accounts.insert(account_id.clone(), account);
-        let mut second = ModelDefinition::compatible("model-00");
-        second.base.description = Some("Other account description".into());
+        let mut second = CatalogModel::compatible("model-00");
+        second.spec.metadata.description = Some("Other account description".into());
         config.models.accounts.insert(
             AccountId::new("second")?,
             AccountConfig::from_explicit_models(
@@ -187,8 +187,8 @@ mod projection {
                 "http://127.0.0.1:1",
             ),
             vec![
-                ModelDefinition::compatible(model),
-                ModelDefinition::compatible(guided),
+                CatalogModel::compatible(model),
+                CatalogModel::compatible(guided),
             ],
         );
         let projection = projection([
@@ -277,10 +277,9 @@ mod projection {
     #[tokio::test]
     async fn configured_comparison_rates_and_summary_reach_only_the_declared_candidate()
     -> anyhow::Result<()> {
-        use pl_model::config::AccountModelCatalogConfig;
         let rates = serde_json::json!({"input": "0.15", "output": "0.6", "cacheRead": "0.003"});
-        let mut model = ModelDefinition::compatible("model-00");
-        model.base.description = Some("  Lightweight model for text search.  ".into());
+        let mut model = CatalogModel::compatible("model-00");
+        model.spec.metadata.description = Some("  Lightweight model for text search.  ".into());
         let mut account = AccountConfig::from_explicit_models(
             pl_model::protocol::providers::openai::compatible_endpoint(
                 "Compare",
@@ -288,10 +287,12 @@ mod projection {
             ),
             vec![model],
         );
-        let AccountModelCatalogConfig::Explicit { models, .. } = &mut account.catalog else {
-            unreachable!()
-        };
-        models[0].reference_usd_per_mtok = Some(serde_json::from_value(rates.clone())?);
+        account
+            .catalog
+            .models
+            .get_mut("model-00")
+            .unwrap()
+            .reference_usd_per_mtok = Some(serde_json::from_value(rates.clone())?);
         let projection = projection([(AccountId::new("compare")?, account)]).await?;
         let list = projection
             .models
@@ -363,8 +364,8 @@ mod projection {
                     "http://127.0.0.1:1",
                 ),
                 vec![
-                    ModelDefinition::compatible("two"),
-                    ModelDefinition::compatible("one"),
+                    CatalogModel::compatible("two"),
+                    CatalogModel::compatible("one"),
                 ],
             );
             account.billing_policy = Some(policy);

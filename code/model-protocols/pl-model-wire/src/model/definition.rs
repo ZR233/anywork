@@ -1,14 +1,14 @@
 //! Validated built-in model inventories.
 use thiserror::Error;
 
-use super::ModelDefinition;
+use super::CatalogModel;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BundledModelDefinition {
     pub suggested_model: String,
     /// Initial route recommendation, independent of the model's weakest default effort.
     pub suggested_effort: Option<String>,
-    pub models: Vec<ModelDefinition>,
+    pub models: Vec<CatalogModel>,
 }
 
 /// A binary/packaging defect, never a damaged user configuration.
@@ -40,7 +40,7 @@ impl BundledModelDefinition {
     /// # Errors
     /// Returns an error when a declaration or the recommendation is invalid.
     pub fn new(
-        models: Vec<ModelDefinition>,
+        models: Vec<CatalogModel>,
         suggested_model: &str,
         suggested_effort: Option<&str>,
     ) -> Result<Self, ModelDefinitionError> {
@@ -53,7 +53,7 @@ impl BundledModelDefinition {
         let suggested = definition
             .models
             .iter()
-            .find(|m| m.base.slug == definition.suggested_model)
+            .find(|m| m.spec.metadata.model_id == definition.suggested_model)
             .ok_or(ModelDefinitionError::Recommendation)?;
         let supported_efforts = suggested.supported_efforts();
         let valid_recommendation = match &definition.suggested_effort {
@@ -67,10 +67,12 @@ impl BundledModelDefinition {
     }
 }
 
-pub fn validate_inventory(models: &[ModelDefinition]) -> Result<(), ModelDefinitionError> {
+pub fn validate_inventory(models: &[CatalogModel]) -> Result<(), ModelDefinitionError> {
     let mut model_ids = std::collections::BTreeSet::new();
     for model in models {
-        if model.base.slug.trim().is_empty() || !model_ids.insert(&model.base.slug) {
+        if model.spec.metadata.model_id.trim().is_empty()
+            || !model_ids.insert(&model.spec.metadata.model_id)
+        {
             return Err(ModelDefinitionError::Declaration);
         }
         model

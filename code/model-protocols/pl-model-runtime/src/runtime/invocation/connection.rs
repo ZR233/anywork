@@ -15,7 +15,7 @@ impl ModelRuntime {
         session: &ModelSession,
         purpose: &InvocationPurpose,
     ) -> ConnectionMode {
-        let transport = &self.model.extra.binding.transport;
+        let transport = &self.model.spec.binding.transport();
         let connection_key = self.connection_fingerprint();
         if matches!(purpose, InvocationPurpose::Completion)
             && transport.protocol == WireApi::Responses
@@ -29,23 +29,26 @@ impl ModelRuntime {
 
     pub(super) fn supports_http_fallback(&self) -> bool {
         self.model
-            .extra
+            .spec
             .binding
-            .transport
             .supported_connection_modes
             .contains(&ConnectionMode::Http)
     }
 
     pub(super) async fn stream_events(
         &self,
-        prepared: PreparedHttpRequest,
+        attempt: pl_model_wire::wire_codec::PreparedAttempt,
         context: &super::ModelInvocationContext,
         transport: ConnectionMode,
         trace: Option<CompletionTraceContext>,
         dispatch: &AttemptDispatch<'_>,
     ) -> Result<OpenedCompletionStream> {
-        let model_headers = &self.model.extra.binding.request.headers;
-        let api = self.model.extra.binding.transport.protocol;
+        let pl_model_wire::wire_codec::PreparedAttempt {
+            request: prepared,
+            decoder,
+        } = attempt;
+        let model_headers = &self.model.spec.binding.request.headers;
+        let api = self.model.spec.binding.api();
         prepared.validate_route(&self.endpoint, api, transport, model_headers)?;
         let token = self.endpoint.resolve_bearer_token().await?;
         let affinity = SessionAffinity::for_request(
@@ -68,10 +71,10 @@ impl ModelRuntime {
             api,
         };
         match transport {
-            ConnectionMode::Http => connection.open_http(token.as_deref()).await,
+            ConnectionMode::Http => connection.open_http(token.as_deref(), decoder).await,
             ConnectionMode::WebSocket => {
                 connection
-                    .open_websocket(context.session.clone(), token)
+                    .open_websocket(context.session.clone(), token, decoder)
                     .await
             }
         }
@@ -90,17 +93,17 @@ struct Connection<'a> {
 }
 
 impl Connection<'_> {
-    async fn open_http(self, token: Option<&str>) -> Result<OpenedCompletionStream> {
+    async fn open_http(
+        self,
+        token: Option<&str>,
+        decoder: Box<dyn pl_model_wire::wire_codec::WireStreamDecoder>,
+    ) -> Result<OpenedCompletionStream> {
         let endpoint = &self.runtime.endpoint;
         // Credential refresh and capture can each outlive a catalog change.
         self.prepared.validate_admission(endpoint)?;
         let capture = wire_capture::capture_http(&self.prepared, self.trace.as_ref()).await?;
         let request = self.build_http_request(token)?;
         let raw_stream = self.submit_http(request, capture).await?;
-        let decoder = self
-            .runtime
-            .codec
-            .new_stream_decoder(self.api, &self.prepared.body);
         Ok(OpenedCompletionStream {
             events: crate::stream::decode_wire_stream(
                 decoder,
@@ -207,6 +210,7 @@ impl Connection<'_> {
         self,
         session: ModelSession,
         token: Option<String>,
+        decoder: Box<dyn pl_model_wire::wire_codec::WireStreamDecoder>,
     ) -> Result<OpenedCompletionStream> {
         let endpoint = &self.runtime.endpoint;
         let Self {
@@ -216,10 +220,6 @@ impl Connection<'_> {
             cancellation,
             ..
         } = self;
-        let decoder = self
-            .runtime
-            .codec
-            .new_stream_decoder(self.api, &prepared.body);
         let opened =
             responses_websocket::stream_responses(responses_websocket::StreamResponsesInput {
                 api_base: self.runtime.resolve_base_url(),

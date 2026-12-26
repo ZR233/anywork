@@ -24,7 +24,7 @@ final _accounts = [
       AccountModelView(
         modelId: 'one',
         displayName: '模型一',
-        reasoningEfforts: ['low', 'high'],
+        reasoningEfforts: ['low', 'high', 'Ultra-vNext'],
         typeSupport: [ModelTypeSupportView(modelType: ModelType.text)],
       ),
       AccountModelView(
@@ -395,11 +395,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(selections.last, ('account', 'two'));
       await open(StudioDriverKeys.reasoningEffort);
+      expect(find.text('Ultra-vNext'), findsOneWidget);
       await tester.tap(
-        find.byKey(StudioDriverKeys.reasoningEffortOption('high')),
+        find.byKey(StudioDriverKeys.reasoningEffortOption('Ultra-vNext')),
       );
       await tester.pump(const Duration(milliseconds: 300));
-      expect(selections.last, 'high');
+      expect(selections.last, 'Ultra-vNext');
       expect(selections, hasLength(3));
       expect(tester.takeException(), isNull);
     });

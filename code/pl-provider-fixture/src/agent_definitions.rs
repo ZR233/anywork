@@ -239,7 +239,7 @@ pub(super) async fn responses(
             diagnostic,
         });
     match reply {
-        Ok(Reply::Sse(events)) => sse_reply(events, false, state.stopping.clone()),
+        Ok(Reply::Sse(events)) => sse_reply(events, crate::SseEnd::Done, state.stopping.clone()),
         Ok(Reply::GatedSse {
             before,
             reached,

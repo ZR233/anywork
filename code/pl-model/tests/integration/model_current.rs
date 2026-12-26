@@ -1,9 +1,7 @@
 //! Current factory integration: the real provider accumulator, not a DTO-only capture stub.
 use pl_model::{
     completion::{ModelStreamCurrent, ModelStreamCurrentState, ReasoningConfig},
-    model::{
-        ModelDefinition, ModelProtocolOptions, ModelTransportProfile, ResponsesMaxTokensField,
-    },
+    model::{CatalogModel, ModelTransportProfile, ProtocolModel, ResponsesMaxTokensField},
     protocol::ProtocolEndpoint,
     runtime::{CancellationToken, HostedTool, ThreadModel},
 };
@@ -50,9 +48,9 @@ fn factory(fixture: &FixtureServer) -> ModelFactory {
 }
 
 fn endpoint_factory(base_url: impl Into<String>) -> ModelFactory {
-    let mut model = ModelDefinition::compatible("current-model");
+    let mut model = CatalogModel::compatible("current-model");
     model
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     ModelFactory::new(ThreadModel::new(
@@ -67,33 +65,31 @@ fn endpoint_factory(base_url: impl Into<String>) -> ModelFactory {
     ))
 }
 
-fn recovery_info(transport: ModelTransportProfile) -> ModelDefinition {
-    let mut info = ModelDefinition::compatible("current-model");
-    info.extra.binding.set_transport(transport);
-    let effort_path = match &mut info.extra.binding.request.protocol {
-        ModelProtocolOptions::Responses(options) => {
+fn recovery_info(transport: ModelTransportProfile) -> CatalogModel {
+    let mut info = CatalogModel::compatible("current-model");
+    info.spec.binding.set_transport(transport);
+    let effort_path = match &mut info.spec.binding.request.protocol {
+        ProtocolModel::Responses(options) => {
             options.max_tokens_field = ResponsesMaxTokensField::MaxOutputTokens;
             "reasoning.effort"
         }
-        ModelProtocolOptions::ChatCompletions(options) => {
+        ProtocolModel::ChatCompletions(options) => {
             options.parallel_tool_calls = true;
             "reasoning_effort"
         }
-        ModelProtocolOptions::GeminiGenerateContent(_) => {
-            "generationConfig.thinkingConfig.thinkingLevel"
-        }
+        ProtocolModel::GeminiGenerateContent(_) => "generationConfig.thinkingConfig.thinkingLevel",
     };
     if matches!(
-        info.extra.binding.request.protocol,
-        ModelProtocolOptions::ChatCompletions(_)
+        info.spec.binding.request.protocol,
+        ProtocolModel::ChatCompletions(_)
     ) {
-        info.extra
+        info.spec
             .binding
             .request
             .body
             .insert("store".into(), json!(false));
     }
-    info.extra.parameters = vec![
+    info.spec.parameters = vec![
         serde_json::from_value(json!({
             "name":"effort", "candidates":["low","high"],
             "wire":{
@@ -103,16 +99,16 @@ fn recovery_info(transport: ModelTransportProfile) -> ModelDefinition {
         }))
         .unwrap(),
     ];
-    info.extra.capabilities.reasoning = true;
-    info.extra.capabilities.web_search = true;
-    info.base.supports_parallel_tool_calls = Some(true);
-    info.extra.max_output_tokens = Some(700);
+    info.spec.capabilities.reasoning = true;
+    info.spec.capabilities.web_search = true;
+    info.spec.metadata.supports_parallel_tool_calls = Some(true);
+    info.spec.max_output_tokens = Some(700);
     info
 }
 
 fn recovery_factory(
     fixture: &FixtureServer,
-    info: ModelDefinition,
+    info: CatalogModel,
     reasoning: Option<ReasoningConfig>,
     hosted: Vec<HostedTool>,
 ) -> ModelFactory {
@@ -126,7 +122,7 @@ fn recovery_factory(
 
 fn recovery_factory_with_endpoint(
     mut endpoint: ProtocolEndpoint,
-    info: ModelDefinition,
+    info: CatalogModel,
     reasoning: Option<ReasoningConfig>,
     hosted: Vec<HostedTool>,
 ) -> ModelFactory {
@@ -135,7 +131,7 @@ fn recovery_factory_with_endpoint(
         .service_capabilities
         .responses_tools
         .programmatic_tool_calling = info
-        .extra
+        .spec
         .binding
         .request
         .supports_programmatic_tool_calling();

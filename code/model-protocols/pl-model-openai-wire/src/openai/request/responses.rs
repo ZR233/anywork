@@ -150,7 +150,7 @@ pub(super) struct ResponsesRequestBody {
 impl ResponsesRequestBody {
     pub(super) fn from_request(
         request: &CompletionRequest,
-        model: &crate::model::ModelDefinition,
+        model: &crate::model::ModelSpec,
         options: &ResponsesRequestOptions,
         prompt_cache_key: Option<&str>,
         instruction_role: InstructionWireRole,
@@ -325,23 +325,19 @@ impl ResponsesRequestBody {
         let tools = (!tools.is_empty()).then_some(tools);
 
         let mut include = Vec::new();
-        if model.extra.capabilities.reasoning && (chatgpt || options.include_encrypted_reasoning) {
+        if model.capabilities.reasoning && (chatgpt || options.include_encrypted_reasoning) {
             include.push("reasoning.encrypted_content".to_owned());
         }
-        let default_summary_none = model
-            .base
-            .default_reasoning_summary
-            .as_deref()
-            .is_some_and(|summary| summary.eq_ignore_ascii_case("none"));
-        let reasoning = request
-            .reasoning
-            .as_ref()
-            .map(|reasoning| ResponsesReasoning::from_request(reasoning, default_summary_none));
-        let text = model
-            .base
+        let reasoning = request.reasoning.as_ref().map(|reasoning| {
+            ResponsesReasoning::from_request(
+                reasoning,
+                options.default_reasoning_summary.as_deref(),
+            )
+        });
+        let text = options
             .support_verbosity
             .filter(|supported| *supported)
-            .and(model.base.default_verbosity.as_deref())
+            .and(options.default_verbosity.as_deref())
             .filter(|verbosity| !verbosity.trim().is_empty())
             .map(|verbosity| ResponsesTextControls {
                 verbosity: verbosity.to_owned(),
@@ -349,12 +345,11 @@ impl ResponsesRequestBody {
 
         Ok(Self {
             model: model
-                .extra
                 .binding
                 .request
                 .api_model
                 .clone()
-                .unwrap_or_else(|| model.base.slug.clone()),
+                .unwrap_or_else(|| model.metadata.model_id.clone()),
             input,
             stream: true,
             tool_choice: request.tool_choice.clone(),
@@ -631,31 +626,26 @@ struct ResponsesTextControls {
 #[derive(Debug, Clone, Serialize)]
 struct ResponsesReasoning {
     #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<ResponsesReasoningSummary>,
+    summary: Option<String>,
 }
 
 impl ResponsesReasoning {
-    fn from_request(reasoning: &ReasoningConfig, default_summary_none: bool) -> Self {
-        let summary = reasoning.summary.and_then(|summary| match summary {
-            ReasoningSummary::Auto if default_summary_none => None,
-            other => ResponsesReasoningSummary::from_summary(other),
-        });
+    fn from_request(reasoning: &ReasoningConfig, default: Option<&str>) -> Self {
+        let summary = match reasoning.summary {
+            None | Some(ReasoningSummary::Disabled) => None,
+            Some(ReasoningSummary::Auto)
+                if default.is_some_and(|s| s.eq_ignore_ascii_case("none")) =>
+            {
+                None
+            }
+            Some(ReasoningSummary::Auto | ReasoningSummary::Enabled) => Some(
+                default
+                    .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("none"))
+                    .unwrap_or("auto")
+                    .to_owned(),
+            ),
+        };
         Self { summary }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum ResponsesReasoningSummary {
-    Auto,
-}
-
-impl ResponsesReasoningSummary {
-    fn from_summary(summary: ReasoningSummary) -> Option<Self> {
-        match summary {
-            ReasoningSummary::Auto | ReasoningSummary::Enabled => Some(Self::Auto),
-            ReasoningSummary::Disabled => None,
-        }
     }
 }
 

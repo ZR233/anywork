@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::completion::CompletionRequest;
 use crate::completion::stream::event::ModelStreamEvent;
-use crate::model::ModelDefinition;
+use crate::model::ModelSpec;
 use crate::protocol::{ProtocolEndpoint, WireApi};
 use pl_protocol::Result;
 
@@ -69,9 +69,15 @@ impl VisibleOutputProtocol {
     }
 }
 
+/// 每次发送独占一个解码器。请求准备失败或取消时，两者一起释放。
+pub struct PreparedAttempt {
+    pub request: PreparedHttpRequest,
+    pub decoder: Box<dyn WireStreamDecoder>,
+}
+
 pub struct EncodeHttpRequestInput<'a> {
     pub endpoint: &'a ProtocolEndpoint,
-    pub model: &'a ModelDefinition,
+    pub model: &'a ModelSpec,
     pub request: &'a CompletionRequest,
     pub prompt_cache_key: Option<&'a str>,
     pub compaction_body: Option<&'a Map<String, Value>>,
@@ -166,7 +172,7 @@ pub trait WireCodec: Send + Sync + std::fmt::Debug {
     /// The runtime binds the result and any associated media to that same ID.
     fn foreign_call_id(
         &self,
-        model: &ModelDefinition,
+        model: &ModelSpec,
         source: WireApi,
         call: &crate::completion::ToolCall,
     ) -> String;
@@ -180,7 +186,7 @@ pub trait WireCodec: Send + Sync + std::fmt::Debug {
     fn validate_context(
         &self,
         endpoint: &ProtocolEndpoint,
-        model: &ModelDefinition,
+        model: &ModelSpec,
         isolation: &str,
         request: &CompletionRequest,
     ) -> Result<()>;
@@ -191,20 +197,13 @@ pub trait WireCodec: Send + Sync + std::fmt::Debug {
     fn preflight(
         &self,
         _endpoint: &ProtocolEndpoint,
-        _model: &ModelDefinition,
+        _model: &ModelSpec,
         _request: &CompletionRequest,
     ) -> Result<()> {
         Ok(())
     }
 
-    fn encode_http_request(&self, input: EncodeHttpRequestInput<'_>)
-    -> Result<PreparedHttpRequest>;
-
-    fn new_stream_decoder(
-        &self,
-        api: WireApi,
-        request_body: &serde_json::Map<String, serde_json::Value>,
-    ) -> Box<dyn WireStreamDecoder>;
+    fn prepare_attempt(&self, input: EncodeHttpRequestInput<'_>) -> Result<PreparedAttempt>;
 }
 
 /// Stateful per-attempt SSE frame decoder producing canonical stream events.

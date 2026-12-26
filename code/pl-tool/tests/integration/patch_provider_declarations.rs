@@ -4,7 +4,7 @@ use pl_model::{
         tool_definition_to_spec,
     },
     config::builtin_account_catalog,
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{CatalogModel, ModelTransportProfile},
     protocol::{ApplyPatchToolType, providers},
     runtime::{ModelInvocationContext, new_with_account_id},
 };
@@ -16,13 +16,13 @@ use serde_json::{Value, json};
 async fn production_patch_declaration_reaches_responses_as_freeform_and_glm_as_function()
 -> anyhow::Result<()> {
     let prompt = "Edit a file on the host";
-    let mut openai = ModelDefinition::compatible("freeform-fixture");
+    let mut openai = CatalogModel::compatible("freeform-fixture");
     openai
-        .extra
+        .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    openai.extra.capabilities.tools.custom_tools = true;
-    openai.extra.capabilities.tools.freeform_tools = true;
+    openai.spec.capabilities.tools.custom_tools = true;
+    openai.spec.capabilities.tools.freeform_tools = true;
     let glm = builtin_account_catalog()?
         .templates
         .into_iter()
@@ -31,7 +31,7 @@ async fn production_patch_declaration_reaches_responses_as_freeform_and_glm_as_f
         .account
         .effective_models(None)?
         .into_iter()
-        .find(|model| model.base.slug == "glm-5.3-flash")
+        .find(|model| model.spec.metadata.model_id == "glm-5.3-flash")
         .expect("coding plan GLM model");
     let declaration = WorkspaceFileToolKind::ApplyPatch.definition();
     for (model, native) in [(openai, true), (glm, false)] {
@@ -42,7 +42,7 @@ async fn production_patch_declaration_reaches_responses_as_freeform_and_glm_as_f
             Reply::Sse(responses_text(
                 "ready",
                 "patch-declaration",
-                &model.base.slug,
+                &model.spec.metadata.model_id,
             )),
         )])
         .await?;

@@ -364,7 +364,7 @@ async fn acp_program_catalog_evaluation_visibility_tracks_root_native_capability
     let result = std::panic::AssertUnwindSafe(async {
         save_profile(&fixture)?;
         use pl_model::config::{AccountConfig, AccountId};
-        use pl_model::model::ModelDefinition;
+        use pl_model::model::CatalogModel;
         let account_id = AccountId::new("catalog-native")?;
         let current = fixture.runtime.config_runtime.read()?;
         fixture
@@ -379,7 +379,7 @@ async fn acp_program_catalog_evaluation_visibility_tracks_root_native_capability
                             "Catalog Native",
                             "http://127.0.0.1:9",
                         ),
-                        vec![ModelDefinition::compatible("catalog-native-model")],
+                        vec![CatalogModel::compatible("catalog-native-model")],
                     ),
                 );
                 Ok(config)
@@ -1376,7 +1376,7 @@ Ok(())
 #[tokio::test]
 async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Result<()> {
     use pl_model::config::{AccountConfig, AccountId};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
 
     let fixture = Fixture::new("replay").await?;
@@ -1396,7 +1396,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
         let mut config = config.clone();
         config.models.accounts.insert(account_id.clone(), AccountConfig::from_explicit_models(
             pl_model::protocol::providers::openai::compatible_endpoint("Mixed Native fixture", provider.base_url()),
-            vec![ModelDefinition::compatible("mixed-native-model")],
+            vec![CatalogModel::compatible("mixed-native-model")],
         ));
         Ok(config)
     })?;
@@ -1575,7 +1575,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
 async fn acp_root_reads_native_failed_report_from_child_history_and_closes_without_parent_ack()
 -> Result<()> {
     use pl_model::config::{AccountConfig, AccountId};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
 
     let fixture = Fixture::new("replay").await?;
@@ -1601,7 +1601,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         let mut config = config.clone();
         config.models.accounts.insert(account_id.clone(), AccountConfig::from_explicit_models(
             pl_model::protocol::providers::openai::compatible_endpoint("Mixed Native fixture", provider.base_url()),
-            vec![ModelDefinition::compatible("mixed-native-model")],
+            vec![CatalogModel::compatible("mixed-native-model")],
         ));
         Ok(config)
     })?;
@@ -2464,7 +2464,7 @@ async fn acp_parent_joins_five_real_mixed_child_reports() -> Result<()> {
         JoinCondition, ObservationReason, ObserveRequest, ObserveTarget,
     };
     use pl_model::config::{AccountConfig, AccountId};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
     use pl_provider_fixture::{FixtureServer, Protocol, ReplyStage, Step};
 
     for condition in [JoinCondition::All, JoinCondition::Any] {
@@ -2506,7 +2506,7 @@ async fn acp_parent_joins_five_real_mixed_child_reports() -> Result<()> {
                                 "Join Native fixture",
                                 provider.base_url(),
                             ),
-                            vec![ModelDefinition::compatible("mixed-native-model")],
+                            vec![CatalogModel::compatible("mixed-native-model")],
                         ),
                     );
                     Ok(config)
@@ -2698,7 +2698,7 @@ async fn acp_peer_host_mcp_stdio_joins_and_reads_mixed_child_reports() -> Result
 
 fn save_host_mcp_native_profile(fixture: &Fixture, base_url: String) -> Result<()> {
     use pl_model::config::{AccountConfig, AccountId};
-    use pl_model::model::ModelDefinition;
+    use pl_model::model::CatalogModel;
 
     let account = AccountId::new("host-mcp-native-fixture")?;
     let current = fixture.runtime.config_runtime.read()?;
@@ -2714,7 +2714,7 @@ fn save_host_mcp_native_profile(fixture: &Fixture, base_url: String) -> Result<(
                         "Host MCP Native fixture",
                         base_url,
                     ),
-                    vec![ModelDefinition::compatible("mixed-native-model")],
+                    vec![CatalogModel::compatible("mixed-native-model")],
                 ),
             );
             Ok(config)
@@ -4757,7 +4757,7 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
     use crate::studio::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};
     use pl_model::{
         config::{AccountConfig, AccountId},
-        model::ModelDefinition,
+        model::CatalogModel,
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
 
@@ -4786,7 +4786,7 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
             }
             config.models.accounts.insert(account_id.clone(), AccountConfig::from_explicit_models(
                 pl_model::protocol::providers::openai::compatible_endpoint("Fixture A", server_a.base_url()),
-                vec![ModelDefinition::compatible("route-test-model")],
+                vec![CatalogModel::compatible("route-test-model")],
             ));
             Ok(config)
         })?;

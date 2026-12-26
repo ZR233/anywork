@@ -180,20 +180,16 @@ impl ConfigRuntime {
                 if identity != probe.query.identity() {
                     return Ok(());
                 }
-                let minimum = state
-                    .observations
-                    .values()
-                    .filter_map(|observation| observation.cache.as_ref())
+                let minimum = old
+                    .cache
+                    .iter()
                     .flat_map(|cache| &cache.models)
                     .filter_map(|model| model.observation.as_ref())
                     .map(pl_model::model::ModelObservation::latest_order)
                     .max()
                     .unwrap_or(0);
-                match pl_studio_config::model_catalog::next_observation_order(
-                    &self.store.paths().model_catalogs_dir(),
-                    minimum,
-                ) {
-                    Ok(order) => {
+                match minimum.checked_add(1) {
+                    Some(order) => {
                         for model in &mut models {
                             if let Some(observation) = &mut model.observation {
                                 observation.commit(order);
@@ -201,14 +197,13 @@ impl ConfigRuntime {
                         }
                         Ok(SuccessCache::new(
                             &probe.account,
-                            &identity,
+                            &probe.query,
                             etag,
                             models,
                             unix_seconds(),
-                            unix_seconds(),
                         ))
                     }
-                    Err(_) => Err(StudioModelCatalogError::CacheWrite),
+                    None => Err(StudioModelCatalogError::CacheWrite),
                 }
             }
             Ok(ModelCatalogQueryResult::NotModified { identity, etag }) => {
@@ -383,7 +378,7 @@ mod tests {
     use crate::catalog_probe::{Observation, SuccessCache};
     use crate::{StudioConfig, StudioModelCatalogError, StudioModelCatalogSource};
     use pl_model::config::{AccountAuthenticationMethod, AccountId, builtin_account_catalog};
-    use pl_model::model::{ModelDefinition, ModelTransportProfile};
+    use pl_model::model::{CatalogModel, ModelTransportProfile};
     use pl_model::protocol::discovery::ModelCatalogQuery;
     use pl_model_auth::chatgpt::{
         CHATGPT_ISSUER, CHATGPT_RESOURCE, ChatGptAccountInfo, ChatGptAuthError,
@@ -403,10 +398,10 @@ mod tests {
         }
     }
 
-    fn observed(slug: &str) -> ModelDefinition {
-        let mut model = ModelDefinition::compatible(slug);
+    fn observed(slug: &str) -> CatalogModel {
+        let mut model = CatalogModel::compatible(slug);
         model
-            .extra
+            .spec
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         model
@@ -483,7 +478,9 @@ mod tests {
         super::super::commit_staged_catalogs(&mut effective)?;
         let account = &effective.models.accounts[&id];
         assert!(account.has_model_catalog_overlay());
-        account.to_endpoint()?.validate_chatgpt_binding(&model)?;
+        account
+            .to_endpoint()?
+            .validate_chatgpt_binding(&model.spec)?;
         Ok(())
     }
 
@@ -493,20 +490,19 @@ mod tests {
         let home = tempfile::tempdir()?;
         let id = AccountId::new("chatgpt-publication")?;
         let mut account = subscription_account(&home)?;
-        let identity = ModelCatalogQuery::for_account(&account)?
-            .identity()
-            .to_owned();
+        let query = ModelCatalogQuery::for_account(&account)?;
+        let identity = query.identity().to_owned();
         let cache_dir = home.path().join("catalog");
         let old = observed("previous-model");
         let new = observed("replacement-model");
-        SuccessCache::new(&id, &identity, None, vec![old.clone()], 1, 1)
+        SuccessCache::new(&id, &query, None, vec![old.clone()], 1)
             .persist(&cache_dir, &id, &identity)?;
         account.set_chatgpt_catalog_overlay(&identity, vec![old.clone()])?;
         account.commit_chatgpt_catalog_overlay()?;
         let frozen = account.to_endpoint()?;
         let assert_old_admission = || {
-            assert!(frozen.validate_chatgpt_binding(&old).is_ok());
-            assert!(frozen.validate_chatgpt_binding(&new).is_err());
+            assert!(frozen.validate_chatgpt_binding(&old.spec).is_ok());
+            assert!(frozen.validate_chatgpt_binding(&new.spec).is_err());
         };
         let mut current = StudioConfig::default_config()?;
         current.models.accounts.insert(id.clone(), account);
@@ -514,14 +510,7 @@ mod tests {
             identity: Some(identity.clone()),
             generation: 1,
             cancellation: Default::default(),
-            cache: Some(SuccessCache::new(
-                &id,
-                &identity,
-                None,
-                vec![new.clone()],
-                2,
-                2,
-            )),
+            cache: Some(SuccessCache::new(&id, &query, None, vec![new.clone()], 2)),
             status: pl_studio_protocol::StudioModelCatalogStatus {
                 query_generation: 1,
                 operation_id: None,
@@ -589,8 +578,8 @@ mod tests {
         .expect("valid replacement persisted");
         assert_old_admission();
         commit_catalog_publication(&mut accepted, &id)?;
-        assert!(frozen.validate_chatgpt_binding(&old).is_err());
-        assert!(frozen.validate_chatgpt_binding(&new).is_ok());
+        assert!(frozen.validate_chatgpt_binding(&old.spec).is_err());
+        assert!(frozen.validate_chatgpt_binding(&new.spec).is_ok());
         Ok(())
     }
 }
