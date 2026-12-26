@@ -96,6 +96,10 @@ class _SubagentListState extends State<SubagentList> {
     if (selected != null) {
       return _details(context, selected, clock);
     }
+    final root = data.members.firstOrNull;
+    final hasRoot = root != null && root.root;
+    final children = hasRoot ? data.members.sublist(1) : data.members;
+    final count = children.length + data.closed.length;
     return Material(
       key: StudioDriverKeys.agentInfoPanel,
       color: context.colors.surface,
@@ -105,7 +109,28 @@ class _SubagentListState extends State<SubagentList> {
           key: const PageStorageKey('members'),
           scrollCacheExtent: const ScrollCacheExtent.pixels(0),
           slivers: [
-            _rows(data.members, clock),
+            if (hasRoot) SliverToBoxAdapter(child: _row(root, clock)),
+            if (hasRoot && count > 0)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                  child: Row(
+                    spacing: 10,
+                    children: [
+                      Text(
+                        '${context.l10n.agentInfoSubagents} · $count',
+                        style: context.text.labelMedium?.copyWith(
+                          color: context.colors.onSurfaceVariant,
+                        ),
+                      ),
+                      Expanded(
+                        child: Divider(color: context.colors.outlineVariant),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (children.isNotEmpty) _rows(children, clock),
             if (data.closed.isNotEmpty) ...[
               SliverToBoxAdapter(child: _closedGroup(context)),
               if (_showClosed) _rows(data.closed, null),
@@ -159,7 +184,7 @@ class _SubagentListState extends State<SubagentList> {
                     showStatus:
                         details is! AcpAgentInfoViewData ||
                         selected.status == SubagentStatus.closeRequested,
-                    showTask: selected.task != details?.name,
+                    showTask: !selected.root && selected.task != details?.name,
                     data: selected,
                     clock: clock,
                     sheet: _sheet?.image,
@@ -177,21 +202,19 @@ class _SubagentListState extends State<SubagentList> {
     return SliverList.builder(
       itemCount: rows.length,
       findChildIndexCallback: (key) => indices[key],
-      itemBuilder: (_, index) {
-        final row = rows[index];
-        return SubagentRow(
-          key: ValueKey(row.threadId),
-          data: row,
-          controls: widget.controls?.call(row),
-          onOpen: () => widget.onOpen(row.threadId),
-          clock: clock,
-          sheet: _sheet?.image,
-          onTap: () => setState(() => _selectedId = row.threadId),
-        );
-      },
+      itemBuilder: (_, index) => _row(rows[index], clock),
     );
   }
 
+  Widget _row(SubagentRowData row, CatClock? clock) => SubagentRow(
+    key: ValueKey(row.threadId),
+    data: row,
+    controls: widget.controls?.call(row),
+    onOpen: () => widget.onOpen(row.threadId),
+    clock: clock,
+    sheet: _sheet?.image,
+    onTap: () => setState(() => _selectedId = row.threadId),
+  );
   Widget _closedGroup(BuildContext context) => Semantics(
     expanded: _showClosed,
     button: true,

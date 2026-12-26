@@ -162,7 +162,7 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
         roleName.isEmpty ||
             roleName == 'root' ||
             (!data.isChild && roleName == 'planner')
-        ? (data.isChild ? l10n.agentInfoChild : l10n.agentInfoRoot)
+        ? (data.isChild ? l10n.agentInfoChild : l10n.rolePlanner)
         : roleName;
     final facts = switch (data) {
       NativeAgentInfoViewData() => [

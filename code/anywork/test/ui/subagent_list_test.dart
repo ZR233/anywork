@@ -3,6 +3,7 @@ import 'package:anywork/src/features/agent_info/agent_info_views.dart';
 import 'package:anywork/src/features/agent_info/view_models/subagent_list_view_model.dart';
 import 'package:anywork/src/features/agent_info/widgets/subagent_cat.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,12 +14,14 @@ StudioAgentView _agent(
   String session = 'search',
   String role = 'explorer',
   String? task,
+  NewThreadModelRoute? route,
   StudioAgentState state = const IdleStudioAgent(),
   AgentExecutionPhase? phase,
   bool scheduled = false,
   StudioAgentActivity? activity,
 }) => StudioAgentView(
   agentId: id,
+  frozenModel: route,
   sessionId: session,
   threadId: 'thread-$id',
   parentAgentId: parent,
@@ -53,6 +56,76 @@ SubagentListData _list(
 );
 
 void main() {
+  testWidgets('main section omits the conversation title and absent metadata', (
+    tester,
+  ) async {
+    for (final (model, effort, label) in [
+      ('GPT-5.4', 'high', 'GPT-5.4 · 高推理强度'),
+      ('GPT-5.4', ' ', 'GPT-5.4'),
+      ('', 'medium', '中等推理强度'),
+      ('', null, null),
+    ]) {
+      final root = _agent(
+        'root',
+        parent: null,
+        route: model.isEmpty && effort == null
+            ? null
+            : NewThreadModelRoute(
+                accountId: 'account',
+                modelId: model,
+                effort: effort,
+              ),
+      );
+      await tester.pumpWidget(
+        _view(subagentListData(threadId: root.threadId, agents: [root])),
+      );
+      expect(find.text('主智能体'), findsOneWidget);
+      expect(find.text(root.task), findsNothing);
+      expect(find.textContaining('子智能体'), findsNothing);
+      if (label != null) {
+        expect(find.text(label), findsOneWidget);
+      } else {
+        expect(
+          find.byKey(StudioDriverKeys.agentModel(root.threadId)),
+          findsNothing,
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'status changes reorder children while keeping main and current identities',
+    (tester) async {
+      Future<void> render(String idle) => tester.pumpWidget(
+        _view(
+          subagentListData(
+            threadId: 'thread-b',
+            agents: [
+              _root,
+              for (final id in ['a', 'b', 'c'])
+                _agent(
+                  id,
+                  state: id == idle
+                      ? const IdleStudioAgent()
+                      : const RunningStudioAgent('t'),
+                ),
+            ],
+          ),
+        ),
+      );
+      await render('b');
+      expect(find.text('子智能体 · 3'), findsOneWidget);
+      double top(String text) => tester.getTopLeft(find.text(text)).dy;
+      expect(top('主智能体'), lessThan(top('子智能体 · 3')));
+      expect(top('任务 a'), lessThan(top('任务 c')));
+      expect(top('任务 c'), lessThan(top('任务 b')));
+      await render('a');
+      expect(top('任务 b'), lessThan(top('任务 c')));
+      expect(top('任务 c'), lessThan(top('任务 a')));
+      expect(find.byKey(const ValueKey('agent-open-thread-b')), findsNothing);
+    },
+  );
+
   test('creation identity survives cold reconstruction, changed task, role, order and phase', () {
     final initial = _list([_agent('agent-5'), _agent('other')]);
     final reopened = _list([
@@ -66,9 +139,9 @@ void main() {
     ]);
     final cat = initial.members[1].appearance;
     expect(cat, (breed: 0, coat: 3, hat: 1, collar: 2, dye: 5, offset: 4));
-    expect(reopened.members.last.appearance, cat);
-    expect(reopened.members.last.action, CatAction.read);
-    expect(reopened.members[1].appearance, isNot(cat));
+    expect(reopened.members[1].appearance, cat);
+    expect(reopened.members[1].action, CatAction.read);
+    expect(reopened.members.last.appearance, isNot(cat));
     expect(catAppearance('other-session', 'agent-5'), isNot(cat));
   });
 
@@ -125,14 +198,14 @@ void main() {
       ),
     ]);
     expect(data.members.skip(1).map((row) => row.status), [
+      SubagentStatus.closeFailed,
       SubagentStatus.preparing,
       SubagentStatus.awaitingStorage,
       SubagentStatus.scheduled,
       SubagentStatus.stopping,
       SubagentStatus.closing,
-      SubagentStatus.closeFailed,
-      SubagentStatus.unknown,
       SubagentStatus.closeRequested,
+      SubagentStatus.unknown,
     ]);
     expect(data.closed.single.action, CatAction.rest);
     final roles = [
@@ -316,7 +389,7 @@ void main() {
       matching: find.byType(SubagentCat),
     );
     expect(tester.widget<SubagentCat>(avatar).appearance, root.appearance);
-    await tester.tap(find.text('任务 root'));
+    await tester.tap(find.text('主智能体'));
     await tester.pump();
     expect(
       tester.widget<SubagentCat>(find.byType(SubagentCat)).appearance,
@@ -353,7 +426,7 @@ void main() {
       for (var index = 0; index < 25; index++) _agent('item-$index'),
     ]);
     await tester.pumpWidget(_view(data));
-    await tester.tap(find.text('任务 root'));
+    await tester.tap(find.text('主智能体'));
     await tester.pump();
     expect(find.text('当前会话详情'), findsOneWidget);
     expect(find.text('打开子会话'), findsNothing);

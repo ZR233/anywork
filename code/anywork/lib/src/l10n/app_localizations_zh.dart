@@ -9206,7 +9206,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String get attachmentLocationRevealFailed => '无法定位文件';
 
   @override
-  String get agentInfoRoot => '根智能体';
+  String get agentInfoSubagents => '子智能体';
+
+  @override
+  String agentInfoEffortValue(String effort) {
+    String _temp0 = intl.Intl.selectLogic(effort, {
+      'low': '低推理强度',
+      'medium': '中等推理强度',
+      'high': '高推理强度',
+      'xhigh': '超高推理强度',
+      'other': '推理强度 $effort',
+    });
+    return '$_temp0';
+  }
 
   @override
   String get agentInfoChild => '子智能体';

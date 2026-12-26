@@ -487,6 +487,12 @@ SubagentList _members() {
         current: true,
         root: true,
         task: '优化文件搜索',
+        model: _nativeRoot.modelName,
+        modelIdentity: (
+          account: _nativeRoot.account!,
+          model: _nativeRoot.modelId!,
+          effort: _nativeRoot.effort,
+        ),
         role: 'root',
         status: SubagentStatus.running,
         updatedAt: DateTime(2026, 12, 25),

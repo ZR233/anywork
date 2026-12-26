@@ -9770,7 +9770,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get attachmentLocationRevealFailed => 'Could not show file location';
 
   @override
-  String get agentInfoRoot => 'Root agent';
+  String get agentInfoSubagents => 'Subagents';
+
+  @override
+  String agentInfoEffortValue(String effort) {
+    String _temp0 = intl.Intl.selectLogic(effort, {
+      'low': 'Low reasoning',
+      'medium': 'Medium reasoning',
+      'high': 'High reasoning',
+      'xhigh': 'Extra high reasoning',
+      'other': 'Reasoning $effort',
+    });
+    return '$_temp0';
+  }
 
   @override
   String get agentInfoChild => 'Child agent';

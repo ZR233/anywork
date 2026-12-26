@@ -39,11 +39,11 @@ class SubagentRow extends StatelessWidget {
     final id = data.threadId;
     final blocked = controls?.blocked ?? false;
     final role = data.root
-        ? l10n.agentInfoRoot
+        ? l10n.rolePlanner
         : data.retired
         ? l10n.agentRoleRetired
         : context.roleLabel(data.role);
-    final title = data.task.isEmpty || data.task == data.role
+    final title = data.root || data.task.isEmpty || data.task == data.role
         ? role
         : data.task;
     return LayoutBuilder(
@@ -51,6 +51,7 @@ class SubagentRow extends StatelessWidget {
         final compact =
             bounds.maxWidth <
             380 * MediaQuery.textScalerOf(context).scale(14) / 14;
+        final avatarSize = (compact ? 36.0 : 46.0) + (data.root ? 6 : 0);
         final status = SizedBox(
           key: ValueKey('agent-status-slot-$id'),
           width: compact ? double.infinity : 100,
@@ -95,13 +96,8 @@ class SubagentRow extends StatelessWidget {
                           children: [
                             SizedBox.square(
                               key: ValueKey('agent-selection-slot-$id'),
-                              dimension: compact ? 36 : 46,
-                              child: _avatar(
-                                data,
-                                clock,
-                                sheet,
-                                compact ? 36 : 46,
-                              ),
+                              dimension: avatarSize,
+                              child: _avatar(data, clock, sheet, avatarSize),
                             ),
                             Expanded(
                               child: Padding(
@@ -162,17 +158,30 @@ class SubagentRow extends StatelessWidget {
   ) {
     final l10n = context.l10n;
     final id = data.threadId;
-    final model = data.acpIdentity != null
-        ? l10n.accountsAcp
-        : data.model ?? l10n.delegationModelNotRecorded;
-    final subtitle = [
-      if (role != title && role != model) role,
-      if (model != title) model,
-    ].join(' · ');
     final identity = data.modelIdentity;
+    final model = data.model?.trim() ?? '';
+    final effort = identity?.effort?.trim() ?? '';
+    final modelLabel = data.acpIdentity != null
+        ? l10n.accountsAcp
+        : model.isEmpty
+        ? l10n.delegationModelNotRecorded
+        : model;
+    final subtitle = data.root
+        ? [
+            if (model.isNotEmpty) model,
+            if (effort.isNotEmpty) l10n.agentInfoEffortValue(effort),
+          ].join(' · ')
+        : [
+            if (role != title && role != modelLabel) role,
+            if (modelLabel != title) modelLabel,
+          ].join(' · ');
     final description = identity == null
         ? subtitle
-        : '$model\n${identity.account} / ${identity.model}\n${l10n.statusReasoningEffort}: ${identity.effort ?? l10n.statisticsReasoningEffortUnspecified}';
+        : [
+            if (model.isNotEmpty && model != identity.model) model,
+            '${identity.account} / ${identity.model}',
+            if (effort.isNotEmpty) l10n.agentInfoEffortValue(effort),
+          ].join('\n');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 3,
@@ -186,9 +195,11 @@ class SubagentRow extends StatelessWidget {
                 child: Text(
                   title,
                   key: StudioDriverKeys.agentTaskSummary(id),
-                  style: context.text.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style:
+                      (data.root
+                              ? context.text.titleMedium
+                              : context.text.titleSmall)
+                          ?.copyWith(fontWeight: FontWeight.w600),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

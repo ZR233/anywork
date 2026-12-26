@@ -28,22 +28,23 @@ CatAppearance catAppearance(String sessionId, String agentId) {
 
 enum CatAction { search, type, repair, read, write, drink, wait, rest }
 
+/// Display order in the directory. Preserve directory order within each state.
 enum SubagentStatus {
+  running,
+  input,
+  approval,
+  waiting,
+  closeFailed,
   preparing,
   awaitingStorage,
   scheduled,
-  running,
   stopping,
-  waiting,
-  approval,
-  input,
+  closing,
+  closeRequested,
   parked,
   idle,
-  closing,
-  closeFailed,
-  closed,
-  closeRequested,
   unknown,
+  closed,
 }
 
 final class SubagentRowData {
@@ -109,15 +110,29 @@ final class SubagentRowData {
 final class SubagentListData {
   const SubagentListData.empty() : members = const [], closed = const [];
 
-  SubagentListData(Iterable<SubagentRowData> rows)
-    : members = List.unmodifiable(
-        rows.where((row) => row.current || row.status != SubagentStatus.closed),
-      ),
-      closed = List.unmodifiable(
-        rows.where(
-          (row) => !row.current && row.status == SubagentStatus.closed,
-        ),
-      );
+  factory SubagentListData(Iterable<SubagentRowData> rows) {
+    final roots = <SubagentRowData>[];
+    final groups = <SubagentStatus, List<SubagentRowData>>{};
+    final closed = <SubagentRowData>[];
+    for (final row in rows) {
+      if (row.root) {
+        roots.add(row);
+      } else if (row.status == SubagentStatus.closed && !row.current) {
+        closed.add(row);
+      } else {
+        (groups[row.status] ??= []).add(row);
+      }
+    }
+    return SubagentListData._(
+      List.unmodifiable([
+        ...roots,
+        for (final status in SubagentStatus.values) ...?groups[status],
+      ]),
+      List.unmodifiable(closed),
+    );
+  }
+
+  const SubagentListData._(this.members, this.closed);
 
   final List<SubagentRowData> members;
   final List<SubagentRowData> closed;

@@ -17259,11 +17259,17 @@ abstract class AppLocalizations {
   /// **'Could not show file location'**
   String get attachmentLocationRevealFailed;
 
-  /// No description provided for @agentInfoRoot.
+  /// No description provided for @agentInfoSubagents.
   ///
   /// In en, this message translates to:
-  /// **'Root agent'**
-  String get agentInfoRoot;
+  /// **'Subagents'**
+  String get agentInfoSubagents;
+
+  /// No description provided for @agentInfoEffortValue.
+  ///
+  /// In en, this message translates to:
+  /// **'{effort, select, low{Low reasoning} medium{Medium reasoning} high{High reasoning} xhigh{Extra high reasoning} other{Reasoning {effort}}}'**
+  String agentInfoEffortValue(String effort);
 
   /// No description provided for @agentInfoChild.
   ///
