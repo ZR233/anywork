@@ -219,8 +219,7 @@ impl Owner {
         let work = self.start_context_preparation(
             &step.input,
             &mut step.plan,
-            &step.inputs.records,
-            &step.inputs.input_ids,
+            &step.inputs,
             forced,
             step.compaction_applied && !forced,
             if forced {

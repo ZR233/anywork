@@ -1,4 +1,5 @@
 //! Optional host-owned context transformation before an ordinary model request is admitted.
+use super::model_step::StepInputs;
 use super::*;
 use crate::{model::ModelStreamSender, tool::opaque::ProgramCatalogEntry};
 use extensions::{ExtensionMutation, ExtensionRecord};
@@ -350,8 +351,7 @@ impl Owner {
         &mut self,
         input: &StepInput,
         plan: &mut crate::tool::opaque::ToolPlan,
-        frozen_input: &[ContextRecord],
-        pending_input_ids: &[String],
+        inputs: &StepInputs,
         force_compaction: bool,
         compaction_applied: bool,
         source_attempt_id: Option<&str>,
@@ -360,7 +360,7 @@ impl Owner {
             return Ok(None);
         };
         let previous_phase = self.state.model_execution;
-        let preview = self.freeze_request_context(frozen_input)?;
+        let preview = self.freeze_request_context(&inputs.records)?;
         let expected_extension_sequence = self.state.extension_sequence;
         let (compacting_sender, receiver) = tokio::sync::mpsc::channel(1);
         // The preview may borrow an old turn id for protocol replay during idle compaction.
@@ -391,7 +391,7 @@ impl Owner {
                 .state
                 .inputs
                 .iter()
-                .filter(|record| pending_input_ids.contains(&record.input.id))
+                .filter(|record| inputs.input_ids.contains(&record.input.id))
                 .map(|record| record.input.clone())
                 .collect(),
             turn_input: self
@@ -427,7 +427,7 @@ impl Owner {
             runtime_binding: self.runtime_binding.clone(),
             tool_ids: plan.model_tool_ids(),
             program_catalog: plan.program_catalog(),
-            first_input_record: frozen_input.first().map(|record| record.id.clone()),
+            first_input_record: inputs.records.first().map(|record| record.id.clone()),
             extensions: Arc::new(self.state.extensions.clone()),
             extension_sequence: expected_extension_sequence,
             // Validation needs the final tool plan, including host exclusions. The model checks
