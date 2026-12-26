@@ -24,8 +24,7 @@ use pl_protocol::{PureError, Result};
 
 const CACHE_BYTES_LIMIT: usize = 8 * 1024 * 1024;
 const NORMALIZATION_REVISION: u32 = 8;
-/// On-disk schema of `model.json`. Schema 3 also records whether the snapshot was verified by a
-/// complete response of the recorded query identity or adopted from the retired query identity.
+/// 当前快照绑定供应商协议，目录成员保存原生声明或经迁移的历史记录。
 const CACHE_SCHEMA: u32 = 5;
 /// A legacy import claim is a few hundred bytes; bound the read like every other cache document.
 const CLAIM_BYTES_LIMIT: usize = 4096;
@@ -59,8 +58,7 @@ pub struct Observation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuccessCache {
     schema: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    protocol: Option<pl_model::protocol::ProtocolId>,
+    protocol: pl_model::protocol::ProtocolId,
     #[serde(default)]
     normalization_revision: u32,
     /// 快照是否由记录的查询身份完整响应验证过。
@@ -87,27 +85,22 @@ enum CacheVerification {
 impl SuccessCache {
     pub fn new(
         account: &AccountId,
-        identity: &str,
+        query: &ModelCatalogQuery,
         etag: Option<String>,
         models: Vec<CatalogModel>,
         success_at: i64,
-        checked_at: i64,
     ) -> Self {
         Self {
             schema: CACHE_SCHEMA,
-            protocol: None,
+            protocol: query.protocol().clone(),
             normalization_revision: NORMALIZATION_REVISION,
             verification: CacheVerification::Verified,
-            identity: full_identity(account, identity),
+            identity: full_identity(account, query.identity()),
             success_at,
-            checked_at,
+            checked_at: success_at,
             etag,
             models,
         }
-    }
-    pub fn with_protocol(mut self, protocol: &pl_model::protocol::ProtocolId) -> Self {
-        self.protocol = Some(protocol.clone());
-        self
     }
     /// 只有当前查询身份完整验证过的快照可以作为解码器的前次声明或条件请求来源。
     pub fn is_verified(&self) -> bool {
@@ -128,6 +121,11 @@ impl SuccessCache {
         }
     }
     pub fn persist(&self, directory: &Path, account: &AccountId, identity: &str) -> Result<()> {
+        if self.identity != full_identity(account, identity) {
+            return Err(PureError::ConfigError(
+                "model cache identity mismatch".into(),
+            ));
+        }
         let path = cache_path(directory, account, identity);
         let mut document = serde_json::to_value(self)
             .map_err(|_| PureError::ConfigError("could not encode catalog".into()))?;
@@ -310,7 +308,7 @@ fn stage_overlay(account: &mut AccountConfig, observation: Option<&Observation>)
     Ok(())
 }
 
-/// 当前查询身份的成功文件；旧 schema 只在这里升级为 3，成员与时间保真。
+/// 校验完成后将旧缓存按当前格式写回，保留原有成员与时间。
 fn read_cache(
     directory: &Path,
     account_id: &AccountId,
@@ -424,7 +422,7 @@ fn read_cache_file(
         }
         value["normalizationRevision"] = 1.into();
     }
-    if schema > u64::from(CACHE_SCHEMA) {
+    if !(1..=u64::from(CACHE_SCHEMA)).contains(&schema) {
         return Err(CacheWarning::Schema);
     }
     let saved = value
@@ -435,6 +433,11 @@ fn read_cache_file(
         value["verification"] =
             serde_json::to_value(CacheVerification::Verified).map_err(|_| CacheWarning::Schema)?;
     }
+    let query = ModelCatalogQuery::for_account(account).map_err(|_| CacheWarning::Identity)?;
+    if schema < 5 {
+        value["protocol"] =
+            serde_json::to_value(query.protocol()).map_err(|_| CacheWarning::Schema)?;
+    }
     value["schema"] = CACHE_SCHEMA.into();
     let mut cache: SuccessCache =
         serde_json::from_value(value).map_err(|_| CacheWarning::Schema)?;
@@ -444,7 +447,7 @@ fn read_cache_file(
     {
         return Err(CacheWarning::Schema);
     }
-    if cache.identity != expected_identity {
+    if cache.identity != expected_identity || &cache.protocol != query.protocol() {
         return Err(CacheWarning::Identity);
     }
     if cache
@@ -468,19 +471,8 @@ fn read_cache_file(
     } else {
         let rows: Vec<CachedModel> =
             serde_json::from_value(saved).map_err(|_| CacheWarning::Schema)?;
-        let query = ModelCatalogQuery::for_account(account).map_err(|_| CacheWarning::Identity)?;
-        if cache
-            .protocol
-            .as_ref()
-            .is_some_and(|p| p != query.protocol())
-        {
-            return Err(CacheWarning::Identity);
-        }
         rows.into_iter()
             .map(|row| match row {
-                CachedModel::Native { .. } if cache.protocol.is_none() => {
-                    Err(CacheWarning::Identity)
-                }
                 CachedModel::Native {
                     model_id,
                     declarations,
@@ -683,17 +675,15 @@ mod tests {
             .restore("gpt-6-astra", vec![row], ModelObservation::default())
             .unwrap();
         observed.observation.as_mut().unwrap().commit(7);
-        SuccessCache::new(
-            &id,
-            query.identity(),
-            Some("fresh".into()),
-            vec![observed],
-            1,
-            1,
-        )
-        .with_protocol(query.protocol())
-        .persist(directory.path(), &id, query.identity())
-        .unwrap();
+        let snapshot = SuccessCache::new(&id, &query, Some("fresh".into()), vec![observed], 1);
+        assert!(
+            snapshot
+                .persist(directory.path(), &id, "another-query")
+                .is_err()
+        );
+        snapshot
+            .persist(directory.path(), &id, query.identity())
+            .unwrap();
         let text = fs::read_to_string(cache_path(directory.path(), &id, query.identity())).unwrap();
         assert!(
             !text.contains("private")
@@ -713,6 +703,17 @@ mod tests {
             "a1"
         );
         assert!(!model.rates.standard_tariffs.is_empty());
+        let mut wrong: serde_json::Value = serde_json::from_str(&text).unwrap();
+        wrong["protocol"] = "gemini".into();
+        fs::write(
+            cache_path(directory.path(), &id, query.identity()),
+            wrong.to_string(),
+        )
+        .unwrap();
+        assert!(matches!(
+            read_cache(directory.path(), &id, query.identity(), &account, Ok),
+            Err(CacheWarning::Identity)
+        ));
     }
 
     #[test]
@@ -731,9 +732,12 @@ mod tests {
             .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
         let directory = tempfile::tempdir().unwrap();
         let legacy = query.legacy_v1_identity_for_migration();
-        SuccessCache::new(&id, legacy, Some("old".into()), vec![model], 1, 1)
-            .persist(directory.path(), &id, legacy)
-            .unwrap();
+        let path = cache_path(directory.path(), &id, legacy);
+        let old = serde_json::json!({
+            "schema":4,"identity":full_identity(&id,legacy),"verification":"verified",
+            "successAt":1,"checkedAt":1,"etag":"old","models":[model]
+        });
+        write_bytes_atomically(&path, &serde_json::to_vec(&old).unwrap()).unwrap();
 
         let imported = import_legacy_cache(directory.path(), &id, &query, &account, Ok)
             .unwrap()
@@ -741,5 +745,17 @@ mod tests {
         assert_eq!(imported.models[0].spec.metadata.model_id, "historical");
         assert!(!imported.is_verified());
         assert_eq!(imported.query_etag(), None);
+        let reloaded = read_cache(directory.path(), &id, query.identity(), &account, |_| {
+            panic!("already upgraded")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(reloaded.protocol, *query.protocol());
+        assert_eq!(reloaded.models, imported.models);
+        assert!(!reloaded.is_verified());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap(),
+            old
+        );
     }
 }

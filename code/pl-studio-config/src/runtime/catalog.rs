@@ -197,13 +197,11 @@ impl ConfigRuntime {
                         }
                         Ok(SuccessCache::new(
                             &probe.account,
-                            &identity,
+                            &probe.query,
                             etag,
                             models,
                             unix_seconds(),
-                            unix_seconds(),
-                        )
-                        .with_protocol(probe.query.protocol()))
+                        ))
                     }
                     None => Err(StudioModelCatalogError::CacheWrite),
                 }
@@ -492,13 +490,12 @@ mod tests {
         let home = tempfile::tempdir()?;
         let id = AccountId::new("chatgpt-publication")?;
         let mut account = subscription_account(&home)?;
-        let identity = ModelCatalogQuery::for_account(&account)?
-            .identity()
-            .to_owned();
+        let query = ModelCatalogQuery::for_account(&account)?;
+        let identity = query.identity().to_owned();
         let cache_dir = home.path().join("catalog");
         let old = observed("previous-model");
         let new = observed("replacement-model");
-        SuccessCache::new(&id, &identity, None, vec![old.clone()], 1, 1)
+        SuccessCache::new(&id, &query, None, vec![old.clone()], 1)
             .persist(&cache_dir, &id, &identity)?;
         account.set_chatgpt_catalog_overlay(&identity, vec![old.clone()])?;
         account.commit_chatgpt_catalog_overlay()?;
@@ -513,14 +510,7 @@ mod tests {
             identity: Some(identity.clone()),
             generation: 1,
             cancellation: Default::default(),
-            cache: Some(SuccessCache::new(
-                &id,
-                &identity,
-                None,
-                vec![new.clone()],
-                2,
-                2,
-            )),
+            cache: Some(SuccessCache::new(&id, &query, None, vec![new.clone()], 2)),
             status: pl_studio_protocol::StudioModelCatalogStatus {
                 query_generation: 1,
                 operation_id: None,
