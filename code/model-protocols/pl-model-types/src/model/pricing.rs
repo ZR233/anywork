@@ -282,6 +282,7 @@ pub enum ModelPricing {
     Rates {
         currency: Currency,
         tiers: Vec<TokenPriceTier>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         weekly_adjustment: Option<WeeklyPriceAdjustment>,
     },
 }

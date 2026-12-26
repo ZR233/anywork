@@ -251,6 +251,7 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
       if (plan != null)
         planKind: ConversationSidebarPanelEntry(
           kind: planKind,
+          pending: pending,
           icon: Icons.description_outlined,
           label: l10n.interactionPlanDetailsTitle,
           badge: plan.badge,

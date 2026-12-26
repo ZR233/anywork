@@ -221,6 +221,12 @@ void main() {
         target: nextTarget,
         hasObservation: true,
         activeRun: recoveredRun,
+        activity: (
+          kind: AcpSessionActivityKind.running,
+          promptRun: recoveredRun,
+          parkedRun: null,
+          detail: null,
+        ),
       ),
     ]);
     h.port.sources.add(replacement);

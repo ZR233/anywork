@@ -201,6 +201,7 @@ wire.BridgeAcpAgentInfoSnapshot _acp({
   List<wire.BridgeAcpConfigOptionDetail>? options,
   BigInt? contextSize,
 }) => wire.BridgeAcpAgentInfoSnapshot(
+  activity: const acp.BridgeAcpSessionActivity.idle(),
   threadId: 'product-thread',
   role: 'root',
   isChild: false,

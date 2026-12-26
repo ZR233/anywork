@@ -128,6 +128,8 @@ pub(crate) struct AcpWorkflowPlanOwner {
     fail_after_install: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     block_install_confirmation: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(all(test, target_os = "linux"))]
+    busy_question_observation: OnceLock<String>,
     updates: watch::Sender<Option<AcpWorkflowStateSnapshot>>,
     interaction_wakes: watch::Sender<u64>,
     session: OnceLock<pl_acp::session::Session>,
@@ -212,6 +214,8 @@ impl AcpWorkflowPlanOwner {
             fail_after_install: Arc::default(),
             #[cfg(test)]
             block_install_confirmation: Arc::default(),
+            #[cfg(all(test, target_os = "linux"))]
+            busy_question_observation: OnceLock::new(),
             updates,
             interaction_wakes: watch::channel(0).0,
             session: OnceLock::new(),

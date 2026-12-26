@@ -33,6 +33,7 @@ final class ConversationSidebarPanelEntry {
     required this.label,
     required this.builder,
     this.tooltip,
+    this.pending = false,
     this.badge,
     this.onDismiss,
     this.dismissTooltip,
@@ -45,6 +46,7 @@ final class ConversationSidebarPanelEntry {
   final IconData icon;
   final String label;
   final String? tooltip;
+  final bool pending;
   final Widget? badge;
   final VoidCallback? onDismiss;
   final String? dismissTooltip;
@@ -56,7 +58,7 @@ final class ConversationSidebarPanelEntry {
 
 /// Native 与 ACP 共用的唯一右侧可收缩边栏组件。
 ///
-/// 采用单行紧凑顶栏承载单面板标题或多面板页签切换，清理所有冗余二级描述；
+/// 固定面板由状态栏切换。顶栏只保留当前标题及临时面板和待确认计划入口。
 /// 宽屏支持全宽/并排切换，始终提供收起动作，内容区与底部状态栏无缝衔接。
 class ConversationRightSidebar extends StatelessWidget {
   const ConversationRightSidebar({
@@ -98,66 +100,18 @@ class ConversationRightSidebar extends StatelessWidget {
             padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 8, 0),
             child: Row(
               children: [
-                if (entries.length == 1)
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Icon(
-                          active.icon,
-                          size: 16,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          flex: 1,
-                          child: Tooltip(
-                            message: active.tooltip ?? active.label,
-                            child: Text(
-                              active.label,
-                              key: StudioDriverKeys.rightSidebarTab(
-                                active.kind.name,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.text.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (active.badge case final badge?) ...[
-                          const SizedBox(width: 8),
-                          Flexible(flex: 2, child: badge),
-                        ],
-                        if (active.onDismiss case final onDismiss?) ...[
-                          const SizedBox(width: 4),
-                          _SidebarDismissButton(
-                            kind: active.kind,
-                            tooltip:
-                                active.dismissTooltip ??
-                                l10n.rightSidebarCloseFile,
-                            onDismiss: onDismiss,
-                          ),
-                        ],
-                      ],
-                    ),
-                  )
-                else ...[
-                  Expanded(
-                    child: _SidebarTabs(
-                      entries: entries,
-                      activeKind: active.kind,
-                      onSelectKind: onSelectKind,
-                    ),
+                Expanded(
+                  child: _PanelTitle(
+                    active: active,
+                    alternatives: [
+                      for (final entry in entries)
+                        if (entry.kind != active.kind &&
+                            (entry.onDismiss != null || entry.pending))
+                          entry,
+                    ],
+                    onSelect: onSelectKind,
                   ),
-                  if (active.badge case final badge?) ...[
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 112),
-                      child: badge,
-                    ),
-                  ],
-                ],
+                ),
                 const SizedBox(width: 4),
                 if (presentation.sideBySideFeasible &&
                     onToggleLayoutMode != null)
@@ -226,186 +180,86 @@ class ConversationRightSidebar extends StatelessWidget {
   }
 }
 
-class _SidebarTabs extends StatefulWidget {
-  const _SidebarTabs({
-    required this.entries,
-    required this.activeKind,
-    required this.onSelectKind,
+class _PanelTitle extends StatelessWidget {
+  const _PanelTitle({
+    required this.active,
+    required this.alternatives,
+    required this.onSelect,
   });
 
-  final List<ConversationSidebarPanelEntry> entries;
-  final ConversationSidebarPanelKind activeKind;
-  final ValueChanged<ConversationSidebarPanelKind> onSelectKind;
+  final ConversationSidebarPanelEntry active;
+  final List<ConversationSidebarPanelEntry> alternatives;
+  final ValueChanged<ConversationSidebarPanelKind> onSelect;
 
   @override
-  State<_SidebarTabs> createState() => _SidebarTabsState();
-}
-
-class _SidebarTabsState extends State<_SidebarTabs> {
-  final _activeTabKey = GlobalKey();
-  ConversationSidebarPanelKind? _visibleKind;
-  int? _visibleIndex;
-  double? _tabStripWidth;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final index = widget.entries.indexWhere(
-        (entry) => entry.kind == widget.activeKind,
-      );
-      if (_visibleKind != widget.activeKind ||
-          _visibleIndex != index ||
-          _tabStripWidth != constraints.maxWidth) {
-        _visibleKind = widget.activeKind;
-        _visibleIndex = index;
-        _tabStripWidth = constraints.maxWidth;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          final tabContext = _activeTabKey.currentContext;
-          if (tabContext != null) {
-            Scrollable.ensureVisible(tabContext, alignment: 0.5);
-          }
-        });
-      }
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 4,
-          children: [
-            for (final entry in widget.entries)
-              _SidebarTabChip(
-                key: entry.kind == widget.activeKind ? _activeTabKey : null,
-                entry: entry,
-                selected: entry.kind == widget.activeKind,
-                onTap: () => widget.onSelectKind(entry.kind),
-                dismissTooltip:
-                    entry.dismissTooltip ?? context.l10n.rightSidebarCloseFile,
-              ),
-          ],
-        ),
-      );
-    },
-  );
-}
-
-class _SidebarTabChip extends StatelessWidget {
-  const _SidebarTabChip({
-    super.key,
-    required this.entry,
-    required this.selected,
-    required this.onTap,
-    required this.dismissTooltip,
-  });
-
-  final ConversationSidebarPanelEntry entry;
-  final bool selected;
-  final VoidCallback onTap;
-  final String dismissTooltip;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final foreground = selected ? colors.primary : colors.onSurfaceVariant;
-    final background = selected
-        ? colors.primaryContainer.withValues(alpha: 0.55)
-        : Colors.transparent;
-    final borderColor = selected
-        ? colors.primary.withValues(alpha: 0.45)
-        : Colors.transparent;
-
-    return Tooltip(
-      message: entry.tooltip ?? entry.label,
-      child: Material(
-        color: background,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(StudioRadii.sm),
-          side: BorderSide(color: borderColor),
-        ),
-        child: InkWell(
-          key: StudioDriverKeys.rightSidebarTab(entry.kind.name),
-          borderRadius: BorderRadius.circular(StudioRadii.sm),
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 30),
-            child: Padding(
-              padding: EdgeInsetsDirectional.fromSTEB(
-                8,
-                4,
-                entry.onDismiss != null ? 4 : 8,
-                4,
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(entry.icon, size: 15, color: foreground),
-                  const SizedBox(width: 5),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 120),
-                    child: Text(
-                      entry.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.labelMedium?.copyWith(
-                        color: foreground,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                  if (entry.onDismiss case final onDismiss?) ...[
-                    const SizedBox(width: 3),
-                    _SidebarDismissButton(
-                      kind: entry.kind,
-                      tooltip: dismissTooltip,
-                      onDismiss: onDismiss,
-                      color: foreground,
-                    ),
-                  ],
-                ],
-              ),
+  Widget build(BuildContext context) => Row(
+    children: [
+      Icon(active.icon, size: 16, color: context.colors.onSurfaceVariant),
+      const SizedBox(width: 8),
+      Flexible(
+        child: Tooltip(
+          message: active.tooltip ?? active.label,
+          child: Text(
+            active.label,
+            key: StudioDriverKeys.rightSidebarTab(active.kind.name),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.titleSmall?.copyWith(
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
       ),
-    );
-  }
-}
-
-class _SidebarDismissButton extends StatelessWidget {
-  const _SidebarDismissButton({
-    required this.kind,
-    required this.tooltip,
-    required this.onDismiss,
-    this.color,
-  });
-
-  final ConversationSidebarPanelKind kind;
-  final String tooltip;
-  final VoidCallback onDismiss;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: InkResponse(
-        key: kind == ConversationSidebarPanelKind.planHistory
-            ? StudioDriverKeys.rightSidebarPlanHistoryClose
-            : StudioDriverKeys.rightSidebarFileClose,
-        radius: 12,
-        onTap: onDismiss,
-        child: SizedBox.square(
-          dimension: 28,
-          child: Icon(
-            Icons.close,
-            size: 14,
-            color: color ?? context.colors.onSurfaceVariant,
+      if (active.badge case final badge?) ...[
+        const SizedBox(width: 6),
+        Flexible(child: badge),
+      ],
+      if (active.onDismiss != null) _DismissPanel(entry: active),
+      if (alternatives.isNotEmpty)
+        MenuAnchor(
+          menuChildren: [
+            for (final entry in alternatives)
+              MenuItemButton(
+                key: StudioDriverKeys.rightSidebarTab(entry.kind.name),
+                leadingIcon: Icon(entry.icon, size: 16),
+                trailingIcon: entry.onDismiss == null
+                    ? null
+                    : _DismissPanel(entry: entry),
+                onPressed: () => onSelect(entry.kind),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 180),
+                  child: Text(entry.label, overflow: TextOverflow.ellipsis),
+                ),
+              ),
+          ],
+          builder: (context, controller, _) => IconButton(
+            tooltip: context.l10n.rightSidebarSwitch,
+            onPressed: controller.isOpen
+                ? controller.close
+                : () => controller.open(),
+            icon: const Icon(Icons.expand_more, size: 18),
           ),
         ),
-      ),
-    );
-  }
+    ],
+  );
+}
+
+class _DismissPanel extends StatelessWidget {
+  const _DismissPanel({required this.entry});
+  final ConversationSidebarPanelEntry entry;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    key: entry.kind == ConversationSidebarPanelKind.planHistory
+        ? StudioDriverKeys.rightSidebarPlanHistoryClose
+        : StudioDriverKeys.rightSidebarFileClose,
+    tooltip: entry.dismissTooltip ?? context.l10n.rightSidebarCloseFile,
+    icon: const Icon(Icons.close, size: 16),
+    onPressed: () {
+      MenuController.maybeOf(context)?.close();
+      entry.onDismiss!();
+    },
+  );
 }
 
 /// 底部状态栏最右侧的统一展开/收起右侧边栏开关。

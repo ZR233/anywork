@@ -156,6 +156,22 @@ pub fn program_source(name: &str, input: &Value) -> String {
     format!("--! wake_ms=-1\n--! max_output_bytes=65536\n{call}")
 }
 
+/// Inverse of the object argument encoding in `program_source` for fixture
+/// business calls. The caller verifies the entire regenerated Program, including
+/// the binding and directives, before accepting any recorded output.
+pub(crate) fn program_object_arguments(source: &str) -> anyhow::Result<Value> {
+    let (_, payload) = source
+        .split_once("](json.decode(")
+        .ok_or_else(|| anyhow::anyhow!("expected a fixture SDK object call"))?;
+    let quoted = payload
+        .strip_suffix("))")
+        .ok_or_else(|| anyhow::anyhow!("incomplete fixture SDK call"))?;
+    let json: String = serde_json::from_str(quoted)?;
+    let arguments: Value = serde_json::from_str(&json)?;
+    anyhow::ensure!(arguments.is_object(), "expected SDK object arguments");
+    Ok(arguments)
+}
+
 pub(crate) fn expected_failure_source(name: &str, args: &Value) -> String {
     let binding = lua_string(name);
     source_with_args(

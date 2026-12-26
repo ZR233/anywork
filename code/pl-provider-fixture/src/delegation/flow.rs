@@ -18,12 +18,39 @@ impl From<anyhow::Error> for Stop {
 
 pub(super) type Progress<T> = std::result::Result<T, Stop>;
 
+#[derive(Deserialize)]
+struct ToolIdentity {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Selection {
+    tools: Vec<ToolIdentity>,
+    unavailable_ids: Vec<String>,
+}
+
 enum ToolProjection {
     Immediate(String),
     BackgroundSucceeded(String),
     BackgroundFailed(String),
     BackgroundCancelled(String),
     BackgroundInterrupted(String),
+}
+
+impl ToolProjection {
+    fn successful_output(self) -> Result<String> {
+        match self {
+            Self::Immediate(text) | Self::BackgroundSucceeded(text) => Ok(text),
+            Self::BackgroundFailed(error) => anyhow::bail!("background tool task failed: {error}"),
+            Self::BackgroundCancelled(reason) => {
+                anyhow::bail!("background tool task was cancelled: {reason}")
+            }
+            Self::BackgroundInterrupted(reason) => {
+                anyhow::bail!("background tool task was interrupted: {reason}")
+            }
+        }
+    }
 }
 
 pub(super) struct Flow<'a> {
@@ -106,6 +133,16 @@ pub(super) struct ClosedSendEvidence {
 struct FailedToolOutput {
     text: String,
     task_status: &'static str,
+}
+
+pub(super) fn directory_root(rows: &[AgentRow]) -> Result<&str> {
+    let mut roots = rows.iter().filter(|row| row.parent_id.is_none());
+    let root = roots.next().context("missing root in agent directory")?;
+    ensure!(
+        roots.next().is_none() && !root.id.trim().is_empty() && root.lifecycle == Lifecycle::Open,
+        "expected one open root in agent directory"
+    );
+    Ok(&root.id)
 }
 
 pub(super) fn require(condition: bool, message: &str) -> Result<()> {
@@ -228,40 +265,49 @@ impl<'a> Flow<'a> {
         ))))
     }
 
-    pub fn read_call<T: DeserializeOwned>(
+    /// Reopen must consume a committed Program result from before this prompt.
+    /// The outer call is run_code. Verify the exact SDK invocation on replay.
+    pub fn historical<T: DeserializeOwned>(&self, label: &str, tool: &str) -> Progress<T> {
+        self.historical_with_arguments(label, tool)
+            .map(|(result, _)| result)
+    }
+
+    pub fn historical_with_arguments<T: DeserializeOwned>(
         &self,
-        call_id: &str,
+        label: &str,
         tool: &str,
-        expected_arguments: Value,
-        wait_label: &str,
-    ) -> Progress<T> {
-        let Some((call_index, output)) =
-            self.request
-                .tool_call_output(call_id, tool, &expected_arguments)?
-        else {
-            return Err(anyhow::anyhow!("historical tool call {call_id} is missing").into());
-        };
-        let text = match self.resolve_output(call_index, output, wait_label)? {
-            ToolProjection::Immediate(text) | ToolProjection::BackgroundSucceeded(text) => text,
-            ToolProjection::BackgroundFailed(error) => {
-                return Err(
-                    anyhow::anyhow!("historical background tool task failed: {error}").into(),
-                );
-            }
-            ToolProjection::BackgroundCancelled(reason) => {
-                return Err(anyhow::anyhow!(
-                    "historical background tool task was cancelled: {reason}"
-                )
-                .into());
-            }
-            ToolProjection::BackgroundInterrupted(reason) => {
-                return Err(anyhow::anyhow!(
-                    "historical background tool task was interrupted: {reason}"
-                )
-                .into());
-            }
-        };
-        Ok(decode(&text)?)
+    ) -> Progress<(T, Value)> {
+        let (start, _) = self.request.prompt()?;
+        let suffix = format!("-{label}");
+        let call = self.request.input[..start]
+            .iter()
+            .rfind(|item| {
+                item.is_call()
+                    && item.name.as_deref() == Some("run_code")
+                    && item
+                        .call_id
+                        .as_ref()
+                        .is_some_and(|id| id.ends_with(&suffix))
+            })
+            .with_context(|| format!("missing original Program for {label}"))?;
+        let wire: Value = serde_json::from_str(
+            call.wire_arguments()
+                .as_deref()
+                .context("missing Program arguments")?,
+        )
+        .context("decode historical Program input")?;
+        let source = wire["input"].as_str().context("missing Program source")?;
+        let arguments = crate::lua::program_object_arguments(source)?;
+        let call_id = call.call_id.as_deref().context("missing call id")?;
+        let (index, output) = self
+            .request
+            .tool_call_output(call_id, tool, &arguments)?
+            .context("missing historical Program result")?;
+        let projection = self.resolve_output(index, output, &format!("history-{label}"))?;
+        let text = projection
+            .successful_output()
+            .with_context(|| format!("historical Program {call_id}"))?;
+        Ok((decode(&text)?, arguments))
     }
 
     pub fn read<T: DeserializeOwned>(
@@ -270,21 +316,13 @@ impl<'a> Flow<'a> {
         tool: &str,
         arguments: Value,
     ) -> Progress<T> {
-        let text = match self.result_projection(label, tool, arguments)? {
-            ToolProjection::Immediate(text) | ToolProjection::BackgroundSucceeded(text) => text,
-            ToolProjection::BackgroundFailed(error) => {
-                return Err(anyhow::anyhow!("background tool task failed: {error}").into());
-            }
-            ToolProjection::BackgroundCancelled(reason) => {
-                return Err(anyhow::anyhow!("background tool task was cancelled: {reason}").into());
-            }
-            ToolProjection::BackgroundInterrupted(reason) => {
-                return Err(
-                    anyhow::anyhow!("background tool task was interrupted: {reason}").into(),
-                );
-            }
-        };
-        Ok(decode(&text)?)
+        Ok(decode(&self.successful_output(label, tool, arguments)?)?)
+    }
+
+    pub fn successful_output(&self, label: &str, tool: &str, arguments: Value) -> Progress<String> {
+        Ok(self
+            .result_projection(label, tool, arguments)?
+            .successful_output()?)
     }
 
     pub fn rejected(
@@ -372,14 +410,10 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    pub fn discovered(&self, label: &str, query: &str) -> Progress<DiscoveredTools> {
-        #[derive(Deserialize)]
-        struct Candidate {
-            id: String,
-        }
+    fn discovered(&self, label: &str, query: &str) -> Progress<DiscoveredTools> {
         #[derive(Deserialize)]
         struct Candidates {
-            tools: Vec<Candidate>,
+            tools: Vec<ToolIdentity>,
             #[serde(rename = "nextCursor")]
             next_cursor: Option<String>,
         }
@@ -421,6 +455,20 @@ impl<'a> Flow<'a> {
         Ok(result)
     }
 
+    fn selection(&self, label: &str, ids: &[&str]) -> Progress<Selection> {
+        self.read(label, "api", json!({"full":true,"ids":ids}))
+    }
+
+    pub fn verify_unavailable(&self, label: &str, ids: &[&str]) -> Progress<()> {
+        // A text query can match unrelated tool descriptions or groups.
+        let selected = self.selection(label, ids)?;
+        require(
+            selected.tools.is_empty() && selected.unavailable_ids == ids,
+            "child discovery did not mark every root-only tool unavailable",
+        )?;
+        Ok(())
+    }
+
     pub fn select(&self, label: &str, ids: &[&str]) -> Progress<()> {
         let missing = ids
             .iter()
@@ -430,17 +478,7 @@ impl<'a> Flow<'a> {
         if missing.is_empty() {
             return Ok(());
         }
-        #[derive(Deserialize)]
-        struct Selected {
-            id: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Selection {
-            tools: Vec<Selected>,
-            unavailable_ids: Vec<String>,
-        }
-        let selected: Selection = self.read(label, "api", json!({"full":true,"ids":missing}))?;
+        let selected = self.selection(label, &missing)?;
         require(
             selected.unavailable_ids.is_empty(),
             "required fixture tools were unavailable",
@@ -652,6 +690,17 @@ impl<'a> Flow<'a> {
         child_id: &str,
         turn_id: &str,
     ) -> Progress<TurnReportFact> {
+        self.parent_report_entry(label, child_id, turn_id)
+            .map(|(_, fact)| fact)
+    }
+
+    /// The history entry sequence is durable across runtime incarnations.
+    pub fn parent_report_entry(
+        &self,
+        label: &str,
+        child_id: &str,
+        turn_id: &str,
+    ) -> Progress<(u64, TurnReportFact)> {
         let mut cursor = None;
         let mut checked = 0usize;
         for page_index in 0..4 {
@@ -698,7 +747,7 @@ impl<'a> Flow<'a> {
                 let fact: TurnReportFact = serde_json::from_str(&msg.payload.content)
                     .context("decode canonical TurnReportFact v3")?;
                 if fact.child_id == child_id && fact.turn_id == turn_id {
-                    return Ok(fact);
+                    return Ok((entry.seq, fact));
                 }
             }
             cursor = page.next_cursor;
@@ -710,6 +759,10 @@ impl<'a> Flow<'a> {
             "hidden parent_report fact missing for child {child_id} turn {turn_id}"
         )
         .into())
+    }
+
+    pub fn evaluation_directory(&self, label: &str) -> Progress<Vec<AgentRow>> {
+        self.read(&format!("{label}-preflight"), "list_agents", json!({}))
     }
 
     pub fn evaluate(
@@ -726,14 +779,14 @@ impl<'a> Flow<'a> {
             "evaluation report belongs to another child",
         )?;
         report.completed()?;
-        let rows: Vec<AgentRow> =
-            self.read(&format!("{label}-preflight"), "list_agents", json!({}))?;
+        let rows = self.evaluation_directory(label)?;
         let row = rows
             .iter()
             .find(|row| row.id == child.agent_id)
             .context("evaluation target missing from real agent directory")?;
         require(
-            row.lifecycle == Lifecycle::Open
+            row.parent_id.as_deref() == Some(directory_root(&rows)?)
+                && row.lifecycle == Lifecycle::Open
                 && row.pending_inputs == 0
                 && row.running_tasks == 0
                 && row.frozen_model.as_ref() == Some(&child.model),
@@ -773,9 +826,24 @@ impl<'a> Flow<'a> {
             receipt.evaluation.comment == comment && receipt.evaluation.outcome == outcome,
             "evaluation changed the original Unicode comment or outcome",
         )?;
+        // Evaluation identities are Thread IDs. Only the direct parent can
+        // retrieve this persisted record, scoped by both Thread IDs.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SavedEvaluation {
+            agent_id: String,
+            evaluation: Evaluation,
+        }
+        let saved: SavedEvaluation = self.read(
+            &format!("{label}-saved"),
+            "read_agent_session",
+            json!({"target":child.agent_id,"evaluationOnly":true}),
+        )?;
         require(
-            row.parent_id.as_deref() == Some(&receipt.evaluation.parent_agent_id),
-            "evaluation does not bind the real direct parent identity",
+            saved.agent_id == child.agent_id
+                && !receipt.evaluation.parent_thread_id.trim().is_empty()
+                && saved.evaluation == receipt.evaluation,
+            "direct-parent evaluation lookup differs from the committed receipt",
         )?;
         Ok(receipt)
     }

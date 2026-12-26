@@ -174,7 +174,7 @@ fn model(id: &str) -> ModelDefinition {
         model.base.context_window = None;
         model.base.auto_compact_token_limit = Some(700_000);
         model.extra.capabilities.reasoning = true;
-        model.extra.parameters.push(ModelParameter {
+        model.set_parameters(vec![ModelParameter {
             name: "effort".into(),
             label: None,
             default: Some("low".into()),
@@ -195,7 +195,37 @@ fn model(id: &str) -> ModelDefinition {
                     )
                 })
                 .collect(),
-        });
+        }]);
     }
     model
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegation_inventory_round_trips_rates_and_reasoning() -> Result<()> {
+        let original = model(OTHER_MODEL);
+        let account = AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::compatible_endpoint(
+                "delegation",
+                "http://127.0.0.1:8080".to_owned(),
+            ),
+            vec![original.clone()],
+        );
+        let restored: AccountConfig = toml::from_str(&toml::to_string(&account)?)?;
+        restored.validate_declarations(&AccountId::new("delegation")?)?;
+        let models = restored.editable_models()?;
+        let [restored] = models.as_slice() else {
+            anyhow::bail!("expected one explicit delegation model")
+        };
+        assert_eq!(restored.extra.pricing, original.extra.pricing);
+        assert_eq!(
+            restored.base.default_reasoning_level.as_deref(),
+            Some("low")
+        );
+        assert_eq!(restored.effort_parameter(), original.effort_parameter());
+        Ok(())
+    }
 }

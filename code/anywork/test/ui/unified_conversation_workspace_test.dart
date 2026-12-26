@@ -242,7 +242,9 @@ void main() {
           closeTo(380, 2.0),
         );
 
-        // Switch tab inside header & dismiss file tab.
+        // Temporary panels remain available without duplicating status entries.
+        await tester.tap(find.byTooltip('切换面板'));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(StudioDriverKeys.rightSidebarTab('file')));
         await tester.pumpAndSettle();
         expect(find.text('Markdown 文档内容'), findsOneWidget);
@@ -673,7 +675,7 @@ void main() {
         expect(request.offset, 0);
         expect(request.maxBytes, inInclusiveRange(1, 65536));
         expect(historyTab.hitTestable(), findsOneWidget);
-        expect(currentTab, findsOneWidget);
+        expect(currentTab, findsNothing);
         expect(divider, findsOneWidget);
         expect(displayedPlan(), isEmpty);
         expect(find.byType(LinearProgressIndicator), findsOneWidget);
@@ -734,6 +736,8 @@ void main() {
         await tester.pump();
         expect(displayedPlan(), revised);
 
+        await tester.tap(find.byTooltip('切换面板'));
+        await tester.pumpAndSettle();
         await tester.tap(currentTab);
         await pumpClientUntil(
           tester,
@@ -742,8 +746,10 @@ void main() {
         );
         expect(find.text('Current draft feedback'), findsOneWidget);
         expect(tester.element(approve), same(approvalElement));
+        await tester.tap(find.byTooltip('切换面板'));
+        await tester.pumpAndSettle();
         await tester.tap(historyTab);
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(displayedPlan(), revised);
         await tester.tap(
           find.byKey(StudioDriverKeys.rightSidebarPlanHistoryClose),
@@ -777,8 +783,10 @@ void main() {
           await tester.pump();
           expect(shown, findsOneWidget);
 
+          await tester.tap(find.byTooltip('切换面板'));
+          await tester.pumpAndSettle();
           await tester.tap(closeFirst);
-          await tester.pump();
+          await tester.pumpAndSettle();
           expect(closeFirst, findsNothing);
           expect(shown, findsOneWidget);
           expect(find.text('Current draft feedback'), findsOneWidget);

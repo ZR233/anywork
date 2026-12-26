@@ -185,10 +185,15 @@ impl StudioThreadFactory {
 
     pub(crate) async fn ensure_member_execution_allowed(&self, id: &str) -> anyhow::Result<()> {
         let member = self.directory_member(id)?;
-        anyhow::ensure!(
-            !member.session.archived && !member.agent.explicitly_closed,
-            "agent product membership is not executable"
-        );
+        if member.agent.explicitly_closed {
+            return Err(crate::StudioError::new(
+                crate::StudioErrorCode::Conflict,
+                "Permanently closed agent cannot execute or receive a new evaluation",
+                false,
+            )
+            .into());
+        }
+        anyhow::ensure!(!member.session.archived, "agent session is archived");
         Ok(())
     }
 

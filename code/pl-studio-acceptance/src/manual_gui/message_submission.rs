@@ -9,6 +9,9 @@ use pl_provider_fixture::{
 
 const LIFECYCLE_PROMPT: &str = "请保持这次执行，等待我停止后再显式继续。";
 
+const RESUME_PROMPT: &str =
+    "The user has chosen to continue. Please resume the previous task from where it left off.";
+
 pub(super) struct SubmissionScenario<'a> {
     pub workspace: &'a Path,
     pub home: &'a Path,
@@ -257,9 +260,12 @@ pub(super) fn run(context: &SubmissionScenario<'_>, mut fixture: OwnedProcess) -
 /// deferred request can reach: before the stop Turn, between both Turns and
 /// after the resume Turn.
 fn lifecycle_script(gates: &[ReplyStage; 2]) -> Vec<Step> {
-    let replies = ["正在处理这次可停止的执行。", "已显式继续，恢复执行完成。"];
+    let turns = [
+        (LIFECYCLE_PROMPT, "正在处理这次可停止的执行。"),
+        (RESUME_PROMPT, "已显式继续，恢复执行完成。"),
+    ];
     let mut steps = vec![optional_title_step(0, MESSAGE_SUBMISSION_FIRST_PROMPT)];
-    for (index, text) in replies.into_iter().enumerate() {
+    for (index, (prompt, text)) in turns.into_iter().enumerate() {
         let events = responses_text(
             text,
             &format!("submission-lifecycle-{index}"),
@@ -268,7 +274,7 @@ fn lifecycle_script(gates: &[ReplyStage; 2]) -> Vec<Step> {
         let last = events.len() - 1;
         steps.push(Step::prompt(
             Protocol::ResponsesHttp,
-            LIFECYCLE_PROMPT,
+            prompt,
             index * 2 + 1,
             gates[index].gated(events[..last].to_vec(), events[last..].to_vec()),
         ));
@@ -372,7 +378,7 @@ mod tests {
             if title_cursor == Some(1) {
                 assert!(send(TITLE_REQUEST).await?.contains("Realtime Session"));
             }
-            send(LIFECYCLE_PROMPT).await?;
+            send(RESUME_PROMPT).await?;
             if title_cursor == Some(2) {
                 assert!(send(TITLE_REQUEST).await?.contains("Realtime Session"));
             }

@@ -804,7 +804,7 @@ impl ModelCatalogProviderControl {
     }
 }
 
-fn list_body(owned_by: &str, models: &[String]) -> Value {
+pub(super) fn list_body(owned_by: &str, models: &[String]) -> Value {
     json!({
         "object": "list",
         "data": models.iter().map(|id| json!({

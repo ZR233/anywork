@@ -5,6 +5,8 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/agent_info/connectors/agent_info_panel_connector.dart';
 import 'package:anywork/src/features/agent_info/models/agent_info_view_data.dart';
 import 'package:anywork/src/features/agent_info/view_models/agent_info_view_model.dart';
+import 'package:anywork/src/features/agent_info/models/subagent_list_data.dart';
+import 'package:anywork/src/features/agent_info/views/subagent_list.dart';
 import 'package:anywork/src/features/agent_info/views/agent_info_panel_view.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_connector.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
@@ -350,6 +352,9 @@ void main() {
     await tester.pump();
     expect(_panel, findsOneWidget);
     expect(tester.widget<StatusBarButton>(_entry).selected, isTrue);
+    expect(transport.reads, isEmpty);
+    await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
+    await tester.pump();
     expect(
       find.descendant(
         of: _panel,
@@ -399,6 +404,9 @@ void main() {
     expect(transport.reads, hasLength(3));
 
     await tester.tap(_entry);
+    await tester.pump();
+    expect(transport.reads, hasLength(3));
+    await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
     await tester.pump();
     expect(transport.reads, hasLength(4));
     transport.reads[3].reply.complete(_native(name: 'Reopened snapshot'));
@@ -1127,7 +1135,7 @@ void main() {
   );
 
   testWidgets(
-    'Native panel shows live background tasks and running sub-threads without extra RPCs',
+    'Native panel observes background tasks and members without extra reads and opens a child on request',
     (tester) async {
       _window(tester);
       final transport = _NativeTransport();
@@ -1163,6 +1171,20 @@ void main() {
         ),
       );
       await tester.pump();
+      expect(transport.reads, isEmpty);
+      final member = graph.client.observedAgent('thread-reviewer')!;
+      final initial = tester
+          .widget<SubagentList>(find.byType(SubagentList))
+          .data
+          .members
+          .single;
+      expect(initial.status, SubagentStatus.idle);
+      expect(initial.threadId, member.threadId);
+      expect(find.text(member.task), findsOneWidget);
+
+      await tester.tap(find.text(_l10n(tester).agentInfoCurrent));
+      await tester.pump();
+      expect(find.text(member.task), findsNothing);
       expect(transport.reads, hasLength(1));
       transport.reads.single.reply.complete(_native(name: 'Root agent'));
       await tester.pumpAndSettle();
@@ -1171,11 +1193,6 @@ void main() {
         find.byKey(const ValueKey('agent-info-background-tasks')),
         findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey('agent-info-running-child-threads')),
-        findsNothing,
-      );
-
       final session = graph.client.conversations.existingSession(
         'thread-main',
       )!;
@@ -1242,76 +1259,84 @@ void main() {
         findsOneWidget,
       );
 
-      final childThreads = nativeAgentRunningChildThreads(
-        threadId: 'thread-main',
-        agents: [
-          StudioAgentView(
-            agentId: 'root-agent',
-            sessionId: 'session-1',
-            threadId: 'thread-main',
-            role: 'root',
-            delegationMode: DelegationMode.profile,
-            delegationPreference: DelegationPreference.balanced,
-            task: '',
-            activity: const NativeStudioAgentActivity(state: IdleStudioAgent()),
-            updatedAt: DateTime.utc(2026),
-          ),
-          StudioAgentView(
-            agentId: 'child-1',
-            sessionId: 'session-1',
-            parentAgentId: 'root-agent',
-            threadId: 'thread-child-1',
-            role: 'research',
-            delegationMode: DelegationMode.profile,
-            delegationPreference: DelegationPreference.balanced,
-            task: '检查状态栏边界',
-            summary: '正在阅读 Timeline',
-            frozenModel: const NewThreadModelRoute(
-              accountId: 'acc-1',
-              modelId: 'gpt-6.2-sol',
+      await tester.tap(find.text(_l10n(tester).agentInfoBackToList));
+      await tester.pumpAndSettle();
+      expect(find.text('Root agent'), findsNothing);
+      final client = graph.client;
+      final before = client.existingSessionAgents(member.sessionId)!;
+      const summary = '正在核对回归用例';
+      client.applySessionAgents(
+        member.sessionId,
+        AgentDirectoryState(
+          revision: before.revision + 1,
+          values: [
+            ...before.values.where((a) => a.isRootAgent),
+            StudioAgentView(
+              agentId: member.agentId,
+              parentAgentId: member.parentAgentId,
+              sessionId: member.sessionId,
+              threadId: member.threadId,
+              role: member.role,
+              delegationMode: member.delegationMode,
+              delegationPreference: member.delegationPreference,
+              task: member.task,
+              summary: summary,
+              frozenModel: const NewThreadModelRoute(
+                accountId: 'acc-1',
+                modelId: 'gpt-6.2-sol',
+              ),
+              activity: const NativeStudioAgentActivity(
+                state: RunningStudioAgent('turn'),
+              ),
+              updatedAt: DateTime.utc(2026),
             ),
-            activity: const NativeStudioAgentActivity(
-              state: RunningStudioAgent('turn-c1'),
-            ),
-            updatedAt: DateTime.utc(2026),
-          ),
-          StudioAgentView(
-            agentId: 'child-2',
-            sessionId: 'session-1',
-            parentAgentId: 'root-agent',
-            threadId: 'thread-child-2',
-            role: 'executor',
-            delegationMode: DelegationMode.profile,
-            delegationPreference: DelegationPreference.balanced,
-            task: '已完成任务',
-            activity: const NativeStudioAgentActivity(state: IdleStudioAgent()),
-            updatedAt: DateTime.utc(2026),
-          ),
-        ],
-      );
-      expect(childThreads, hasLength(1));
-      expect(childThreads.single.threadId, 'thread-child-1');
-      expect(childThreads.single.status, AgentChildThreadStatus.running);
-
-      String? selectedChild;
-      await tester.pumpWidget(
-        _scope(
-          graph,
-          AgentInfoPanelView(
-            data: nativeAgentInfoViewData(_native(), _l10n(tester)),
-            runningChildThreads: childThreads,
-            onSelectChildThread: (id) => selectedChild = id,
-          ),
+          ],
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      final childTile = find.byKey(
-        const ValueKey('agent-info-child-thread:thread-child-1'),
+      final current = tester
+          .widget<SubagentList>(find.byType(SubagentList))
+          .data
+          .members
+          .single;
+      expect(current.appearance, initial.appearance);
+      expect(current.model, 'gpt-6.2-sol');
+      expect(current.action, CatAction.read);
+      expect(find.text(summary), findsNothing);
+      await tester.tap(find.text(member.task));
+      await tester.pump();
+      expect(find.text(summary), findsOneWidget);
+      expect(client.selection.state.selectedThreadId, 'thread-main');
+      expect(transport.reads.map((read) => read.threadId), [
+        'thread-main',
+        member.threadId,
+      ]);
+      await tester.tap(find.text(_l10n(tester).agentInfoBackToList));
+      await tester.pump();
+      transport.reads.last.reply.complete(
+        _native(threadId: member.threadId, name: 'Late child', child: true),
       );
-      expect(childTile, findsOneWidget);
-      await tester.tap(childTile);
-      expect(selectedChild, 'thread-child-1');
+      await tester.pumpAndSettle();
+      expect(find.text('Late child'), findsNothing);
+      expect(find.text(summary), findsNothing);
+      await tester.tap(find.text(member.task));
+      await tester.pump();
+      transport.reads.last.reply.complete(
+        _native(threadId: member.threadId, name: 'Focused child', child: true),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Focused child'), findsOneWidget);
+      expect(find.text('Root agent'), findsNothing);
+      expect(
+        transport.feeds.where((f) => f.threadId == member.threadId),
+        isEmpty,
+      );
+      await tester.tap(find.text(_l10n(tester).agentInfoOpenChild));
+      await pumpClientUntil(
+        tester,
+        () => client.selection.state.selectedThreadId == member.threadId,
+        'opening the child from the sidebar switches conversation',
+      );
     },
   );
 

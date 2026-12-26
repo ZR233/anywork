@@ -1774,9 +1774,17 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     );
     assert!(owner.observed_thread(caller.thread_id.as_str()).is_none());
     assert_eq!(owner.resident_acp(caller.thread_id.as_str())?.unwrap().instance, parent_instance);
-    assert!(host.send(call(&host, &caller, "closed-native-send"), AgentMessage {
+    let refused = host.send(call(&host, &caller, "closed-native-send"), AgentMessage {
         id: "after-close".into(), target: agent.to_string(), message: "must not run".into(),
-    }).await.is_err());
+    }).await.expect_err("explicitly closed child must reject new input");
+    let failure = anyhow::Error::new(refused);
+    let conflict = failure.chain()
+        .find_map(|cause| cause.downcast_ref::<crate::StudioError>())
+        .with_context(|| format!("missing permanent-close diagnostic: {failure:#}"))?;
+    assert_eq!(conflict.code, crate::StudioErrorCode::Conflict);
+    assert!(!conflict.retryable);
+    assert!(!conflict.correlation_id.is_empty());
+    assert_eq!(conflict.message, "Permanently closed agent cannot execute or receive a new evaluation");
     parent_resources.cancel();
     anyhow::ensure!(
         owner

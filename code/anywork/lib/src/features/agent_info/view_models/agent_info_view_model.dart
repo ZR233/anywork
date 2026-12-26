@@ -1,7 +1,6 @@
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/conversation.dart' show ThreadSessionState;
 import 'package:anywork_client/models.dart';
-import 'package:anywork_client/studio_client.dart' show AgentDirectoryQueries;
 
 import '../../../l10n/app_localizations.dart';
 import '../models/agent_info_view_data.dart';
@@ -353,63 +352,6 @@ List<AgentBackgroundTaskViewData> nativeAgentBackgroundTasks(
     );
   }
   return result.isEmpty ? const [] : List.unmodifiable(result);
-}
-
-List<AgentRunningChildThreadViewData> nativeAgentRunningChildThreads({
-  required String threadId,
-  required Iterable<StudioAgentView> agents,
-}) {
-  final all = agents.toList(growable: false);
-  StudioAgentView? current;
-  for (final agent in all) {
-    if (agent.threadId == threadId) {
-      current = agent;
-      break;
-    }
-  }
-  if (current == null) return const [];
-
-  final sessionAgents = AgentDirectoryQueries.forSession(
-    sessionId: current.sessionId,
-    agents: all,
-  );
-  final descendants = <String>{current.agentId};
-  final runningChildren = <AgentRunningChildThreadViewData>[];
-  for (final agent in sessionAgents) {
-    if (agent.agentId == current.agentId) continue;
-    final parentId = agent.parentAgentId;
-    if (parentId == null || !descendants.contains(parentId)) continue;
-    descendants.add(agent.agentId);
-
-    final status = switch (agent.activity) {
-      NativeStudioAgentActivity(state: RunningStudioAgent()) =>
-        AgentChildThreadStatus.running,
-      NativeStudioAgentActivity(state: WaitingInteractionStudioAgent()) =>
-        AgentChildThreadStatus.waitingInteraction,
-      NativeStudioAgentActivity(state: ClosingStudioAgent()) =>
-        AgentChildThreadStatus.stopping,
-      _ => null,
-    };
-    if (status == null) continue;
-
-    final trimmedSummary = agent.summary?.trim();
-    runningChildren.add(
-      AgentRunningChildThreadViewData(
-        threadId: agent.threadId,
-        agentId: agent.agentId,
-        role: agent.role,
-        task: agent.task.trim(),
-        summary: trimmedSummary == null || trimmedSummary.isEmpty
-            ? null
-            : trimmedSummary,
-        modelId: agent.frozenModel?.modelId,
-        status: status,
-      ),
-    );
-  }
-  return runningChildren.isEmpty
-      ? const []
-      : List.unmodifiable(runningChildren);
 }
 
 String _acpStopReason(String? reason, AppLocalizations l10n) =>

@@ -9378,7 +9378,40 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentInfoBackgroundTasks => '后台任务';
 
   @override
-  String get agentInfoRunningChildThreads => '运行中子线程';
+  String get agentInfoCurrent => '当前智能体';
+
+  @override
+  String get agentInfoBackToList => '返回列表';
+
+  @override
+  String get agentInfoSubagents => '子智能体';
+
+  @override
+  String get agentInfoOpenChild => '打开子会话';
+
+  @override
+  String get agentInfoPauseCats => '暂停猫咪动画';
+
+  @override
+  String get agentInfoResumeCats => '播放猫咪动画';
+
+  @override
+  String get agentInfoAwaitingStorage => '等待保存';
+
+  @override
+  String get agentInfoClosing => '关闭中';
+
+  @override
+  String get agentInfoCloseRequested => '已请求关闭';
+
+  @override
+  String get rightSidebarSwitch => '切换面板';
+
+  @override
+  String get agentInfoParentTask => '上级任务';
+
+  @override
+  String get agentInfoUpdated => '更新于';
 
   @override
   String get agentInfoChildStatusRunning => '运行中';

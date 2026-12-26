@@ -80,6 +80,7 @@ flutter:
     # Use the same package-qualified key in the app and Widget Previewer.
     # Flutter resolves this package path from lib/.
     - packages/anywork/assets/provider-logos/
+    - packages/anywork/assets/subagents/
 
 flutter_rust_bridge:
   rust_root: rust/

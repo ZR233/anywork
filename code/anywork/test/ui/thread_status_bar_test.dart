@@ -40,6 +40,35 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'status context stops observing a closed session during shutdown',
+    () async {
+      final graph = testAppGraph(
+        statisticsFeed: const TestStatisticsFeedPort(),
+        transport: _StatusTransport(),
+        clientId: 'status-shutdown',
+      );
+      addTearDown(() => graph.close(budget: testBudgetUntil(_deadline())));
+      await graph.client.bootstrap();
+      final conversations = graph.client.conversations;
+      final session = conversations.session('thread-main');
+      final container = ProviderContainer(
+        overrides: [appGraphProvider.overrideWithValue(graph)],
+      );
+      addTearDown(container.dispose);
+      final provider = statusContextProjectionProvider(session.threadId);
+      final context = container.listen(provider, (_, _) {});
+      addTearDown(context.close);
+      expect(context.read(), isNotNull);
+
+      // A queued frame can still rebuild the status bar after sessions close.
+      await conversations.close(budget: testBudgetUntil(_deadline()));
+      expect(session.isClosed, isTrue);
+      container.invalidate(provider);
+      expect(context.read(), isNull);
+    },
+  );
+
+  test(
     'idle context follows canonical catalog while running binding stays frozen',
     () async {
       final transport = _StatusTransport();

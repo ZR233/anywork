@@ -97,22 +97,15 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             serde_json::to_vec(&updates)?,
         )?;
 
-        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
-        let (unlock_tx, unlock_rx) = tokio::sync::oneshot::channel();
-        let lock_owner = owner.clone();
-        let locker = tokio::task::spawn_blocking(move || {
-            lock_owner.with_interaction_observation_lock(|| {
-                let _ = locked_tx.send(());
-                let _ = unlock_rx.blocking_recv();
-            });
-        });
-        let observed = tokio::time::timeout(Duration::from_secs(15), async {
-            locked_rx.await?;
-            ensure!(
-                owner.observed_question_receipt(id).is_none(),
-                "owner lock must be busy"
-            );
-            std::fs::write(&release, "release original prompt")?;
+        // Only the receipt lookup should contend. Holding the workflow lock
+        // across delivery would also block SDK snapshots and activity updates.
+        owner.contend_question_observation(id);
+        ensure!(
+            owner.observed_question_receipt(id).is_none(),
+            "owner lock must be busy"
+        );
+        std::fs::write(&release, "release original prompt")?;
+        let echoes = tokio::time::timeout(Duration::from_secs(15), async {
             let observer = open.observation.as_mut().context("original observer")?;
             let mut echoes = BTreeMap::new();
             loop {
@@ -137,10 +130,7 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             }
             Ok::<_, anyhow::Error>(echoes)
         })
-        .await;
-        let _ = unlock_tx.send(());
-        locker.await?;
-        let echoes = observed??;
+        .await??;
         ensure!(echoes.len() == 4, "{echoes:?}");
         let echo = echoes.get("opaque-query").context("redacted query entry")?;
         ensure!(echo["rawOutput"] == super::REDACTED);

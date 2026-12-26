@@ -132,33 +132,42 @@ home 导致工作区绝对路径失效。重开仍需原 fixture 端口；结束
 - automatic root 用 `delegation_model` 查询并核对 `list_delegation_models` 与
   `get_delegation_models`。精确选择两项后使用回执提供的 Lua 绑定。每次模型请求保留
   `run_code`、`api`、`task`、`wait` 和 `return_control_now`。
-- child 分别查询 `spawn_agent`、`list_delegation_models`、`get_delegation_models` 和
-  `evaluate_agent`。每个回执的 `tools` 是空数组且 `nextCursor` 为空，所有请求发送相同五个控制声明。
+- child 按 ID 一次精确查询 `spawn_agent`、`list_delegation_models`、`get_delegation_models` 和
+  `evaluate_agent`。回执的 `tools` 必须为空，`unavailableIds` 必须按请求顺序列出全部四项。
+  每次请求还须检查工具声明中没有这些根智能体专用工具。
 - 发现回执必须与原 call ID、工具名称和查询参数对应。列表分页遵循 `nextCursor`。
-- 普通 executor 和 explorer 分别执行四次隔离搜索再结算。reviewer 通过 `tools.exec`
-  与 `proc` 读取 `work/review-surface.txt`、检查进程退出和完整正文并验证 SHA-256，
+- 普通 executor 和 explorer 完成权限隔离检查后结算。reviewer 通过 `tools.exec`
+  读取 `work/review-surface.txt`，从预览的首个完整 JSON 值核对进程成功退出、输出未截断、
+  标准错误为空，再核对完整正文和 SHA-256，
   最后用 `tools.submit_report` 交结构化审查结论。各查询及报告与真实 Turn 身份关联，
   重开返修输入使用新的调用前缀。自动回送按实际输入和已有工具历史验证。
 
 既有 routing/lifecycle/window/recovery reviewer 的默认投递包含结构化 disposition、实际读取的
 文件 hash、绑定目标、`(agentId,turnId)` 与完整 findings。独立 summary 仍可在审查事实中读取，
-不重复投递。`lastTurn=null` 仍按下节查询真实最新完成历史。
+不重复投递。缺少 `lastTurn` 时按下节查询最新完成历史。
 
 有限 HTTP 消费方回放只能证明发送查询、typed 回执校验及脚本步数；不能以重放空回执
 代替真实 root 的揭示或 child 权限隔离，更不能补造成功目录/历史来宣称 GUI 主流程通过。
 
-## 列表 latest Turn 的可空投影与完整证据
+## 评价归属与重开验证
+
+- `list_agents` 的 `id`、`parentId` 和历史路径使用成员编号。目录中必须恰好有一个开放的根成员，评价对象必须是它的直接子成员。
+- 评价记录的 `parentAgentId` 按评价协议保存父线程编号。每次评价后通过 `read_agent_session` 的 `evaluationOnly: true` 查询持久化记录。该查询限定直接父成员和目标线程，返回的成员编号和评价内容必须与本次回执相符。重开前后分别比较根成员编号与评价者线程编号。
+- 重开时只读取本次输入之前的 `run_code` 调用。按工具名称及原始参数还原完整程序，核对调用编号、程序内容、任务完成状态和实际返回值。
+
+## 列表中的最近回合与完整历史
 
 Turn 标识只在所属 Thread 内解释，跨 child 的完成证据使用 `(childId, turnId)` 联合
 身份；不同 child 的原始 turnId 字符串可以相同。fresh reviewer 必须真实重新 spawn，
 agentId 不复用此前 reviewer 或 executor，reviewTarget 绑定原 executor，并取得该新
 child 的真实 committed completed/no-pending 报告；最终评价仍核对它自己的最新 Turn 与
 冻结 route。不能用跨 child 的裸 Turn 字符串不等代替上述独立性证据。同一 executor 的
-续修则仍须有不同于前轮的 Turn、更高 commitSequence 和真实新输入/输出证据。
+续修须有不同于前轮的回合和真实的新输入、输出。
+同一运行实例内比较提交序号。重开后提交序号会重新计数，跨实例按同一子成员持久化历史中
+`parent_report` 事件的序号比较先后，前后两份报告都必须有有效的提交序号。
 
-`list_agents.lastTurn` 是 Option 投影，不是完整历史索引；Open child 也可以为 null，
-不能从 Open 推断该字段必有值。评价预检、原 child 续跑完成、recovery 目录核对以及关闭
-负例统一使用同一项最新终态校验：
+`list_agents` 仅在快照包含回合时返回 `lastTurn`。运行中的子智能体也可能缺少该字段。
+评价预检、子智能体续修、恢复目录核对和关闭后的发送检查共用下列校验。
 
 - 有值时必须是同一真实 report/evaluation 所绑定的 Turn 且 finished/completed；不同 Turn、
   running、failed、cancelled、interrupted 等明确失败，不改走历史来掩盖冲突。
@@ -371,7 +380,7 @@ CAS 冲突/快速开关必须由 UI canonical 观察或允许的真实 settings 
 2. fresh reviewer 完整独立审查通过后，两者各创建自己的最终评价 revision 1；再真实
    `close_agent` reviewer，显式传 `skipEvaluation: true`，取得 `executionClosed=true` 且 `worktreeCleanup.kind=notApplicable` 的收据，executor **不显式关闭**。
 3. `recovery_first_complete.receipt` 保存 `rootAgentId`、`executor` / `reviewer` 两份事实：
-   `agentId/profileId/model/messageSequence/turnId/commitSequence/evaluation`，以及
+   `agentId/profileId/model/messageSequence/turnId/commitSequence/reportHistorySeq/evaluation`，以及
    `reviewerClose` 的真实 `target/agents/error`，并核对该 reviewer 的 `executionClosed/worktreeCleanup`。executor 此时必须 Open、
    reviewer 必须 Closed，无 pending，所有模型/父子/最新 Turn 与真实目录一致。
 4. root 显示 `delegation recovery first complete` 后保存截图、canonical 状态与真实 root ID，
@@ -422,7 +431,8 @@ CAS 冲突/快速开关必须由 UI canonical 观察或允许的真实 settings 
 
 - 四个 child final checkpoint 必须恰好各一次：`recovery_child_initial`、
   `recovery_child_review_initial`、`recovery_child_repair`、`recovery_child_review_resumed`。
-  供应商只模拟外部结果，实际 route 仍核对 endpoint/model/effort 和工具回执，不靠 /models。
+  两个模拟端点均响应启动时的 `GET /models`，各自公布同名模型。目录请求单独记录，
+  路由核验使用实际推理请求的端点、模型、思考强度及工具回执。
 - `observation.inputTargetAgentId` 是 send 文本中 fixture 关联标签的真实目标，仅用于将
   **该 child** 的 provider 请求（含 discover 与 final）分组，不是权限或生产身份推断。
   已显式关闭 reviewer 的新输入目标计数在拒绝前后必须都是 0；root 正常 completion 不计入。
@@ -434,7 +444,7 @@ CAS 冲突/快速开关必须由 UI canonical 观察或允许的真实 settings 
   typed Sent 或其他 JSON 成功/ACK，原任务必须实际 Failed，且匹配上述永久关闭错误及其
   非空诊断关联 ID；供应商与 harness 消费同一判定契约。前后都真实
   list_agents，目标仍 Closed、同 parent/route、无 pending inputs/tasks、latest completed Turn
-  等于原最终 Turn。Open/cold list 的 lastTurn 都可为 null，不能伪造或要求该摘要加载历史；
+  等于原最终 Turn。运行中和重开后的列表都可能省略 `lastTurn`，不能伪造或要求该摘要加载历史；
   最新终态另经真实 `read_agent_session`（`descending`、`includeHidden: true`，每页50、最多4页）核对，前后各自
   从新水位读取、仅在同目标历史中找到最新正常 completed Turn 才通过，不解析 opaque item ID。
   recovery 的冷目录核对同样用该只读历史证据补足缺失的 Turn，而不激活 child。
