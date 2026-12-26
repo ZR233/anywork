@@ -17,6 +17,7 @@ use pl_model_wire::{
     },
 };
 use pl_protocol::ProviderFailureKind;
+use pl_provider_fixture::protocol::chat;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -594,8 +595,22 @@ mod file_extension {
             "dispatch fixture files",
             1,
             Reply::Sse(vec![
-                json!({"id":"fixture-chat","model":"fixture-model","choices":[{"index":0,"delta":{"role":"assistant","content":"<final>done</final>"}, "finish_reason":null}]}),
-                json!({"id":"fixture-chat","model":"fixture-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+                chat::chunk(
+                    "fixture-chat",
+                    Some("fixture-model"),
+                    Some(0),
+                    &chat::Answer {
+                        assistant_role: true,
+                        content: Some("<final>done</final>"),
+                        ..Default::default()
+                    },
+                ),
+                chat::finish(
+                    "fixture-chat",
+                    Some("fixture-model"),
+                    Some(0),
+                    chat::Finish::Stop,
+                ),
             ]),
         );
         let fixture = FixtureServer::start(vec![upload, inference]).await.unwrap();

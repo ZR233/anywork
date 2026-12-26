@@ -3,6 +3,7 @@ use pl_model::{
     config::{AccountConfig, AccountId},
     model::{CatalogModel, ModelTransportProfile},
 };
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, RecordedRequest, Reply, ReplyStage, Step,
     observed_tool_output, responses_tool_calls,
@@ -1197,7 +1198,16 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
 async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result<()> {
     for (signal, expected) in [(libc::SIGINT, 130), (libc::SIGTERM, 143)] {
         let stage = ReplyStage::new();
-        let server = FixtureServer::start(vec![Step::prompt(Protocol::ResponsesHttp, PROMPT, 0, stage.gated(vec![serde_json::json!({"type":"response.created","response":{"id":"signal","model":MODEL}})], Vec::new()))]).await?;
+        let server = FixtureServer::start(vec![Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            0,
+            stage.gated(
+                vec![response_wire::created("signal", Some(MODEL))],
+                Vec::new(),
+            ),
+        )])
+        .await?;
         let environment = Environment::new(&server.base_url())?;
         let child = RunningCommand::spawn(&mut environment.command())?;
         tokio::time::timeout(Duration::from_secs(60), stage.wait_reached()).await?;
@@ -1290,7 +1300,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             MARKER,
             2,
             child_stage.gated(
-                vec![serde_json::json!({"type":"response.created","response":{"id":"child-done","model":MODEL}})],
+                vec![response_wire::created("child-done", Some(MODEL))],
                 pl_provider_fixture::responses_text("child finished", "child-done", MODEL)
                     .into_iter()
                     .skip(1)
@@ -1340,9 +1350,11 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             "agentId",
             3,
             root_stage.gated(
-                vec![serde_json::json!({"type":"response.created","response":{"id":"root-done","model":MODEL}})],
+                vec![response_wire::created("root-done", Some(MODEL))],
                 pl_provider_fixture::responses_text(&huge_answer, "root-done", MODEL)
-                    .into_iter().skip(1).collect(),
+                    .into_iter()
+                    .skip(1)
+                    .collect(),
             ),
         ),
         Step::agent_report(
@@ -1840,9 +1852,9 @@ async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result
     use pl_studio_run_export::{ExecutionOutcome, ResultV5};
 
     let no_usage_sse = Reply::Sse(vec![
-        serde_json::json!({"type":"response.created","response":{"id":"no-usage","model":MODEL}}),
+        response_wire::created("no-usage", Some(MODEL)),
         serde_json::json!({"type":"response.output_item.added","item":{"id":"m1","type":"message","role":"assistant","content":[]}}),
-        serde_json::json!({"type":"response.output_text.delta","item_id":"m1","delta":"unreported ok"}),
+        response_wire::text_delta("m1", None, None, "unreported ok"),
         serde_json::json!({"type":"response.output_item.done","item":{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"unreported ok"}]}}),
         serde_json::json!({"type":"response.completed","response":{"id":"no-usage","model":MODEL,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"unreported ok"}]}]}}),
     ]);
@@ -1988,7 +2000,7 @@ async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> 
         PROMPT,
         0,
         stage.gated(
-            vec![serde_json::json!({"type":"response.created","response":{"id":"sigterm-export","model":MODEL}})],
+            vec![response_wire::created("sigterm-export", Some(MODEL))],
             Vec::new(),
         ),
     )])
@@ -2319,10 +2331,7 @@ async fn native_agent_once_parallel_returns_each_report_once_without_an_inbox_tu
 
 #[tokio::test]
 async fn native_agent_once_deadline_joins_a_stalled_child_without_an_inbox_turn() -> Result<()> {
-    let reply = Reply::HangingSse(vec![json!({
-        "type":"response.created",
-        "response":{"id":"child-stalled","model":MODEL}
-    })]);
+    let reply = Reply::HangingSse(vec![response_wire::created("child-stalled", Some(MODEL))]);
     native_agent_once_fixture(3, vec![reply], "agent_once exceeded").await?;
     Ok(())
 }

@@ -12,6 +12,7 @@ use pl_model::{
     model::{CatalogModel, ModelTransportProfile},
     runtime::ModelRuntime,
 };
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, WebSocketAction, responses_text};
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -41,9 +42,9 @@ fn temporary_error() -> serde_json::Value {
 /// An unfinished preview, without the independent member admission in `interrupted_text`.
 fn unfinished_text_prefix(text: &str) -> Vec<serde_json::Value> {
     vec![
-        json!({"type":"response.created","response":{"id":"interrupted","model":"recovery-model"}}),
+        response_wire::created("interrupted", Some("recovery-model")),
         json!({"type":"response.output_item.added","item":{"id":"message-1","type":"message","role":"assistant","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-1","delta":text}),
+        response_wire::text_delta("message-1", None, None, text),
     ]
 }
 
@@ -70,7 +71,7 @@ async fn completed_presentation_item_does_not_prevent_safe_recovery() {
                 "Upstream request failed",
             ),
             (
-                json!({"type":"response.failed","response":{"error":{"code":"upstream_error","message":"Upstream request failed"}}}),
+                response_wire::failed(None, "upstream_error", "Upstream request failed"),
                 "Upstream request failed",
             ),
             (
@@ -205,7 +206,7 @@ async fn billed_retry_fixture() -> FixtureServer {
             "billed retry",
             0,
             Reply::WebSocket(vec![
-                json!({"type":"response.created","response":{"id":"billed","model":"recovery-model"}}),
+                response_wire::created("billed", Some("recovery-model")),
                 json!({"type":"response.failed","response":{"id":"billed","model":"reported-model","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},"error":{"code":"upstream_error","message":"billed failure","retry_after_ms":1}}}),
             ]),
         ),
@@ -335,18 +336,16 @@ async fn commentary_ends_while_opaque_reasoning_continues_on_the_same_connection
     let message = json!({"type":"message","id":"progress","role":"assistant","phase":"commentary",
         "status":"completed","content":[{"type":"output_text","text":"checking"}]});
     let mut actions = vec![
-        WebSocketAction::Event(
-            json!({"type":"response.created","response":{"id":"ongoing","model":"recovery-model"}}),
-        ),
+        WebSocketAction::Event(response_wire::created("ongoing", Some("recovery-model"))),
         WebSocketAction::Event(json!({"type":"response.output_item.added","output_index":0,
             "item":{"id":"progress","type":"message","role":"assistant","phase":"commentary","content":[]}})),
-        WebSocketAction::Event(
-            json!({"type":"response.output_text.delta","item_id":"progress",
-            "output_index":0,"content_index":0,"delta":"checking"}),
-        ),
-        WebSocketAction::Event(
-            json!({"type":"response.output_item.done","output_index":0,"item":message}),
-        ),
+        WebSocketAction::Event(response_wire::text_delta(
+            "progress",
+            Some(0),
+            Some(0),
+            "checking",
+        )),
+        WebSocketAction::Event(response_wire::done(Some(0), &message)),
     ];
     let mut output = vec![message];
     for index in 1..=3 {
@@ -362,8 +361,12 @@ async fn commentary_ends_while_opaque_reasoning_continues_on_the_same_connection
         reached: reached.clone(),
         release: release.clone(),
     });
-    actions.push(WebSocketAction::Event(json!({"type":"response.completed",
-        "response":{"id":"ongoing","model":"recovery-model","output":output}})));
+    actions.push(WebSocketAction::Event(response_wire::completed(
+        "ongoing",
+        Some("recovery-model"),
+        Some(&output),
+        None,
+    )));
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesWebSocket,
         "progress",
@@ -905,9 +908,9 @@ async fn completed_or_partial_reasoning_is_display_only_when_a_safe_retry_succee
         let reached = CancellationToken::new();
         let release = CancellationToken::new();
         let mut events = vec![
-            json!({"type":"response.created","response":{"id":"reasoning-failed","model":"recovery-model"}}),
+            response_wire::created("reasoning-failed", Some("recovery-model")),
             json!({"type":"response.output_item.added","output_index":0,"item":{"id":"reasoning-item","type":"reasoning","summary":[]}}),
-            json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning-item","output_index":0,"summary_index":0,"delta":"abandoned reasoning"}),
+            response_wire::summary_delta("reasoning-item", Some(0), 0, "abandoned reasoning"),
         ];
         if completed {
             events.push(json!({"type":"response.output_item.done","output_index":0,"item":{"id":"reasoning-item","type":"reasoning","summary":[{"type":"summary_text","text":"abandoned reasoning"}]}}));

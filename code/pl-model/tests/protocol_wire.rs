@@ -17,6 +17,8 @@ use pl_model_types::{
     context::{ContextContent, ContextSource},
     model::ModelFactory,
 };
+use pl_provider_fixture::protocol::chat;
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{
     FixtureServer, GUI_PROMPT, Protocol, Reply, RequestMatch, Step, gui_script, responses_text,
 };
@@ -346,15 +348,6 @@ async fn complete(
         .complete(request, ModelInvocationContext::new(session))
         .await
         .unwrap()
-}
-
-fn chat_events(text: &str, model: &str) -> Vec<Value> {
-    vec![
-        json!({"id":"chat-1","model":model,"choices":[{"delta":{"reasoning_content":"thinking "},"finish_reason":null}]}),
-        json!({"id":"chat-1","model":model,"choices":[{"delta":{"content":text},"finish_reason":null}]}),
-        json!({"id":"chat-1","model":model,"choices":[{"delta":{},"finish_reason":"stop"}]}),
-        json!({"id":"chat-1","model":model,"choices":[],"usage":{"prompt_tokens":17,"completion_tokens":7,"total_tokens":24,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}),
-    ]
 }
 
 fn image_request(prompt: &str, bytes: Vec<u8>) -> CompletionRequest {
@@ -886,7 +879,7 @@ async fn responses_routes_author_data_only_to_hosted_result_carriers() {
 
 fn correction_text_reply(protocol: Protocol, text: &str, id: &str) -> Reply {
     match protocol {
-        Protocol::Chat => Reply::Sse(chat_events(text, "fixture-model")),
+        Protocol::Chat => Reply::Sse(chat::reasoning_text(text, "fixture-model")),
         Protocol::ResponsesWebSocket => Reply::WebSocket(responses_text(text, id, "fixture-model")),
         Protocol::ResponsesHttp => Reply::Sse(responses_text(text, id, "fixture-model")),
         Protocol::Files | Protocol::Models | Protocol::Gemini(_) => {
@@ -912,8 +905,7 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
             "P".repeat(4096)
         );
         let output = pl_provider_fixture::replay_output("aux-source", "frozen answer", None);
-        let mut native_events =
-            vec![json!({"type":"response.created","response":{"id":"aux-source"}})];
+        let mut native_events = vec![response_wire::created("aux-source", None)];
         for (index, item) in output.iter().enumerate() {
             native_events.push(
                 json!({"type":"response.output_item.added","output_index":index,"item":item}),
@@ -921,16 +913,19 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
             native_events
                 .push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
         }
-        native_events.push(
-            json!({"type":"response.completed","response":{"id":"aux-source","output":output}}),
-        );
+        native_events.push(response_wire::completed(
+            "aux-source",
+            None,
+            Some(&output),
+            None,
+        ));
         let mut steps = vec![
             Step::prompt(
                 protocol,
                 "question",
                 0,
                 Reply::Sse(if protocol == Protocol::Chat {
-                    chat_events(&raw, "fixture-model")
+                    chat::reasoning_text(&raw, "fixture-model")
                 } else {
                     native_events
                 }),
@@ -940,7 +935,7 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
                 "Summarize recorded facts\n\nsummarize",
                 1,
                 Reply::Sse(if protocol == Protocol::Chat {
-                    chat_events("summary", "fixture-model")
+                    chat::reasoning_text("summary", "fixture-model")
                 } else {
                     responses_text("summary", "aux-summary", "fixture-model")
                 }),
@@ -948,7 +943,15 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
         ];
         if protocol == Protocol::ResponsesHttp {
             let checkpoint = json!({"type":"compaction","encrypted_content":"retained-checkpoint"});
-            steps.push(Step::prompt(protocol, "question", 2, Reply::Sse(vec![json!({"type":"response.output_item.done","item":checkpoint}), json!({"type":"response.completed","response":{"id":"aux-compaction","output":[checkpoint]}})])));
+            steps.push(Step::prompt(
+                protocol,
+                "question",
+                2,
+                Reply::Sse(vec![
+                    response_wire::done(None, &checkpoint),
+                    response_wire::completed("aux-compaction", None, Some(&[checkpoint]), None),
+                ]),
+            ));
         }
         let fixture = FixtureServer::start(steps).await.unwrap();
         let mut endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
@@ -1061,15 +1064,34 @@ async fn terminal_replay_completes_missing_items_and_rejects_conflicting_authori
     );
     output.push(json!({"id":"terminal-call-second","type":"function_call","name":"lookup","call_id":"terminal-call-second","arguments":"{ \"key\" : \"second\" }","status":"completed"}));
     let fixture = FixtureServer::start(vec![
-        Step::prompt(Protocol::ResponsesHttp, "terminal-only", 0, Reply::Sse(vec![
-            json!({"type":"response.output_item.done","output_index":3,"item":output[3]}),
-            json!({"type":"response.output_item.done","output_index":2,"item":output[2]}),
-            json!({"type":"response.completed","response":{"id":"terminal-only","output":output,"usage":{"input_tokens":20,"output_tokens":5}}}),
-        ])),
-        Step::prompt(Protocol::ResponsesHttp, "terminal-only", 1,
-            Reply::Sse(responses_text("complete", "terminal-next", "fixture-model")))
-            .with_replay(pl_provider_fixture::ReplayExpectation { history: output.clone(), previous_response_id: None }),
-    ]).await.unwrap();
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "terminal-only",
+            0,
+            Reply::Sse(vec![
+                json!({"type":"response.output_item.done","output_index":3,"item":output[3]}),
+                json!({"type":"response.output_item.done","output_index":2,"item":output[2]}),
+                response_wire::completed(
+                    "terminal-only",
+                    None,
+                    Some(&output),
+                    Some(response_wire::Usage::new(20, 5)),
+                ),
+            ]),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "terminal-only",
+            1,
+            Reply::Sse(responses_text("complete", "terminal-next", "fixture-model")),
+        )
+        .with_replay(pl_provider_fixture::ReplayExpectation {
+            history: output.clone(),
+            previous_response_id: None,
+        }),
+    ])
+    .await
+    .unwrap();
     let runtime = pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
@@ -1136,8 +1158,13 @@ async fn terminal_replay_completes_missing_items_and_rejects_conflicting_authori
     ] {
         let initial = json!({"id":"bad","type":"message","role":"assistant","content":[{"type":"output_text","text":"original"}]});
         let events = vec![
-            json!({"type":"response.output_item.done","output_index":0,"item":initial}),
-            json!({"type":"response.completed","response":{"id":"rejected","output":[mutated],"usage":{"input_tokens":20,"output_tokens":5}}}),
+            response_wire::done(Some(0), &initial),
+            response_wire::completed(
+                "rejected",
+                None,
+                Some(&[mutated]),
+                Some(response_wire::Usage::new(20, 5)),
+            ),
         ];
         let fixture = FixtureServer::start(vec![Step::prompt(
             Protocol::ResponsesHttp,
@@ -1184,15 +1211,19 @@ async fn responses_replay_preserves_reasoning_and_calls_without_output_metadata(
     output[2]["content"][0]["annotations"] =
         json!([{"type":"url_citation","title":"title".repeat(8192)}]);
     output[2]["content"][0]["logprobs"] = json!([{"token":"token".repeat(8192)}]);
-    let mut source_events =
-        vec![json!({"type":"response.created","response":{"id":"source-response"}})];
+    let mut source_events = vec![response_wire::created("source-response", None)];
     for (index, item) in output.iter().enumerate() {
         source_events
             .push(json!({"type":"response.output_item.added","output_index":index,"item":item}));
         source_events
             .push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
     }
-    source_events.push(json!({"type":"response.completed","response":{"id":"source-response","output":output,"usage":{"input_tokens":9,"output_tokens":4}}}));
+    source_events.push(response_wire::completed(
+        "source-response",
+        None,
+        Some(&output),
+        Some(response_wire::Usage::new(9, 4)),
+    ));
     let source = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         "cross provider",
@@ -1399,9 +1430,9 @@ async fn metadata_only_stream_keeps_total_response_time_without_a_first_token() 
         "metadata only stream",
         0,
         Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"metadata-only","model":"fixture-model"}}),
+                response_wire::created("metadata-only", Some("fixture-model")),
                 json!({"type":"response.output_item.added","output_index":0,"item":{"id":"metadata-item","type":"message","role":"assistant","content":[]}}),
-                json!({"type":"response.completed","response":{"id":"metadata-only","model":"fixture-model","usage":{"input_tokens":4,"output_tokens":6}}}),
+                response_wire::completed("metadata-only", Some("fixture-model"), None, Some(response_wire::Usage::new(4, 6))),
             ]),
     )])
     .await
@@ -1442,7 +1473,7 @@ async fn complete_tool_items_and_terminal_backfill_observe_first_output() {
             "name":"query", "arguments":"{\"q\":1}"
         });
         let mut events = vec![
-            json!({"type":"response.created","response":{"id":"tool-timing","model":"fixture-model"}}),
+            response_wire::created("tool-timing", Some("fixture-model")),
             json!({"type":"response.output_item.added","output_index":0,"item":{
                 "type":"function_call", "id":"tool-item","call_id":"tool-call","name":"query","arguments":""
             }}),
@@ -1452,12 +1483,14 @@ async fn complete_tool_items_and_terminal_backfill_observe_first_output() {
                 "item_id":"tool-item","output_index":0,"delta":"{\"q\":1}"}));
         }
         if !terminal_only {
-            events.push(json!({"type":"response.output_item.done","output_index":0,"item":item}));
+            events.push(response_wire::done(Some(0), &item));
         }
-        events.push(json!({"type":"response.completed","response":{
-            "id":"tool-timing","model":"fixture-model","output":[item],
-            "usage":{"input_tokens":4,"output_tokens":6}
-        }}));
+        events.push(response_wire::completed(
+            "tool-timing",
+            Some("fixture-model"),
+            Some(&[item]),
+            Some(response_wire::Usage::new(4, 6)),
+        ));
         let fixture = FixtureServer::start(vec![Step::prompt(
             Protocol::ResponsesHttp,
             "complete tool timing",
@@ -1499,9 +1532,9 @@ async fn untrustworthy_usage_never_becomes_a_throughput_sample() {
             "invalid usage stream",
             0,
             Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"invalid-usage","model":"fixture-model"}}),
+                response_wire::created("invalid-usage", Some("fixture-model")),
                 json!({"type":"response.output_item.added","output_index":0,"item":{"id":"invalid-item","type":"message","role":"assistant","content":[]}}),
-                json!({"type":"response.output_text.delta","output_index":0,"item_id":"invalid-item","content_index":0,"delta":"partial"}),
+                response_wire::text_delta("invalid-item", Some(0), Some(0), "partial"),
                 json!({"type":"response.completed","response":{"id":"invalid-usage","model":"fixture-model","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":9}}}),
                 ]),
         ),
@@ -1510,9 +1543,9 @@ async fn untrustworthy_usage_never_becomes_a_throughput_sample() {
             "missing output stream",
             1,
             Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"missing-output","model":"fixture-model"}}),
+                response_wire::created("missing-output", Some("fixture-model")),
                 json!({"type":"response.output_item.added","output_index":0,"item":{"id":"missing-item","type":"message","role":"assistant","content":[]}}),
-                json!({"type":"response.output_text.delta","output_index":0,"item_id":"missing-item","content_index":0,"delta":"partial"}),
+                response_wire::text_delta("missing-item", Some(0), Some(0), "partial"),
                 json!({"type":"response.completed","response":{"id":"missing-output","model":"fixture-model","usage":{"input_tokens":4}}}),
                 ]),
         ),
@@ -1568,7 +1601,7 @@ async fn responses_message_parts_retain_distinct_provider_identity_and_content()
         let second = json!({"type":"response.content_part.added","output_index":0,
             "content_index":2,"part":{"type":"output_text","text":"second"}});
         let events = vec![
-            json!({"type":"response.created","response":{"id":"parts-response","model":"parts-model"}}),
+            response_wire::created("parts-response", Some("parts-model")),
             json!({"type":"response.output_item.added","output_index":0,"item":{"id":"message-a","type":"message","role":"assistant","content":[]}}),
             json!({"type":"response.content_part.added","item_id":"message-a","output_index":0,
                 "content_index":0,"part":{"type":"refusal","refusal":""}}),
@@ -1576,13 +1609,17 @@ async fn responses_message_parts_retain_distinct_provider_identity_and_content()
             first,
             second.clone(),
             second,
-            json!({"type":"response.output_text.delta","item_id":"message-a","content_index":1,"delta":"first "}),
-            json!({"type":"response.output_text.delta","item_id":"message-a","content_index":2,"delta":"second"}),
+            response_wire::text_delta("message-a", None, Some(1), "first "),
+            response_wire::text_delta("message-a", None, Some(2), "second"),
             json!({"type":"response.content_part.done","item_id":"message-a","output_index":0,
                 "content_index":2,"part":{"type":"output_text","text":"second"}}),
-            json!({"type":"response.output_item.done","output_index":0,"item":item}),
-            json!({"type":"response.completed","response":{"id":"parts-response","model":"parts-model",
-                "output":[item],"usage":{"input_tokens":1,"output_tokens":2}}}),
+            response_wire::done(Some(0), &item),
+            response_wire::completed(
+                "parts-response",
+                Some("parts-model"),
+                Some(&[item]),
+                Some(response_wire::Usage::new(1, 2)),
+            ),
         ];
         let (protocol, profile, reply) = if websocket {
             (
@@ -1687,11 +1724,10 @@ async fn responses_content_part_added_rejects_invalid_parts_without_losing_prefi
             "invalid part",
             0,
             Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"invalid-part-response","model":"parts-model"}}),
+                response_wire::created("invalid-part-response", Some("parts-model")),
                 json!({"type":"response.output_item.added","output_index":0,
                     "item":{"id":"retained","type":"message","role":"assistant","content":[]}}),
-                json!({"type":"response.output_text.delta","item_id":"retained",
-                    "content_index":0,"delta":"retained prefix"}),
+                response_wire::text_delta("retained", None, Some(0), "retained prefix"),
                 invalid,
             ]),
         )])
@@ -1745,17 +1781,21 @@ async fn responses_empty_content_part_start_keeps_content_timing_unobserved() {
         "empty text part",
         0,
         Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"empty-part-response","model":"parts-model"}}),
-                json!({"type":"response.output_item.added","output_index":0,
+            response_wire::created("empty-part-response", Some("parts-model")),
+            json!({"type":"response.output_item.added","output_index":0,
                     "item":{"id":"empty-part","type":"message","role":"assistant","content":[]}}),
-                json!({"type":"response.content_part.added","output_index":0,"item_id":"empty-part",
+            json!({"type":"response.content_part.added","output_index":0,"item_id":"empty-part",
                     "content_index":0,"part":{"type":"output_text","text":""}}),
-                json!({"type":"response.output_item.done","output_index":0,
+            json!({"type":"response.output_item.done","output_index":0,
                     "item":{"id":"empty-part","type":"message","role":"assistant",
                         "content":[{"type":"output_text","text":""}]}}),
-                json!({"type":"response.completed","response":{"id":"empty-part-response",
-                    "model":"parts-model","usage":{"input_tokens":1,"output_tokens":0}}}),
-            ]),
+            response_wire::completed(
+                "empty-part-response",
+                Some("parts-model"),
+                None,
+                Some(response_wire::Usage::new(1, 0)),
+            ),
+        ]),
     )])
     .await
     .unwrap();
@@ -1790,7 +1830,10 @@ async fn responses_http_preserves_text_reasoning_and_reported_usage() {
         1,
         json!({"type":"response.reasoning_text.delta","item_id":"reason-1","delta":"considering"}),
     );
-    events.insert(2, json!({"type":"response.reasoning_summary_text.delta","item_id":"reason-1","summary_index":0,"delta":"brief thought"}));
+    events.insert(
+        2,
+        response_wire::summary_delta("reason-1", None, 0, "brief thought"),
+    );
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         "question",
@@ -2107,7 +2150,7 @@ async fn chat_consumes_separate_usage_chunk_and_reasoning_content() {
         Protocol::Chat,
         "chat request",
         0,
-        Reply::Sse(chat_events("chat answer", "chat-fixture")),
+        Reply::Sse(chat::reasoning_text("chat answer", "chat-fixture")),
     )])
     .await
     .unwrap();
@@ -2138,11 +2181,16 @@ async fn chat_consumes_separate_usage_chunk_and_reasoning_content() {
 #[tokio::test]
 async fn responses_function_call_has_stable_item_and_call_id() {
     let events = vec![
-        json!({"type":"response.created","response":{"id":"tools-1","model":"tools-fixture"}}),
+        response_wire::created("tools-1", Some("tools-fixture")),
         json!({"type":"response.output_item.added","item":{"id":"item-7","type":"function_call","name":"lookup"}}),
         json!({"type":"response.function_call_arguments.delta","item_id":"item-7","call_id":"call-7","delta":"{\"term\":\"rust\"}"}),
         json!({"type":"response.output_item.done","item":{"id":"item-7","call_id":"call-7","type":"function_call","name":"lookup","arguments":"{\"term\":\"rust\"}"}}),
-        json!({"type":"response.completed","response":{"id":"tools-1","model":"tools-fixture","usage":{"input_tokens":8,"output_tokens":4}}}),
+        response_wire::completed(
+            "tools-1",
+            Some("tools-fixture"),
+            None,
+            Some(response_wire::Usage::new(8, 4)),
+        ),
     ];
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
@@ -2193,17 +2241,19 @@ async fn zhipu_responses_decodes_stringified_array_from_frozen_schema_on_stream_
         "name":tool, "arguments":arguments
     });
     let events = vec![
-        json!({"type":"response.created","response":{"id":"tool-repair-1","model":model_id}}),
+        response_wire::created("tool-repair-1", Some(model_id)),
         json!({"type":"response.output_item.added","output_index":0,"item":{
             "id":"item-w","call_id":"call-w","type":"function_call","name":tool,"arguments":""
         }}),
         json!({"type":"response.function_call_arguments.delta","item_id":"item-w","output_index":0,"delta":arguments}),
         json!({"type":"response.function_call_arguments.done","item_id":"item-w","output_index":0,"name":tool,"arguments":arguments}),
-        json!({"type":"response.output_item.done","output_index":0,"item":item}),
-        json!({"type":"response.completed","response":{
-            "id":"tool-repair-1","model":model_id,"output":[item],
-            "usage":{"input_tokens":8,"output_tokens":4}
-        }}),
+        response_wire::done(Some(0), &item),
+        response_wire::completed(
+            "tool-repair-1",
+            Some(model_id),
+            Some(&[item]),
+            Some(response_wire::Usage::new(8, 4)),
+        ),
     ];
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
@@ -2273,11 +2323,16 @@ async fn apply_patch_freeform_declares_custom_grammar_for_native_responses() {
     };
     let patch = "*** Begin Patch\n*** Add File: notes.txt\n+hello\n*** End Patch";
     let events = vec![
-        json!({"type":"response.created","response":{"id":"custom-1"}}),
+        response_wire::created("custom-1", None),
         json!({"type":"response.output_item.added","item":{"id":"custom-item","call_id":"custom-call","type":"custom_tool_call","name":"apply_patch"}}),
         json!({"type":"response.custom_tool_call_input.delta","item_id":"custom-item","call_id":"custom-call","delta":patch}),
         json!({"type":"response.output_item.done","item":{"id":"custom-item","call_id":"custom-call","type":"custom_tool_call","name":"apply_patch","input":patch,"caller":{"type":"program","caller_id":"program-1"}}}),
-        json!({"type":"response.completed","response":{"id":"custom-1","usage":{"input_tokens":8,"output_tokens":4}}}),
+        response_wire::completed(
+            "custom-1",
+            None,
+            None,
+            Some(response_wire::Usage::new(8, 4)),
+        ),
     ];
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
@@ -2728,14 +2783,28 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                 let native = json!({"id":format!("reasoning-{index}"),"type":"reasoning",
                     "summary":[],"encrypted_content":format!("cipher-{index}"),"signature":format!("reasoning-signature-{index}")});
                 Reply::Sse(vec![
-                    json!({"type":"response.output_item.done","output_index":0,"item":native}),
-                    json!({"type":"response.output_item.done","output_index":1,"item":item}),
+                    response_wire::done(Some(0), &native),
+                    response_wire::done(Some(1), &item),
                     json!({"type":"response.completed","response":{"id":format!("response-{index}"),"output":[native,item]}}),
                 ])
             } else {
+                let id = format!("chat-{index}");
+                let arguments = format!("{{\"q\":{index}}}");
                 Reply::Sse(vec![
-                    json!({"id":format!("chat-{index}"),"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"lookup","arguments":format!("{{\"q\":{index}}}")}}]},"finish_reason":null}]}),
-                    json!({"id":format!("chat-{index}"),"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
+                    chat::chunk(
+                        &id,
+                        None,
+                        None,
+                        &chat::Answer {
+                            tool_calls: vec![chat::ToolCall {
+                                id: "call_0",
+                                name: "lookup",
+                                arguments: &arguments,
+                            }],
+                            ..Default::default()
+                        },
+                    ),
+                    chat::finish(&id, None, None, chat::Finish::ToolCalls),
                 ])
             }
         };
@@ -2750,7 +2819,7 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                 Reply::Sse(if responses {
                     responses_text("done", "last-response", "identity-model")
                 } else {
-                    chat_events("done", "identity-model")
+                    chat::reasoning_text("done", "identity-model")
                 }),
             ),
         ])
@@ -3197,9 +3266,21 @@ async fn chat_stream_tool_plan_preserves_numeric_provider_order_across_chunks() 
 #[tokio::test]
 async fn chat_tool_result_replays_the_provider_item_id_on_the_next_step() {
     let tool_events = vec![
-        json!({"id":"chat-tool-1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"chat-call-1","type":"function","function":{"name":"lookup","arguments":"{\"term\":\"rust\"}"}}]},"finish_reason":null}]}),
-        json!({"id":"chat-tool-1","choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
-        json!({"id":"chat-tool-1","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":3,"total_tokens":12}}),
+        chat::chunk(
+            "chat-tool-1",
+            None,
+            None,
+            &chat::Answer {
+                tool_calls: vec![chat::ToolCall {
+                    id: "chat-call-1",
+                    name: "lookup",
+                    arguments: r#"{"term":"rust"}"#,
+                }],
+                ..Default::default()
+            },
+        ),
+        chat::finish("chat-tool-1", None, None, chat::Finish::ToolCalls),
+        chat::usage_chunk("chat-tool-1", None, chat::Usage::new(9, 3)),
     ];
     let fixture = FixtureServer::start(vec![
         Step::prompt(Protocol::Chat, "lookup", 0, Reply::Sse(tool_events)),
@@ -3207,7 +3288,7 @@ async fn chat_tool_result_replays_the_provider_item_id_on_the_next_step() {
             Protocol::Chat,
             "lookup",
             1,
-            Reply::Sse(chat_events("found", "chat-tools")),
+            Reply::Sse(chat::reasoning_text("found", "chat-tools")),
         ),
     ])
     .await
@@ -3316,7 +3397,7 @@ async fn deepseek_and_zhipu_use_their_declared_protocol_and_effort_wire() {
         Protocol::Chat,
         "zhipu prompt",
         0,
-        Reply::Sse(chat_events("zhipu answer", "glm-5.3")),
+        Reply::Sse(chat::reasoning_text("zhipu answer", "glm-5.3")),
     )])
     .await
     .unwrap();
@@ -3352,8 +3433,8 @@ async fn cancellation_unwinds_a_stalled_sse_without_fabricating_usage() {
         "cancel prompt",
         0,
         Reply::HangingSse(vec![
-            json!({"type":"response.created","response":{"id":"cancel-1"}}),
-            json!({"type":"response.output_text.delta","item_id":"message-1","delta":"partial"}),
+            response_wire::created("cancel-1", None),
+            response_wire::text_delta("message-1", None, None, "partial"),
         ]),
     )])
     .await
@@ -3544,7 +3625,7 @@ async fn provider_error_is_permanent_and_unknown_prompt_is_rejected() {
         Protocol::Chat,
         "expected",
         0,
-        Reply::Sse(chat_events("never", "error-fixture")),
+        Reply::Sse(chat::reasoning_text("never", "error-fixture")),
     )])
     .await
     .unwrap();
@@ -3577,10 +3658,7 @@ async fn openai_hosted_search_and_native_custom_programmatic_tools_use_responses
     let search = json!({"type":"web_search_call","id":"search-1","status":"completed","action":{"type":"search","query":"rust release"},"results":[]});
     let mut events = responses_text("result", "search-1", "gpt-6-luna");
     events.insert(1, json!({"type":"response.output_item.added","item":{"type":"web_search_call","id":"search-1","action":{"type":"search","query":"rust release"}}}));
-    events.insert(
-        2,
-        json!({"type":"response.output_item.done","item":search.clone()}),
-    );
+    events.insert(2, response_wire::done(None, &search));
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         "search it",
@@ -3973,9 +4051,14 @@ async fn attachment_preparation_and_inference_share_retry_budget_and_keep_succes
 async fn native_compaction_returns_checkpoint_and_retains_reported_usage() {
     let checkpoint = json!({"type":"compaction","encrypted_content":"fixture-checkpoint"});
     let events = vec![
-        json!({"type":"response.created","response":{"id":"compact-1"}}),
-        json!({"type":"response.output_item.done","item":checkpoint}),
-        json!({"type":"response.completed","response":{"id":"compact-1","usage":{"input_tokens":20,"output_tokens":3}}}),
+        response_wire::created("compact-1", None),
+        response_wire::done(None, &checkpoint),
+        response_wire::completed(
+            "compact-1",
+            None,
+            None,
+            Some(response_wire::Usage::new(20, 3)),
+        ),
     ];
     let fixture = FixtureServer::start(vec![
         Step::prompt(
@@ -4076,7 +4159,7 @@ async fn enabled_policy_emits_native_request_when_service_has_no_default_declara
         0,
         Reply::Sse(vec![
             json!({"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"enabled-checkpoint"}}),
-            json!({"type":"response.completed","response":{"id":"enabled","usage":{"input_tokens":11,"output_tokens":2}}}),
+            response_wire::completed("enabled", None, None, Some(response_wire::Usage::new(11, 2))),
         ]),
     )])
     .await
@@ -4360,7 +4443,7 @@ async fn transient_provider_error_retries_one_logical_request_without_double_cou
             Protocol::Chat,
             "retry",
             1,
-            Reply::Sse(chat_events("recovered", "retry-model")),
+            Reply::Sse(chat::reasoning_text("recovered", "retry-model")),
         ),
     ])
     .await
@@ -4384,7 +4467,7 @@ async fn transient_provider_error_retries_one_logical_request_without_double_cou
 async fn empty_native_checkpoint_is_rejected_before_commit_and_keeps_usage() {
     let fixture = FixtureServer::start(vec![Step::prompt(Protocol::ResponsesHttp, "empty-native", 0,
         Reply::Sse(vec![json!({"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":" "}}),
-        json!({"type":"response.completed","response":{"id":"empty","usage":{"input_tokens":31,"output_tokens":2}}})]))]).await.unwrap();
+        response_wire::completed("empty", None, None, Some(response_wire::Usage::new(31, 2)))]))]).await.unwrap();
     let mut endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url());
     endpoint.service_capabilities.remote_compaction = true;
@@ -4419,7 +4502,7 @@ async fn native_checkpoint_replay_requires_exact_origin_even_with_explicit_model
     };
     let fixture = FixtureServer::start(vec![Step::prompt(Protocol::ResponsesHttp, "native-origin", 0,
         Reply::Sse(vec![json!({"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"origin-bound-material"}}),
-        json!({"type":"response.completed","response":{"id":"origin","usage":{"input_tokens":20,"output_tokens":2}}})]))]).await.unwrap();
+        response_wire::completed("origin", None, None, Some(response_wire::Usage::new(20, 2)))]))]).await.unwrap();
     let mut endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url());
     endpoint.service_capabilities.remote_compaction = true;
@@ -5055,7 +5138,7 @@ async fn trusted_instructions_use_the_protocol_dispatch_role_not_the_model_name(
             Protocol::Chat,
             "role-probe",
             0,
-            Reply::Sse(chat_events("done", "role-model")),
+            Reply::Sse(chat::reasoning_text("done", "role-model")),
         )])
         .await
         .unwrap();
@@ -5102,7 +5185,7 @@ async fn chat_reasoning_replay_uses_target_capability_and_rejects_untyped_detail
                 Protocol::Chat,
                 "target-probe",
                 0,
-                Reply::Sse(chat_events("done", "target-model")),
+                Reply::Sse(chat::reasoning_text("done", "target-model")),
             )]
         })
         .await

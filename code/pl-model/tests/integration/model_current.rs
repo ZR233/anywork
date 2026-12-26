@@ -9,6 +9,7 @@ use pl_model_types::{
     context::{ContextContent, ContextRecord, ContextRecords, ContextSnapshot},
     model::{ModelFactory, ModelRequest, ToolCallMode},
 };
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
@@ -252,9 +253,14 @@ async fn current_capture_during_first_byte_and_next_frame_keeps_one_request_and_
             Vec::new()
         } else {
             vec![
-                json!({"type":"response.created","response":{"id":"partial-response"}}),
+                response_wire::created("partial-response", None),
                 json!({"type":"response.output_item.added","output_index":0,"item":{"id":"commentary","type":"message","role":"assistant","phase":"commentary","content":[]}}),
-                json!({"type":"response.output_text.delta","item_id":"commentary","content_index":0,"delta":"complete accepted commentary"}),
+                response_wire::text_delta(
+                    "commentary",
+                    None,
+                    Some(0),
+                    "complete accepted commentary",
+                ),
                 json!({"type":"response.output_item.added","output_index":1,"item":{"id":"tool","type":"function_call","call_id":"call_0","name":"read_file","arguments":"","signature":"keep-native"}}),
                 json!({"type":"response.function_call_arguments.delta","item_id":"tool","call_id":"call_0","delta":partial}),
             ]
@@ -477,19 +483,19 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
     let fixture = FixtureServer::start(vec![
         Step::prompt(Protocol::ResponsesHttp, "current capture", 0, Reply::GatedSse {
             before: vec![
-                json!({"type":"response.created","response":{"id":"old-response"}}),
-                json!({"type":"response.output_text.delta","item_id":"old-item","content_index":0,"delta":"old partial"}),
+                response_wire::created("old-response", None),
+                response_wire::text_delta("old-item", None, Some(0), "old partial"),
             ], reached: first.clone(), release: release_first.clone(),
-            after: vec![json!({"type":"response.failed","response":{"id":"old-response","error":{"code":"server_error","message":"retry this generation"}}})],
+            after: vec![response_wire::failed(Some("old-response"), "server_error", "retry this generation")],
         }),
         Step::prompt(Protocol::ResponsesHttp, "current capture", 1, Reply::GatedSse {
             before: vec![
-                json!({"type":"response.created","response":{"id":"new-response"}}),
-                json!({"type":"response.output_text.delta","item_id":"new-item","content_index":0,"delta":"new body"}),
+                response_wire::created("new-response", None),
+                response_wire::text_delta("new-item", None, Some(0), "new body"),
             ], reached: second.clone(), release: release_second.clone(),
             after: vec![
                 json!({"type":"response.output_item.done","output_index":0,"item":{"id":"new-item","type":"message","role":"assistant","phase":"final","status":"completed","content":[{"type":"output_text","text":"new body"}]}}),
-                json!({"type":"response.completed","response":{"id":"new-response"}}),
+                response_wire::completed("new-response", None, None, None),
             ],
         }),
     ]).await.unwrap();

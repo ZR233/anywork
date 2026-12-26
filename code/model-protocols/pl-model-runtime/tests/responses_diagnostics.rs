@@ -1,4 +1,5 @@
 use pl_protocol::{ProviderFailureKind as Kind, PureError, RetryDisposition};
+use pl_provider_fixture::protocol::responses as response_wire;
 use serde_json::json;
 
 const SYNTHETIC_BEARER: &str = "oauth.synthetic.opaque-credential";
@@ -218,12 +219,15 @@ async fn siwc_model_sse_preserves_normal_output_and_opaque_reasoning() {
     let response = model_sse(vec![
         json!({"type":"response.output_item.added","item":{
             "type":"message","id":"message-id","role":"assistant","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-id",
-            "content_index":0,"delta":text}),
-        json!({"type":"response.output_item.done","item":message}),
-        json!({"type":"response.output_item.done","item":reasoning}),
-        json!({"type":"response.completed","response":{
-            "id":"response-id","model":"synthetic-model","output":[message,reasoning]}}),
+        response_wire::text_delta("message-id", None, Some(0), &text),
+        response_wire::done(None, &message),
+        response_wire::done(None, &reasoning),
+        response_wire::completed(
+            "response-id",
+            Some("synthetic-model"),
+            Some(&[message.clone(), reasoning.clone()]),
+            None,
+        ),
     ])
     .await
     .unwrap();

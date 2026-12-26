@@ -30,6 +30,8 @@ mod prompt_account_identity;
 mod protocol_extension;
 #[path = "integration/provider_error_matrix.rs"]
 mod provider_error_matrix;
+#[path = "integration/provider_faults.rs"]
+mod provider_faults;
 #[path = "integration/service_tiers.rs"]
 mod service_tiers;
 #[path = "integration/sse_framing.rs"]

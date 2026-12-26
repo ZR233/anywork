@@ -1,4 +1,5 @@
 //! Reliable first-content facts through the real SSE decoder, collector and Core owner.
+use pl_provider_fixture::protocol::responses as response_wire;
 use std::{sync::Arc, time::Duration};
 
 use any_agent::{
@@ -49,7 +50,7 @@ async fn thread(fixture: &FixtureServer) -> AgentHost {
 }
 
 fn created() -> Value {
-    json!({"type":"response.created","response":{"id":"content-response","model":"content-fixture"}})
+    response_wire::created("content-response", Some("content-fixture"))
 }
 
 fn opened(id: &str, output_index: u32) -> Value {
@@ -58,7 +59,7 @@ fn opened(id: &str, output_index: u32) -> Value {
 }
 
 fn delta(id: &str, text: &str) -> Value {
-    json!({"type":"response.output_text.delta","item_id":id,"content_index":0,"delta":text})
+    response_wire::text_delta(id, None, Some(0), text)
 }
 
 fn item(id: &str, text: &str) -> Value {
@@ -67,8 +68,12 @@ fn item(id: &str, text: &str) -> Value {
 }
 
 fn completed(items: Vec<Value>) -> Value {
-    json!({"type":"response.completed","response":{
-        "id":"content-response","model":"content-fixture","output":items}})
+    response_wire::completed(
+        "content-response",
+        Some("content-fixture"),
+        Some(&items),
+        None,
+    )
 }
 
 async fn until_effects(
@@ -123,8 +128,7 @@ async fn content_available_covers_empty_whitespace_delta_closed_and_complete_pre
         }
         events.extend(deltas.into_iter().map(|text| delta("part", text)));
         if !response_only {
-            events
-                .push(json!({"type":"response.output_item.done","output_index":0,"item":terminal}));
+            events.push(response_wire::done(Some(0), &terminal));
         }
         events.push(completed(vec![terminal]));
         let fixture = FixtureServer::start(vec![Step::prompt(
@@ -207,8 +211,8 @@ async fn content_available_precedes_the_next_part_start_and_survives_authoritati
                     opened("second", 1),
                 ],
                 vec![
-                    json!({"type":"response.output_item.done","output_index":0,"item":first}),
-                    json!({"type":"response.output_item.done","output_index":1,"item":second}),
+                    response_wire::done(Some(0), &first),
+                    response_wire::done(Some(1), &second),
                     completed(vec![first, second]),
                 ],
             ],
@@ -306,8 +310,11 @@ async fn content_available_preserves_before_and_after_first_byte_failure_and_can
     for cancel in [false, true] {
         for body in ["", "accepted prefix"] {
             let stage = ReplyStage::new();
-            let failure = json!({"type":"response.failed","response":{"id":"content-response",
-                "error":{"code":"invalid_request_error","message":"controlled provider failure"}}});
+            let failure = response_wire::failed(
+                Some("content-response"),
+                "invalid_request_error",
+                "controlled provider failure",
+            );
             let fixture = FixtureServer::start(vec![Step::prompt(
                 Protocol::ResponsesHttp,
                 PROMPT,

@@ -8,6 +8,7 @@ use axum::{
 use serde_json::{Value, json};
 
 use super::*;
+use crate::protocol::responses::{self, Item, Part, Usage};
 
 pub const PROMPT: &str = "把会话设计稿组件化，检查工作组与正文的交接边界。";
 pub const TEXT_A: &str = "已确认共享组件与交接边界，接下来检查收尾。";
@@ -421,17 +422,22 @@ impl Control {
             },
             reply: ReplyStage::staged(
                 vec![
-                    vec![json!({"type":"response.created","response":{"id":"concept-answer","model":"fixture-model"}})],
+                    vec![created("concept-answer")],
                     text_start("concept-text-a", 0, TEXT_A),
                     vec![text_done("concept-text-a", 0, TEXT_A)],
                     vec![
-                        json!({"type":"response.output_item.added","output_index":1,"item":{"id":"concept-thinking-b","type":"reasoning","summary":[],"content":[]}}),
-                        json!({"type":"response.reasoning_summary_text.delta","output_index":1,"item_id":"concept-thinking-b","summary_index":0,"delta":"确认收尾检查"}),
+                        reasoning_start("concept-thinking-b", 1),
+                        reasoning_delta("concept-thinking-b", 1, "确认收尾检查"),
                     ],
-                    vec![json!({"type":"response.output_item.done","output_index":1,"item":{"id":"concept-thinking-b","type":"reasoning","summary":[{"type":"summary_text","text":"确认收尾检查"}]}})],
+                    vec![reasoning_done("concept-thinking-b", 1, "确认收尾检查")],
                     text_start("concept-text-b", 2, TEXT_B),
                     vec![text_done("concept-text-b", 2, TEXT_B)],
-                    vec![json!({"type":"response.completed","response":{"id":"concept-answer","model":"fixture-model","usage":{"input_tokens":30,"output_tokens":20}}})],
+                    vec![responses::completed(
+                        "concept-answer",
+                        Some("fixture-model"),
+                        None,
+                        Some(Usage::new(30, 20)),
+                    )],
                 ],
                 &self.stages[2..9].iter().collect::<Vec<_>>(),
             ),
@@ -439,28 +445,53 @@ impl Control {
         });
         script.add(|step| Step {
             protocol: Protocol::ResponsesHttp,
-            request: RequestMatch::Compaction { marker: TEXT_A.into(), step },
+            request: RequestMatch::Compaction {
+                marker: TEXT_A.into(),
+                step,
+            },
             reply: self.stages[9].gated(
-                vec![json!({"type":"response.created","response":{"id":"concept-compaction","model":"fixture-model"}})],
+                vec![created("concept-compaction")],
                 vec![
-                    json!({"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"concept-context-checkpoint"}}),
-                    json!({"type":"response.completed","response":{"id":"concept-compaction","usage":{"input_tokens":30,"output_tokens":2}}}),
+                    responses::done(None, Item::compaction("concept-context-checkpoint")),
+                    responses::completed("concept-compaction", None, None, Some(Usage::new(30, 2))),
                 ],
             ),
             optional: false,
         });
         script.add(|step| {
-            let calls = (0..4).map(|index| {
-                let path = ["concept-image-a.png", "concept-image-b.png", "concept-image-c.png", "."][index];
-                let input = json!({"path":path});
-                RealtimeToolCall {
-                    item_id: ["concept-image-a-item", "concept-image-b-item", "concept-image-c-item", "concept-image-failed-item"][index],
-                    call_id: ["concept-image-a", "concept-image-b", "concept-image-c", "concept-image-failed"][index],
-                    name: "run_code",
-                    arguments: if index == 3 { json!({"input": lua::expected_failure_source("view_image", &input)}) } else { lua::program_input("view_image", &input) }.to_string(),
-                }
-            }).collect::<Vec<_>>();
-            let mut events = vec![json!({"type":"response.created","response":{"id":"concept-images","model":"fixture-model"}})];
+            let calls = (0..4)
+                .map(|index| {
+                    let path = [
+                        "concept-image-a.png",
+                        "concept-image-b.png",
+                        "concept-image-c.png",
+                        ".",
+                    ][index];
+                    let input = json!({"path":path});
+                    RealtimeToolCall {
+                        item_id: [
+                            "concept-image-a-item",
+                            "concept-image-b-item",
+                            "concept-image-c-item",
+                            "concept-image-failed-item",
+                        ][index],
+                        call_id: [
+                            "concept-image-a",
+                            "concept-image-b",
+                            "concept-image-c",
+                            "concept-image-failed",
+                        ][index],
+                        name: "run_code",
+                        arguments: if index == 3 {
+                            json!({"input": lua::expected_failure_source("view_image", &input)})
+                        } else {
+                            lua::program_input("view_image", &input)
+                        }
+                        .to_string(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut events = vec![created("concept-images")];
             // A bounded ordinary-atom history for real paging/fill observations.
             // It specifies no backend page size, presentation range, page-count
             // cap, or constant-time promise for filling an arbitrarily long group.
@@ -468,25 +499,29 @@ impl Control {
                 let id = format!("concept-image-reason-{index}");
                 let text = format!("检查设计截图与读取边界 {index}");
                 events.extend([
-                    json!({"type":"response.output_item.added","output_index":index,"item":{"id":id,"type":"reasoning","summary":[],"content":[]}}),
-                    json!({"type":"response.reasoning_summary_text.delta","output_index":index,"item_id":id,"summary_index":0,"delta":text}),
-                    json!({"type":"response.output_item.done","output_index":index,"item":{"id":id,"type":"reasoning","summary":[{"type":"summary_text","text":text}]}}),
+                    reasoning_start(&id, index),
+                    reasoning_delta(&id, index, &text),
+                    reasoning_done(&id, index, &text),
                 ]);
             }
-            for mut event in responses_tool_calls("concept-images", "fixture-model", &calls).into_iter().skip(1) {
-                if let Some(index) = event.get("output_index").and_then(Value::as_u64) {
-                    event["output_index"] = (index + 40).into();
-                }
-                events.push(event);
-            }
+            events.extend(responses::tool_call_events(40, &calls));
+            events.push(responses::completed(
+                "concept-images",
+                Some("fixture-model"),
+                None,
+                Some(Usage::new(11, 3)),
+            ));
             Step {
                 protocol: Protocol::ResponsesHttp,
                 request: RequestMatch::PromptImages {
                     text: Some(IMAGE_PROMPT.into()),
-                    images: INPUT_IMAGES.iter().map(|(filename, hash)| PromptImage {
-                        filename: (*filename).into(),
-                        png_sha256: (*hash).into(),
-                    }).collect(),
+                    images: INPUT_IMAGES
+                        .iter()
+                        .map(|(filename, hash)| PromptImage {
+                            filename: (*filename).into(),
+                            png_sha256: (*hash).into(),
+                        })
+                        .collect(),
                     step,
                 },
                 reply: Reply::Sse(events),
@@ -497,28 +532,45 @@ impl Control {
             protocol: Protocol::ResponsesHttp,
             request: RequestMatch::ToolImages {
                 images: ["concept-image-a", "concept-image-b", "concept-image-c"]
-                    .iter().map(|call_id| ToolImage {
+                    .iter()
+                    .map(|call_id| ToolImage {
                         call_id: (*call_id).into(),
-                        png_sha256: "0a23b4c2e99e7de221fedb9e4e96d910c786d32385a17dc44dbc1138c13a2b4b".into(),
-                    }).collect(),
-                outputs: vec![
-                    ("concept-image-failed".into(), "image source is not a regular file".into()),
-                ],
+                        png_sha256:
+                            "0a23b4c2e99e7de221fedb9e4e96d910c786d32385a17dc44dbc1138c13a2b4b"
+                                .into(),
+                    })
+                    .collect(),
+                outputs: vec![(
+                    "concept-image-failed".into(),
+                    "image source is not a regular file".into(),
+                )],
                 step,
             },
             reply: self.stages[10].gated(
-                vec![json!({"type":"response.created","response":{"id":"concept-images-answer","model":"fixture-model"}})],
-                responses_text(IMAGE_DONE, "concept-images-answer", "fixture-model").into_iter().skip(1).collect(),
+                vec![created("concept-images-answer")],
+                responses_text(IMAGE_DONE, "concept-images-answer", "fixture-model")
+                    .into_iter()
+                    .skip(1)
+                    .collect(),
             ),
             optional: false,
         });
         script.add(|step| {
-            let mut before = vec![json!({"type":"response.created","response":{"id":"concept-failed","model":"fixture-model"}})];
+            let mut before = vec![created("concept-failed")];
             before.extend(text_start("concept-partial-text", 0, PARTIAL_TEXT));
-            Step::prompt(Protocol::ResponsesHttp, FAILED_PROMPT, step,
-                self.stages[11].gated(before, vec![
-                    json!({"type":"response.failed","response":{"id":"concept-failed","error":{"code":"invalid_request_error","message":"concept provider permanent failure"}}}),
-                ]))
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                FAILED_PROMPT,
+                step,
+                self.stages[11].gated(
+                    before,
+                    vec![responses::failed(
+                        Some("concept-failed"),
+                        "invalid_request_error",
+                        "concept provider permanent failure",
+                    )],
+                ),
+            )
         });
         script.add(|step| self.overlap_step(step));
         script.add(|step| self.empty_text_step(step));
@@ -540,14 +592,11 @@ impl Control {
             // displayed marker or the independently held delta gates.
             let delta = format!(" `[{index:02}]`");
             full_text.push_str(&delta);
-            chunks.push(vec![json!({
-                "type":"response.output_text.delta",
-                "output_index":0, "item_id":id, "content_index":0, "delta":delta
-            })]);
+            chunks.push(vec![responses::text_delta(id, Some(0), Some(0), &delta)]);
         }
         chunks.push(vec![
             text_done(id, 0, &full_text),
-            json!({"type":"response.completed","response":{"id":"concept-hot","model":"fixture-model"}}),
+            responses::completed("concept-hot", Some("fixture-model"), None, None),
         ]);
         let gates = self
             .names
@@ -603,9 +652,12 @@ impl Control {
                         reasoning_done("concept-a07-reason-b", 1, OVERLAP_EARLY_REASONING),
                     ],
                     text_start("concept-a07-text", 2, head),
-                    vec![
-                        json!({"type":"response.output_text.delta","output_index":2,"item_id":"concept-a07-text","content_index":0,"delta":tail}),
-                    ],
+                    vec![responses::text_delta(
+                        "concept-a07-text",
+                        Some(2),
+                        Some(0),
+                        tail,
+                    )],
                     vec![text_done("concept-a07-text", 2, OVERLAP_TEXT)],
                     vec![reasoning_done(
                         "concept-a07-reason",
@@ -635,11 +687,14 @@ impl Control {
                         reasoning_done("concept-a14-work-a", 0, "空正文之前的工作。"),
                     ],
                     vec![
-                        json!({"type":"response.output_item.added","output_index":1,"item":{"id":"concept-a14-empty","type":"message","role":"assistant","content":[]}}),
-                        json!({"type":"response.content_part.added","output_index":1,"item_id":"concept-a14-empty","content_index":0,"part":{"type":"output_text","text":""}}),
+                        responses::added(
+                            Some(1),
+                            Item::message(Some("concept-a14-empty"), None, &[]),
+                        ),
+                        responses::part_added("concept-a14-empty", 1, 0, Part::text("")),
                     ],
                     vec![
-                        json!({"type":"response.content_part.done","output_index":1,"item_id":"concept-a14-empty","content_index":0,"part":{"type":"output_text","text":""}}),
+                        responses::part_done("concept-a14-empty", 1, 0, Part::text("")),
                         text_done("concept-a14-empty", 1, ""),
                     ],
                     vec![
@@ -658,34 +713,40 @@ impl Control {
 }
 
 fn created(id: &str) -> Value {
-    json!({"type":"response.created","response":{"id":id,"model":"fixture-model"}})
+    responses::created(id, Some("fixture-model"))
 }
 
 fn completed(id: &str) -> Value {
-    json!({"type":"response.completed","response":{"id":id,"model":"fixture-model","usage":{"input_tokens":31,"output_tokens":17}}})
+    responses::completed(id, Some("fixture-model"), None, Some(Usage::new(31, 17)))
 }
 
 fn reasoning_start(id: &str, index: usize) -> Value {
-    json!({"type":"response.output_item.added","output_index":index,"item":{"id":id,"type":"reasoning","summary":[],"content":[]}})
+    responses::added(Some(index), Item::reasoning(id, Some(&[]), Some(&[]), None))
 }
 
 fn reasoning_delta(id: &str, index: usize, text: &str) -> Value {
-    json!({"type":"response.reasoning_summary_text.delta","output_index":index,"item_id":id,"summary_index":0,"delta":text})
+    responses::summary_delta(id, Some(index), 0, text)
 }
 
 fn reasoning_done(id: &str, index: usize, text: &str) -> Value {
-    json!({"type":"response.output_item.done","output_index":index,"item":{"id":id,"type":"reasoning","summary":[{"type":"summary_text","text":text}]}})
+    responses::done(
+        Some(index),
+        Item::reasoning(id, Some(&[Part::summary(text)]), None, None),
+    )
 }
 
 fn text_start(id: &str, index: usize, text: &str) -> Vec<Value> {
     vec![
-        json!({"type":"response.output_item.added","output_index":index,"item":{"id":id,"type":"message","role":"assistant","content":[]}}),
-        json!({"type":"response.output_text.delta","output_index":index,"item_id":id,"content_index":0,"delta":text}),
+        responses::added(Some(index), Item::message(Some(id), None, &[])),
+        responses::text_delta(id, Some(index), Some(0), text),
     ]
 }
 
 fn text_done(id: &str, index: usize, text: &str) -> Value {
-    json!({"type":"response.output_item.done","output_index":index,"item":{"id":id,"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}})
+    responses::done(
+        Some(index),
+        Item::message(Some(id), None, &[Part::text(text)]),
+    )
 }
 
 pub(super) async fn reached(State(state): State<AppState>, Path(name): Path<String>) -> StatusCode {
@@ -731,6 +792,8 @@ mod tests {
     //! reducer or claim that Flutter/Core consumed any lifecycle fact.
 
     use super::*;
+    use axum::body::Bytes;
+    use base64::Engine as _;
     use futures::{Stream, StreamExt};
 
     fn realtime_completion_call(id: &str) -> String {

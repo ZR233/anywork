@@ -4,6 +4,7 @@ use pl_model_wire::{
     completion::{CompletionRequest, Message, MessageContent, MessageRole},
     model::{CatalogModel, ModelTransportProfile},
 };
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde_json::json;
 use std::sync::Arc;
@@ -273,8 +274,7 @@ async fn fragmented_completion_and_native_compaction_survive_active_reads_beyond
                 "an active response exceeded its idle budget"
             );
 
-            let event =
-                json!({"type":"response.output_text.delta","item_id":"message-1","delta":delta});
+            let event = response_wire::text_delta("message-1", None, None, delta);
             let data = format!("data: {event}\n\n").into_bytes();
             let (prefix, suffix) = data.split_at(data.len() / 2);
             send(&sender, prefix.to_vec()).await;
@@ -288,7 +288,7 @@ async fn fragmented_completion_and_native_compaction_survive_active_reads_beyond
             send(&sender, format!("data: {checkpoint}\n\n").into_bytes()).await;
         }
         let completed = if native {
-            json!({"type":"response.completed","response":{"id":"active","usage":{"input_tokens":2,"output_tokens":1}}})
+            response_wire::completed("active", None, None, Some(response_wire::Usage::new(2, 1)))
         } else {
             responses_text("warmfragmented", "active", "http-model")
                 .pop()

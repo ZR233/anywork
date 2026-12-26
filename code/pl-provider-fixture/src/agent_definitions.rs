@@ -219,7 +219,7 @@ pub(super) async fn responses(
         expected_path: Some("/v1/responses".into()),
         expected_kind: "agent_definitions".into(),
         expected_prompt: None,
-        actual_prompt: None,
+        field: None,
         expected_step: None,
         actual_prompt_present: body.get("input").is_some(),
         prompt_matches_expected: false,

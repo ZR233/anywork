@@ -9,7 +9,7 @@
 //! Run with `cargo run -p pl-provider-fixture --example stage_handshake`.
 //! This is an environment probe: it never stands in for a production pass.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use futures::StreamExt;
 use pl_provider_fixture::{
     FixtureServer, Protocol, ReplyStage, Step, responses_reasoning_text_staged,
@@ -86,6 +86,23 @@ fn request_named(client: &reqwest::Client, base: &str, prompt: &str) -> reqwest:
         }))
 }
 
+// send() resolves on headers. The server signals the gate while writing the body.
+async fn reached_response(
+    client: &reqwest::Client,
+    fixture: &FixtureServer,
+    stage: &ReplyStage,
+) -> Result<reqwest::Response> {
+    let response = request(client, &fixture.base_url())
+        .send()
+        .await?
+        .error_for_status()?;
+    tokio::time::timeout(BUDGET, stage.wait_reached())
+        .await
+        .context("the prefix never reached the stage signal")?;
+    ensure!(!stage.is_released(), "release must still be pending");
+    Ok(response)
+}
+
 /// The prefix is written, the reply is held, and only the release completes it.
 async fn held_until_release() -> Result<HeldFacts> {
     let stage = ReplyStage::new();
@@ -93,19 +110,7 @@ async fn held_until_release() -> Result<HeldFacts> {
         .await
         .context("fixture start")?;
     let client = client()?;
-    let mut request = Box::pin(request(&client, &fixture.base_url()).send());
-    tokio::select! {
-        () = stage.wait_reached() => {}
-        response = request.as_mut() => {
-            let response = response.context("request")?;
-            bail!(
-                "the gated reply completed before the stage was reached (status {})",
-                response.status()
-            );
-        }
-    }
-    ensure!(!stage.is_released(), "release must still be pending");
-    let response = request.await.context("request")?;
+    let response = reached_response(&client, &fixture, &stage).await?;
     ensure!(
         response.status().is_success(),
         "status {}",
@@ -189,15 +194,7 @@ async fn client_drop_while_gated() -> Result<&'static str> {
         .await
         .context("fixture start")?;
     let client = client()?;
-    let mut request = Box::pin(request(&client, &fixture.base_url()).send());
-    tokio::select! {
-        () = stage.wait_reached() => {}
-        response = request.as_mut() => {
-            let response = response.context("request")?;
-            bail!("the reply completed before the stage (status {})", response.status());
-        }
-    }
-    let response = request.await.context("request")?;
+    let response = reached_response(&client, &fixture, &stage).await?;
     let stream = response.bytes_stream();
     drop(stream);
     stage.release();
@@ -213,25 +210,17 @@ async fn shutdown_while_gated() -> Result<&'static str> {
         .await
         .context("fixture start")?;
     let client = client()?;
-    let base = fixture.base_url();
-    // Keep the client handle: the shutdown claim below is only honest when its
-    // own in-flight request really ended, not merely when it was dropped.
-    let client_task = tokio::spawn(async move {
-        let _ = request(&client, &base).send().await;
-    });
-    tokio::time::timeout(BUDGET, stage.wait_reached())
-        .await
-        .context("the prefix never reached the stage signal")?;
+    let response = reached_response(&client, &fixture, &stage).await?;
     tokio::time::timeout(BUDGET, fixture.shutdown())
         .await
         .context("shutdown must join a gated reply")?
         .context("fixture shutdown")?;
-    let client_end = tokio::time::timeout(BUDGET, client_task)
+    let body = tokio::time::timeout(BUDGET, response.text())
         .await
-        .context("the gated client request never terminated after shutdown")?;
+        .context("the gated response never ended after shutdown")??;
     ensure!(
-        client_end.is_ok(),
-        "the gated client request must end normally after shutdown, got {client_end:?}"
+        body.contains("staged head") && !body.contains("staged tail"),
+        "shutdown must end the stream without releasing the suffix"
     );
     Ok("joined")
 }

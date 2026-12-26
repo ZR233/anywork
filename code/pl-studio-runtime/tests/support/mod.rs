@@ -7,6 +7,7 @@ use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
     model::{CatalogModel, ModelTransportProfile},
 };
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{FixtureServer, Protocol, RealtimeToolCall, Reply, ReplyStage, Step};
 use pl_studio_runtime::{
     AgentWorkspaceMode, CreateThreadRequest, NewThreadModelRoute, StudioHostKind,
@@ -111,7 +112,7 @@ fn call_reply(call: RealtimeToolCall<'_>) -> Reply {
 
 pub fn held_reply(stage: &ReplyStage, id: &str) -> Reply {
     stage.gated(
-        vec![serde_json::json!({"type":"response.created","response":{"id":id,"model":MODEL}})],
+        vec![response_wire::created(id, Some(MODEL))],
         pl_provider_fixture::responses_text("released", id, MODEL)
             .into_iter()
             .skip(1)
