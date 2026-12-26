@@ -2,6 +2,7 @@ use crate::completion::{
     CompletionPresentationItem, CompletionPresentationItemKind, CompletionPresentationPart,
     CompletionPresentationPartKind,
 };
+use pl_model_openai_schema::stream::kind;
 use serde_json::Value;
 
 use crate::completion::ModelTextChannel;
@@ -132,13 +133,13 @@ pub(super) fn web_search_lifecycle_event(
 ) -> Option<ModelStreamEvent> {
     let item_id = event.item_id.clone().unwrap_or_default();
     match event.kind.as_str() {
-        "response.web_search_call.in_progress" | "response.web_search_call.searching" => {
+        kind::WEB_SEARCH_IN_PROGRESS | kind::WEB_SEARCH_SEARCHING => {
             Some(ModelStreamEvent::WebSearchStarted {
                 item_id,
                 action: WebSearchAction::Other,
             })
         }
-        "response.web_search_call.completed" => Some(ModelStreamEvent::WebSearchCompleted {
+        kind::WEB_SEARCH_COMPLETED => Some(ModelStreamEvent::WebSearchCompleted {
             item_id,
             action: WebSearchAction::Other,
             results: None,

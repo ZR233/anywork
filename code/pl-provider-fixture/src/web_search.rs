@@ -17,6 +17,7 @@
 //! service is rejected with 401 instead of silently accepted.
 
 use super::*;
+use crate::protocol::responses;
 use axum::http::HeaderMap;
 
 /// Expected bearer token for the OpenAI standalone search endpoint.
@@ -176,7 +177,7 @@ fn record(
         expected_path: Some(path.to_owned()),
         expected_kind: "web_search".to_owned(),
         expected_prompt: None,
-        actual_prompt: None,
+        field: None,
         expected_step: None,
         actual_prompt_present: true,
         prompt_matches_expected: accepted,
@@ -983,9 +984,7 @@ pub(super) async fn responses(
     );
     if slow {
         return sse_reply(
-            vec![
-                json!({"type":"response.created","response":{"id":"fixture-slow","model":"fixture-model"}}),
-            ],
+            vec![responses::created("fixture-slow", Some("fixture-model"))],
             crate::SseEnd::Hang,
             state.stopping.clone(),
         );

@@ -2,6 +2,7 @@
 use pl_model::completion::{CompletionRequest, Message, MessageContent, MessageRole};
 use pl_model::model::{CatalogModel, ModelTransportProfile};
 use pl_model::runtime::{ModelInvocationContext, ModelSession};
+use pl_provider_fixture::protocol::responses as response_wire;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -37,7 +38,7 @@ async fn decoded_provider_failures_keep_the_redacted_http_request_id() {
     ] {
         for terminal in [
             serde_json::json!({"type":"error","code":"unrecognized_failure","message":"Upstream request failed"}),
-            serde_json::json!({"type":"response.failed","response":{"error":{"code":"unrecognized_failure","message":"Upstream request failed"}}}),
+            response_wire::failed(None, "unrecognized_failure", "Upstream request failed"),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());

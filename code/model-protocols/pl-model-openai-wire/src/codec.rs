@@ -1,3 +1,4 @@
+use pl_model_openai_schema::stream::kind;
 use pl_model_wire::completion::stream::event::ModelStreamEvent;
 use pl_model_wire::completion::{CompletionRequest, ModelContextItem, ToolSpec};
 use pl_model_wire::model::{ModelSpec, UsageReport, reasoning_fields};
@@ -466,10 +467,10 @@ fn normalize_response_arguments(
     };
     match frame["type"].as_str() {
         Some("response.function_call_arguments.done") => normalize_item(frame),
-        Some("response.output_item.done") if frame["item"]["type"] == "function_call" => {
+        Some(kind::OUTPUT_ITEM_DONE) if frame["item"]["type"] == "function_call" => {
             normalize_item(&mut frame["item"]);
         }
-        Some("response.completed") => {
+        Some(kind::COMPLETED) => {
             if let Some(items) = frame
                 .get_mut("response")
                 .and_then(|response| response.get_mut("output"))
@@ -544,7 +545,7 @@ impl OpenAiWireStreamDecoder {
         let failure = context.decode_failure(&value).or_else(|| {
             matches!(
                 value.get("type").and_then(Value::as_str),
-                Some("error" | "response.failed" | "response.incomplete")
+                Some("error" | kind::FAILED | kind::INCOMPLETE)
             )
             .then(|| ClassifiedProviderError::from_http_status(None).into_failure(&context.failure))
         });
@@ -563,7 +564,7 @@ impl OpenAiWireStreamDecoder {
                     && failure.kind != ProviderFailureKind::Protocol
                     && matches!(
                         response_event_type(&value).or(context.event_name),
-                        Some("response.failed" | "response.incomplete")
+                        Some(kind::FAILED | kind::INCOMPLETE)
                     )
                     && let Some(output) = value
                         .get("response")
@@ -602,7 +603,7 @@ impl OpenAiWireStreamDecoder {
                 .protocol_failure("OpenAI stream event has no type or choices")
                 .into());
         }
-        let completed_responses = event.kind == "response.completed";
+        let completed_responses = event.kind == kind::COMPLETED;
         if completed_responses
             && event
                 .response
@@ -624,7 +625,7 @@ impl OpenAiWireStreamDecoder {
         let usage_capture = sample.map(|(usage, capture)| {
             let terminal = match context.wire_api {
                 WireApi::ChatCompletions => {
-                    event.chat_has_finish_reason()
+                    crate::openai::sse::chat_has_finish_reason(&event)
                         || (self.decoder.chat_finished()
                             && event.choices.as_ref().is_some_and(Vec::is_empty))
                 }
@@ -680,7 +681,7 @@ fn responses_terminal_conflict(
     let terminal_type = |kind: &str| {
         matches!(
             kind,
-            "response.completed" | "response.failed" | "response.incomplete" | "error"
+            kind::COMPLETED | kind::FAILED | kind::INCOMPLETE | "error"
         )
     };
     if let (Some(name), Some(payload)) = (context.event_name, payload_type)
@@ -691,9 +692,9 @@ fn responses_terminal_conflict(
     }
     let kind = payload_type.or(context.event_name)?;
     let status = match kind {
-        "response.completed" => "completed",
-        "response.failed" => "failed",
-        "response.incomplete" => "incomplete",
+        kind::COMPLETED => "completed",
+        kind::FAILED => "failed",
+        kind::INCOMPLETE => "incomplete",
         _ => return None,
     };
     let Some(response) = value.get("response").and_then(Value::as_object) else {

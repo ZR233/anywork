@@ -18,6 +18,7 @@ use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
     model::{CatalogModel, ModelTransportProfile},
 };
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{RealtimeToolCall, responses_text_chunks, responses_tool_calls};
 use pl_studio_runtime::{
     CreateThreadRequest, DelegationMode, NewThreadModelRoute, StudioHostKind, StudioPromptInput,
@@ -195,10 +196,7 @@ async fn handle_responses(State(state): State<Arc<FakeServerState>>, body: Strin
         let _guard = guard;
 
         if let Some(gate) = stall_gate {
-            let created = serde_json::json!({
-                "type": "response.created",
-                "response": { "id": resp_id, "model": BENCH_MODEL }
-            });
+            let created = response_wire::created(&resp_id, Some(BENCH_MODEL));
             if tx.send(Ok(encode_sse(&created))).await.is_err() {
                 return;
             }

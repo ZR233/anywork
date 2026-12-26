@@ -1,24 +1,15 @@
+use pl_model_openai_schema::request::ToolFormat as WireToolFormat;
 use pl_model_wire::completion::{CompletionRequest, ToolFormat};
 use pl_model_wire::model::info::ModelSpec;
-use serde::Serialize;
 use serde_json::{Map, Value};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum ToolFormatBody {
-    Text,
-    Grammar { syntax: String, definition: String },
-}
-
-impl From<&ToolFormat> for ToolFormatBody {
-    fn from(format: &ToolFormat) -> Self {
-        match format {
-            ToolFormat::Text => Self::Text,
-            ToolFormat::Grammar { syntax, definition } => Self::Grammar {
-                syntax: syntax.clone(),
-                definition: definition.clone(),
-            },
-        }
+pub(super) fn project_tool_format(format: &ToolFormat) -> WireToolFormat {
+    match format {
+        ToolFormat::Text => WireToolFormat::Text,
+        ToolFormat::Grammar { syntax, definition } => WireToolFormat::Grammar {
+            syntax: syntax.clone(),
+            definition: definition.clone(),
+        },
     }
 }
 

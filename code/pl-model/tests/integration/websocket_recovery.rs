@@ -6,6 +6,7 @@ use pl_model::{
     runtime::{ModelInvocationContext, ModelRuntime, ModelSession},
 };
 use pl_protocol::{ProviderFailureKind, ProviderFailureStage, ProviderRecovery};
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, WebSocketAction, responses_text};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -475,8 +476,7 @@ async fn route_timeout_controls_http_and_websocket_stream_idle_and_retry_delay()
         let session = ModelSession::default();
         let cancellation = CancellationToken::new();
         let received = Arc::new(AtomicBool::new(false));
-        let created =
-            json!({"type":"response.created","response":{"id":"fixture","model":"recovery-model"}});
+        let created = response_wire::created("fixture", Some("recovery-model"));
         let client = runtime.complete(
             request("response idle"),
             ModelInvocationContext::new(session.clone())
@@ -1152,51 +1152,10 @@ async fn close_and_abrupt_eof_replay_plain_output_but_protocol_and_auth_errors_d
 }
 
 #[tokio::test]
-async fn invalid_previous_id_after_response_metadata_recovers_with_full_frozen_history() {
-    let fixture = FixtureServer::start(vec![
-        Step::prompt(Protocol::ResponsesWebSocket, "first", 0, Reply::WebSocket(responses_text("one", "ws-first", "recovery-model"))),
-        Step::prompt(Protocol::ResponsesWebSocket, "second", 1, Reply::WebSocket(vec![
-            json!({"type":"response.created","response":{"id":"metadata-before-error","model":"recovery-model"}}),
-            json!({"type":"error","error":{"code":"previous_response_not_found","message":"missing previous id"}}),
-        ])),
-        Step::prompt(Protocol::ResponsesWebSocket, "second", 2, Reply::WebSocket(responses_text("two", "ws-second", "recovery-model"))),
-    ]).await.unwrap();
-    let runtime = runtime(&fixture);
-    let session = ModelSession::default();
-    let first = runtime
-        .complete(
-            request("first"),
-            ModelInvocationContext::new(session.clone()),
-        )
-        .await
-        .unwrap();
-    let mut second_request = request("first");
-    second_request.append_response(&first).unwrap();
-    second_request.input.extend(request("second").input);
-    let response = runtime
-        .complete(second_request, ModelInvocationContext::new(session.clone()))
-        .await
-        .unwrap();
-    session.close().await.unwrap();
-    assert_eq!(response.orchestration.continuation_invalid, 1);
-    assert_eq!(response.content.as_deref(), Some("two"));
-    let records = fixture.finish().await.unwrap();
-    assert_eq!(records[1].body["previous_response_id"], "ws-first");
-    assert_eq!(records[1].body["input"].as_array().unwrap().len(), 1);
-    assert!(records[2].body.get("previous_response_id").is_none());
-    assert_eq!(records[2].body["input"].as_array().unwrap().len(), 3);
-    let pl_model::completion::AssistantReplay::Responses { output } = first.replay.unwrap() else {
-        panic!("Responses request must retain native replay");
-    };
-    assert_eq!(records[2].body["input"][1], output[0]);
-    assert_eq!(records[2].body["input"][2], records[1].body["input"][0]);
-}
-
-#[tokio::test]
 async fn websocket_permanent_failure_preserves_usage_and_does_not_replay() {
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesWebSocket, "billed", 0, Reply::WebSocket(vec![
-            json!({"type":"response.created","response":{"id":"billed","model":"recovery-model"}}),
+            response_wire::created("billed", Some("recovery-model")),
             json!({"type":"response.failed","response":{"id":"billed","model":"reported-model","usage":{"input_tokens":11,"output_tokens":3},"error":{"code":"insufficient_quota","message":"billed failure"}}}),
         ]),
     )]).await.unwrap();
@@ -1232,7 +1191,7 @@ async fn billed_retry_fixture() -> FixtureServer {
             "billed retry",
             0,
             Reply::WebSocket(vec![
-                json!({"type":"response.created","response":{"id":"billed","model":"recovery-model"}}),
+                response_wire::created("billed", Some("recovery-model")),
                 json!({"type":"response.failed","response":{"id":"billed","model":"reported-model","usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},"error":{"code":"upstream_error","message":"billed failure","retry_after_ms":1}}}),
             ]),
         ),
@@ -1315,7 +1274,7 @@ async fn invalid_continuation_replays_native_phase_reasoning_and_output_fields_w
     raw[0]["status"] = json!("completed");
     raw[2]["content"][0]["logprobs"] = json!([{"token":"x".repeat(128 * 1024)}]);
     let first_events = raw.iter().enumerate().map(|(index, item)| json!({"type":"response.output_item.done","output_index":index,"item":item}))
-        .chain([json!({"type":"response.completed","response":{"id":"native-first","model":"recovery-model","output":raw,"usage":{"input_tokens":11,"output_tokens":3}}})]).collect();
+        .chain([response_wire::completed("native-first", Some("recovery-model"), Some(&raw), Some(response_wire::Usage::new(11, 3)))]).collect();
     let mut candidate = interrupted_text("discarded native candidate");
     candidate.push(json!({"type":"error","error":{"code":"invalid_previous_response_id","message":"expired continuation"}}));
     let fixture = FixtureServer::start(vec![

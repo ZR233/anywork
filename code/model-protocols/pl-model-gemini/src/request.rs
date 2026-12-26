@@ -1,8 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use pl_model_gemini_schema::{
+    MODEL_COLLECTION, SSE_QUERY, STREAM_GENERATE_CONTENT,
+    content::{Content, FunctionCall, FunctionResponse, Part, Role},
+    request::{
+        FunctionCallingConfig, FunctionCallingMode, FunctionDeclaration, GenerateContent,
+        GenerationConfig, SystemInstruction, SystemText, ThinkingConfig, Tool, ToolConfig,
+    },
+};
 use pl_model_wire::completion::request_support::{
     finalize_body, message_content_text, messages_after_last_compaction, record_arguments_text,
-    tool_media_content, validate_tool_history,
+    to_object_map, tool_media_content, validate_tool_history,
 };
 use pl_model_wire::completion::{
     CompletionRequest, ContentPart, MessageRole, ModelContextItem, ToolSpec,
@@ -83,7 +91,8 @@ pub fn build_http_request(
         .unwrap_or(&model.metadata.model_id);
     let sent_model = validate_model_path_segment(raw_model)?;
     let include_ids = requires_tool_call_id(&sent_model);
-    let path_and_query = format!("/models/{sent_model}:streamGenerateContent?alt=sse");
+    let path_and_query =
+        format!("/{MODEL_COLLECTION}/{sent_model}:{STREAM_GENERATE_CONTENT}?{SSE_QUERY}");
 
     let replay_by_start: BTreeMap<_, _> = request
         .replay_spans
@@ -91,7 +100,7 @@ pub fn build_http_request(
         .map(|span| (span.start, span))
         .collect();
 
-    let mut contents: Vec<Value> = Vec::new();
+    let mut contents: Vec<Content<Value>> = Vec::new();
     // The validated tool history pairs each result with its call in order, even when
     // the same upstream ID appears in separate assistant responses.
     let mut pending_calls = VecDeque::new();
@@ -136,7 +145,10 @@ pub fn build_http_request(
                 MessageRole::System => {
                     let text = message_content_text(&message.content);
                     if !text.is_empty() {
-                        push_user_parts(&mut contents, vec![json!({ "text": text })]);
+                        push_user_parts(
+                            &mut contents,
+                            vec![serde_json::to_value(Part::text(text))?],
+                        );
                     }
                 }
                 MessageRole::Assistant => {
@@ -145,7 +157,7 @@ pub fn build_http_request(
                     let mut item_ids = BTreeSet::new();
                     let text = message_content_text(&message.content);
                     if !text.is_empty() {
-                        parts.push(json!({ "text": text }));
+                        parts.push(serde_json::to_value(Part::text(text))?);
                     }
                     for call in message.tool_calls.iter().flatten() {
                         if !item_ids.insert(call.item_id.as_str()) {
@@ -154,30 +166,30 @@ pub fn build_http_request(
                             ));
                         }
                         let args_text = record_arguments_text(&call.arguments);
-                        let args = serde_json::from_str::<Value>(&args_text)
-                            .ok()
-                            .filter(Value::is_object)
-                            .ok_or_else(|| {
-                                protocol_error("functionCall args must be a JSON object")
-                            })?;
-                        let mut fc = Map::new();
-                        fc.insert("name".into(), Value::String(call.name.clone()));
-                        fc.insert("args".into(), args);
+                        let args = serde_json::from_str::<Map<String, Value>>(&args_text).map_err(
+                            |_| protocol_error("functionCall args must be a JSON object"),
+                        )?;
                         let id = (include_ids && !call.call_id.is_empty())
                             .then_some(call.call_id.as_str());
-                        if let Some(id) = id {
-                            if !upstream_ids.insert(id) {
-                                return Err(protocol_error(
-                                    "duplicate functionCall id in the same batch",
-                                ));
-                            }
-                            fc.insert("id".into(), Value::String(id.to_owned()));
+                        if let Some(id) = id
+                            && !upstream_ids.insert(id)
+                        {
+                            return Err(protocol_error(
+                                "duplicate functionCall id in the same batch",
+                            ));
                         }
                         pending_calls.push_back((call.name.as_str(), id));
-                        parts.push(json!({ "functionCall": fc }));
+                        parts.push(serde_json::to_value(Part::FunctionCall {
+                            function_call: FunctionCall {
+                                name: call.name.clone(),
+                                id: id.map(str::to_owned),
+                                args,
+                            },
+                            thought_signature: None,
+                        })?);
                     }
                     if parts.is_empty() {
-                        parts.push(json!({ "text": "" }));
+                        parts.push(serde_json::to_value(Part::text(""))?);
                     }
                     push_model_parts(&mut contents, parts);
                 }
@@ -194,18 +206,19 @@ pub fn build_http_request(
                         ));
                     }
                     let text = message_content_text(&message.content);
-                    let mut fr = Map::new();
-                    fr.insert("name".into(), Value::String(name.to_owned()));
-                    let response = if message.is_tool_result_error() {
-                        json!({ "error": text })
+                    let key = if message.is_tool_result_error() {
+                        "error"
                     } else {
-                        json!({ "result": text })
+                        "result"
                     };
-                    fr.insert("response".into(), response);
-                    if let Some(id) = id {
-                        fr.insert("id".into(), Value::String(id.to_owned()));
-                    }
-                    push_function_response(&mut contents, json!({ "functionResponse": fr }));
+                    let part = Part::FunctionResponse {
+                        function_response: FunctionResponse {
+                            name: name.to_owned(),
+                            id: id.map(str::to_owned),
+                            response: Map::from_iter([(key.to_owned(), Value::String(text))]),
+                        },
+                    };
+                    push_function_response(&mut contents, serde_json::to_value(part)?);
                 }
             },
             ModelContextItem::Compaction { .. } | ModelContextItem::Native { .. } => {
@@ -220,78 +233,37 @@ pub fn build_http_request(
         return Err(protocol_error("functionResponse batch is incomplete"));
     }
 
-    let mut body = Map::new();
-    if let Some(system_prompt) = &request.system_prompt
-        && !system_prompt.content().is_empty()
-    {
-        body.insert(
-            "systemInstruction".into(),
-            json!({ "parts": [{ "text": system_prompt.content() }] }),
-        );
-    }
-    body.insert("contents".into(), Value::Array(contents));
-
-    if !request.tools.is_empty() {
-        let mut declarations = Vec::with_capacity(request.tools.len());
-        for tool in &request.tools {
-            match tool {
-                ToolSpec::Function {
-                    name,
-                    description,
-                    input_schema,
-                    ..
-                } => {
-                    let mut decl = Map::new();
-                    decl.insert("name".into(), Value::String(name.clone()));
-                    decl.insert("description".into(), Value::String(description.clone()));
-                    decl.insert(
-                        "parametersJsonSchema".into(),
-                        function_parameters(input_schema)?,
-                    );
-                    declarations.push(Value::Object(decl));
-                }
-                ToolSpec::Custom { .. } => {
-                    return Err(protocol_error(
-                        "Gemini requires custom tools to be projected to functions",
-                    ));
-                }
-                ToolSpec::ProgrammaticToolCalling | ToolSpec::WebSearch { .. } => {
-                    return Err(protocol_error(
-                        "Gemini generateContent does not accept OpenAI Responses hosted tools",
-                    ));
-                }
-            }
-        }
-        body.insert(
-            "tools".into(),
-            json!([{ "functionDeclarations": declarations }]),
-        );
-        let mode = match request.tool_choice.as_str() {
-            "none" => "NONE",
-            "required" => "ANY",
-            // VALIDATED preserves automatic text/tool choice and constrains the generated
-            // arguments to the declared schema. AUTO does not enforce that contract.
-            _ => "VALIDATED",
-        };
-        body.insert(
-            "toolConfig".into(),
-            json!({ "functionCallingConfig": { "mode": mode } }),
-        );
-    }
-
-    let mut generation_config = Map::new();
-    if let Some(temperature) = request.temperature {
-        generation_config.insert("temperature".into(), json!(temperature));
-    }
-    if let Some(max_tokens) = request.max_tokens {
-        generation_config.insert("maxOutputTokens".into(), json!(max_tokens));
-    }
-    if options.include_thoughts && model.capabilities.reasoning {
-        generation_config.insert("thinkingConfig".into(), json!({ "includeThoughts": true }));
-    }
-    if !generation_config.is_empty() {
-        body.insert("generationConfig".into(), Value::Object(generation_config));
-    }
+    let system_instruction = request
+        .system_prompt
+        .as_ref()
+        .filter(|prompt| !prompt.content().is_empty())
+        .map(|prompt| SystemInstruction {
+            parts: vec![SystemText {
+                text: prompt.content().to_owned(),
+            }],
+        });
+    let (tools, tool_config) = request_tools(request)?;
+    let thinking_config =
+        (options.include_thoughts && model.capabilities.reasoning).then_some(ThinkingConfig {
+            include_thoughts: Some(true),
+            ..ThinkingConfig::default()
+        });
+    let generation_config = (request.temperature.is_some()
+        || request.max_tokens.is_some()
+        || thinking_config.is_some())
+    .then_some(GenerationConfig {
+        temperature: request.temperature,
+        max_output_tokens: request.max_tokens,
+        thinking_config,
+        ..GenerationConfig::default()
+    });
+    let mut body = to_object_map(&GenerateContent {
+        contents,
+        system_instruction,
+        tools,
+        tool_config,
+        generation_config,
+    })?;
 
     for reserved in ["systemInstruction", "system_instruction"] {
         if model.binding.request.body.contains_key(reserved)
@@ -362,26 +334,70 @@ pub fn build_http_request(
     })
 }
 
+fn request_tools(request: &CompletionRequest) -> Result<(Vec<Tool>, Option<ToolConfig>)> {
+    if request.tools.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    let declarations = request
+        .tools
+        .iter()
+        .map(|tool| match tool {
+            ToolSpec::Function {
+                name,
+                description,
+                input_schema,
+                ..
+            } => Ok(FunctionDeclaration {
+                name: name.clone(),
+                description: description.clone(),
+                parameters_json_schema: function_parameters(input_schema)?,
+            }),
+            ToolSpec::Custom { .. } => Err(protocol_error(
+                "Gemini requires custom tools to be projected to functions",
+            )),
+            ToolSpec::ProgrammaticToolCalling | ToolSpec::WebSearch { .. } => Err(protocol_error(
+                "Gemini generateContent does not accept OpenAI Responses hosted tools",
+            )),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mode = match request.tool_choice.as_str() {
+        "none" => FunctionCallingMode::None,
+        "required" => FunctionCallingMode::Any,
+        // VALIDATED constrains automatically selected function calls to their schemas.
+        _ => FunctionCallingMode::Validated,
+    };
+    Ok((
+        vec![Tool {
+            function_declarations: declarations,
+        }],
+        Some(ToolConfig {
+            function_calling_config: FunctionCallingConfig {
+                mode,
+                stream_function_call_arguments: None,
+            },
+        }),
+    ))
+}
+
 /// Gemini function parameters must declare their named fields at the object root.
 /// A tagged union of closed objects can expose those names with unconstrained root entries.
 /// All actual constraints stay in their original branches, preserving reference scopes and
 /// avoiding duplicate parameter descriptions. Definitions and original branches stay intact.
-fn function_parameters(input: &Value) -> Result<Value> {
-    let mut schema = input.clone();
-    let Some(root) = schema.as_object_mut() else {
+fn function_parameters(input: &Value) -> Result<Map<String, Value>> {
+    let Value::Object(mut root) = input.clone() else {
         return Err(protocol_error(
             "function parameters must be an object schema",
         ));
     };
     if root.contains_key("properties") {
-        return Ok(schema);
+        return Ok(root);
     }
     let Some(variants) = root
         .get("oneOf")
         .or_else(|| root.get("anyOf"))
         .and_then(Value::as_array)
     else {
-        return Ok(schema);
+        return Ok(root);
     };
     if variants.is_empty()
         || root
@@ -449,7 +465,7 @@ fn function_parameters(input: &Value) -> Result<Value> {
     }
     root.insert("type".into(), json!("object"));
     root.insert("properties".into(), Value::Object(properties));
-    Ok(schema)
+    Ok(root)
 }
 
 fn enables_streamed_function_arguments(body: &Map<String, Value>) -> bool {
@@ -494,51 +510,49 @@ fn parameter_writes_path(
     })
 }
 
-fn is_function_response_turn(content: &Value) -> bool {
-    content.get("role").and_then(Value::as_str) == Some("user")
+fn is_function_response_turn(content: &Content<Value>) -> bool {
+    content.role == Role::User
+        && !content.parts.is_empty()
         && content
-            .get("parts")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                !parts.is_empty() && parts.iter().all(|p| p.get("functionResponse").is_some())
-            })
+            .parts
+            .iter()
+            .all(|part| part.get("functionResponse").is_some())
 }
 
-fn push_function_response(contents: &mut Vec<Value>, part: Value) {
-    if let Some(last) = contents.last_mut()
-        && is_function_response_turn(last)
-        && let Some(existing) = last.get_mut("parts").and_then(Value::as_array_mut)
+fn push_function_response(contents: &mut Vec<Content<Value>>, part: Value) {
+    if let Some(last) = contents
+        .last_mut()
+        .filter(|last| is_function_response_turn(last))
     {
-        existing.push(part);
-        return;
+        last.parts.push(part);
+    } else {
+        contents.push(Content {
+            role: Role::User,
+            parts: vec![part],
+        });
     }
-    contents.push(json!({
-        "role": "user",
-        "parts": [part],
-    }));
 }
 
-fn push_user_parts(contents: &mut Vec<Value>, parts: Vec<Value>) {
-    // Vertex AI rejects user turns that mix `functionResponse` with `text` or `inlineData`.
-    if let Some(last) = contents.last_mut()
-        && last.get("role").and_then(Value::as_str) == Some("user")
-        && !is_function_response_turn(last)
-        && let Some(existing) = last.get_mut("parts").and_then(Value::as_array_mut)
+fn push_user_parts(contents: &mut Vec<Content<Value>>, parts: Vec<Value>) {
+    // Vertex AI rejects user turns that mix function responses with text or inline data.
+    if let Some(last) = contents
+        .last_mut()
+        .filter(|last| last.role == Role::User && !is_function_response_turn(last))
     {
-        existing.extend(parts);
-        return;
+        last.parts.extend(parts);
+    } else {
+        contents.push(Content {
+            role: Role::User,
+            parts,
+        });
     }
-    contents.push(json!({
-        "role": "user",
-        "parts": parts,
-    }));
 }
 
-fn push_model_parts(contents: &mut Vec<Value>, parts: Vec<Value>) {
-    contents.push(json!({
-        "role": "model",
-        "parts": parts,
-    }));
+fn push_model_parts(contents: &mut Vec<Content<Value>>, parts: Vec<Value>) {
+    contents.push(Content {
+        role: Role::Model,
+        parts,
+    });
 }
 
 fn encode_parts(
@@ -558,7 +572,7 @@ fn encode_parts(
         match part {
             ContentPart::Text { text } => {
                 if !text.is_empty() {
-                    encoded.push(json!({ "text": text }));
+                    encoded.push(serde_json::to_value(Part::text(text))?);
                 }
             }
             ContentPart::Attachment { attachment_id, .. } => {

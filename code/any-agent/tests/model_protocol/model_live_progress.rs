@@ -3,6 +3,7 @@
 //! The cases drive real fixture SSE through the Thread so they exercise the decoder, the observation
 //! producer and the typed port together, and they read the failure receipt through its public reader.
 
+use pl_provider_fixture::protocol::responses as response_wire;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,24 +62,35 @@ async fn normalized_part_starts_precede_completion_without_ending_prior_reasonin
     let text = json!({"id":"answer","type":"message","role":"assistant","status":"completed",
         "content":[{"type":"output_text","text":"answer"}]});
     let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp, "part beginnings", 0, Reply::GatedSse {
+        Protocol::ResponsesHttp,
+        "part beginnings",
+        0,
+        Reply::GatedSse {
             before: vec![
-                json!({"type":"response.created","response":{"id":"beginnings","model":"live-fixture"}}),
+                response_wire::created("beginnings", Some("live-fixture")),
                 json!({"type":"response.output_item.added","output_index":0,
                     "item":{"id":"reasoning","type":"reasoning","summary":[]}}),
-                json!({"type":"response.reasoning_text.delta","item_id":"reasoning","content_index":0,"delta":"think"}),
-                json!({"type":"response.reasoning_text.delta","item_id":"reasoning","content_index":0,"delta":"ing"}),
-                json!({"type":"response.output_text.delta","item_id":"answer","content_index":0,"delta":"an"}),
-                json!({"type":"response.output_text.delta","item_id":"answer","content_index":0,"delta":"swer"}),
+                response_wire::reasoning_delta("reasoning", None, 0, "think"),
+                response_wire::reasoning_delta("reasoning", None, 0, "ing"),
+                response_wire::text_delta("answer", None, Some(0), "an"),
+                response_wire::text_delta("answer", None, Some(0), "swer"),
             ],
-            reached: reached.clone(), release: release.clone(),
+            reached: reached.clone(),
+            release: release.clone(),
             after: vec![
-                json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
-                json!({"type":"response.output_item.done","output_index":1,"item":text}),
-                json!({"type":"response.completed","response":{"id":"beginnings","model":"live-fixture","output":[reasoning,text]}}),
+                response_wire::done(Some(0), &reasoning),
+                response_wire::done(Some(1), &text),
+                response_wire::completed(
+                    "beginnings",
+                    Some("live-fixture"),
+                    Some(&[reasoning, text]),
+                    None,
+                ),
             ],
         },
-    )]).await.unwrap();
+    )])
+    .await
+    .unwrap();
     let runtime = pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
@@ -202,10 +214,10 @@ async fn exercise_summary_starts(with_summary: bool) {
     let reached = CancellationToken::new();
     let release = CancellationToken::new();
     let mut before = vec![
-        json!({"type":"response.created","response":{"id":"summary-starts","model":"live-fixture"}}),
+        response_wire::created("summary-starts", Some("live-fixture")),
         json!({"type":"response.output_item.added","output_index":0,
             "item":{"id":"reasoning","type":"reasoning","summary":[]}}),
-        json!({"type":"response.reasoning_text.delta","item_id":"reasoning","content_index":0,"delta":"thinking"}),
+        response_wire::reasoning_delta("reasoning", None, 0, "thinking"),
     ];
     if with_summary {
         // Start index one first: the item-added placeholder must not preempt it with a fake zero.
@@ -215,8 +227,8 @@ async fn exercise_summary_starts(with_summary: bool) {
         }
     }
     before.extend([
-        json!({"type":"response.output_text.delta","item_id":"answer","content_index":0,"delta":"an"}),
-        json!({"type":"response.output_text.delta","item_id":"answer","content_index":0,"delta":"swer"}),
+        response_wire::text_delta("answer", None, Some(0), "an"),
+        response_wire::text_delta("answer", None, Some(0), "swer"),
     ]);
     let summary = if with_summary {
         vec![
@@ -231,15 +243,27 @@ async fn exercise_summary_starts(with_summary: bool) {
     let answer = json!({"id":"answer","type":"message","role":"assistant","status":"completed",
         "content":[{"type":"output_text","text":"answer"}]});
     let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp, "summary beginnings", 0, Reply::GatedSse {
-            before, reached: reached.clone(), release: release.clone(),
+        Protocol::ResponsesHttp,
+        "summary beginnings",
+        0,
+        Reply::GatedSse {
+            before,
+            reached: reached.clone(),
+            release: release.clone(),
             after: vec![
-                json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
-                json!({"type":"response.output_item.done","output_index":1,"item":answer}),
-                json!({"type":"response.completed","response":{"id":"summary-starts","model":"live-fixture","output":[reasoning,answer]}}),
+                response_wire::done(Some(0), &reasoning),
+                response_wire::done(Some(1), &answer),
+                response_wire::completed(
+                    "summary-starts",
+                    Some("live-fixture"),
+                    Some(&[reasoning, answer]),
+                    None,
+                ),
             ],
         },
-    )]).await.unwrap();
+    )])
+    .await
+    .unwrap();
     let runtime = pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
@@ -366,15 +390,25 @@ async fn late_commentary_phase_corrects_text_metadata_without_final_authorizatio
                 "phase":"commentary","status":"completed",
                 "content":[{"type":"output_text","text":"working"}]});
             let fixture = FixtureServer::start(vec![Step::prompt(
-                Protocol::ResponsesHttp, "late phase", 0, Reply::Sse(vec![
-                    json!({"type":"response.created","response":{"id":"phase-response","model":"live-fixture"}}),
-                    json!({"type":"response.output_item.added","output_index":0,"item":added}),
-                    json!({"type":"response.output_text.delta","item_id":"phase-item","content_index":0,"delta":"work"}),
-                    json!({"type":"response.output_text.delta","item_id":"phase-item","content_index":0,"delta":"ing"}),
-                    json!({"type":"response.output_item.done","output_index":0,"item":done}),
-                    json!({"type":"response.completed","response":{"id":"phase-response","model":"live-fixture","output":[done]}}),
+                Protocol::ResponsesHttp,
+                "late phase",
+                0,
+                Reply::Sse(vec![
+                    response_wire::created("phase-response", Some("live-fixture")),
+                    response_wire::added(Some(0), &added),
+                    response_wire::text_delta("phase-item", None, Some(0), "work"),
+                    response_wire::text_delta("phase-item", None, Some(0), "ing"),
+                    response_wire::done(Some(0), &done),
+                    response_wire::completed(
+                        "phase-response",
+                        Some("live-fixture"),
+                        Some(&[done]),
+                        None,
+                    ),
                 ]),
-            )]).await.unwrap();
+            )])
+            .await
+            .unwrap();
             let runtime = pl_model::runtime::new_with_account_id(
                 "fixture",
                 pl_model::protocol::providers::openai::compatible_endpoint(
@@ -459,16 +493,20 @@ async fn authoritative_member_is_reliable_while_provider_stream_is_still_open() 
         if let Some(status) = status {
             item["status"] = json!(status);
         }
-        let done = json!({"type":"response.output_item.done","output_index":4,"item":item});
+        let done = response_wire::done(Some(4), &item);
         let fixture = FixtureServer::start(vec![Step::prompt(
-            Protocol::ResponsesHttp, "reliable member", 0,
+            Protocol::ResponsesHttp,
+            "reliable member",
+            0,
             Reply::HangingSse(vec![
-                json!({"type":"response.created","response":{"id":"response","model":"live-fixture"}}),
-                json!({"type":"response.output_text.delta","item_id":"real-member","output_index":4,
-                    "content_index":0,"delta":"untrusted delta"}),
-                done.clone(), done,
+                response_wire::created("response", Some("live-fixture")),
+                response_wire::text_delta("real-member", Some(4), Some(0), "untrusted delta"),
+                done.clone(),
+                done,
             ]),
-        )]).await.unwrap();
+        )])
+        .await
+        .unwrap();
         let runtime = pl_model::runtime::new_with_account_id(
             "fixture",
             pl_model::protocol::providers::openai::compatible_endpoint(
@@ -596,7 +634,7 @@ async fn admitted_member_survives_safe_recovery_after_clean_eof() {
             0,
             // A clean transport EOF, not a provider error event or a gated stream.
             Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"response","model":"live-fixture"}}),
+                response_wire::created("response", Some("live-fixture")),
                 json!({"type":"response.output_item.done","output_index":0,"item":{
                     "id":"irrevocable","type":"reasoning",
                     "summary":[{"type":"summary_text","text":"frozen before EOF"}]}}),
@@ -607,10 +645,14 @@ async fn admitted_member_survives_safe_recovery_after_clean_eof() {
             "recover after EOF",
             1,
             Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"recovered","model":"live-fixture"}}),
-                json!({"type":"response.output_item.done","output_index":0,"item":recovered_item}),
-                json!({"type":"response.completed","response":{
-                    "id":"recovered","model":"live-fixture","output":[recovered_item]}}),
+                response_wire::created("recovered", Some("live-fixture")),
+                response_wire::done(Some(0), &recovered_item),
+                response_wire::completed(
+                    "recovered",
+                    Some("live-fixture"),
+                    Some(&[recovered_item]),
+                    None,
+                ),
             ]),
         ),
     ])
@@ -887,7 +929,7 @@ async fn admitted_member_survives_early_eof_and_retry_failure() {
             "retry with retained member",
             0,
             Reply::Sse(vec![
-                json!({"type":"response.created","response":{"id":"response","model":"live-fixture"}}),
+                response_wire::created("response", Some("live-fixture")),
                 json!({"type":"response.output_item.done","output_index":0,"item":{
                     "id":"irrevocable","type":"reasoning",
                     "summary":[{"type":"summary_text","text":"frozen before EOF"}]}}),
@@ -998,14 +1040,17 @@ async fn reasoning_raw_and_summary_zero_indices_match_reliable_member_and_final_
         "summary":[{"id":"summary-part","type":"summary_text","text":"authoritative summary"}]
     });
     let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp, "reasoning namespaces", 0,
+        Protocol::ResponsesHttp,
+        "reasoning namespaces",
+        0,
         Reply::Sse(vec![
-            json!({"type":"response.created","response":{"id":"both-response","model":"live-fixture"}}),
-            json!({"type":"response.output_item.done","output_index":3,"item":item}),
-            json!({"type":"response.completed","response":{
-                "id":"both-response","model":"live-fixture","output":[item]}}),
+            response_wire::created("both-response", Some("live-fixture")),
+            response_wire::done(Some(3), &item),
+            response_wire::completed("both-response", Some("live-fixture"), Some(&[item]), None),
         ]),
-    )]).await.unwrap();
+    )])
+    .await
+    .unwrap();
     let runtime = pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
@@ -1157,22 +1202,19 @@ async fn observed_progress(
 /// One reasoning item that closes, then two text blocks in the same channel that keep streaming.
 fn reasoning_then_same_channel_text_blocks() -> Vec<Value> {
     vec![
-        json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
+        response_wire::created("live-stream", Some("live-fixture")),
         json!({"type":"response.output_item.added","output_index":0,
             "item":{"id":"reasoning-1","type":"reasoning","summary":[]}}),
-        json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning-1",
-            "output_index":0,"summary_index":0,"delta":"ponder"}),
+        response_wire::summary_delta("reasoning-1", Some(0), 0, "ponder"),
         json!({"type":"response.output_item.done","output_index":0,
             "item":{"id":"reasoning-1","type":"reasoning",
                 "summary":[{"type":"summary_text","text":"ponder"}]}}),
         json!({"type":"response.output_item.added","output_index":1,
             "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-1",
-            "output_index":1,"content_index":0,"delta":"answer"}),
+        response_wire::text_delta("message-1", Some(1), Some(0), "answer"),
         json!({"type":"response.output_item.added","output_index":2,
             "item":{"id":"message-2","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-2",
-            "output_index":2,"content_index":0,"delta":"again"}),
+        response_wire::text_delta("message-2", Some(2), Some(0), "again"),
     ]
 }
 
@@ -1216,17 +1258,14 @@ async fn a_closed_item_does_not_freeze_later_blocks_of_the_same_channel() {
 /// One stable text part that grows, plus a later part of its own identity.
 fn text_growth_then_a_new_part() -> Vec<Value> {
     vec![
-        json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
+        response_wire::created("live-stream", Some("live-fixture")),
         json!({"type":"response.output_item.added","output_index":0,
             "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-1",
-            "output_index":0,"content_index":0,"delta":"a"}),
-        json!({"type":"response.output_text.delta","item_id":"message-1",
-            "output_index":0,"content_index":0,"delta":"b"}),
+        response_wire::text_delta("message-1", Some(0), Some(0), "a"),
+        response_wire::text_delta("message-1", Some(0), Some(0), "b"),
         json!({"type":"response.output_item.added","output_index":1,
             "item":{"id":"message-2","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-2",
-            "output_index":1,"content_index":0,"delta":"c"}),
+        response_wire::text_delta("message-2", Some(1), Some(0), "c"),
     ]
 }
 
@@ -1234,11 +1273,10 @@ fn text_growth_then_a_new_part() -> Vec<Value> {
 /// before it grows again.
 fn text_growth_across_a_chunk_boundary() -> Vec<Value> {
     let mut events = vec![
-        json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
+        response_wire::created("live-stream", Some("live-fixture")),
         json!({"type":"response.output_item.added","output_index":0,
             "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-1",
-            "output_index":0,"content_index":0,"delta":"a"}),
+        response_wire::text_delta("message-1", Some(0), Some(0), "a"),
     ];
     // More parts than one shared chunk, so `message-1` leaves the growing tail.
     for index in 0..66_u32 {
@@ -1248,16 +1286,20 @@ fn text_growth_across_a_chunk_boundary() -> Vec<Value> {
         events.push(json!({"type":"response.output_text.delta","item_id":item,
             "output_index": index + 1,"content_index":0,"delta":"x"}));
     }
-    events.push(
-        json!({"type":"response.output_text.delta","item_id":"message-1",
-        "output_index":0,"content_index":0,"delta":"b"}),
-    );
+    events.push(response_wire::text_delta(
+        "message-1",
+        Some(0),
+        Some(0),
+        "b",
+    ));
     events.push(json!({"type":"response.output_item.added","output_index":67,
         "item":{"id":"message-2","type":"message","role":"assistant","phase":"final_answer","content":[]}}));
-    events.push(
-        json!({"type":"response.output_text.delta","item_id":"message-2",
-        "output_index":67,"content_index":0,"delta":"c"}),
-    );
+    events.push(response_wire::text_delta(
+        "message-2",
+        Some(67),
+        Some(0),
+        "c",
+    ));
     events
 }
 
@@ -1498,17 +1540,14 @@ async fn multiple_summary_indices_of_one_item_stay_distinct_parts() {
     // provider reported must already be the part identity: a regression that folds every summary
     // into `SummaryText(0)` would hide the second part until the terminal item rewrote it.
     let events = vec![
-        json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
+        response_wire::created("live-stream", Some("live-fixture")),
         json!({"type":"response.output_item.added","output_index":0,
             "item":{"id":"reasoning-1","type":"reasoning","summary":[]}}),
-        json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning-1",
-            "output_index":0,"summary_index":0,"delta":"first"}),
-        json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning-1",
-            "output_index":0,"summary_index":1,"delta":"second"}),
+        response_wire::summary_delta("reasoning-1", Some(0), 0, "first"),
+        response_wire::summary_delta("reasoning-1", Some(0), 1, "second"),
         json!({"type":"response.output_item.added","output_index":1,
             "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-1",
-            "output_index":1,"content_index":0,"delta":"answer"}),
+        response_wire::text_delta("message-1", Some(1), Some(0), "answer"),
     ];
     let progress = observed_progress(
         "multi summary",
@@ -1542,7 +1581,7 @@ async fn multiple_summary_indices_of_one_item_stay_distinct_parts() {
 #[tokio::test]
 async fn reasoning_delta_without_item_id_resolves_the_announced_output_index() {
     let events = vec![
-        json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
+        response_wire::created("live-stream", Some("live-fixture")),
         json!({"type":"response.output_item.added","output_index":1,
             "item":{"id":"reasoning-1","type":"reasoning","summary":[]}}),
         // No `item_id`: the identity is the item the `output_index` was announced for.
@@ -1550,8 +1589,7 @@ async fn reasoning_delta_without_item_id_resolves_the_announced_output_index() {
             "content_index":0,"delta":"ponder"}),
         json!({"type":"response.output_item.added","output_index":2,
             "item":{"id":"message-2","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"message-2",
-            "output_index":2,"content_index":0,"delta":"answer"}),
+        response_wire::text_delta("message-2", Some(2), Some(0), "answer"),
     ];
     let progress = observed_progress(
         "raw reasoning",
@@ -1637,13 +1675,16 @@ async fn opaque_reasoning_does_not_crowd_out_the_answer() {
         .collect();
     output.push(json!({"id":"answer","type":"message","role":"assistant",
         "content":[{"type":"output_text","text":"done"}]}));
-    let mut events = vec![json!({"type":"response.created",
-        "response":{"id":"response","model":"live-fixture"}})];
+    let mut events = vec![response_wire::created("response", Some("live-fixture"))];
     events.extend(output.iter().enumerate().map(|(index, item)| {
         json!({"type":"response.output_item.done","output_index":index,"item":item})
     }));
-    events.push(json!({"type":"response.completed",
-        "response":{"id":"response","model":"live-fixture","output":output}}));
+    events.push(response_wire::completed(
+        "response",
+        Some("live-fixture"),
+        Some(&output),
+        None,
+    ));
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         "budget prompt",
@@ -1718,14 +1759,14 @@ async fn check_stream_followup(action: StreamFollowup) {
     let next = ReplyStage::new();
     let fixture = FixtureServer::start(vec![
         Step::prompt(Protocol::ResponsesHttp, "initial question", 0, held.gated(vec![
-            json!({"type":"response.created","response":{"id":"old","model":"live-fixture"}}),
+            response_wire::created("old", Some("live-fixture")),
             json!({"type":"response.output_item.added","output_index":0,
                 "item":{"id":"reasoning","type":"reasoning","summary":[]}}),
-            json!({"type":"response.reasoning_text.delta","item_id":"reasoning","content_index":0,"delta":"private-thought"}),
+            response_wire::reasoning_delta("reasoning", None, 0, "private-thought"),
             json!({"type":"response.output_item.added","output_index":1,
                 "item":{"id":"tool-item","call_id":"call_0","type":"function_call","name":"read_file","arguments":""}}),
             json!({"type":"response.function_call_arguments.delta","item_id":"tool-item","call_id":"call_0","delta":"{\"path\":\"private-arg"}),
-            json!({"type":"response.output_text.delta","item_id":"answer","content_index":0,"delta":"visible-prefix"}),
+            response_wire::text_delta("answer", None, Some(0), "visible-prefix"),
         ], vec![])),
         Step::prompt(Protocol::ResponsesHttp, prompt, 1, next.gated(vec![],
             pl_provider_fixture::responses_text("expanded", "replacement", "live-fixture"))),

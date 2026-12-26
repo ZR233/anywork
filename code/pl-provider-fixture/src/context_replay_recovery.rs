@@ -1,5 +1,9 @@
 //! Strict samples for in-memory replay and three native GUI lifecycles.
 use super::*;
+use crate::protocol::{
+    chat,
+    responses::{self, Item, Part, Phase, Status, Usage},
+};
 
 #[derive(Debug, Clone)]
 pub struct ReplayExpectation {
@@ -92,17 +96,31 @@ pub fn replay_tool_arguments() -> String {
 
 /// Provider output facts, independent of the production request encoder.
 pub fn replay_output(id: &str, text: &str, call: Option<&RealtimeToolCall<'_>>) -> Vec<Value> {
+    let reason_id = format!("{id}-reason");
+    let message_id = format!("{id}-message");
+    let phase = if call.is_some() {
+        Phase::Commentary
+    } else {
+        Phase::FinalAnswer
+    };
+    let mut part = Part::text(text);
+    part.annotations = Some(&[]);
+    let parts = [part];
+    let mut message = Item::message(Some(&message_id), Some(phase), &parts);
+    message.status = Some(Status::Completed);
     let mut items = vec![
-        json!({"id":format!("{id}-reason"),"type":"reasoning","summary":[],"encrypted_content":format!("frozen-{id}")}),
-        json!({"id":format!("{id}-message"),"type":"message","role":"assistant","phase":if call.is_some() {"commentary"} else {"final_answer"},"status":"completed","content":[{"type":"output_text","text":text,"annotations":[]}]}),
+        Item::reasoning(&reason_id, Some(&[]), None, Some(&format!("frozen-{id}"))).json(),
+        message.json(),
     ];
     if let Some(call) = call {
-        items.push(json!({"id":call.item_id,"type":"function_call","name":call.name,"call_id":call.call_id,"arguments":call.arguments,"status":"completed"}));
+        let mut item = Item::tool_call(call, Some(&call.arguments));
+        item.status = Some(Status::Completed);
+        items.push(item.json());
     }
     items
 }
 
-fn chat_history(output: &[Value]) -> Value {
+fn chat_output(output: &[Value]) -> (String, Vec<chat::ToolCall<'_>>) {
     let message = output
         .iter()
         .find(|item| item["type"] == "message")
@@ -115,46 +133,58 @@ fn chat_history(output: &[Value]) -> Value {
     let text = message["content"][0]["text"]
         .as_str()
         .expect("fixture text");
-    let calls = output.iter().filter(|item| item["type"] == "function_call").map(|item| json!({"id":item["call_id"],"type":"function","function":{"name":item["name"],"arguments":item["arguments"]}})).collect::<Vec<_>>();
-    let mut message = json!({"role":"assistant","content":format!("<{tag}>{text}</{tag}>"),"reasoning_content":"recorded replay thought"});
-    if !calls.is_empty() {
-        message["tool_calls"] = json!(calls);
+    let calls = output
+        .iter()
+        .filter(|item| item["type"] == "function_call")
+        .map(|item| chat::ToolCall {
+            id: item["call_id"].as_str().expect("fixture call id"),
+            name: item["name"].as_str().expect("fixture tool name"),
+            arguments: item["arguments"].as_str().expect("fixture tool arguments"),
+        })
+        .collect();
+    (format!("<{tag}>{text}</{tag}>"), calls)
+}
+
+fn chat_answer<'a>(text: &'a str, tool_calls: Vec<chat::ToolCall<'a>>) -> chat::Answer<'a> {
+    chat::Answer {
+        content: Some(text),
+        reasoning_content: Some("recorded replay thought"),
+        tool_calls,
+        ..Default::default()
     }
-    message
+}
+
+fn chat_history(output: &[Value]) -> Value {
+    let (text, calls) = chat_output(output);
+    chat::assistant_message(&chat_answer(&text, calls))
 }
 
 fn events(protocol: Protocol, id: &str, output: &[Value]) -> Vec<Value> {
+    const MODEL: &str = "fixture-model";
     if protocol == Protocol::Chat {
-        let message = chat_history(output);
-        let mut delta =
-            json!({"content":message["content"],"reasoning_content":message["reasoning_content"]});
-        if let Some(calls) = message.get("tool_calls") {
-            let calls = calls
-                .as_array()
-                .expect("fixture calls")
-                .iter()
-                .enumerate()
-                .map(|(index, call)| {
-                    let mut call = call.clone();
-                    call["index"] = json!(index);
-                    call
-                })
-                .collect::<Vec<_>>();
-            delta["tool_calls"] = json!(calls);
-        }
+        let (text, calls) = chat_output(output);
+        let reason = if calls.is_empty() {
+            chat::Finish::Stop
+        } else {
+            chat::Finish::ToolCalls
+        };
         return vec![
-            json!({"id":id,"model":"fixture-model","choices":[{"delta":delta,"finish_reason":null}]}),
-            json!({"id":id,"model":"fixture-model","choices":[{"delta":{},"finish_reason":if message.get("tool_calls").is_some() {"tool_calls"} else {"stop"}}]}),
-            json!({"id":id,"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":5,"total_tokens":25}}),
+            chat::chunk(id, Some(MODEL), None, &chat_answer(&text, calls)),
+            chat::finish(id, Some(MODEL), None, reason),
+            chat::usage_chunk(id, None, chat::Usage::new(20, 5)),
         ];
     }
-    let mut events =
-        vec![json!({"type":"response.created","response":{"id":id,"model":"fixture-model"}})];
+    let mut events = vec![responses::created(id, Some(MODEL))];
     for (index, item) in output.iter().enumerate() {
-        events.push(json!({"type":"response.output_item.added","output_index":index,"item":item}));
-        events.push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
+        events.push(responses::added(Some(index), item));
+        events.push(responses::done(Some(index), item));
     }
-    events.push(json!({"type":"response.completed","response":{"id":id,"model":"fixture-model","output":output,"usage":{"input_tokens":20,"output_tokens":5}}}));
+    events.push(responses::completed(
+        id,
+        Some(MODEL),
+        Some(output),
+        Some(Usage::new(20, 5)),
+    ));
     events
 }
 
@@ -290,9 +320,15 @@ pub fn gui_context_replay_recovery_script() -> Vec<Step> {
             second_output
         });
         let failure = if protocol == Protocol::Chat {
-            Reply::HangingSse(vec![
-                json!({"id":"unfinished","choices":[{"delta":{"content":"<commentary>unfinished replay note</commentary>"},"finish_reason":null}]}),
-            ])
+            Reply::HangingSse(vec![chat::chunk(
+                "unfinished",
+                None,
+                None,
+                &chat::Answer {
+                    content: Some("<commentary>unfinished replay note</commentary>"),
+                    ..Default::default()
+                },
+            )])
         } else {
             let mut failure = events(
                 protocol,
@@ -300,7 +336,11 @@ pub fn gui_context_replay_recovery_script() -> Vec<Step> {
                 &replay_output(&format!("{label}-failed"), "unfinished replay note", None),
             );
             failure.pop();
-            failure.push(json!({"type":"response.failed","response":{"error":{"code":"invalid_request_error","message":"scripted permanent failure"}}}));
+            failure.push(responses::failed(
+                None,
+                "invalid_request_error",
+                "scripted permanent failure",
+            ));
             reply(protocol, failure)
         };
         script.add(|step| {

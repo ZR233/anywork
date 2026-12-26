@@ -307,11 +307,11 @@ impl ToolsClient {
         cancellation: CancellationToken,
     ) -> Result<SearchResponse, ToolsError> {
         let query = validate_query(&request.query)?;
-        let body = serde_json::json!({
-            "query": query,
-            "count": self.options.count,
-            "need_content": false,
-        });
+        let body = pl_model_openai_schema::search::DeepSeekSearch {
+            query,
+            count: self.options.count,
+            need_content: false,
+        };
         let (_, value) = self
             .dispatch(&self.search_endpoint, &body, CallKind::Search, cancellation)
             .await?;
@@ -329,7 +329,7 @@ impl ToolsClient {
         cancellation: CancellationToken,
     ) -> Result<FetchResponse, ToolsError> {
         let url = validate_fetch_url(&request.url)?;
-        let body = serde_json::json!({ "url": url });
+        let body = pl_model_openai_schema::search::DeepSeekFetch { url };
         let (status, value) = self
             .dispatch(&self.fetch_endpoint, &body, CallKind::Fetch, cancellation)
             .await?;
@@ -339,7 +339,7 @@ impl ToolsClient {
     async fn dispatch(
         &self,
         url: &str,
-        body: &serde_json::Value,
+        body: &impl Serialize,
         kind: CallKind,
         cancellation: CancellationToken,
     ) -> Result<(u16, serde_json::Value), ToolsError> {

@@ -1,5 +1,6 @@
 //! Real Responses HTTP producer → Core current owner → registered writer → complete JSON.
 
+use pl_provider_fixture::protocol::responses as response_wire;
 use std::{
     path::Path,
     sync::{
@@ -308,10 +309,10 @@ async fn responses_http_sse_keeps_open_stream_volatile_and_saves_final_handoff()
         ))),
         Step::tool_output(Protocol::ResponsesHttp, "catalog-call", "read_file", 1, Reply::GatedSse {
             before: vec![
-                json!({"type":"response.created","response":{"id":"gated-current-response","model":"current-model"}}),
+                response_wire::created("gated-current-response", Some("current-model")),
                 json!({"type":"response.output_item.added","output_index":0,"item":{"id":"commentary","type":"message","role":"assistant","phase":"commentary","content":[]}}),
-                json!({"type":"response.output_text.delta","output_index":0,"item_id":"commentary","content_index":0,"delta":first}),
-                json!({"type":"response.output_text.delta","output_index":0,"item_id":"commentary","content_index":0,"delta":second}),
+                response_wire::text_delta("commentary", Some(0), Some(0), &first),
+                response_wire::text_delta("commentary", Some(0), Some(0), &second),
                 json!({"type":"response.output_item.done","output_index":0,"item":{"id":"commentary","type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":commentary}]}}),
                 json!({"type":"response.output_item.added","output_index":1,"item":{"id":"tool-input","type":"function_call","call_id":"call_0","name":"run_code","arguments":""}}),
                 json!({"type":"response.function_call_arguments.delta","item_id":"tool-input","call_id":"call_0","delta":PARTIAL}),

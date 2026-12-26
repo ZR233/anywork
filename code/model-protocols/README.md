@@ -2,6 +2,17 @@
 
 协议 crate 各自持有内置模型声明、在线目录解析和原生服务。协议无关的绑定、HTTP/SSE 传输与 `WireCodec`/`WireStreamDecoder` 抽象位于 `pl-model-wire`；OpenAI 官方与通用兼容端点共用 `pl-model-openai`，GLM、DeepSeek、xAI、MiMo、MiniMax 使用共享 `pl-model-openai-wire`，同时维护自己的协议扩展；原生 Gemini REST（Vertex AI API Key 与 Gemini Developer API）独立位于 `pl-model-gemini`（不依赖 OpenAI wire）。正式产品由 `pl-model` 按开放的 `ProtocolId` 静态装配，示例通过对应协议的同一份 `Adapter` 配置运行时。新增厂商或协议时，在对应 crate 定义端点、目录与请求/codec 差异，并在 `pl-model` 产品装配登记。
 
+## 共享协议数据
+
+| 数据包 | 使用范围 | 共享内容 |
+| --- | --- | --- |
+| [pl-model-openai-schema](pl-model-openai-schema/src/lib.rs) | OpenAI、通用兼容、DeepSeek、GLM、MiMo、MiniMax、xAI | Chat 和 Responses 消息、工具、SSE 与 WebSocket 事件、用量和错误字段，OpenAI 搜索与 DeepSeek 搜索和抓取请求，MiniMax 业务状态 |
+| [pl-model-gemini-schema](pl-model-gemini-schema/src/lib.rs) | Gemini Developer API、Vertex AI | 模型目录、内容与媒体、工具调用、流式生成、用量和 Google RPC 错误 |
+
+生产适配器与[本地模拟服务](../pl-provider-fixture/README.md)分别依赖相应的数据包。数据包只描述网络字段和序列化规则。供应商特有的业务码、参数修复和恢复策略留在各自适配器。模拟端的校验及原始故障回放不调用生产编码器或分类器。
+
+## 运行示例
+
 从仓库根目录运行。通过环境设置 `MODEL_API_KEY`，`--base-url` 包含供应商所需的版本前缀。
 
 ```sh

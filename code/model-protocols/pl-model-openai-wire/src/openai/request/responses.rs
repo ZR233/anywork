@@ -4,13 +4,13 @@ use crate::completion::{
 };
 use pl_protocol::Result;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::completion::{CompletionRequest, ReasoningConfig, ReasoningSummary};
 use crate::model::ResponsesRequestOptions;
 use crate::protocol::InstructionWireRole;
 
-use super::body::ToolFormatBody;
+use super::body::project_tool_format;
 use super::protocol_error;
 use pl_model_wire::completion::request_support::{
     message_content_text, record_arguments_text, record_custom_input,
@@ -19,6 +19,17 @@ use pl_model_wire::completion::request_support::{
 use pl_model_wire::completion::tool_schema::{
     HOSTED_OUTPUT_SCHEMA_DIALECT, HostedOutputSchemaResources,
 };
+
+use pl_model_openai_schema::request::{
+    self as wire, AllowedCaller, CustomTool, FunctionTool, ResponsesReasoning, ResponsesText, Role,
+    ToolFormat,
+};
+
+type ResponsesContent = wire::ContentPart<Map<String, Value>>;
+type ResponsesToolOutput = wire::MessageContent<Map<String, Value>>;
+type ResponsesTool = wire::ResponsesTool<Value, ToolFormat, Option<WebSearchOptions>>;
+type ResponsesTypedInputItem =
+    wire::ResponsesItem<Vec<ResponsesContent>, ResponsesToolOutput, ResponsesTool, ToolCallCaller>;
 
 const DATA_UNAVAILABLE: &str = "tool_data_unavailable";
 
@@ -144,7 +155,7 @@ pub(super) struct ResponsesRequestBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning: Option<ResponsesReasoning>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<ResponsesTextControls>,
+    text: Option<ResponsesText>,
 }
 
 impl ResponsesRequestBody {
@@ -173,13 +184,12 @@ impl ResponsesRequestBody {
                 .iter()
                 .any(|tool| matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. }))
         {
-            let projected_tools =
-                ResponsesTool::project_all(request.tools.iter().filter(|tool| {
-                    matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. })
-                }))?;
+            let projected_tools = project_tools(request.tools.iter().filter(|tool| {
+                matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. })
+            }))?;
             input.push(ResponsesInputItem::typed(
                 ResponsesTypedInputItem::AdditionalTools {
-                    role: ResponsesRole::Developer,
+                    role: Some(Role::Developer),
                     tools: projected_tools,
                 },
             ));
@@ -208,7 +218,7 @@ impl ResponsesRequestBody {
             if let crate::completion::ModelContextItem::ToolMedia { items } = item {
                 let content = tool_media_content(items);
                 input.push(ResponsesInputItem::message(
-                    ResponsesRole::User,
+                    Role::User,
                     responses_content_for_message(
                         &content,
                         MessageRole::User,
@@ -248,7 +258,7 @@ impl ResponsesRequestBody {
                     let text = message_content_text(&msg.content);
                     if !text.is_empty() {
                         input.push(ResponsesInputItem::message(
-                            ResponsesRole::Assistant,
+                            Role::Assistant,
                             vec![ResponsesContent::OutputText { text }],
                         ));
                     }
@@ -280,7 +290,7 @@ impl ResponsesRequestBody {
                         }
                         // Schema declarations constrain string outputs. Content arrays preserve the
                         // author's ordinary result even when its declaration changes on replay.
-                        None => ResponsesToolOutput::Content(responses_content_for_message(
+                        None => ResponsesToolOutput::Parts(responses_content_for_message(
                             &msg.content,
                             MessageRole::Tool,
                             (request, position),
@@ -316,7 +326,7 @@ impl ResponsesRequestBody {
             }
         }
 
-        let tools = ResponsesTool::project_all(
+        let tools = project_tools(
             request
                 .tools
                 .iter()
@@ -329,18 +339,16 @@ impl ResponsesRequestBody {
             include.push("reasoning.encrypted_content".to_owned());
         }
         let reasoning = request.reasoning.as_ref().map(|reasoning| {
-            ResponsesReasoning::from_request(
-                reasoning,
-                options.default_reasoning_summary.as_deref(),
-            )
+            project_reasoning(reasoning, options.default_reasoning_summary.as_deref())
         });
         let text = options
             .support_verbosity
             .filter(|supported| *supported)
             .and(options.default_verbosity.as_deref())
             .filter(|verbosity| !verbosity.trim().is_empty())
-            .map(|verbosity| ResponsesTextControls {
-                verbosity: verbosity.to_owned(),
+            .map(|verbosity| ResponsesText {
+                verbosity: Some(verbosity.to_owned()),
+                format: None,
             });
 
         Ok(Self {
@@ -372,61 +380,6 @@ enum ResponsesInputItem {
     Native(serde_json::Value),
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ResponsesTypedInputItem {
-    AdditionalTools {
-        role: ResponsesRole,
-        tools: Vec<ResponsesTool>,
-    },
-    Message {
-        role: ResponsesRole,
-        content: Vec<ResponsesContent>,
-    },
-    FunctionCall {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        status: &'static str,
-        name: String,
-        arguments: String,
-        call_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        caller: Option<crate::completion::ToolCallCaller>,
-    },
-    FunctionCallOutput {
-        call_id: String,
-        output: ResponsesToolOutput,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        caller: Option<crate::completion::ToolCallCaller>,
-    },
-    CustomToolCall {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        status: &'static str,
-        name: String,
-        input: String,
-        call_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        caller: Option<crate::completion::ToolCallCaller>,
-    },
-    CustomToolCallOutput {
-        call_id: String,
-        output: ResponsesToolOutput,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        caller: Option<crate::completion::ToolCallCaller>,
-    },
-    Compaction {
-        encrypted_content: String,
-    },
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-enum ResponsesToolOutput {
-    Text(String),
-    Content(Vec<ResponsesContent>),
-}
-
 impl ResponsesInputItem {
     fn typed(item: ResponsesTypedInputItem) -> Self {
         Self::Typed(item)
@@ -439,7 +392,7 @@ impl ResponsesInputItem {
         Ok(Self::Native(project_responses_history_item(value, chatgpt)))
     }
 
-    fn message(role: ResponsesRole, content: Vec<ResponsesContent>) -> Self {
+    fn message(role: Role, content: Vec<ResponsesContent>) -> Self {
         Self::typed(ResponsesTypedInputItem::Message { role, content })
     }
 }
@@ -450,7 +403,7 @@ impl From<&ToolCallRecord> for ResponsesInputItem {
         match record.kind {
             ToolCallKind::Function => Self::typed(ResponsesTypedInputItem::FunctionCall {
                 id: None,
-                status: "completed",
+                status: Some("completed".to_owned()),
                 name: record.name.clone(),
                 arguments: record_arguments_text(&record.arguments),
                 call_id: record.call_id.clone(),
@@ -458,7 +411,7 @@ impl From<&ToolCallRecord> for ResponsesInputItem {
             }),
             ToolCallKind::Custom => Self::typed(ResponsesTypedInputItem::CustomToolCall {
                 id: None,
-                status: "completed",
+                status: Some("completed".to_owned()),
                 name: record.name.clone(),
                 input: record_custom_input(&record.arguments),
                 call_id: record.call_id.clone(),
@@ -468,136 +421,91 @@ impl From<&ToolCallRecord> for ResponsesInputItem {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum ResponsesRole {
-    Developer,
-    System,
-    User,
-    Assistant,
-    Tool,
-}
-
-fn responses_role(role: MessageRole, instruction_role: InstructionWireRole) -> ResponsesRole {
+fn responses_role(role: MessageRole, instruction_role: InstructionWireRole) -> Role {
     match role {
         MessageRole::System => match instruction_role {
-            InstructionWireRole::Developer => ResponsesRole::Developer,
-            InstructionWireRole::System => ResponsesRole::System,
+            InstructionWireRole::Developer => Role::Developer,
+            InstructionWireRole::System => Role::System,
         },
-        MessageRole::User => ResponsesRole::User,
-        MessageRole::Assistant => ResponsesRole::Assistant,
-        MessageRole::Tool => ResponsesRole::Tool,
+        MessageRole::User => Role::User,
+        MessageRole::Assistant => Role::Assistant,
+        MessageRole::Tool => Role::Tool,
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ResponsesContent {
-    InputText {
-        text: String,
-    },
-    OutputText {
-        text: String,
-    },
-    #[serde(untagged)]
-    Prepared(serde_json::Map<String, serde_json::Value>),
+struct WebSearchOptions {
+    external_web_access: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    indexed_web_access: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filters: Option<crate::completion::WebSearchFilters>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_location: Option<crate::completion::WebSearchUserLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search_context_size: Option<crate::completion::WebSearchContextSize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search_content_types: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ResponsesTool {
-    Function {
-        name: String,
-        description: String,
-        parameters: serde_json::Value,
-        strict: bool,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        allowed_callers: Vec<crate::completion::ToolCallerMode>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_schema: Option<serde_json::Value>,
-    },
-    Custom {
-        name: String,
-        description: String,
-        format: ToolFormatBody,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        allowed_callers: Vec<crate::completion::ToolCallerMode>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_schema: Option<serde_json::Value>,
-    },
-    ProgrammaticToolCalling,
-    #[serde(rename = "web_search")]
-    BareWebSearch,
-    WebSearch {
-        external_web_access: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        indexed_web_access: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        filters: Option<crate::completion::WebSearchFilters>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        user_location: Option<crate::completion::WebSearchUserLocation>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        search_context_size: Option<crate::completion::WebSearchContextSize>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        search_content_types: Option<Vec<String>>,
-    },
+fn project_tools<'a>(tools: impl Iterator<Item = &'a ToolSpec>) -> Result<Vec<ResponsesTool>> {
+    let mut resources = HostedOutputSchemaResources::default();
+    tools
+        .map(|tool| project_tool(tool, &mut resources))
+        .collect()
 }
 
-impl ResponsesTool {
-    fn project_all<'a>(tools: impl Iterator<Item = &'a ToolSpec>) -> Result<Vec<Self>> {
-        let mut resources = HostedOutputSchemaResources::default();
-        tools
-            .map(|tool| Self::project(tool, &mut resources))
-            .collect()
-    }
-
-    fn project<'a>(
-        tool: &'a ToolSpec,
-        resources: &mut HostedOutputSchemaResources<'a>,
-    ) -> Result<Self> {
-        Ok(match tool {
-            ToolSpec::Function {
-                name,
-                description,
-                input_schema,
-                allowed_callers,
-                output_schema,
-            } => Self::Function {
+fn project_tool<'a>(
+    tool: &'a ToolSpec,
+    resources: &mut HostedOutputSchemaResources<'a>,
+) -> Result<ResponsesTool> {
+    Ok(match tool {
+        ToolSpec::Function {
+            name,
+            description,
+            input_schema,
+            allowed_callers,
+            output_schema,
+        } => ResponsesTool::Function {
+            function: FunctionTool {
                 name: name.clone(),
-                description: description.clone(),
+                description: Some(description.clone()),
                 parameters: input_schema.clone(),
-                // Preserve optional and role-specific arguments; Responses otherwise
-                // attempts strict normalization, which can make these schemas unsatisfiable.
-                strict: false,
-                allowed_callers: allowed_callers.clone(),
-                output_schema: hosted_result_schema(
-                    name,
-                    allowed_callers,
-                    output_schema.as_ref(),
-                    resources,
-                )?,
             },
-            ToolSpec::Custom {
+            // Preserve optional and role-specific arguments.
+            strict: Some(false),
+            allowed_callers: project_allowed_callers(allowed_callers),
+            output_schema: hosted_result_schema(
                 name,
-                description,
-                format,
                 allowed_callers,
-                output_schema,
-            } => Self::Custom {
+                output_schema.as_ref(),
+                resources,
+            )?,
+        },
+        ToolSpec::Custom {
+            name,
+            description,
+            format,
+            allowed_callers,
+            output_schema,
+        } => ResponsesTool::Custom {
+            custom: CustomTool {
                 name: name.clone(),
-                description: description.clone(),
-                format: ToolFormatBody::from(format),
-                allowed_callers: allowed_callers.clone(),
-                output_schema: hosted_result_schema(
-                    name,
-                    allowed_callers,
-                    output_schema.as_ref(),
-                    resources,
-                )?,
+                description: Some(description.clone()),
+                format: Some(project_tool_format(format)),
             },
-            ToolSpec::ProgrammaticToolCalling => Self::ProgrammaticToolCalling,
-            ToolSpec::WebSearch { options } => match options {
-                crate::completion::HostedWebSearchOptions::Bare => Self::BareWebSearch,
+            allowed_callers: project_allowed_callers(allowed_callers),
+            output_schema: hosted_result_schema(
+                name,
+                allowed_callers,
+                output_schema.as_ref(),
+                resources,
+            )?,
+        },
+        ToolSpec::ProgrammaticToolCalling => ResponsesTool::ProgrammaticToolCalling,
+        ToolSpec::WebSearch { options } => ResponsesTool::WebSearch {
+            options: match options {
+                crate::completion::HostedWebSearchOptions::Bare => None,
                 crate::completion::HostedWebSearchOptions::OpenAi {
                     external_web_access,
                     indexed_web_access,
@@ -605,47 +513,45 @@ impl ResponsesTool {
                     user_location,
                     search_context_size,
                     search_content_types,
-                } => Self::WebSearch {
+                } => Some(WebSearchOptions {
                     external_web_access: *external_web_access,
                     indexed_web_access: *indexed_web_access,
                     filters: filters.clone(),
                     user_location: user_location.clone(),
                     search_context_size: *search_context_size,
                     search_content_types: search_content_types.clone(),
-                },
+                }),
             },
+        },
+    })
+}
+
+fn project_allowed_callers(modes: &[ToolCallerMode]) -> Vec<AllowedCaller> {
+    modes
+        .iter()
+        .map(|mode| match mode {
+            ToolCallerMode::Direct => AllowedCaller::Direct,
+            ToolCallerMode::Programmatic => AllowedCaller::Programmatic,
         })
-    }
+        .collect()
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct ResponsesTextControls {
-    verbosity: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ResponsesReasoning {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<String>,
-}
-
-impl ResponsesReasoning {
-    fn from_request(reasoning: &ReasoningConfig, default: Option<&str>) -> Self {
-        let summary = match reasoning.summary {
-            None | Some(ReasoningSummary::Disabled) => None,
-            Some(ReasoningSummary::Auto)
-                if default.is_some_and(|s| s.eq_ignore_ascii_case("none")) =>
-            {
-                None
-            }
-            Some(ReasoningSummary::Auto | ReasoningSummary::Enabled) => Some(
-                default
-                    .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("none"))
-                    .unwrap_or("auto")
-                    .to_owned(),
-            ),
-        };
-        Self { summary }
+fn project_reasoning(reasoning: &ReasoningConfig, default: Option<&str>) -> ResponsesReasoning {
+    let summary = match reasoning.summary {
+        None | Some(ReasoningSummary::Disabled) => None,
+        Some(ReasoningSummary::Auto) if default.is_some_and(|s| s.eq_ignore_ascii_case("none")) => {
+            None
+        }
+        Some(ReasoningSummary::Auto | ReasoningSummary::Enabled) => Some(
+            default
+                .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("none"))
+                .unwrap_or("auto")
+                .to_owned(),
+        ),
+    };
+    ResponsesReasoning {
+        effort: None,
+        summary,
     }
 }
 
@@ -657,7 +563,7 @@ fn responses_content_for_message(
     let mut response_content = Vec::new();
     for (index, part) in content.parts.iter().enumerate() {
         if let Some(prepared) = request.wire_parts.get(&(position, index)) {
-            response_content.push(ResponsesContent::Prepared(
+            response_content.push(ResponsesContent::Media(
                 prepared.value(crate::protocol::WireApi::Responses)?.clone(),
             ));
             continue;

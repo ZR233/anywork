@@ -3,6 +3,7 @@
 //! Responses 的 output text delta 不携带 assistant message phase，解码器记录
 //! `response.output_item.added` 元数据，在正文 part added 或首个 delta 建立块生命周期。
 
+use pl_model_openai_schema::stream::kind;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -78,7 +79,7 @@ impl OpenAiStreamDecoder {
         let mut events = Vec::new();
         // A full terminal envelope may contain items whose done event was omitted.
         // Complete them through the same decoder so calls, final text and replay agree.
-        if event.kind == "response.completed"
+        if event.kind == kind::COMPLETED
             && let Some(output) = event
                 .response
                 .as_ref()
@@ -87,7 +88,7 @@ impl OpenAiStreamDecoder {
         {
             events.extend(self.merge_terminal_items(output, |_| true));
         }
-        if event.kind == "response.output_item.done"
+        if event.kind == kind::OUTPUT_ITEM_DONE
             && let Some(id) = event
                 .item
                 .as_ref()
@@ -124,7 +125,7 @@ impl OpenAiStreamDecoder {
                     .is_some_and(|id| !id.is_empty() && !self.completed_output_items.contains(id))
             {
                 events.extend(self.decode(&SseStreamEvent {
-                    kind: "response.output_item.done".into(),
+                    kind: kind::OUTPUT_ITEM_DONE.into(),
                     output_index: u32::try_from(index).ok(),
                     item: Some(item.clone()),
                     ..Default::default()
@@ -166,7 +167,7 @@ impl OpenAiStreamDecoder {
         }
         if matches!(
             event.kind.as_str(),
-            "response.completed" | "response.failed" | "response.incomplete"
+            kind::COMPLETED | kind::FAILED | kind::INCOMPLETE
         ) {
             if self.terminal_received {
                 return Vec::new();
@@ -177,7 +178,7 @@ impl OpenAiStreamDecoder {
             if event.id.is_some() {
                 self.chat_response_id.clone_from(&event.id);
             }
-            self.chat_finished |= event.chat_has_finish_reason();
+            self.chat_finished |= super::chat_has_finish_reason(event);
         }
 
         if matches!(self.visible_output, VisibleOutputProtocol::TaggedText) {
@@ -188,7 +189,7 @@ impl OpenAiStreamDecoder {
         }
 
         match event.kind.as_str() {
-            "response.output_item.added" => {
+            kind::OUTPUT_ITEM_ADDED => {
                 self.remember_output_index(event);
                 if let Some((item_id, channel)) = assistant_message_identity(event.item.as_ref()) {
                     self.text_channels.insert(item_id, channel);
@@ -208,7 +209,7 @@ impl OpenAiStreamDecoder {
                     return with_response_model_observation(event, events);
                 }
             }
-            "response.content_part.added" => {
+            kind::CONTENT_PART_ADDED => {
                 let Some(part_type) = event
                     .part
                     .as_ref()
@@ -264,7 +265,7 @@ impl OpenAiStreamDecoder {
                     self.ensure_text_block_open(&item_id, content_index, channel, Some(identity));
                 return with_response_model_observation(event, events);
             }
-            "response.output_text.delta" => {
+            kind::OUTPUT_TEXT_DELTA => {
                 let Some(delta) = event.delta.clone() else {
                     return with_response_model_observation(event, Vec::new());
                 };
@@ -296,11 +297,11 @@ impl OpenAiStreamDecoder {
                 ));
                 return with_response_model_observation(event, events);
             }
-            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+            kind::REASONING_DELTA | kind::REASONING_SUMMARY_DELTA => {
                 let Some(delta) = event.delta.clone() else {
                     return with_response_model_observation(event, Vec::new());
                 };
-                let is_summary = event.kind == "response.reasoning_summary_text.delta";
+                let is_summary = event.kind == kind::REASONING_SUMMARY_DELTA;
                 let Some(item_id) = self.event_item_id(event) else {
                     return self.protocol_failure(
                         "provider stream protocol error: reasoning delta carries no item id and no announced output index",
@@ -348,7 +349,7 @@ impl OpenAiStreamDecoder {
                     }],
                 );
             }
-            "response.output_item.done" => {
+            kind::OUTPUT_ITEM_DONE => {
                 self.remember_output_index(event);
                 if let Some(item) = event.item.as_ref()
                     && let Some((item_id, item_channel)) = assistant_message_identity(Some(item))
@@ -792,7 +793,7 @@ fn with_presentation_item(
     event: &SseStreamEvent,
     mut events: Vec<ModelStreamEvent>,
 ) -> Vec<ModelStreamEvent> {
-    if event.kind == "response.output_item.done"
+    if event.kind == kind::OUTPUT_ITEM_DONE
         && let Some(item) = event
             .item
             .as_ref()

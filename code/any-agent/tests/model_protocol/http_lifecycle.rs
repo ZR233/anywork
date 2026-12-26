@@ -37,6 +37,95 @@ fn runtime_with_endpoint(endpoint: pl_model::protocol::ProtocolEndpoint) -> Mode
 }
 
 #[tokio::test]
+async fn rate_limited_route_warns_the_thread_and_recovers() {
+    use any_agent::context::ContextContent;
+    use any_agent::model::{Model, ModelRecoveryPhase};
+    use any_agent::thread::{AttemptOutcome, CoreLiveEvent, ModelStepLimit, TurnInput};
+    use pl_protocol::ProviderFailureKind;
+    use pl_provider_fixture::fault::Scenario;
+    use tokio::time::{Instant, timeout};
+
+    let scenario = Scenario::from_json(include_bytes!(
+        "../../../pl-provider-fixture/fixtures/regressions/responses-route-rate-limit.json"
+    ))
+    .unwrap();
+    let fixture = FixtureServer::start(scenario.into_steps()).await.unwrap();
+    let model = pl_model::runtime::ThreadModel::new(runtime(fixture.base_url(), false), None);
+    let owner = crate::support::start("recover-route".into(), model.open_session().await.unwrap())
+        .await
+        .unwrap();
+    let mut live = owner.subscribe_events();
+    let started = Instant::now();
+    let run = owner.run_turn(TurnInput {
+        turn_id: "route-turn".into(),
+        attempt_prefix: "route-attempt".into(),
+        content: vec![ContextContent::Text {
+            text: "recover rate limited route".into(),
+        }],
+        max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
+        cancellation: Default::default(),
+    });
+    let watch = async {
+        loop {
+            let batch = live.receiver.recv().await.unwrap();
+            if let Some(status) = batch.events.iter().find_map(|event| match event {
+                CoreLiveEvent::ModelRecovery { status, .. }
+                    if status.phase == ModelRecoveryPhase::Waiting =>
+                {
+                    Some(status.clone())
+                }
+                _ => None,
+            }) {
+                break status;
+            }
+        }
+    };
+    let (turn, warning) = timeout(Duration::from_secs(10), async { tokio::join!(run, watch) })
+        .await
+        .expect("the Thread publishes the recovery warning and completes");
+    assert_eq!(turn.unwrap().model_steps, 1);
+    assert_eq!(warning.message.as_deref(), Some("route busy"));
+    assert_eq!(warning.retry, 1);
+    assert!(started.elapsed() >= Duration::from_millis(600));
+
+    let effects = owner.effects().await.unwrap();
+    let committed = effects
+        .iter()
+        .find_map(|effect| match &effect.attempt.as_ref()?.outcome {
+            AttemptOutcome::Committed(output) => Some(output),
+            _ => None,
+        })
+        .expect("the recovered attempt committed");
+    let response = pl_model::runtime::model_response_receipt(committed)
+        .unwrap()
+        .unwrap()
+        .response;
+    assert_eq!(response.content.as_deref(), Some("route recovered"));
+    assert_eq!(response.orchestration.transport_attempts, 2);
+    let [warning] = response.observation.failed.as_slice() else {
+        panic!("the committed response should retain the failed route");
+    };
+    let decision =
+        pl_model::runtime::model_recovery_decision(warning.recovery.as_ref().unwrap()).unwrap();
+    assert_eq!(decision.failure_kind, ProviderFailureKind::RateLimit);
+    let provider = decision.provider_failure.unwrap();
+    assert_eq!(provider.code.as_deref(), Some("route_rate_limit_exceeded"));
+    assert_eq!(
+        provider.context.request_id.as_deref(),
+        Some("fixture-route-429")
+    );
+    assert_eq!(provider.retry.retry_after_ms(), Some(600));
+    assert_eq!(
+        response.observation.recovery.unwrap().phase,
+        ModelRecoveryPhase::Recovered
+    );
+
+    owner.close().await.unwrap();
+    let records = fixture.finish().await.unwrap();
+    assert_eq!(records[0].body, records[1].body);
+}
+
+#[tokio::test]
 async fn retry_publishes_each_api_call_without_waiting_for_a_consumer() {
     use any_agent::model::{ApiCallEvent, Model, ReceiptAdmissionError, ReceiptTicket};
     use any_agent::thread::ApiCallEventSink;

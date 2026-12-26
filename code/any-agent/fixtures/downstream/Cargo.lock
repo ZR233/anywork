@@ -2184,6 +2184,7 @@ dependencies = [
 name = "pl-model-gemini"
 version = "0.1.0"
 dependencies = [
+ "pl-model-gemini-schema",
  "pl-model-types",
  "pl-model-wire",
  "pl-protocol",
@@ -2193,11 +2194,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-model-gemini-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pl-model-openai"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "futures",
+ "pl-model-openai-schema",
  "pl-model-openai-wire",
  "pl-model-wire",
  "pl-protocol",
@@ -2215,6 +2225,7 @@ name = "pl-model-openai-deepseek"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "pl-model-openai-schema",
  "pl-model-openai-wire",
  "pl-model-wire",
  "pl-protocol",
@@ -2248,6 +2259,7 @@ dependencies = [
 name = "pl-model-openai-minimax"
 version = "0.1.0"
 dependencies = [
+ "pl-model-openai-schema",
  "pl-model-openai-wire",
  "pl-model-wire",
  "pl-protocol",
@@ -2257,9 +2269,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-model-openai-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pl-model-openai-wire"
 version = "0.1.0"
 dependencies = [
+ "pl-model-openai-schema",
  "pl-model-types",
  "pl-model-wire",
  "pl-protocol",
@@ -2374,6 +2395,8 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
+ "pl-model-gemini-schema",
+ "pl-model-openai-schema",
  "prost",
  "reqwest",
  "serde",
@@ -2383,6 +2406,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "tungstenite 0.29.0",
  "url",
  "windows-sys 0.61.2",
 ]

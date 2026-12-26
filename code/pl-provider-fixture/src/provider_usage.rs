@@ -219,7 +219,7 @@ fn record(
         expected_path: Some(path.to_owned()),
         expected_kind: "provider_usage".to_owned(),
         expected_prompt: None,
-        actual_prompt: None,
+        field: None,
         expected_step: None,
         actual_prompt_present: true,
         prompt_matches_expected: accepted,

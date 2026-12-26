@@ -12,6 +12,8 @@ use pl_model::{
     protocol::PromptCacheDialect,
     runtime::CancellationToken,
 };
+use pl_provider_fixture::protocol::chat;
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -42,15 +44,6 @@ fn model(model_id: &str, profile: ModelTransportProfile) -> CatalogModel {
     let mut model = CatalogModel::compatible(model_id);
     model.spec.binding.set_transport(profile);
     model
-}
-
-fn chat_events(text: &str, model: &str) -> Vec<Value> {
-    vec![
-        json!({"id":"chat-1","model":model,"choices":[{"delta":{"reasoning_content":"thinking "},"finish_reason":null}]}),
-        json!({"id":"chat-1","model":model,"choices":[{"delta":{"content":text},"finish_reason":null}]}),
-        json!({"id":"chat-1","model":model,"choices":[{"delta":{},"finish_reason":"stop"}]}),
-        json!({"id":"chat-1","model":model,"choices":[],"usage":{"prompt_tokens":17,"completion_tokens":7,"total_tokens":24,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}),
-    ]
 }
 
 fn tiny_png() -> Vec<u8> {
@@ -247,7 +240,7 @@ async fn commentary_only_settles_without_retry_and_replays_on_a_new_prompt() {
     ] {
         let commentary = json!({"id":"planning-progress","type":"message","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"调查完成，接下来提交计划。","annotations":[]}]});
         let first = if protocol == Protocol::Chat {
-            chat_events(
+            chat::reasoning_text(
                 "<commentary>调查完成，接下来提交计划。</commentary>",
                 "planning-fixture",
             )
@@ -270,7 +263,7 @@ async fn commentary_only_settles_without_retry_and_replays_on_a_new_prompt() {
                 "continue the task",
                 1,
                 wrap(if protocol == Protocol::Chat {
-                    chat_events("final answer", "planning-fixture")
+                    chat::reasoning_text("final answer", "planning-fixture")
                 } else {
                     responses_text(
                         "final answer",
@@ -382,9 +375,9 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
         ];
         let raw_chat = "<commentary>Already inspected. </commentary><final>Continue next.</final>";
         let first = if protocol == Protocol::Chat {
-            chat_events(raw_chat, "replay-fixture")
+            chat::reasoning_text(raw_chat, "replay-fixture")
         } else {
-            let mut events = vec![json!({"type":"response.created","response":{"id":"replay-1"}})];
+            let mut events = vec![response_wire::created("replay-1", None)];
             for (index, item) in output.iter().enumerate() {
                 events.push(
                     json!({"type":"response.output_item.added","output_index":index,"item":item}),
@@ -393,7 +386,12 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
                     json!({"type":"response.output_item.done","output_index":index,"item":item}),
                 );
             }
-            events.push(json!({"type":"response.completed","response":{"id":"replay-1","output":output,"usage":{"input_tokens":10,"output_tokens":3}}}));
+            events.push(response_wire::completed(
+                "replay-1",
+                None,
+                Some(&output),
+                Some(response_wire::Usage::new(10, 3)),
+            ));
             events
         };
         let wrap = |events| {
@@ -404,7 +402,7 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
             }
         };
         let second = if protocol == Protocol::Chat {
-            chat_events("done", "replay-fixture")
+            chat::reasoning_text("done", "replay-fixture")
         } else {
             responses_text("done", "replay-2", "replay-fixture")
         };
@@ -416,7 +414,7 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
                 "resume",
                 2,
                 wrap(if protocol == Protocol::Chat {
-                    chat_events("resumed", "replay-fixture")
+                    chat::reasoning_text("resumed", "replay-fixture")
                 } else {
                     responses_text("resumed", "replay-3", "replay-fixture")
                 }),
@@ -426,7 +424,7 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
                 "resume again",
                 3,
                 wrap(if protocol == Protocol::Chat {
-                    chat_events("resumed again", "replay-fixture")
+                    chat::reasoning_text("resumed again", "replay-fixture")
                 } else {
                     responses_text("resumed again", "replay-4", "replay-fixture")
                 }),
@@ -580,15 +578,19 @@ async fn restored_cross_provider_history_projects_text_without_mutating_private_
         json!({"id":"source-reason","type":"reasoning","summary":[],"encrypted_content":"source-encrypted","status":"completed"}),
         json!({"id":"source-message","type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"Provider A answer.","annotations":[]}]}),
     ];
-    let mut source_events =
-        vec![json!({"type":"response.created","response":{"id":"source-response"}})];
+    let mut source_events = vec![response_wire::created("source-response", None)];
     for (index, item) in output.iter().enumerate() {
         source_events
             .push(json!({"type":"response.output_item.added","output_index":index,"item":item}));
         source_events
             .push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
     }
-    source_events.push(json!({"type":"response.completed","response":{"id":"source-response","output":output,"usage":{"input_tokens":5,"output_tokens":2}}}));
+    source_events.push(response_wire::completed(
+        "source-response",
+        None,
+        Some(&output),
+        Some(response_wire::Usage::new(5, 2)),
+    ));
     let source = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         "first",
@@ -793,12 +795,17 @@ async fn same_account_model_switch_never_replays_foreign_reasoning_even_with_sha
         json!({"id":"source-reason","type":"reasoning","summary":[],"encrypted_content":"source-encrypted","status":"completed"}),
         json!({"id":"source-message","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Source answer.","annotations":[]}]}),
     ];
-    let mut events = vec![json!({"type":"response.created","response":{"id":"source-response"}})];
+    let mut events = vec![response_wire::created("source-response", None)];
     for (index, item) in output.iter().enumerate() {
         events.push(json!({"type":"response.output_item.added","output_index":index,"item":item}));
         events.push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
     }
-    events.push(json!({"type":"response.completed","response":{"id":"source-response","output":output,"usage":{"input_tokens":5,"output_tokens":2}}}));
+    events.push(response_wire::completed(
+        "source-response",
+        None,
+        Some(&output),
+        Some(response_wire::Usage::new(5, 2)),
+    ));
     for (source_family, target_family) in [
         (None, None),
         (Some("native-family"), None),
@@ -1040,16 +1047,18 @@ async fn bundled_astra_preserves_medium_and_replays_tool_history_without_token_l
         json!({"type":"function_call","id":"fc_astra","call_id":CALL_ID,"name":"run_code",
             "arguments":pl_provider_fixture::replay_tool_arguments()}),
     ];
-    let mut events =
-        vec![json!({"type":"response.created","response":{"id":RESPONSE_ID,"model":MODEL}})];
+    let mut events = vec![response_wire::created(RESPONSE_ID, Some(MODEL))];
     for (index, item) in output.iter().enumerate() {
         for event in ["response.output_item.added", "response.output_item.done"] {
             events.push(json!({"type":event,"output_index":index,"item":item}));
         }
     }
-    events.push(json!({"type":"response.completed","response":{
-        "id":RESPONSE_ID,"model":MODEL,"output":output,"usage":{"input_tokens":10,"output_tokens":3}
-    }}));
+    events.push(response_wire::completed(
+        RESPONSE_ID,
+        Some(MODEL),
+        Some(&output),
+        Some(response_wire::Usage::new(10, 3)),
+    ));
 
     for (protocol, mode) in [
         (Protocol::ResponsesHttp, ConnectionMode::Http),
@@ -1403,20 +1412,27 @@ fn correction_tool_reply(
     calls: &[pl_provider_fixture::RealtimeToolCall<'_>],
 ) -> Reply {
     if protocol == Protocol::Chat {
-        let calls = calls
+        let tool_calls = calls
             .iter()
-            .enumerate()
-            .map(|(index, call)| {
-                json!({
-                    "index": index, "id": call.call_id, "type":"function",
-                    "function":{"name":call.name,"arguments":call.arguments},
-                })
+            .map(|call| chat::ToolCall {
+                id: call.call_id,
+                name: call.name,
+                arguments: &call.arguments,
             })
-            .collect::<Vec<_>>();
+            .collect();
         Reply::Sse(vec![
-            json!({"id":id,"choices":[{"delta":{"content":"uncommitted planning","tool_calls":calls},"finish_reason":null}]}),
-            json!({"id":id,"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
-            json!({"id":id,"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}),
+            chat::chunk(
+                id,
+                None,
+                None,
+                &chat::Answer {
+                    content: Some("uncommitted planning"),
+                    tool_calls,
+                    ..Default::default()
+                },
+            ),
+            chat::finish(id, None, None, chat::Finish::ToolCalls),
+            chat::usage_chunk(id, None, chat::Usage::new(11, 3)),
         ])
     } else {
         let events = pl_provider_fixture::responses_text_and_tool_calls(
@@ -1435,7 +1451,7 @@ fn correction_tool_reply(
 
 fn correction_text_reply(protocol: Protocol, text: &str, id: &str) -> Reply {
     match protocol {
-        Protocol::Chat => Reply::Sse(chat_events(text, "fixture-model")),
+        Protocol::Chat => Reply::Sse(chat::reasoning_text(text, "fixture-model")),
         Protocol::ResponsesWebSocket => Reply::WebSocket(responses_text(text, id, "fixture-model")),
         Protocol::ResponsesHttp => Reply::Sse(responses_text(text, id, "fixture-model")),
         Protocol::Files | Protocol::Models | Protocol::Gemini(_) => {
@@ -1619,13 +1635,23 @@ fn replay_checkpoint_steps(protocol: Protocol, label: &str, base: usize) -> Vec<
     let completed =
         |step, reply| super::program_completion_step(protocol, "replay-tool-marker", step, reply);
     let failed = if protocol == Protocol::Chat {
-        Reply::HangingSse(vec![
-            json!({"id":"unfinished","choices":[{"delta":{"content":"<commentary>unfinished replay note</commentary>"},"finish_reason":null}]}),
-        ])
+        Reply::HangingSse(vec![chat::chunk(
+            "unfinished",
+            None,
+            None,
+            &chat::Answer {
+                content: Some("<commentary>unfinished replay note</commentary>"),
+                ..Default::default()
+            },
+        )])
     } else {
         let mut events = responses_text("unfinished replay note", "unfinished", "fixture-model");
         events.pop();
-        events.push(json!({"type":"response.failed","response":{"error":{"code":"invalid_request_error","message":"fixture stream failed"}}}));
+        events.push(response_wire::failed(
+            None,
+            "invalid_request_error",
+            "fixture stream failed",
+        ));
         if protocol == Protocol::ResponsesWebSocket {
             Reply::WebSocket(events)
         } else {
@@ -2435,10 +2461,43 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     }
     let checkpoint_item = json!({"type":"compaction","encrypted_content":"capacity-native"});
     let fixture = FixtureServer::start(vec![
-        Step::prompt(Protocol::ResponsesHttp, "old-input", 0, Reply::Sse(responses_text("retained output", "capacity-output", "capacity-model"))),
-        Step::prompt(Protocol::ResponsesHttp, "old-input", 1, Reply::Sse(vec![json!({"type":"response.output_item.done","item":checkpoint_item}), json!({"type":"response.completed","response":{"id":"capacity-compaction","output":[checkpoint_item]}})])),
-        Step::prompt(Protocol::ResponsesHttp, "measured-input", 2, Reply::Sse(responses_text("retained output", "measured-output", "capacity-model"))),
-    ]).await.unwrap();
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "old-input",
+            0,
+            Reply::Sse(responses_text(
+                "retained output",
+                "capacity-output",
+                "capacity-model",
+            )),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "old-input",
+            1,
+            Reply::Sse(vec![
+                response_wire::done(None, &checkpoint_item),
+                response_wire::completed(
+                    "capacity-compaction",
+                    None,
+                    Some(&[checkpoint_item]),
+                    None,
+                ),
+            ]),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "measured-input",
+            2,
+            Reply::Sse(responses_text(
+                "retained output",
+                "measured-output",
+                "capacity-model",
+            )),
+        ),
+    ])
+    .await
+    .unwrap();
     let mut endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("capacity", fixture.base_url());
     endpoint.service_capabilities.remote_compaction = true;

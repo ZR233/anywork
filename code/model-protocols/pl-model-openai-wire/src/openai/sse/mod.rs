@@ -1,4 +1,5 @@
-use serde::Deserialize;
+use pl_model_openai_schema::stream;
+use pl_model_openai_schema::stream::kind;
 
 use crate::completion::ModelTextChannel;
 use crate::completion::stream::event::{ModelStreamEvent, ToolInputDeltaPayload};
@@ -13,77 +14,23 @@ use item::{
     web_search_lifecycle_event,
 };
 
-/// SSE 流事件原始结构（从 JSON 解析）
-#[derive(Debug, Clone, Default, Deserialize)]
-#[allow(dead_code)]
-pub struct SseStreamEvent {
-    pub id: Option<String>,
-    pub model: Option<String>,
-    #[serde(rename = "type")]
-    #[serde(default)]
-    pub kind: String,
-    pub delta: Option<String>,
-    pub item: Option<serde_json::Value>,
-    pub part: Option<serde_json::Value>,
-    pub item_id: Option<String>,
-    pub call_id: Option<String>,
-    pub response: Option<serde_json::Value>,
-    pub summary_index: Option<i64>,
-    pub content_index: Option<i64>,
-    pub output_index: Option<u32>,
-    pub choices: Option<Vec<ChatStreamChoice>>,
-}
+pub type SseStreamEvent = stream::StreamEvent;
+pub type ChatStreamChoice = stream::ChatChoice;
+pub type ChatStreamDelta = stream::ChatDelta;
+pub type ChatStreamToolCallDelta = stream::ChatToolCallDelta;
+pub type ChatStreamFunctionDelta = stream::ChatFunctionDelta;
+pub type ChatStreamCustomDelta = stream::ChatCustomDelta;
 
-impl SseStreamEvent {
-    pub(crate) fn chat_has_finish_reason(&self) -> bool {
-        self.choices.as_ref().is_some_and(|choices| {
-            choices.iter().any(|choice| {
-                choice
-                    .finish_reason
-                    .as_deref()
-                    .is_some_and(|reason| !reason.is_empty())
-            })
+pub(crate) fn chat_has_finish_reason(event: &SseStreamEvent) -> bool {
+    event.choices.as_ref().is_some_and(|choices| {
+        choices.iter().any(|choice| {
+            choice
+                .finish_reason
+                .as_deref()
+                .is_some_and(|reason| !reason.is_empty())
         })
-    }
+    })
 }
-
-#[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-pub struct ChatStreamChoice {
-    pub delta: ChatStreamDelta,
-    pub finish_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-pub struct ChatStreamDelta {
-    pub content: Option<String>,
-    pub reasoning_content: Option<String>,
-    pub tool_calls: Option<Vec<ChatStreamToolCallDelta>>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ChatStreamToolCallDelta {
-    pub index: Option<usize>,
-    pub id: Option<String>,
-    pub function: Option<ChatStreamFunctionDelta>,
-    pub custom: Option<ChatStreamCustomDelta>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-pub struct ChatStreamFunctionDelta {
-    pub name: Option<String>,
-    pub arguments: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-pub struct ChatStreamCustomDelta {
-    pub name: Option<String>,
-    pub input: Option<String>,
-}
-
 const DEFAULT_TEXT_ID: &str = "final";
 const DEFAULT_REASONING_ID: &str = "thinking";
 /// Chat Completions chunk 的 delta 解析；非 chat 事件（无 choices）返回 `None`。
@@ -186,8 +133,8 @@ fn reported_model(event: &SseStreamEvent) -> Option<String> {
 fn model_declaration_is_terminal(event: &SseStreamEvent) -> bool {
     matches!(
         event.kind.as_str(),
-        "response.completed" | "response.failed" | "response.incomplete"
-    ) || event.chat_has_finish_reason()
+        kind::COMPLETED | kind::FAILED | kind::INCOMPLETE
+    ) || chat_has_finish_reason(event)
 }
 
 enum StreamEventBatch {
@@ -204,7 +151,7 @@ fn process_sse_event(event: &SseStreamEvent) -> Option<StreamEventBatch> {
     }
 
     match event.kind.as_str() {
-        "response.created" => Some(StreamEventBatch::Single(
+        kind::CREATED => Some(StreamEventBatch::Single(
             ModelStreamEvent::ResponseStarted {
                 response_id: event
                     .response
@@ -217,7 +164,7 @@ fn process_sse_event(event: &SseStreamEvent) -> Option<StreamEventBatch> {
         // the item identity an event omits from the `output_index` it announced and rejects an
         // unresolvable delta instead of inventing a default item. Chat content arrives through
         // `chat_choice_events` above, so this fallback never fabricates those identities.
-        "response.function_call_arguments.delta" => {
+        kind::FUNCTION_ARGUMENTS_DELTA => {
             let (item_id, call_id) = responses_tool_identity(
                 event.item_id.as_deref(),
                 event.call_id.as_deref(),
@@ -234,7 +181,7 @@ fn process_sse_event(event: &SseStreamEvent) -> Option<StreamEventBatch> {
             }))
         }
 
-        "response.custom_tool_call_input.delta" => {
+        kind::CUSTOM_INPUT_DELTA => {
             let (item_id, call_id) = responses_tool_identity(
                 event.item_id.as_deref(),
                 event.call_id.as_deref(),
@@ -251,13 +198,13 @@ fn process_sse_event(event: &SseStreamEvent) -> Option<StreamEventBatch> {
             }))
         }
 
-        "response.output_item.added" => event
+        kind::OUTPUT_ITEM_ADDED => event
             .item
             .as_ref()
             .and_then(output_item_tool_started)
             .map(StreamEventBatch::Single),
 
-        "response.output_item.done" => event.item.as_ref().and_then(|item| {
+        kind::OUTPUT_ITEM_DONE => event.item.as_ref().and_then(|item| {
             let mut events = output_item_tool_completed(item).unwrap_or_default();
             if let Some(native) = output_item_native_context(item) {
                 events.push(native);
@@ -265,7 +212,7 @@ fn process_sse_event(event: &SseStreamEvent) -> Option<StreamEventBatch> {
             (!events.is_empty()).then_some(StreamEventBatch::Many(events))
         }),
 
-        "response.completed" => Some(StreamEventBatch::Single(ModelStreamEvent::Completed {
+        kind::COMPLETED => Some(StreamEventBatch::Single(ModelStreamEvent::Completed {
             response_id: event
                 .response
                 .as_ref()

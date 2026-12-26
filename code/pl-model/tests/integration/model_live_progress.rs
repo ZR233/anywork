@@ -1,4 +1,5 @@
 //! Provider progress and receipt behavior exercised through model-owned ports.
+use pl_provider_fixture::protocol::responses as response_wire;
 use std::time::Duration;
 
 use pl_model::completion::{
@@ -59,16 +60,16 @@ async fn reasoning_delta_without_any_identity_fails_instead_of_inventing_an_item
         ),
     ] {
         let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp,
-        "unidentified reasoning",
-        0,
-        Reply::Sse(vec![
-            json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
-            delta,
-        ]),
-    )])
-    .await
-    .expect("fixture starts");
+            Protocol::ResponsesHttp,
+            "unidentified reasoning",
+            0,
+            Reply::Sse(vec![
+                response_wire::created("live-stream", Some("live-fixture")),
+                delta,
+            ]),
+        )])
+        .await
+        .expect("fixture starts");
         let runtime = pl_model::runtime::new_with_account_id(
             "fixture",
             pl_model::protocol::providers::openai::compatible_endpoint(

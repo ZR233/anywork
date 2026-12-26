@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use pl_model_gemini_schema::response::GenerateResponse;
 use pl_model_types::ModelMemberState;
 use pl_model_wire::completion::replay::{gemini_function_call, gemini_function_call_id};
 use pl_model_wire::completion::stream::event::{
@@ -13,10 +14,11 @@ use pl_model_wire::completion::{
 use pl_model_wire::provider_error::{ClassifiedProviderError, StreamFrameContext};
 use pl_model_wire::wire_codec::{CapturedUsageObservation, DecodedSseFrame, WireStreamDecoder};
 use pl_protocol::{ProviderFailure, Result};
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 
 use crate::error::google_error_envelope;
-use crate::usage::GeminiUsageMetadata;
+use crate::usage::{GeminiUsageMetadata, to_usage_report};
 
 pub struct GeminiStreamDecoder {
     response_id: Option<String>,
@@ -255,23 +257,26 @@ impl WireStreamDecoder for GeminiStreamDecoder {
         }
 
         let mut events = Vec::new();
-        let response_id = value
-            .get("responseId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let model_version = value
-            .get("modelVersion")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        if let Some(raw_usage) = value.get("usageMetadata").filter(|meta| !meta.is_null()) {
-            serde_json::from_value::<GeminiUsageMetadata>(raw_usage.clone()).map_err(|error| {
+        // Keep candidate and prompt JSON for exact replay and error diagnostics.
+        // The shared response envelope reads only the scalar fields and usage here.
+        let envelope = GenerateResponse::<IgnoredAny, IgnoredAny, Value>::deserialize(&value)
+            .map_err(|error| {
                 context
                     .protocol_failure("invalid Gemini usageMetadata")
                     .with_source(error)
             })?;
-        }
+        let response_id = envelope
+            .response_id
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let model_version = envelope
+            .model_version
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned);
         let terminal_usage = failure.is_some()
             || self.finished_ok
             || value
@@ -452,12 +457,15 @@ impl WireStreamDecoder for GeminiStreamDecoder {
             }
         }
 
-        let usage_capture = append_usage(
-            &value,
-            self.response_id.as_deref(),
-            terminal_usage,
-            &mut events,
-        );
+        let usage_capture = envelope.usage_metadata.as_ref().and_then(|metadata| {
+            record_usage(
+                metadata,
+                &value,
+                self.response_id.as_deref(),
+                terminal_usage,
+                &mut events,
+            )
+        });
 
         let reached_terminal = failure.is_some();
         if let Some(failure) = failure {
@@ -506,9 +514,19 @@ fn append_usage(
     terminal: bool,
     events: &mut Vec<ModelStreamEvent>,
 ) -> Option<CapturedUsageObservation> {
-    let meta: GeminiUsageMetadata =
-        serde_json::from_value(value.get("usageMetadata")?.clone()).ok()?;
-    let usage = meta.to_usage_report()?;
+    // Even rejected frames may carry billable usage. Decode only that field.
+    let metadata = GeminiUsageMetadata::deserialize(value.get("usageMetadata")?).ok()?;
+    record_usage(&metadata, value, response_id, terminal, events)
+}
+
+fn record_usage(
+    metadata: &GeminiUsageMetadata,
+    value: &Value,
+    response_id: Option<&str>,
+    terminal: bool,
+    events: &mut Vec<ModelStreamEvent>,
+) -> Option<CapturedUsageObservation> {
+    let usage = to_usage_report(metadata)?;
     events.push(ModelStreamEvent::Usage { usage, terminal });
     Some(CapturedUsageObservation {
         response_id: value

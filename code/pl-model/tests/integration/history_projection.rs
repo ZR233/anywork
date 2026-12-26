@@ -1,5 +1,5 @@
 //! Exercise the actual Thread receipt, projection, estimate, summary and outbound HTTP paths.
-use super::{chat_events, model};
+use super::model;
 use pl_model::{
     completion::AttachmentModality,
     model::{ModelTransportProfile, ReasoningInterleaved, reasoning_fields},
@@ -19,6 +19,8 @@ use pl_model_types::{
         ToolCallMode,
     },
 };
+use pl_provider_fixture::protocol::chat;
+use pl_provider_fixture::protocol::responses as response_wire;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde_json::json;
 
@@ -103,20 +105,23 @@ async fn run(model: &ThreadModel, request: &ModelRequest, attempt: &str) -> Cont
 }
 
 fn source_reply() -> Reply {
-    let output = json!([
-        {"type":"reasoning","id":"rs_source","encrypted_content":"private-state",
-         "summary":[{"type":"summary_text","text":"private-summary"}]},
-        {"type":"message","role":"assistant","id":"msg_source","phase":"commentary",
-         "content":[{"type":"output_text","text":"public plan","annotations":[]}]},
-        {"type":"function_call","id":"fc_1","call_id":"call/a","name":"lookup",
+    let output = [
+        json!({"type":"reasoning","id":"rs_source","encrypted_content":"private-state",
+         "summary":[{"type":"summary_text","text":"private-summary"}]}),
+        json!({"type":"message","role":"assistant","id":"msg_source","phase":"commentary",
+         "content":[{"type":"output_text","text":"public plan","annotations":[]}]}),
+        json!({"type":"function_call","id":"fc_1","call_id":"call/a","name":"lookup",
          "arguments":"{\"q\":1}","signature":"private-signature","status":"completed",
-         "caller":{"type":"program","caller_id":"private-caller"}},
-        {"type":"custom_tool_call","id":"ctc_2","call_id":"call+a","name":"edit",
-         "input":"edit text","status":"completed"}
-    ]);
-    Reply::Sse(vec![
-        json!({"type":"response.completed","response":{"id":"first-response","output": output}}),
-    ])
+         "caller":{"type":"program","caller_id":"private-caller"}}),
+        json!({"type":"custom_tool_call","id":"ctc_2","call_id":"call+a","name":"edit",
+         "input":"edit text","status":"completed"}),
+    ];
+    Reply::Sse(vec![response_wire::completed(
+        "first-response",
+        None,
+        Some(&output),
+        None,
+    )])
 }
 
 fn responses(fixture: &FixtureServer, id: &str) -> ThreadModel {
@@ -144,7 +149,7 @@ async fn mixed_history_projects_each_frame_and_switching_back_recovers_native_re
             Protocol::Chat,
             "continue",
             1,
-            Reply::Sse(chat_events("public answer", "chat")),
+            Reply::Sse(chat::reasoning_text("public answer", "chat")),
         ),
         Step::prompt(
             Protocol::ResponsesHttp,
@@ -156,13 +161,13 @@ async fn mixed_history_projects_each_frame_and_switching_back_recovers_native_re
             Protocol::Chat,
             "continue",
             3,
-            Reply::Sse(chat_events("done", "chat")),
+            Reply::Sse(chat::reasoning_text("done", "chat")),
         ),
         Step::prompt(
             Protocol::Chat,
             "continue",
             4,
-            Reply::Sse(chat_events("done", "chat")),
+            Reply::Sse(chat::reasoning_text("done", "chat")),
         ),
     ])
     .await

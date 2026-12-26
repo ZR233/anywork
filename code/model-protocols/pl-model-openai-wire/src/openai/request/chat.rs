@@ -8,11 +8,22 @@ use crate::completion::CompletionRequest;
 use crate::model::info::{MaxTokensField, ModelSpec};
 use crate::protocol::InstructionWireRole;
 
-use super::body::ToolFormatBody;
+use super::body::project_tool_format;
 use super::protocol_error;
+use pl_model_openai_schema::request::{
+    self as wire, ChatStreamOptions, ChatToolCall, CustomCall, CustomTool, FunctionCall,
+    FunctionTool, Role, ToolFormat,
+};
 use pl_model_wire::completion::request_support::{
     message_content_text, record_arguments_text, record_custom_input, tool_media_content,
 };
+use serde_json::{Map, Value};
+
+type ChatMessage = wire::ChatMessage<Map<String, Value>>;
+type ChatMessageContent = wire::MessageContent<Map<String, Value>>;
+type ChatContentPart = wire::ContentPart<Map<String, Value>>;
+type ChatTool = wire::ChatTool<Value, ToolFormat>;
+
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct ChatRequestBody {
     model: String,
@@ -34,11 +45,6 @@ pub(super) struct ChatRequestBody {
     max_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_completion_tokens: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ChatStreamOptions {
-    include_usage: bool,
 }
 
 impl ChatRequestBody {
@@ -89,17 +95,23 @@ impl ChatRequestBody {
             };
 
         if let Some(system_prompt) = &request.system_prompt {
-            messages.push(ChatMessage::System {
-                content: system_prompt.content().to_owned(),
-            });
+            messages.push(text_message(
+                Role::System,
+                system_prompt.content().to_owned(),
+            ));
         }
 
         for (position, item) in request.input.iter().enumerate() {
             if let crate::completion::ModelContextItem::ToolMedia { items } = item {
                 let content = tool_media_content(items);
-                messages.push(ChatMessage::User {
-                    content: chat_content_for_user(&content, (request, position), preflight)?,
-                });
+                messages.push(ChatMessage::new(
+                    Role::User,
+                    Some(chat_content_for_user(
+                        &content,
+                        (request, position),
+                        preflight,
+                    )?),
+                ));
                 continue;
             }
             let msg = match item {
@@ -121,38 +133,44 @@ impl ChatRequestBody {
                 MessageRole::Assistant if msg.tool_calls.is_some() => {
                     let text = message_content_text(&msg.content);
                     let (reasoning_content, reasoning) = reasoning_fields(msg)?;
-                    messages.push(ChatMessage::Assistant {
-                        content: (!text.is_empty()).then_some(text),
+                    messages.push(ChatMessage {
+                        content: (!text.is_empty()).then_some(ChatMessageContent::Text(text)),
                         reasoning_content,
                         reasoning,
                         tool_calls: msg
                             .tool_calls
                             .as_ref()
-                            .map(|calls| calls.iter().map(ChatMessageToolCall::from).collect()),
+                            .map(|calls| calls.iter().map(chat_tool_call).collect()),
+                        ..ChatMessage::new(Role::Assistant, None)
                     });
                 }
                 MessageRole::Tool => {
                     let record = msg.tool_result.as_ref().ok_or_else(|| {
                         protocol_error("tool result message missing typed tool_result record")
                     })?;
-                    messages.push(ChatMessage::Tool {
-                        tool_call_id: record.item_id.clone(),
-                        content: message_content_text(&msg.content),
+                    messages.push(ChatMessage {
+                        tool_call_id: Some(record.item_id.clone()),
+                        ..text_message(Role::Tool, message_content_text(&msg.content))
                     });
                 }
-                MessageRole::System => messages.push(ChatMessage::System {
-                    content: message_content_text(&msg.content),
-                }),
-                MessageRole::User => messages.push(ChatMessage::User {
-                    content: chat_content_for_user(&msg.content, (request, position), preflight)?,
-                }),
+                MessageRole::System => messages.push(text_message(
+                    Role::System,
+                    message_content_text(&msg.content),
+                )),
+                MessageRole::User => messages.push(ChatMessage::new(
+                    Role::User,
+                    Some(chat_content_for_user(
+                        &msg.content,
+                        (request, position),
+                        preflight,
+                    )?),
+                )),
                 MessageRole::Assistant => {
                     let (reasoning_content, reasoning) = reasoning_fields(msg)?;
-                    messages.push(ChatMessage::Assistant {
-                        content: Some(message_content_text(&msg.content)),
+                    messages.push(ChatMessage {
                         reasoning_content,
                         reasoning,
-                        tool_calls: None,
+                        ..text_message(Role::Assistant, message_content_text(&msg.content))
                     })
                 }
             }
@@ -165,7 +183,7 @@ impl ChatRequestBody {
                 request
                     .tools
                     .iter()
-                    .map(ChatTool::from_schema)
+                    .map(chat_tool)
                     .collect::<Result<Vec<_>>>()?,
             )
         };
@@ -201,149 +219,61 @@ impl ChatRequestBody {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "role", rename_all = "lowercase")]
-enum ChatMessage {
-    System {
-        content: String,
-    },
-    User {
-        content: ChatMessageContent,
-    },
-    Assistant {
-        content: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reasoning_content: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reasoning: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tool_calls: Option<Vec<ChatMessageToolCall>>,
-    },
-    Tool {
-        tool_call_id: String,
-        content: String,
-    },
+fn text_message(role: Role, text: String) -> ChatMessage {
+    ChatMessage::new(role, Some(ChatMessageContent::Text(text)))
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-enum ChatMessageContent {
-    Text(String),
-    Parts(Vec<ChatContentPart>),
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ChatContentPart {
-    Text {
-        text: String,
-    },
-    #[serde(untagged)]
-    Prepared(serde_json::Map<String, serde_json::Value>),
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ChatMessageToolCall {
-    Function {
-        id: String,
-        function: ChatFunctionCall,
-    },
-    Custom {
-        id: String,
-        custom: ChatCustomToolCall,
-    },
-}
-
-impl From<&ToolCallRecord> for ChatMessageToolCall {
-    fn from(record: &ToolCallRecord) -> Self {
-        match record.kind {
-            ToolCallKind::Function => Self::Function {
-                id: record.item_id.clone(),
-                function: ChatFunctionCall {
-                    name: record.name.clone(),
-                    arguments: record_arguments_text(&record.arguments),
-                },
+fn chat_tool_call(record: &ToolCallRecord) -> ChatToolCall {
+    match record.kind {
+        ToolCallKind::Function => ChatToolCall::Function {
+            id: record.item_id.clone(),
+            function: FunctionCall {
+                name: record.name.clone(),
+                arguments: record_arguments_text(&record.arguments),
             },
-            ToolCallKind::Custom => Self::Custom {
-                id: record.item_id.clone(),
-                custom: ChatCustomToolCall {
-                    name: record.name.clone(),
-                    input: record_custom_input(&record.arguments),
-                },
+        },
+        ToolCallKind::Custom => ChatToolCall::Custom {
+            id: record.item_id.clone(),
+            custom: CustomCall {
+                name: record.name.clone(),
+                input: record_custom_input(&record.arguments),
             },
+        },
+    }
+}
+
+fn chat_tool(tool: &ToolSpec) -> Result<ChatTool> {
+    Ok(match tool {
+        ToolSpec::Function {
+            name,
+            description,
+            input_schema,
+            ..
+        } => ChatTool::Function {
+            function: FunctionTool {
+                name: name.clone(),
+                description: Some(description.clone()),
+                parameters: input_schema.clone(),
+            },
+        },
+        ToolSpec::Custom {
+            name,
+            description,
+            format,
+            ..
+        } => ChatTool::Custom {
+            custom: CustomTool {
+                name: name.clone(),
+                description: Some(description.clone()),
+                format: Some(project_tool_format(format)),
+            },
+        },
+        ToolSpec::ProgrammaticToolCalling | ToolSpec::WebSearch { .. } => {
+            return Err(protocol_error(
+                "Responses-only tools cannot be consumed by Chat Completions",
+            ));
         }
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ChatFunctionCall {
-    name: String,
-    arguments: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ChatCustomToolCall {
-    name: String,
-    input: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ChatTool {
-    Function { function: ChatToolFunction },
-    Custom { custom: ChatToolCustom },
-}
-
-impl ChatTool {
-    fn from_schema(tool: &ToolSpec) -> Result<Self> {
-        let tool = match tool {
-            ToolSpec::Function {
-                name,
-                description,
-                input_schema,
-                ..
-            } => Self::Function {
-                function: ChatToolFunction {
-                    name: name.clone(),
-                    description: description.clone(),
-                    parameters: input_schema.clone(),
-                },
-            },
-            ToolSpec::Custom {
-                name,
-                description,
-                format,
-                ..
-            } => Self::Custom {
-                custom: ChatToolCustom {
-                    name: name.clone(),
-                    description: description.clone(),
-                    format: ToolFormatBody::from(format),
-                },
-            },
-            ToolSpec::ProgrammaticToolCalling | ToolSpec::WebSearch { .. } => {
-                return Err(protocol_error(
-                    "Responses-only tools cannot be consumed by Chat Completions",
-                ));
-            }
-        };
-        Ok(tool)
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ChatToolFunction {
-    name: String,
-    description: String,
-    parameters: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ChatToolCustom {
-    name: String,
-    description: String,
-    format: ToolFormatBody,
+    })
 }
 
 fn chat_content_for_user(
@@ -356,7 +286,7 @@ fn chat_content_for_user(
     for (index, part) in content.parts.iter().enumerate() {
         if !preflight && let Some(prepared) = request.wire_parts.get(&(position, index)) {
             has_media = true;
-            chat_parts.push(ChatContentPart::Prepared(
+            chat_parts.push(ChatContentPart::Media(
                 prepared
                     .value(crate::protocol::WireApi::ChatCompletions)?
                     .clone(),
