@@ -74,6 +74,8 @@ pub struct AgentSpawnProfile {
     pub profile_id: String,
     pub workspace_mode: AgentWorkspaceMode,
     pub backend: pl_protocol::AgentBackendKind,
+    /// This ACP entry has no default launch path. Native selection is mode-driven.
+    pub requires_model_selection: bool,
 }
 
 /// A malformed declaration is a catalog failure, never permission to expose a generic schema.

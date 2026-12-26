@@ -12,6 +12,7 @@ fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
             &entry.native().unwrap().attachment.resources,
         )),
         catalog: Default::default(),
+        automatic_acp: Default::default(),
         selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
             .unwrap()
             .unwrap_or_default(),

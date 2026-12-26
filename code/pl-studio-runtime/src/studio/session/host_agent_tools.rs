@@ -101,8 +101,8 @@ pub(crate) fn register<S: AgentToolSink>(
     let selection = host.delegation();
     let allow_spawn = host.spawn_enabled()? && !profiles.is_empty();
     let is_root = host.identity.parent_agent_id.is_none();
-    // Host MCP publishes one catalog for the lifetime of the ACP session. A root
-    // that can spawn needs its follow-up tools in that catalog from the start.
+    // Host MCP doesn't rebuild on child membership changes. Every generation
+    // that admits new spawns must already support managing those children.
     let manage_children = has_children || (frozen_mcp && allow_spawn);
     for kind in [
         AgentControlKind::Send,

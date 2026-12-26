@@ -422,19 +422,21 @@ impl AcpAccountRuntime {
         &self,
         definition: &AcpServiceDefinition,
     ) -> Result<Arc<AccountConnection>> {
-        self.connection_with_mode(definition, false)
+        self.connection_with_mode(definition, None, false)
     }
 
     pub(crate) fn acquire_for_business(
         &self,
         definition: &AcpServiceDefinition,
+        expected_connection_revision: Option<u64>,
     ) -> Result<Arc<AccountConnection>> {
-        self.connection_with_mode(definition, true)
+        self.connection_with_mode(definition, expected_connection_revision, true)
     }
 
     fn connection_with_mode(
         &self,
         definition: &AcpServiceDefinition,
+        expected_connection_revision: Option<u64>,
         wake_backoff: bool,
     ) -> Result<Arc<AccountConnection>> {
         let inner = self.inner.clone();
@@ -446,7 +448,9 @@ impl AcpAccountRuntime {
             ensure!(
                 entry.definition.enabled
                     && entry.definition.launch == definition.launch
-                    && entry.definition.env == definition.env,
+                    && entry.definition.env == definition.env
+                    && expected_connection_revision
+                        .is_none_or(|revision| entry.connection_revision == revision),
                 "ACP account definition changed"
             );
             let mut registry = inner.lock();

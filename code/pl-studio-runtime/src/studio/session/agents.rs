@@ -5,6 +5,7 @@ mod fork;
 use super::delegation_models::{SelectionAccount, acp_choices};
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
+use crate::config::{AcpDefinitionEntry, AcpDefinitionsSnapshot, AgentProfileCatalog};
 use crate::session::AgentRuntime;
 use crate::studio::runtime::acp_business::{AcpBusinessOwner, AcpResources};
 use any_agent::{
@@ -22,7 +23,10 @@ use pl_tool::collaboration::thread::{
 };
 #[cfg(test)]
 use pl_tool::collaboration::thread::{AgentControlKind, ThreadAgentControl};
-use std::sync::{Arc, Weak};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct StudioAgentHost {
@@ -30,7 +34,60 @@ pub(crate) struct StudioAgentHost {
     pub(crate) identity: crate::AgentThreadIdentity,
     resources: AgentHostResources,
     pub(crate) catalog: crate::config::AgentProfileCatalog,
+    pub(super) automatic_acp: BTreeMap<String, u64>,
     selection: crate::DelegationSettings,
+}
+
+/// This namespace is outside the saved Profile ID grammar.
+const AUTOMATIC_ACP_PROFILE_PREFIX: &str = "automatic-acp:";
+
+/// The host owns both the declaration and the connection revision; tool inputs
+/// never mint entries.
+fn append_automatic_acp_profiles(
+    catalog: &mut AgentProfileCatalog,
+    accounts: &AcpDefinitionsSnapshot,
+) -> BTreeMap<String, u64> {
+    let mut revisions = BTreeMap::new();
+    for entry in accounts
+        .definitions
+        .values()
+        .filter(|entry| entry.definition.enabled)
+    {
+        let account = &entry.definition;
+        let id = format!("{AUTOMATIC_ACP_PROFILE_PREFIX}{}", account.id);
+        // The saved grammar already prevents collisions with users. Keep the
+        // guard for future builtin IDs too, including builtin root definitions.
+        if catalog
+            .profiles
+            .iter()
+            .any(|profile| profile.definition.definition_id == id)
+            || crate::agent::definition::is_root_definition_id(&id)
+        {
+            tracing::error!(profile_id = %id, "automatic ACP profile identity collides");
+            continue;
+        }
+        let content_hash =
+            crate::canonical_content_hash(format!("{id}:{}", account.display_name).as_bytes());
+        catalog.profiles.push(crate::AgentProfile {
+            definition: crate::protocol::AgentDefinitionSnapshot {
+                definition_id: id.clone(),
+                display_name: account.display_name.clone(),
+                description: "由宿主派生的 ACP 执行入口，必须显式提供 modelSelection。".into(),
+                when_to_use: "选定该账号的模型后，派发普通 directory 任务。".into(),
+                source: "studio-automatic-acp".into(),
+                revision: content_hash.clone(),
+                content_hash,
+            },
+            binding: crate::AgentBinding::Acp(crate::protocol::AcpAgentConfig {
+                account_id: account.id.clone(),
+            }),
+            system: true,
+            enabled: true,
+            workspace_mode: crate::AgentWorkspaceMode::Directory,
+        });
+        revisions.insert(id, entry.connection_revision);
+    }
+    revisions
 }
 
 #[derive(Debug, Clone)]
@@ -66,8 +123,48 @@ impl StudioAgentHost {
                 profile_id: profile.definition.definition_id.clone(),
                 backend: profile.binding.backend(),
                 workspace_mode: profile.workspace_mode,
+                requires_model_selection: self
+                    .automatic_acp
+                    .contains_key(&profile.definition.definition_id),
             })
             .collect()
+    }
+
+    /// ACP Program regeneration refreshes only host-derived entries. Saved
+    /// presets and their original physical instance remain frozen as before.
+    pub(crate) fn with_latest_automatic_acp(
+        mut self,
+        config: &crate::config::ConfigRuntime,
+    ) -> Result<Self, crate::config::ConfigRuntimeError> {
+        if self.admits_automatic_acp() {
+            config
+                .with_acp_snapshot(|_, accounts| self.replace_automatic_acp_profiles(accounts))?;
+        }
+        Ok(self)
+    }
+
+    fn replace_automatic_acp_profiles(&mut self, accounts: &AcpDefinitionsSnapshot) {
+        self.catalog.profiles.retain(|profile| {
+            !self
+                .automatic_acp
+                .contains_key(&profile.definition.definition_id)
+        });
+        self.automatic_acp = append_automatic_acp_profiles(&mut self.catalog, accounts);
+    }
+
+    fn admits_automatic_acp(&self) -> bool {
+        self.identity.parent_agent_id.is_none()
+            && self.selection.mode == crate::DelegationMode::Automatic
+    }
+
+    pub(crate) fn automatic_acp_config(&self) -> Option<crate::config::ConfigRuntime> {
+        if !self.admits_automatic_acp() {
+            return None;
+        }
+        let owner = self.owner().ok()?;
+        let services = owner.0.state().host.agent_services.clone()?;
+        services.acp_business.as_ref()?;
+        Some(services.config.clone())
     }
 
     pub(crate) fn spawn_enabled(&self) -> Result<bool, ControlError> {
@@ -427,7 +524,7 @@ enum SpawnAdmission<'a> {
     Native(pl_studio_session::child_factory::ErasedAdmission<'a, super::NativeResources>),
     Acp {
         business: &'a AcpBusinessOwner,
-        profile: Box<(crate::AgentProfile, crate::config::AcpServiceDefinition)>,
+        profile: Box<(crate::AgentProfile, AcpDefinitionEntry)>,
     },
 }
 
@@ -643,10 +740,10 @@ fn acp_selection_error(message: &'static str) -> ControlError {
 async fn resolve_acp_selection(
     business: &AcpBusinessOwner,
     config: &crate::config::ConfigRuntime,
-    definition: &crate::config::AcpServiceDefinition,
+    entry: &AcpDefinitionEntry,
     selection: &crate::NewThreadModelRoute,
 ) -> anyhow::Result<(Vec<AcpSessionConfig>, AcpSelectionObservation)> {
-    let choice = acp_choices(config, business.account_runtime(), definition, false)
+    let choice = acp_choices(config, business.account_runtime(), entry, false)
         .await?
         .into_iter()
         .find(|choice| choice.model_id == selection.model_id)
@@ -668,7 +765,7 @@ async fn resolve_acp_selection(
     Ok((
         options,
         AcpSelectionObservation {
-            account_id: definition.id.clone(),
+            account_id: entry.definition.id.clone(),
             connection_revision: choice.connection_revision,
             observation_id: choice.observation_id,
         },
@@ -723,9 +820,9 @@ fn acp_config_matches(
 
 impl StudioAgentHost {
     fn admit_acp_spawn<'a>(
+        &self,
         services: &'a super::owner::StudioSessionOwner,
         declared: &crate::AgentProfile,
-        mode: crate::DelegationMode,
         request: &AgentSpawn,
     ) -> Result<SpawnAdmission<'a>, ControlError> {
         if request.parallel {
@@ -741,24 +838,10 @@ impl StudioAgentHost {
                 "ACP target forbids writablePaths and structured review",
             )));
         }
-        let profile = services
-            .config
-            .resolve_acp_child_profile(&request.profile_id)
-            .map_err(ControlError::service)?;
-        if profile.0.workspace_mode == crate::AgentWorkspaceMode::Review {
-            return Err(ControlError::service(std::io::Error::other(
-                "ACP target supports ordinary tasks only",
-            )));
-        }
         let crate::AgentBinding::Acp(binding) = &declared.binding else {
             unreachable!("selected only for a frozen ACP profile");
         };
-        if binding.account_id != profile.1.id || declared.workspace_mode != profile.0.workspace_mode
-        {
-            return Err(acp_selection_error(
-                "ACP profile changed since this dispatch catalog was published",
-            ));
-        }
+        let mode = self.selection.mode;
         if let Some(selection) = &request.model_selection {
             if mode != crate::DelegationMode::Automatic {
                 return Err(acp_selection_error(
@@ -766,12 +849,54 @@ impl StudioAgentHost {
                 ));
             }
             if SelectionAccount::parse(&selection.account_id)
-                != Some(SelectionAccount::Acp(&profile.1.id))
+                != Some(SelectionAccount::Acp(&binding.account_id))
             {
                 return Err(acp_selection_error(
                     "modelSelection must use the ACP Profile's bound account",
                 ));
             }
+        }
+        let profile = if let Some(revision) = self.automatic_acp.get(&request.profile_id) {
+            if mode != crate::DelegationMode::Automatic || request.model_selection.is_none() {
+                return Err(acp_selection_error(
+                    "automatic ACP entry requires explicit modelSelection",
+                ));
+            }
+            let entry = services
+                .config
+                .with_acp_snapshot(|_, accounts| {
+                    accounts
+                        .definitions
+                        .get(&binding.account_id)
+                        .filter(|entry| {
+                            entry.definition.enabled && entry.connection_revision == *revision
+                        })
+                        .cloned()
+                })
+                .map_err(ControlError::service)?
+                .ok_or_else(|| {
+                    acp_selection_error(
+                        "ACP account changed since this dispatch catalog was published",
+                    )
+                })?;
+            (declared.clone(), entry)
+        } else {
+            services
+                .config
+                .resolve_acp_child_profile(&request.profile_id)
+                .map_err(ControlError::service)?
+        };
+        if profile.0.workspace_mode == crate::AgentWorkspaceMode::Review {
+            return Err(acp_selection_error(
+                "ACP target supports ordinary tasks only",
+            ));
+        }
+        if binding.account_id != profile.1.definition.id
+            || declared.workspace_mode != profile.0.workspace_mode
+        {
+            return Err(acp_selection_error(
+                "ACP profile changed since this dispatch catalog was published",
+            ));
         }
         Ok(SpawnAdmission::Acp {
             business: services.acp_business.as_ref().ok_or(ControlError::Closed)?,
@@ -956,7 +1081,9 @@ impl StudioAgentHost {
             .profiles
             .iter()
             .find(|profile| profile.definition.definition_id == request.profile_id);
-        if automatic && declared.is_none() {
+        if declared.is_none()
+            && (automatic || request.profile_id.starts_with(AUTOMATIC_ACP_PROFILE_PREFIX))
+        {
             return Err(ControlError::service(std::io::Error::other(format!(
                 "profileId is not available in this dispatch catalog: {}",
                 request.profile_id
@@ -999,10 +1126,9 @@ impl StudioAgentHost {
                     "agent_once requires its Native explorer profile",
                 ));
             }
-            Self::admit_acp_spawn(
+            self.admit_acp_spawn(
                 services.as_deref().ok_or(ControlError::Closed)?,
                 declared,
-                delegation.mode,
                 &request,
             )?
         } else {
@@ -1107,8 +1233,9 @@ impl StudioAgentHost {
                     // The reservation now fences the workspace. Never join a remote open
                     // (or its close/report cleanup) while holding the parent inbox permit.
                     drop(parent_operation);
-                    let (profile, definition) = *profile;
-                    let agy = crate::studio::runtime::acp_accounts::is_agy_account(&definition);
+                    let (profile, entry) = *profile;
+                    let agy =
+                        crate::studio::runtime::acp_accounts::is_agy_account(&entry.definition);
                     let (options, observation) = if let Some(selection) =
                         child_request.model_selection.take()
                     {
@@ -1116,7 +1243,7 @@ impl StudioAgentHost {
                         tokio::select! { biased;
                             () = child_request.cancellation.cancelled() => return Err(ThreadAssemblyError::Closed),
                             () = context.cancellation.cancelled() => return Err(ThreadAssemblyError::Closed),
-                            result = resolve_acp_selection(business, &services.config, &definition, &selection) => {
+                            result = resolve_acp_selection(business, &services.config, &entry, &selection) => {
                                 let (options, observation) = result.map_err(|error| ThreadAssemblyError::Resource {
                                     operation: "resolve ACP model selection",
                                     source: error.into_boxed_dyn_error(),
@@ -1132,7 +1259,10 @@ impl StudioAgentHost {
                             &owner,
                             &child_request,
                             &profile,
-                            definition,
+                            entry.definition,
+                            observation
+                                .as_ref()
+                                .map(|observed| observed.connection_revision),
                             !options.is_empty(),
                         )
                         .await
@@ -1896,13 +2026,23 @@ impl SessionRuntime {
                 && (!matches!(resources, AgentHostResources::Acp(_))
                     || profile.workspace_mode != crate::AgentWorkspaceMode::Review)
         });
-        Ok(StudioAgentHost {
+        let host = StudioAgentHost {
             registry: Arc::downgrade(&self.0),
             identity: caller.clone(),
             resources,
             catalog,
+            automatic_acp: Default::default(),
             selection,
-        })
+        };
+        if let Some(config) = host.automatic_acp_config() {
+            return host.with_latest_automatic_acp(&config).map_err(|source| {
+                ThreadAssemblyError::Resource {
+                    operation: "read automatic ACP dispatch profiles",
+                    source: Box::new(source),
+                }
+            });
+        }
+        Ok(host)
     }
 
     pub(crate) fn acp_agent_host(
@@ -2000,6 +2140,7 @@ impl SessionRuntime {
             identity: caller.clone(),
             resources: AgentHostResources::Native(Arc::downgrade(resources)),
             catalog: Default::default(),
+            automatic_acp: Default::default(),
             selection: Default::default(),
         });
         let mut sink = super::host_agent_tools::NativeAgentTools(Vec::new());

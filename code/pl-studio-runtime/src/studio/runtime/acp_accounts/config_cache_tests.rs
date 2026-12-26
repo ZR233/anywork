@@ -35,8 +35,8 @@ async fn delegation_model_cache_shares_probe_and_survives_normal_configuration_e
     );
     let result = timeout(Duration::from_secs(15), async {
         tokio::try_join!(
-            owner.delegation_model_choices(account, false),
-            owner.delegation_model_choices(account, false),
+            owner.delegation_model_choices(account, fixture.revision, false),
+            owner.delegation_model_choices(account, fixture.revision, false),
         )
     })
     .await??;
@@ -62,9 +62,10 @@ async fn delegation_model_cache_shares_probe_and_survives_normal_configuration_e
     fs::write(&path, serde_json::to_vec(&persisted)?)?;
     let restarted = restart(&fixture).await?;
     let owner = &restarted.accounts.acp_accounts;
+    let revision = account_revision(owner, account);
     let restored = timeout(
         Duration::from_secs(15),
-        owner.delegation_model_choices(account, false),
+        owner.delegation_model_choices(account, revision, false),
     )
     .await??;
     assert!(restored.is_empty());
@@ -75,9 +76,10 @@ async fn delegation_model_cache_shares_probe_and_survives_normal_configuration_e
     // valid disk observation must not satisfy the explicit refresh.
     let restarted = restart(&fixture).await?;
     let owner = &restarted.accounts.acp_accounts;
+    let revision = account_revision(owner, account);
     let refreshed = timeout(
         Duration::from_secs(15),
-        owner.delegation_model_choices(account, true),
+        owner.delegation_model_choices(account, revision, true),
     )
     .await??;
     assert!(refreshed.is_empty());
@@ -87,13 +89,6 @@ async fn delegation_model_cache_shares_probe_and_survives_normal_configuration_e
         refreshed_document["configuration"]["observation"]["observationId"],
         persisted["configuration"]["observation"]["observationId"]
     );
-    let revision = owner
-        .read_state()
-        .accounts
-        .into_iter()
-        .find(|entry| entry.account_id == account)
-        .expect("fixture account")
-        .connection_revision;
     let (observation, _) = owner
         .configuration_observation(account, revision)
         .await?
@@ -105,7 +100,7 @@ async fn delegation_model_cache_shares_probe_and_survives_normal_configuration_e
         .await;
     let still_current = timeout(
         Duration::from_secs(15),
-        owner.delegation_model_choices(account, false),
+        owner.delegation_model_choices(account, revision, false),
     )
     .await??;
     assert!(still_current.is_empty());
@@ -115,11 +110,113 @@ async fn delegation_model_cache_shares_probe_and_survives_normal_configuration_e
         .await;
     let reobserved = timeout(
         Duration::from_secs(15),
-        owner.delegation_model_choices(account, false),
+        owner.delegation_model_choices(account, revision, false),
     )
     .await??;
     assert!(reobserved.is_empty());
     assert_eq!(fs::read_to_string(&probe_calls)?, original_calls.repeat(3));
     restarted.shutdown_runtime().await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn named_model_refresh_does_not_block_or_replace_another_accounts_choices() -> Result<()> {
+    let fixture = AcpTransportFixture::new("delegation-model").await?;
+    let runtime = &fixture.runtime;
+    let owner = &runtime.accounts.acp_accounts;
+    let result = async {
+        let warm = timeout(
+            Duration::from_secs(15),
+            owner.delegation_model_choices("business-peer", fixture.revision, false),
+        )
+        .await??;
+
+        // Reuse the same peer program and runtime. The second account has its
+        // own protocol logs and holds initialize until the exact read finishes.
+        let other_root = fixture.home.path().join("other-peer");
+        fs::create_dir(&other_root)?;
+        fs::write(other_root.join("mode"), "initialize-hold")?;
+        let config = &runtime.config_runtime;
+        let mut definition = config.read_acp_definitions().definitions["business-peer"]
+            .definition
+            .clone();
+        definition.id = "other-peer".into();
+        definition.env.insert(
+            "ACP_FIXTURE_ROOT".into(),
+            other_root.to_string_lossy().into_owned(),
+        );
+        config.save_acp_definition(&definition, None)?;
+        let revision = account_revision(owner, "other-peer");
+        let mut updates = owner.subscribe_state();
+        let exact_read = async {
+            loop {
+                updates.borrow_and_update();
+                if owner.read_state().accounts.into_iter().any(|account| {
+                    account.account_id == "other-peer"
+                        && account.active_operation.is_some_and(|operation| {
+                            operation.connection_revision == revision
+                                && operation.action == crate::AcpAuthAction::Check
+                        })
+                }) {
+                    break;
+                }
+                updates.changed().await?;
+            }
+            let choices = owner
+                .delegation_model_choices("business-peer", fixture.revision, false)
+                .await?;
+            fs::write(other_root.join("mode"), "delegation-model-no-effort")?;
+            fs::write(other_root.join("release-init"), "continue")?;
+            Ok::<_, anyhow::Error>(choices)
+        };
+        let (refreshed, read_during_refresh) = timeout(Duration::from_secs(15), async {
+            tokio::try_join!(
+                owner.delegation_model_choices("other-peer", revision, true),
+                exact_read,
+            )
+        })
+        .await??;
+        Ok::<_, anyhow::Error>((warm, read_during_refresh, refreshed, revision, other_root))
+    }
+    .await;
+    let cleanup = runtime.shutdown_runtime().await;
+    let (warm, read_during_refresh, refreshed, revision, other_root) = result?;
+    cleanup?;
+
+    anyhow::ensure!(warm.iter().any(|choice| {
+        choice.model_id == "gemini-helium" && choice.reasoning_efforts == ["shallow", "deep"]
+    }));
+    assert_eq!(
+        read_during_refresh, warm,
+        "the exact read must keep its original account's observation and effort"
+    );
+    assert_eq!(
+        refreshed
+            .iter()
+            .map(|choice| choice.model_id.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-helium", "alternate"],
+    );
+    assert!(refreshed.iter().all(|choice| {
+        choice.connection_revision == revision && choice.reasoning_efforts.is_empty()
+    }));
+    for root in [fixture.home.path(), &other_root] {
+        assert_eq!(
+            fs::read_to_string(root.join("probe-calls"))?,
+            "session/new\nsession/close\n",
+            "each account owns exactly one probe: {}",
+            root.display(),
+        );
+    }
+    Ok(())
+}
+
+fn account_revision(owner: &super::AcpAccountRuntime, account: &str) -> u64 {
+    owner
+        .read_state()
+        .accounts
+        .into_iter()
+        .find(|entry| entry.account_id == account)
+        .expect("fixture account")
+        .connection_revision
 }

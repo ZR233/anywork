@@ -1,9 +1,9 @@
 # ACP 协作边界
 
-Native 和 ACP 根智能体均可派发直接 ACP 子智能体，也可在同一会话内混合派发 Native 与 ACP 子智能体。非根成员的协作工具目录不包含 `spawn_agent`、`agent_once` 等派发能力；ACP 子智能体不能再派发孙子智能体。四个内置子智能体预设都是 Native 角色；ACP Profile 由用户通过 GUI 设置页或配置文件创建、编辑。
+Native 和 ACP 根智能体均可派发直接 ACP 子智能体，也可在同一会话内混合派发 Native 与 ACP 子智能体。非根成员的协作工具目录不包含 `spawn_agent`、`agent_once` 等派发能力；ACP 子智能体不能再派发孙子智能体。四个内置子智能体预设都是 Native 角色；自定义 ACP 预设由用户创建。自动模式另有按账号派生的 `directory` 入口，必须显式选模。
 
 - **选模与权限**：`automatic` 模式下，从同一候选池按 `profileIds` 选预设，原样传 `modelSelection {accountId, modelId, effort?}`；无模型选项时按声明使用默认值。`profile` 模式使用固定路由。ACP Profile 在两种模式下均可用，始终使用其绑定的 ACP 账号，只支持 `unrestricted`、`directory`、`worktree`。不得传 `writablePaths`、`parallel=true`、`reviewTargetAgentId` 或 `reviewFeedback`，也不得使用 `review` 工作区模式或 Native workflow。
-- **保护主上下文**：ACP 根智能体按宿主声明委派多文件探索、跨模块修改与独立验收。比较候选账号的计费方式、已知单价和适用性；不使用外部代理自带的子代理绕过宿主。
+- **保护主上下文**：ACP 根智能体按宿主声明委派多文件探索、跨模块修改与独立验收。动态选模时比较宿主池中合适的模型；不使用外部代理自带的子代理绕过宿主。
 - **首轮配置**：自动选模由宿主转换为首配，自动模式禁止传 `acpConfig`。固定模式可通过有序 `acpConfig: [{id, value}]` 传入，使用对端当前声明的选项 ID 和选项值 ID 或布尔值。新建时仅同账号 ACP 父子可以尽力继承父线程的 `DesiredConfig` 作为初值，不继承动态 Native 路由。成员发布后，宿主逐项设置和回读，再复核全部请求值未被后续设置覆盖；仅将显式确认的条目写入子线程自身的 `DesiredConfig`，不从整份快照推断。冷恢复沿用该子线程的持久配置意图，后续配置归该子会话自身管理。
 - **看清受理边界**：Native 与 ACP 共用同一成员目录和生命周期。宿主先私下准备，远端关联落定后先装好报告投递闸门，再原子发布成员并移交其工作区，最后完成首配核验才提交首条 prompt。发布前失败或取消由准备和预约的所有者回收资源，不留成员、租约或容量占用。已发布但首配失败或在首条 prompt 提交前失败或取消时，保留成员并返回 `messageAccepted=false`，不要静默重建或重试。已受理则保留 `messageAccepted=true` 和真实 `runRef`，即使父级观察登记失败也不改报；首条消息结果未知时不要自动重放。显式关闭根会话时，宿主先封闭准入并取消在途准备，再等待操作许可。
 - **按身份查证和关闭**：`SpawnReceipt` 和 `list_agents` 的 `backend` 区分 `"native"` / `"acp"`；准备中未知身份不猜测。ACP 派发回执省略 `model`、`messageSequence`；`runRef` 形如 `run.acp.v1.<len>:<generation>:<instance>:<sequence>`，使用完整引用，不自行生成。读取 ACP 子智能体报告时，`read_agent_session` 必须传精确 `reportRef`；不可用就如实报告，不读最新报告顶替。`evaluate_agent` 仅用于直接 Native 子智能体；关闭 ACP 子智能体须显式传 `skipEvaluation=true`。

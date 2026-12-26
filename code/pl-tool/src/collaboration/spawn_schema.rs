@@ -28,7 +28,7 @@ pub(super) fn declaration(
     let input_schema = spawn_schema(profiles, mode, modes.keys().copied())?;
     let routing = match mode {
         DelegationMode::Automatic => {
-            "当前分发模式为 automatic（自动）。使用 list_delegation_models：从同一组复制 accountId 与 modelId，并从该组 profileIds 选择 profileId。若声明 reasoningEfforts，必须选其中一个 effort；否则省略。不提供模型选项的 ACP 服务使用自身默认值。自动模式禁止 acpConfig。跨模型或账号时省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发 Native 子任务的回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
+            "当前分发模式为 automatic（自动）。使用 list_delegation_models：从同一组复制 accountId 与 modelId，并从该组 profileIds 选择 profileId。若声明 reasoningEfforts，必须选其中一个 effort；否则省略。宿主派生的 ACP 入口必须显式选模；不提供模型选项的 ACP 服务仅可通过用户预设按自身默认值启动。自动模式禁止 acpConfig。跨模型或账号时省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发 Native 子任务的回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
         }
         DelegationMode::Profile => {
             "当前分发模式为 profile（固定）。使用 Profile 配置的路由或账号，禁止 modelSelection。仅 ACP Profile 可提供有序 acpConfig 条目 {id,value}，值必须是服务声明的字符串 ID 或布尔值。"
@@ -67,7 +67,12 @@ fn field(profile: &AgentSpawnProfile, mode: DelegationMode, name: &str) -> Field
     let review = native && profile.workspace_mode == AgentWorkspaceMode::Review;
     match name {
         "parallel" if !native || mode != DelegationMode::Automatic => Forbidden,
-        "modelSelection" if native && mode == DelegationMode::Automatic => Required,
+        "modelSelection"
+            if (native || profile.requires_model_selection)
+                && mode == DelegationMode::Automatic =>
+        {
+            Required
+        }
         "modelSelection" if mode == DelegationMode::Automatic => Optional,
         "reviewTargetAgentId" if review => Required,
         "reviewFeedback" if review => Optional,
@@ -172,6 +177,7 @@ mod tests {
                 profile_id: "review".into(),
                 backend: pl_protocol::AgentBackendKind::Native,
                 workspace_mode: AgentWorkspaceMode::Review,
+                requires_model_selection: false,
             }],
             DelegationMode::Automatic,
         )
@@ -201,26 +207,31 @@ mod tests {
                         profile_id: "native".into(),
                         backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Directory,
+                        requires_model_selection: false,
                     },
                     AgentSpawnProfile {
                         profile_id: "acp".into(),
                         backend: pl_protocol::AgentBackendKind::Acp,
                         workspace_mode: AgentWorkspaceMode::Directory,
+                        requires_model_selection: false,
                     },
                     AgentSpawnProfile {
                         profile_id: "review".into(),
                         backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Review,
+                        requires_model_selection: false,
                     },
                     AgentSpawnProfile {
                         profile_id: "worktree".into(),
                         backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Worktree,
+                        requires_model_selection: false,
                     },
                     AgentSpawnProfile {
                         profile_id: "unrestricted".into(),
                         backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Unrestricted,
+                        requires_model_selection: false,
                     },
                 ],
                 mode,
@@ -310,6 +321,7 @@ mod tests {
                 profile_id: "external".into(),
                 backend: pl_protocol::AgentBackendKind::Acp,
                 workspace_mode: AgentWorkspaceMode::Unrestricted,
+                requires_model_selection: false,
             }],
             DelegationMode::Automatic,
         )
@@ -331,5 +343,51 @@ mod tests {
                 .iter()
                 .any(|name| name == "modelSelection")
         );
+    }
+
+    #[test]
+    fn automatic_acp_entries_require_selection_without_granting_native_arguments() {
+        let definition = declaration(
+            &[
+                AgentSpawnProfile {
+                    profile_id: "from-host".into(),
+                    backend: pl_protocol::AgentBackendKind::Acp,
+                    workspace_mode: AgentWorkspaceMode::Directory,
+                    requires_model_selection: true,
+                },
+                AgentSpawnProfile {
+                    profile_id: "user-preset".into(),
+                    backend: pl_protocol::AgentBackendKind::Acp,
+                    workspace_mode: AgentWorkspaceMode::Directory,
+                    requires_model_selection: false,
+                },
+            ],
+            DelegationMode::Automatic,
+        )
+        .unwrap()
+        .unwrap();
+        let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
+            panic!("spawn must declare JSON input");
+        };
+        for (branch, expected) in [(0, true), (1, false)] {
+            assert_eq!(
+                schema["oneOf"][branch]["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|name| name == "modelSelection"),
+                expected,
+            );
+            assert_eq!(schema["oneOf"][branch]["properties"]["parallel"], false);
+        }
+        let fields = schema["properties"].as_object().unwrap();
+        for forbidden in [
+            "writablePaths",
+            "reviewTargetAgentId",
+            "reviewFeedback",
+            "acpConfig",
+        ] {
+            assert!(!fields.contains_key(forbidden));
+        }
     }
 }

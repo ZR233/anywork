@@ -5,7 +5,7 @@ use std::{
     num::NonZeroU32,
 };
 
-use crate::config::{AcpServiceDefinition, AgentProfileCatalog, ConfigRuntime};
+use crate::config::{AcpDefinitionEntry, AcpServiceDefinition, AgentProfileCatalog, ConfigRuntime};
 use crate::studio::runtime::acp_accounts::{AcpAccountRuntime, AcpModelChoice, is_agy_account};
 use crate::{
     DelegationModelCapability as Capability, DelegationModelDetail, DelegationModelDetails,
@@ -68,21 +68,40 @@ impl<'a> SelectionAccount<'a> {
 pub(crate) struct SelectionScope {
     native_profiles: Vec<String>,
     acp: Option<AcpAccountRuntime>,
-    acp_accounts: BTreeMap<String, (AcpServiceDefinition, Vec<String>)>,
+    acp_accounts: BTreeMap<String, (AcpDefinitionEntry, Vec<String>)>,
 }
 
 impl SelectionScope {
     pub(super) fn new(
         config: &ConfigRuntime,
         frozen: &AgentProfileCatalog,
+        automatic_acp: &BTreeMap<String, u64>,
         acp: Option<AcpAccountRuntime>,
     ) -> Result<Self> {
         // The caller's catalog reflects its real dispatch permissions (e.g. no
         // review under an ACP parent). Do not add profiles enabled after assembly.
-        let current = config
-            .agent_profiles_snapshot()?
-            .catalog
-            .executable(crate::DelegationMode::Automatic)?;
+        config.with_acp_snapshot(|_, accounts| -> Result<Self> {
+            let current = config
+                .agent_profiles_snapshot()?
+                .catalog
+                .executable(crate::DelegationMode::Automatic)?;
+            Ok(Self::from_catalogs(
+                &current,
+                frozen,
+                automatic_acp,
+                accounts,
+                acp,
+            ))
+        })?
+    }
+
+    fn from_catalogs(
+        current: &AgentProfileCatalog,
+        frozen: &AgentProfileCatalog,
+        automatic_acp: &BTreeMap<String, u64>,
+        accounts: &crate::config::AcpDefinitionsSnapshot,
+        acp: Option<AcpAccountRuntime>,
+    ) -> Self {
         let mut scope = Self {
             native_profiles: Vec::new(),
             acp,
@@ -90,28 +109,30 @@ impl SelectionScope {
         };
         for profile in &frozen.profiles {
             let id = &profile.definition.definition_id;
-            let Some(candidate) = current.profiles.iter().find(|candidate| {
+            let candidate = current.profiles.iter().find(|candidate| {
                 candidate.definition.definition_id == *id
                     && candidate.workspace_mode == profile.workspace_mode
-                    && candidate.binding.backend() == profile.binding.backend()
-            }) else {
-                continue;
-            };
-            match (&profile.binding, &candidate.binding) {
-                (crate::AgentBinding::Native(_), crate::AgentBinding::Native(_)) => {
+            });
+            match &profile.binding {
+                crate::AgentBinding::Native(_)
+                    if candidate.is_some_and(|candidate| matches!(candidate.binding, crate::AgentBinding::Native(_))) =>
+                {
                     scope.native_profiles.push(id.clone());
                 }
-                (crate::AgentBinding::Acp(old), crate::AgentBinding::Acp(new))
-                    if scope.acp.is_some() && old.account_id == new.account_id =>
-                {
-                    if let Ok((resolved, definition)) = config.resolve_acp_child_profile(id)
-                        && definition.id == old.account_id
-                        && resolved.workspace_mode == profile.workspace_mode
+                crate::AgentBinding::Acp(binding) if scope.acp.is_some() => {
+                    if let Some(entry) = accounts.definitions.get(&binding.account_id)
+                        && entry.definition.enabled
+                        && match automatic_acp.get(id) {
+                            Some(revision) => *revision == entry.connection_revision,
+                            None => candidate.is_some_and(|candidate| {
+                                matches!(&candidate.binding, crate::AgentBinding::Acp(current) if current.account_id == binding.account_id)
+                            }),
+                        }
                     {
                         scope
                             .acp_accounts
-                            .entry(definition.id.clone())
-                            .or_insert_with(|| (definition, Vec::new()))
+                            .entry(binding.account_id.clone())
+                            .or_insert_with(|| (entry.clone(), Vec::new()))
                             .1
                             .push(id.clone());
                     }
@@ -122,8 +143,9 @@ impl SelectionScope {
         scope.native_profiles.sort();
         for (_, profiles) in scope.acp_accounts.values_mut() {
             profiles.sort();
+            profiles.dedup();
         }
-        Ok(scope)
+        scope
     }
 }
 
@@ -264,14 +286,14 @@ impl DelegationModels {
             let pending = scope
                 .acp_accounts
                 .iter()
-                .filter_map(|(id, (definition, profiles))| {
+                .filter_map(|(id, (entry, profiles))| {
                     let tool_id = SelectionAccount::Acp(id).tool_id();
                     // An explicit refresh always rechecks the authorized named account.
                     // Ordinary reads can avoid probing accounts that cannot match.
                     if account_matches(&tool_id)
-                        && (filter.refresh || acp_may_match_filters(definition, &filter))
+                        && (filter.refresh || acp_may_match_filters(&entry.definition, &filter))
                     {
-                        Some((tool_id, definition.clone(), profiles.clone()))
+                        Some((tool_id, entry.clone(), profiles.clone()))
                     } else {
                         None
                     }
@@ -280,14 +302,15 @@ impl DelegationModels {
             let config = self.config.clone();
             let acp = acp.clone();
             let mut external = stream::iter(pending)
-                .map(move |(tool_id, definition, profiles)| {
+                .map(move |(tool_id, entry, profiles)| {
                     let config = config.clone();
                     let acp = acp.clone();
                     let filter = filter.clone();
                     async move {
-                        let result = acp_choices(&config, &acp, &definition, filter.refresh).await;
+                        let definition = &entry.definition;
+                        let result = acp_choices(&config, &acp, &entry, filter.refresh).await;
                         match result {
-                            Ok(choices) => Ok(acp_candidates(tool_id, &definition, &profiles, choices, &filter, at)),
+                            Ok(choices) => Ok(acp_candidates(tool_id, definition, &profiles, choices, &filter, at)),
                             // Inventory tolerates an unavailable peer; explicit refresh
                             // names one account, so preserve its diagnosis instead.
                             Err(error) => {
@@ -382,16 +405,16 @@ impl DelegationModels {
         let raw_account_id = match self.selection.as_ref().filter(|_| selection_tool) {
             Some(scope) => match SelectionAccount::parse(&request.account_id) {
                 Some(SelectionAccount::Acp(id)) => {
-                    let definition = scope
+                    let entry = scope
                         .acp_accounts
                         .get(id)
-                        .map(|(definition, _)| definition)
+                        .map(|(entry, _)| entry)
                         .ok_or_else(|| crate::StudioError::not_found("Delegation model account"))?;
                     let runtime = scope
                         .acp
                         .as_ref()
                         .ok_or_else(|| crate::StudioError::not_found("Delegation model account"))?;
-                    return acp_detail(&self.config, runtime, definition, request, at).await;
+                    return acp_detail(&self.config, runtime, entry, request, at).await;
                 }
                 Some(SelectionAccount::Native(id)) if !scope.native_profiles.is_empty() => id,
                 _ => return Err(crate::StudioError::not_found("Delegation model account").into()),
@@ -519,22 +542,21 @@ fn metered_overage(policy: &crate::BillingPolicy) -> Option<bool> {
 pub(super) async fn acp_choices(
     config: &ConfigRuntime,
     runtime: &AcpAccountRuntime,
-    definition: &AcpServiceDefinition,
+    entry: &AcpDefinitionEntry,
     refresh: bool,
 ) -> Result<Vec<AcpModelChoice>> {
+    let definition = &entry.definition;
     let current = || {
         config
-            .read_acp_definitions()
-            .definitions
-            .get(&definition.id)
-            .is_some_and(|entry| entry.definition == *definition)
+            .resolve_acp_definition(&definition.id, entry.connection_revision)
+            .is_ok_and(|new| new == *definition)
     };
     anyhow::ensure!(
         current(),
         "ACP account definition changed; read the candidate directory again"
     );
     let choices = runtime
-        .delegation_model_choices(&definition.id, refresh)
+        .delegation_model_choices(&definition.id, entry.connection_revision, refresh)
         .await?;
     // A concurrent edit can replace the launch (including the provider) under
     // the same saved account ID. Never attach the old identity to that result.
@@ -656,11 +678,12 @@ fn acp_candidates(
 async fn acp_detail(
     config: &ConfigRuntime,
     runtime: &AcpAccountRuntime,
-    definition: &AcpServiceDefinition,
+    entry: &AcpDefinitionEntry,
     request: GetDelegationModelRequest,
     at: i64,
 ) -> Result<DelegationModelDetail> {
-    let choice = acp_choices(config, runtime, definition, false)
+    let definition = &entry.definition;
+    let choice = acp_choices(config, runtime, entry, false)
         .await
         .map_err(|_| {
             crate::StudioError::new(

@@ -12,16 +12,15 @@ use anyhow::{Context, Result, ensure};
 use pl_model::config::ModelUsdRates;
 use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
-    AcpAccountUpdate, AgentBinding, AgentWorkspaceMode, DelegationMode, DelegationModelDetails,
-    DelegationModelList, DelegationModelResult, ThreadWorkspaceMode, UpdateAcpAccountRequest,
-    config::UserAgentProfile,
+    AcpAccountUpdate, AgentBinding, AgentProfile, AgentWorkspaceMode, DelegationMode,
+    DelegationModelDetails, DelegationModelList, DelegationModelResult, ThreadWorkspaceMode,
+    UpdateAcpAccountRequest,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 use support::Environment;
 
 const NAME: &str = "agy live acceptance";
-const PROFILE: &str = "agy-live-acceptance-profile";
 const ACCOUNT: &str = "agy-live-acceptance";
 // One Program performs the real cold list and gets every result in batches.
 // The selected accountId is copied from list, never constructed or printed.
@@ -41,7 +40,7 @@ for _, model in ipairs(account.models) do
   end
 end
 if #batch > 0 then table.insert(details, tools.get_delegation_models{models=batch}) end
-return {list=list, details=details}"#;
+return {list=list, details=details, profiles=tools.list_agent_profiles{}}"#;
 
 fn cache(home: &Path) -> Result<Value> {
     let files = std::fs::read_dir(home.join("data/acp-config-cache"))?
@@ -81,11 +80,28 @@ fn check(provider: &pl_provider_fixture::FixtureServer, call: &str) -> Result<De
         .iter()
         .find(|a| a.account_name == NAME)
         .context("agy account missing from tool result")?;
+    let [profile_id] = account.profile_ids.as_slice() else {
+        anyhow::bail!("expected one agy execution entry without a user preset");
+    };
+    let profiles: Vec<AgentProfile> =
+        serde_json::from_value(receipt["profiles"]["profiles"].clone())?;
+    let profile = profiles
+        .iter()
+        .find(|profile| &profile.definition.definition_id == profile_id)
+        .context("agy execution entry is missing from list_agent_profiles")?;
     ensure!(
-        account.profile_ids.iter().any(|id| id == PROFILE),
-        "agy profile not dispatchable"
+        profile.enabled
+            && profile.workspace_mode == AgentWorkspaceMode::Directory
+            && matches!(&profile.binding, AgentBinding::Acp(binding) if binding.account_id == ACCOUNT),
+        "agy execution entry must be a directory bound to the configured account"
     );
-    ensure!(!account.models.is_empty(), "agy returned no models");
+    ensure!(
+        account
+            .models
+            .iter()
+            .any(|model| model.model_id == "gemini-helium"),
+        "agy did not return gemini-helium"
+    );
     let batches: Vec<DelegationModelDetails> = serde_json::from_value(receipt["details"].clone())?;
     let results: Vec<_> = batches
         .into_iter()
@@ -203,21 +219,6 @@ async fn agy_discovery_details_and_restart_cache() -> Result<()> {
                 billing_policy: None,
             },
         })?;
-        env.runtime.settings().save_user_agent_profile(
-            "save-agy-live-profile".into(),
-            None,
-            PROFILE,
-            &UserAgentProfile {
-                enabled: true,
-                display_name: "agy live".into(),
-                description: "Live acceptance".into(),
-                when_to_use: "Live acceptance".into(),
-                binding: AgentBinding::Acp(pl_studio_runtime::AcpAgentConfig {
-                    account_id: ACCOUNT.into(),
-                }),
-                workspace_mode: AgentWorkspaceMode::Directory,
-            },
-        )?;
         ensure!(
             !env.home.join("data/acp-config-cache").exists(),
             "cache is not cold"
@@ -257,13 +258,22 @@ async fn agy_discovery_details_and_restart_cache() -> Result<()> {
                     == after["configuration"]["observation"]["observationId"],
             "restart list performed a new probe"
         );
-        let models = |list: &DelegationModelList| {
-            list.accounts
-                .iter()
-                .find(|a| a.account_name == NAME)
-                .map(|a| a.models.clone())
-        };
-        ensure!(models(&first) == models(&second), "restarted list changed");
+        let first = first
+            .accounts
+            .iter()
+            .find(|a| a.account_name == NAME)
+            .context("cold agy group")?;
+        let second = second
+            .accounts
+            .iter()
+            .find(|a| a.account_name == NAME)
+            .context("restarted agy group")?;
+        ensure!(
+            first.account_id == second.account_id
+                && first.profile_ids == second.profile_ids
+                && first.models == second.models,
+            "restarted agy candidate identities or models changed"
+        );
         Ok(())
     }
     .await;

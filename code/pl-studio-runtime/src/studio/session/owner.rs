@@ -132,7 +132,7 @@ impl super::agents::StudioAgentHost {
         use pl_tool::collaboration::control::ControlError;
         let models = self
             .query_services(&context, true)?
-            .delegation_models(&self.catalog)
+            .delegation_models(&self.catalog, &self.automatic_acp)
             .map_err(|error| ControlError::service(ServiceError(error)))?;
         tokio::select! { biased;
             () = context.cancellation.cancelled() => Err(ControlError::Closed),
@@ -149,7 +149,7 @@ impl super::agents::StudioAgentHost {
         use pl_tool::collaboration::control::ControlError;
         let models = self
             .query_services(&context, true)?
-            .delegation_models(&self.catalog)
+            .delegation_models(&self.catalog, &self.automatic_acp)
             .map_err(|error| ControlError::service(ServiceError(error)))?;
         tokio::select! { biased;
             () = context.cancellation.cancelled() => Err(ControlError::Closed),
@@ -264,6 +264,7 @@ impl StudioSessionOwner {
     fn delegation_models(
         &self,
         profiles: &crate::config::AgentProfileCatalog,
+        automatic_acp: &std::collections::BTreeMap<String, u64>,
     ) -> Result<super::delegation_models::DelegationModels> {
         use super::delegation_models::{DelegationModels, SelectionScope};
         Ok(DelegationModels {
@@ -273,6 +274,7 @@ impl StudioSessionOwner {
             selection: Some(SelectionScope::new(
                 &self.config,
                 profiles,
+                automatic_acp,
                 self.acp_business
                     .as_ref()
                     .map(|business| business.account_runtime().clone()),

@@ -125,21 +125,17 @@ impl AcpAccountRuntime {
     pub(crate) async fn delegation_model_choices(
         &self,
         account_id: &str,
+        revision: u64,
         refresh: bool,
     ) -> Result<Vec<AcpModelChoice>> {
-        let (revision, previous) = {
+        let previous = {
             let registry = self.inner.lock();
-            let slot = registry
-                .slots
-                .get(account_id)
-                .ok_or_else(|| crate::StudioError::not_found("ACP account"))?;
-            let slot = configuration_slot(&registry, account_id, slot.revision)?;
-            let previous = refresh.then(|| {
+            let slot = configuration_slot(&registry, account_id, revision)?;
+            refresh.then(|| {
                 slot.initial_configuration
                     .as_ref()
                     .and_then(|entry| entry.probe_generation)
-            });
-            (slot.revision, previous)
+            })
         };
         let definition = self
             .inner

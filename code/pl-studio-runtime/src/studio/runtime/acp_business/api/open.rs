@@ -41,6 +41,7 @@ pub(super) struct MemberOpen {
     pub(super) identity: crate::AgentThreadIdentity,
     pub(super) project: crate::studio::WorkspaceRecord,
     pub(super) definition: crate::config::AcpServiceDefinition,
+    pub(super) expected_connection_revision: Option<u64>,
     pub(super) session_record: SessionDirectoryRecord,
     pub(super) previous: Option<AgentDirectoryRecord>,
     pub(super) intent: AcpOpenIntent,
@@ -177,6 +178,7 @@ impl AcpBusinessOwner {
             identity,
             project,
             definition,
+            expected_connection_revision: None,
             session_record: member.session,
             previous: Some(member.agent.clone()),
             intent: AcpOpenIntent::Load {
@@ -203,6 +205,7 @@ impl AcpBusinessOwner {
         request: &crate::session::ChildThreadRequest,
         profile: &crate::AgentProfile,
         definition: crate::config::AcpServiceDefinition,
+        expected_connection_revision: Option<u64>,
         has_explicit_config: bool,
     ) -> Result<OpenedChild> {
         ensure!(
@@ -230,6 +233,7 @@ impl AcpBusinessOwner {
             identity: identity.clone(),
             project: prepared.project,
             definition,
+            expected_connection_revision,
             session_record: prepared.parent.session,
             previous: None,
             intent: AcpOpenIntent::New,
@@ -355,6 +359,7 @@ impl AcpBusinessOwner {
             identity,
             project,
             definition,
+            expected_connection_revision,
             mut session_record,
             previous,
             intent,
@@ -422,7 +427,7 @@ impl AcpBusinessOwner {
                 let operation = std::panic::AssertUnwindSafe(async {
                     let account = business
                         .connections
-                        .acquire_for_business(&definition)
+                        .acquire_for_business(&definition, expected_connection_revision)
                         .map_err(|_| {
                             projection::preparation("ACP account connection is closing or stale")
                         })?;

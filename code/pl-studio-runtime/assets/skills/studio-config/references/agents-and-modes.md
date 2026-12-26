@@ -23,7 +23,7 @@ routes remain frozen. These defaults do not require a new configuration key.
 Store each UTF-8 TOML file at `<studio-home>/agents/<profile-id>.toml`.
 The filename supplies the ID; use 1–64 lowercase ASCII letters, digits, `-` or `_`.
 Built-in child IDs and root IDs are reserved. Current schema is `3`.
-All four built-in child Profiles are Native. ACP Profiles are user-defined and can
+All four built-in child Profiles are Native. Custom ACP Profiles can
 be created and edited either in the GUI Agents settings or in these TOML files.
 
 ```toml
@@ -72,8 +72,11 @@ In both `profile` and `automatic` modes an ACP child uses the account bound to i
 Profile. In `automatic` mode, select a compatible Profile from the candidate
 account's `profileIds`. Pass `modelSelection` using that account's `accountId`,
 `modelId` and a listed `effort` when available. Copy tool IDs verbatim; do not
-write them back to account files. A service without model selection can use its
-default. In `profile` mode the route stays fixed. For ACP, choose
+write them back to account files. In automatic mode an enabled ACP account
+can receive tasks through a host-provided `directory` entry without a saved
+Profile. That entry requires `modelSelection`. A custom Profile can use the
+default of a service without model selection. In `profile` mode the route stays
+fixed. For custom ACP Profiles, choose
 `unrestricted`, `directory`, or `worktree`, not `review`. Do not pass
 `writablePaths`, `parallel=true`, `reviewTargetAgentId`,
 `reviewFeedback`, or Native workflow arguments to an ACP child.
