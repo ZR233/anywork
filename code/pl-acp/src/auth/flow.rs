@@ -230,6 +230,7 @@ impl Session<'_> {
                     let initial_configuration = super::ProbeConfiguration {
                         session_id,
                         config_options: snapshot.config_options,
+                        legacy_available_models: snapshot.legacy_available_models,
                         modes: snapshot.modes,
                     };
                     let report = match probe {

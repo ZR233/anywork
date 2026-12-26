@@ -152,6 +152,11 @@ impl AcpAccountInner {
             slot.usage = None;
             if intentional_upgrade {
                 slot.initial_configuration = None;
+                slot.config_cache_loaded = true;
+                slot.discard_configuration_from = slot
+                    .operation
+                    .as_ref()
+                    .map(|operation| operation.generation);
             }
             if slot.operation.is_none() {
                 slot.state = AcpAuthState::Unchecked;

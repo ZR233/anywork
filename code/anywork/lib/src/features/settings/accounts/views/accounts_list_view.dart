@@ -85,9 +85,15 @@ class AccountsListView extends StatelessWidget {
     );
 
     final showCategoryCounts = value.totalCount > 0;
-    Widget categoryChip(AccountListCategory category, String label, int count) {
+    Widget categoryChip(
+      AccountListCategory category,
+      String label, [
+      int? count,
+    ]) {
       final selected = value.category == category;
-      final text = showCategoryCounts ? '$label · $count' : label;
+      final text = showCategoryCounts && count != null
+          ? '$label · $count'
+          : label;
       return ChoiceChip(
         key: ValueKey<String>(AccountViewKeyValues.categoryChip(category.name)),
         label: Text(
@@ -169,14 +175,20 @@ class AccountsListView extends StatelessWidget {
                         value.totalCount,
                       ),
                       categoryChip(
-                        AccountListCategory.acp,
-                        l10n.accountsCategoryAcp,
-                        value.acpCount,
+                        AccountListCategory.subscription,
+                        l10n.settingsBillingSubscription,
                       ),
                       categoryChip(
-                        AccountListCategory.native,
-                        l10n.accountsCategoryNative,
-                        value.nativeCount,
+                        AccountListCategory.metered,
+                        l10n.settingsBillingMetered,
+                      ),
+                      categoryChip(
+                        AccountListCategory.noCharge,
+                        l10n.settingsNoCharge,
+                      ),
+                      categoryChip(
+                        AccountListCategory.unknown,
+                        l10n.settingsBillingUnknown,
                       ),
                     ],
                     if (value.upgradableCount > 0)

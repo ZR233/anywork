@@ -255,6 +255,14 @@ void main() {
         of: card,
         matching: find.byType(AccountBrandMark),
       );
+      expect(
+        find.descendant(of: card, matching: find.byType(AccountBillingBadge)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card, matching: find.byType(AccountStatusBadge)),
+        findsNWidgets(2),
+      );
       expect(tester.getTopLeft(subtitle).dx, tester.getTopLeft(title).dx);
       expect(
         tester.getTopLeft(title).dx,
@@ -269,9 +277,9 @@ void main() {
         findsOneWidget,
       );
 
-      // Filter to Native only, then back to ACP.
+      // Filter by effective billing, independently of account protocol.
       await tester.tap(
-        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('native'))),
+        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('metered'))),
       );
       await tester.pumpAndSettle();
       expect(find.byType(AccountListItem), findsOneWidget);
@@ -279,7 +287,7 @@ void main() {
       expect(find.text('Gamma'), findsNothing);
 
       await tester.tap(
-        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('acp'))),
+        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('unknown'))),
       );
       await tester.pumpAndSettle();
       expect(find.byType(AccountListItem), findsOneWidget);

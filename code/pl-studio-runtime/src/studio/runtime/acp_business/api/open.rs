@@ -121,6 +121,10 @@ impl PendingOpen {
 }
 
 impl AcpBusinessOwner {
+    pub(crate) fn account_runtime(&self) -> &crate::studio::runtime::AcpAccountRuntime {
+        &self.connections
+    }
+
     /// Only register or join the original incarnation under the member permits.
     /// The caller awaits `completion` outside those permits, then revalidates it.
     pub(crate) async fn begin_child_activation(

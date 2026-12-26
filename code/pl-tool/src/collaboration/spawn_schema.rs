@@ -28,18 +28,18 @@ pub(super) fn declaration(
     let input_schema = spawn_schema(profiles, mode, modes.keys().copied())?;
     let routing = match mode {
         DelegationMode::Automatic => {
-            "当前分发模式为 automatic（自动）。仅 Native 目标动态选模：modelSelection 的 accountId 和 modelId 须取自同一候选。若模型声明 effort 候选，必须显式选择其中之一；否则请省略或传 null。跨模型或账号时省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发 Native 子任务的回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
+            "当前分发模式为 automatic（自动）。使用 list_delegation_models：从同一组复制 accountId 与 modelId，并从该组 profileIds 选择 profileId。若声明 reasoningEfforts，必须选其中一个 effort；否则省略。不提供模型选项的 ACP 服务使用自身默认值。自动模式禁止 acpConfig。跨模型或账号时省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发 Native 子任务的回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
         }
         DelegationMode::Profile => {
-            "当前分发模式为 profile（固定）。Native 目标使用 Profile 配置的路由，禁止传入 modelSelection。"
+            "当前分发模式为 profile（固定）。使用 Profile 配置的路由或账号，禁止 modelSelection。仅 ACP Profile 可提供有序 acpConfig 条目 {id,value}，值必须是服务声明的字符串 ID 或布尔值。"
         }
     };
     const SUMMARY: &str =
         pl_agent_tool::checked_tool_description("创建具有独立上下文的直接子智能体。");
     let description = format!(
         "{SUMMARY}\n\n仅支持直接子智能体，不支持递归派发。按 profileId 选择 oneOf 分支。{routing}\
-         ACP Profile 在两种模式下均使用绑定账号，禁止 modelSelection、writablePaths、parallel 和结构化审查。\
-         新建同账号 ACP 子智能体时尽力继承父会话已保存的配置。可传有序 acpConfig 条目 {{id,value}}，使用服务声明的字符串值 ID 或布尔值。仅在目录发布并逐项回读、全量复核显式配置后才提交首条 prompt。首配失败保留已创建成员，messageAccepted=false。Native 不接受 acpConfig。\
+         ACP Profile 在两种模式下均使用绑定账号，禁止 writablePaths、parallel 和结构化审查。\
+         新建同账号 ACP 子智能体时尽力继承父会话已保存的配置。仅在目录发布并逐项回读、全量复核显式配置后才提交首条 prompt。首配失败保留已创建成员，messageAccepted=false。\
          writablePaths 仅对 Native directory Profile 可选：省略表示整个工作区可写，[] 表示业务目录只读，但本 Thread 的 scratch/artifacts 仍可写。reviewTargetAgentId 仅对 Native review Profile 必填，必须为被审查的直接子智能体 agentId，宿主采用该成员的冻结工作区。\
          \nspawn_agent 成功仅代表任务已受理，不代表完成。保留回执中的 backend、agentId 和精确 runRef；observationError 表示父级观察登记失败，不撤销受理。失败或结果未知时禁止自动重放。\
          ACP 父会话用 anywork_wait 和收到的游标观察 runRef；需要全部完成时传入 until=all 和这些 runRefs，不轮询成员列表。Native 父会话由宿主在终态报告到达时自动唤醒，无需调用 wait。派发后按需重新发现 send_message、close_agent、evaluate_agent；没有子智能体时缺少 close_agent 不阻止派发。\
@@ -68,12 +68,13 @@ fn field(profile: &AgentSpawnProfile, mode: DelegationMode, name: &str) -> Field
     match name {
         "parallel" if !native || mode != DelegationMode::Automatic => Forbidden,
         "modelSelection" if native && mode == DelegationMode::Automatic => Required,
+        "modelSelection" if mode == DelegationMode::Automatic => Optional,
         "reviewTargetAgentId" if review => Required,
         "reviewFeedback" if review => Optional,
         "writablePaths" if native && profile.workspace_mode == AgentWorkspaceMode::Directory => {
             Optional
         }
-        "acpConfig" if !native => Optional,
+        "acpConfig" if !native && mode == DelegationMode::Profile => Optional,
         "modelSelection"
         | "reviewTargetAgentId"
         | "reviewFeedback"
@@ -267,17 +268,27 @@ mod tests {
                 .iter()
                 .find(|branch| branch["properties"]["profileId"]["const"] == "acp")
                 .unwrap();
-            for field in [
-                "modelSelection",
-                "writablePaths",
-                "reviewTargetAgentId",
-                "reviewFeedback",
-            ] {
+            for field in ["writablePaths", "reviewTargetAgentId", "reviewFeedback"] {
                 if envelope.contains_key(field) {
                     assert_eq!(acp["properties"][field], false, "{field} must be rejected");
                 } else {
                     assert!(acp["properties"].get(field).is_none());
                 }
+            }
+            if mode == DelegationMode::Automatic {
+                assert!(!envelope.contains_key("acpConfig"));
+                assert_eq!(acp["properties"]["modelSelection"], true);
+                assert!(
+                    !acp["required"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|field| field == "modelSelection")
+                );
+            } else {
+                assert!(!envelope.contains_key("modelSelection"));
+                assert_eq!(acp["properties"]["acpConfig"], true);
+                assert_eq!(native["properties"]["acpConfig"], false);
             }
             assert!(native["properties"].get("writablePaths").is_some());
             assert_eq!(
@@ -290,5 +301,35 @@ mod tests {
                 mode == DelegationMode::Automatic
             );
         }
+    }
+
+    #[test]
+    fn acp_only_automatic_schema_offers_selection_without_raw_config() {
+        let definition = declaration(
+            &[AgentSpawnProfile {
+                profile_id: "external".into(),
+                backend: pl_protocol::AgentBackendKind::Acp,
+                workspace_mode: AgentWorkspaceMode::Unrestricted,
+            }],
+            DelegationMode::Automatic,
+        )
+        .unwrap()
+        .unwrap();
+        let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
+            panic!("spawn must declare JSON input");
+        };
+        assert_eq!(
+            schema["properties"]["profileId"]["enum"],
+            serde_json::json!(["external"])
+        );
+        assert_eq!(schema["properties"]["modelSelection"]["type"], "object");
+        assert!(schema["properties"].get("acpConfig").is_none());
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "modelSelection")
+        );
     }
 }

@@ -34,6 +34,9 @@ pub(super) struct Slot {
     pub(super) initial_configuration: Option<super::config_cache::ConfigurationObservation>,
     pub(super) config_cache_loaded: bool,
     pub(super) configuration_stale: bool,
+    /// A formal session contradicted the observation while this probe was
+    /// already in flight. Its result may settle authentication but not cache.
+    pub(super) discard_configuration_from: Option<u64>,
     pub(super) configuration_retry_at: i64,
     pub(super) connection_requested: bool,
     /// 已从配置删除但仍持有资源责任的退役记录；不进入已发布快照。
@@ -364,6 +367,7 @@ impl AcpAccountInner {
                         initial_configuration: None,
                         config_cache_loaded: false,
                         configuration_stale: false,
+                        discard_configuration_from: None,
                         configuration_retry_at: 0,
                         connection_requested: false,
                         retired: false,
@@ -406,6 +410,7 @@ impl AcpAccountInner {
             slot.initial_configuration = None;
             slot.config_cache_loaded = false;
             slot.configuration_stale = false;
+            slot.discard_configuration_from = None;
             slot.configuration_retry_at = 0;
             // 旧 owner 仍被占用时，新代次显示为 busy 非终态，不能谎称空闲。
             slot.state = match pending.as_ref() {
@@ -608,7 +613,9 @@ impl AcpAccountInner {
             }
             match &slot.state {
                 AcpAuthState::Verified { .. } => {
-                    if let Some(configuration) = configuration {
+                    if let Some(configuration) = configuration
+                        && slot.discard_configuration_from != Some(generation)
+                    {
                         slot.initial_configuration = Some(configuration);
                         slot.config_cache_loaded = true;
                         slot.configuration_stale = false;
@@ -619,8 +626,12 @@ impl AcpAccountInner {
                     if failure.code == crate::AcpAuthFailureCode::Authentication =>
                 {
                     slot.initial_configuration = None;
+                    slot.config_cache_loaded = true;
                 }
                 _ => {}
+            }
+            if slot.discard_configuration_from == Some(generation) {
+                slot.discard_configuration_from = None;
             }
         }
         registry.bump();
@@ -667,6 +678,7 @@ mod tests {
             initial_configuration: None,
             config_cache_loaded: false,
             configuration_stale: false,
+            discard_configuration_from: None,
             configuration_retry_at: 0,
             connection_requested: false,
             retired: false,
@@ -700,6 +712,7 @@ mod tests {
                     initial_configuration: None,
                     config_cache_loaded: false,
                     configuration_stale: false,
+                    discard_configuration_from: None,
                     configuration_retry_at: 0,
                     connection_requested: false,
                     retired: false,
@@ -745,6 +758,7 @@ mod tests {
                 initial_configuration: None,
                 config_cache_loaded: false,
                 configuration_stale: false,
+                discard_configuration_from: None,
                 configuration_retry_at: 0,
                 connection_requested: false,
                 retired: false,

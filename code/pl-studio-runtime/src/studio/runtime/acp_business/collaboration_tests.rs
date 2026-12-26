@@ -3072,6 +3072,16 @@ fn peer_prompt_sessions(fixture: &Fixture) -> Result<Vec<String>> {
     }
 }
 
+const PRIVATE_PROBE_CALLS: &str = "session/new\nsession/close\n";
+
+fn peer_probe_calls(fixture: &Fixture) -> Result<String> {
+    match std::fs::read_to_string(fixture.home.path().join("probe-calls")) {
+        Ok(calls) => Ok(calls),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn acp_target(
     identity: &crate::AgentThreadIdentity,
     resources: &super::AcpResources,
@@ -3091,6 +3101,554 @@ fn acp_spawn_request(profile: &str, options: serde_json::Value) -> Result<AgentS
         "message": "first child task",
         "acpConfig": options,
     }))?)
+}
+
+#[tokio::test]
+async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_model_options()
+-> Result<()> {
+    use pl_model::config::{AccountConfig, AccountId};
+    use pl_model::model::CatalogModel;
+    use serde_json::json;
+
+    let fixture = Fixture::new("delegation-model").await?;
+    let scenario = std::panic::AssertUnwindSafe(async {
+        // The root opens business-peer and may prime its configuration. A
+        // different child account stays cold until the candidate inventory.
+        let definitions = fixture.runtime.config_runtime.read_acp_definitions();
+        let mut delegate = definitions.definitions["business-peer"].definition.clone();
+        delegate.id = "delegate-peer".into();
+        fixture
+            .runtime
+            .config_runtime
+            .save_acp_definition(&delegate, None)?;
+        save_acp_profile(
+            &fixture,
+            "acp-child",
+            "delegate-peer",
+            crate::AgentWorkspaceMode::Directory,
+        )?;
+        save_acp_profile(
+            &fixture,
+            "same-account-role",
+            "delegate-peer",
+            crate::AgentWorkspaceMode::Unrestricted,
+        )?;
+        change_delegation_defaults(&fixture)?;
+        let current = fixture.runtime.config_runtime.read()?;
+        fixture
+            .runtime
+            .config_runtime
+            .update(current.revision, |config| {
+                let mut config = config.clone();
+                for id in ["delegate-peer", "acp:delegate-peer"] {
+                    config.models.accounts.insert(
+                        AccountId::new(id)?,
+                        AccountConfig::from_explicit_models(
+                            pl_model::protocol::providers::openai::compatible_endpoint(
+                                "Native compatibility fixture",
+                                "http://127.0.0.1:9",
+                            ),
+                            vec![CatalogModel::compatible("gemini-helium")],
+                        ),
+                    );
+                }
+                Ok(config)
+            })?;
+
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let startup_probes = peer_probe_calls(&fixture)?;
+        let _management = fixture
+            .runtime
+            .delegation()
+            .list_models(Default::default())
+            .await?;
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            startup_probes,
+            "management inventory must not start an ACP probe"
+        );
+        let listed = host
+            .list_delegation_models(call(&host, &caller, "model-list"), Default::default())
+            .await?;
+        let warmed_probes = format!("{startup_probes}{PRIVATE_PROBE_CALLS}");
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            warmed_probes,
+            "the first selector lookup should probe only the cold child account"
+        );
+        let group = |account: &str| -> Result<&crate::DelegationAccountCandidates> {
+            listed
+                .accounts
+                .iter()
+                .find(|group| group.account_id == account)
+                .with_context(|| format!("missing candidate account {account}"))
+        };
+        let acp = group("acp:delegate-peer")?;
+        assert_eq!(acp.profile_ids, ["acp-child", "same-account-role"]);
+        assert_eq!(acp.billing_kind, crate::BillingKind::Unknown);
+        let model = acp
+            .models
+            .iter()
+            .find(|value| value.model_id == "gemini-helium")
+            .context("peer's declared model choice")?;
+        assert_eq!(model.reasoning_efforts, ["shallow", "deep"]);
+        assert!(
+            model.reference_usd_per_mtok.is_none(),
+            "an identically named generic model has no agy quote"
+        );
+        assert!(
+            group("delegate-peer")?
+                .profile_ids
+                .iter()
+                .all(|profile| profile != "acp-child")
+        );
+        assert!(
+            group("native:acp:delegate-peer")?
+                .models
+                .iter()
+                .any(|model| model.model_id == "gemini-helium")
+        );
+
+        let details = |accounts: &[&str]| crate::GetDelegationModelsRequest {
+            models: accounts
+                .iter()
+                .map(|account| crate::GetDelegationModelRequest {
+                    account_id: (*account).into(),
+                    model_id: "gemini-helium".into(),
+                })
+                .collect(),
+            evaluation_page: None,
+        };
+        let batch = host
+            .get_delegation_models(
+                call(&host, &caller, "model-details"),
+                details(&[
+                    "native:acp:delegate-peer",
+                    "acp:delegate-peer",
+                    "delegate-peer",
+                ]),
+            )
+            .await?;
+        assert_eq!(batch.results.len(), 3);
+        for (entry, expected) in batch.results.iter().zip([
+            ("native:acp:delegate-peer", false),
+            ("acp:delegate-peer", true),
+            ("delegate-peer", false),
+        ]) {
+            let crate::DelegationModelResult::Found { detail, .. } = entry else {
+                anyhow::bail!("mixed detail must preserve both namespaces: {entry:?}")
+            };
+            assert_eq!(detail.account_id, expected.0);
+            assert_eq!(detail.descriptor.transport.protocol == "acp", expected.1);
+            if expected.1 {
+                assert_eq!(
+                    detail.descriptor.reasoning.as_ref().unwrap().parameter,
+                    "depth-choice"
+                );
+                assert_eq!(detail.performance.sample_count, 0);
+                assert!(detail.official_usd_price.is_none());
+            }
+        }
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            warmed_probes,
+            "mixed details should reuse the warm model observation"
+        );
+
+        let mut acp_only = host.clone();
+        acp_only
+            .catalog
+            .profiles
+            .retain(|profile| matches!(profile.binding, crate::AgentBinding::Acp(_)));
+        let tools =
+            crate::studio::runtime::acp_host_mcp::program_catalog(Arc::new(acp_only.clone()), None)
+                .await?;
+        for tool in ["list_delegation_models", "get_delegation_models"] {
+            assert!(
+                tools
+                    .iter()
+                    .any(|registration| registration.tool_id() == tool),
+                "{tool}"
+            );
+        }
+        assert!(
+            !tools
+                .iter()
+                .any(|registration| registration.tool_id() == "agent_once")
+        );
+        let acp_only_candidates = acp_only
+            .list_delegation_models(
+                call(&acp_only, &caller, "acp-only-list"),
+                Default::default(),
+            )
+            .await?;
+        assert_eq!(acp_only_candidates.accounts.len(), 1);
+        assert_eq!(acp_only_candidates.accounts[0].account_id, acp.account_id);
+        let blocked = acp_only
+            .get_delegation_models(
+                call(&acp_only, &caller, "acp-only-detail"),
+                details(&["delegate-peer"]),
+            )
+            .await?;
+        assert!(matches!(
+            blocked.results.as_slice(),
+            [crate::DelegationModelResult::Error { .. }]
+        ));
+
+        let request =
+            |account: &str, model: &str, effort: &str, raw_config: bool| -> Result<AgentSpawn> {
+                let mut input = json!({
+                    "profileId": "acp-child",
+                    "taskSummary": "Select the existing peer model",
+                    "message": "test automatic configuration",
+                    "modelSelection": {"accountId":account,"modelId":model,"effort":effort},
+                });
+                if raw_config {
+                    input["acpConfig"] = json!([]);
+                }
+                Ok(serde_json::from_value(input)?)
+            };
+        for (case, account_id, model_id, effort, raw) in [
+            (
+                "wrong-account",
+                "delegate-peer",
+                "gemini-helium",
+                "deep",
+                false,
+            ),
+            (
+                "wrong-external-account",
+                "acp:business-peer",
+                "gemini-helium",
+                "deep",
+                false,
+            ),
+            (
+                "undeclared-model",
+                "acp:delegate-peer",
+                "unseen",
+                "deep",
+                false,
+            ),
+            (
+                "undeclared-effort",
+                "acp:delegate-peer",
+                "gemini-helium",
+                "extreme",
+                false,
+            ),
+            (
+                "mixed-inputs",
+                "acp:delegate-peer",
+                "gemini-helium",
+                "deep",
+                true,
+            ),
+        ] {
+            assert!(
+                Box::pin(host.spawn(
+                    call(&host, &caller, case),
+                    request(account_id, model_id, effort, raw)?
+                ))
+                .await
+                .is_err(),
+                "{case}"
+            );
+        }
+        assert!(!fixture.home.path().join("business-prompts.jsonl").exists());
+        assert!(
+            !fixture
+                .home
+                .path()
+                .join("delegation-configs.jsonl")
+                .exists(),
+            "invalid input must not reach set_config"
+        );
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            warmed_probes,
+            "wrong inputs must not expire the probe"
+        );
+
+        let spawned = Box::pin(host.spawn(
+            call(&host, &caller, "accepted-selection"),
+            request(&acp.account_id, &model.model_id, "deep", false)?,
+        ))
+        .await?;
+        assert!(
+            spawned.receipt.message_accepted && spawned.receipt.run_ref.is_some(),
+            "{spawned:?}"
+        );
+        let child = published_spawn_identity(&fixture, &caller, &spawned)?;
+        let resources = owner
+            .resident_acp(child.thread_id.as_str())?
+            .context("accepted child")?;
+        completion(&resources, 0).await?;
+        let calls = std::fs::read_to_string(fixture.home.path().join("delegation-configs.jsonl"))?;
+        let applied = calls
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(applied.len(), 2);
+        assert_eq!(applied[0][1], "engine-choice");
+        assert_eq!(applied[0][2], "gemini-helium");
+        assert_eq!(applied[1][1], "depth-choice");
+        assert_eq!(applied[1][2], "deep");
+        let paths = fixture.runtime.store.product().paths();
+        let desired = super::saved_config::load(paths, child.thread_id.as_str())?
+            .context("verified automatic selection is durable")?;
+        assert_eq!(desired.selections.len(), 2);
+        assert_eq!(desired.selections[0].id.to_string(), "engine-choice");
+        assert_eq!(desired.selections[1].id.to_string(), "depth-choice");
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            warmed_probes,
+            "successful dispatch should also reuse the warm observation"
+        );
+
+        // The probe's cached value is still known, but this real session no
+        // longer accepts it after setting the model. Do not prompt or retry.
+        std::fs::write(fixture.home.path().join("mode"), "delegation-model-drift")?;
+        let failed = Box::pin(host.spawn(
+            call(&host, &caller, "outdated-selection"),
+            request(&acp.account_id, &model.model_id, "deep", false)?,
+        ))
+        .await?;
+        assert!(!failed.receipt.message_accepted && failed.receipt.run_ref.is_none());
+        assert!(failed.message_error.is_some());
+        let failed_id = published_spawn_identity(&fixture, &caller, &failed)?;
+        assert_ne!(failed_id.agent_id, child.agent_id);
+        assert!(super::saved_config::load(paths, failed_id.thread_id.as_str())?.is_none());
+        let prompts = std::fs::read_to_string(fixture.home.path().join("business-prompts.jsonl"))?;
+        assert_eq!(prompts.lines().count(), 1);
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            warmed_probes,
+            "failed delivery does not itself retry"
+        );
+        let refreshed = host
+            .list_delegation_models(
+                call(&host, &caller, "read-after-drift"),
+                crate::ListDelegationModelsRequest {
+                    account_id: Some(acp.account_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(refreshed.accounts.len(), 1);
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            format!("{warmed_probes}{PRIVATE_PROBE_CALLS}"),
+            "live drift expires the chosen observation"
+        );
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, scenario).await
+}
+
+#[tokio::test]
+async fn automatic_acp_rejects_effort_newly_declared_after_model_switch() -> Result<()> {
+    let fixture = Fixture::new("delegation-model-new-effort").await?;
+    let scenario = std::panic::AssertUnwindSafe(async {
+        save_profile(&fixture)?;
+        change_delegation_defaults(&fixture)?;
+        let (_, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let filter = crate::ListDelegationModelsRequest {
+            account_id: Some("acp:business-peer".into()),
+            ..Default::default()
+        };
+        let list = host
+            .list_delegation_models(call(&host, &caller, "discover-no-effort"), filter.clone())
+            .await?;
+        let [account] = list.accounts.as_slice() else {
+            anyhow::bail!("expected the bound ACP account");
+        };
+        let choice = account
+            .models
+            .iter()
+            .find(|value| value.model_id == "gemini-helium")
+            .context("probe should declare the model without effort")?;
+        assert!(choice.reasoning_efforts.is_empty());
+        let request = || -> Result<AgentSpawn> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "profileId": "acp-child",
+                "taskSummary": "Verify live effort declaration",
+                "message": "Start only with verified configuration",
+                "modelSelection": {"accountId": account.account_id, "modelId": choice.model_id},
+            }))?)
+        };
+        let log = fixture.home.path().join("probe-calls");
+        let initial_probe = std::fs::read_to_string(&log)?;
+        assert_eq!(
+            initial_probe.lines().collect::<Vec<_>>(),
+            ["session/new", "session/close"]
+        );
+        let failed = Box::pin(host.spawn(call(&host, &caller, "new-effort"), request()?)).await?;
+        assert!(!failed.receipt.message_accepted && failed.receipt.run_ref.is_none());
+        let error = failed
+            .message_error
+            .as_ref()
+            .context("mismatched effort must block first prompt")?;
+        assert!(
+            error.to_string().contains("effort declaration changed"),
+            "{error:#}"
+        );
+        let child = published_spawn_identity(&fixture, &caller, &failed)?;
+        let paths = fixture.runtime.store.product().paths();
+        assert!(super::saved_config::load(paths, child.thread_id.as_str())?.is_none());
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        let set_options =
+            std::fs::read_to_string(fixture.home.path().join("delegation-configs.jsonl"))?;
+        let mut set_options = set_options.lines();
+        let model_set: serde_json::Value = serde_json::from_str(
+            set_options
+                .next()
+                .context("model set must reach the peer")?,
+        )?;
+        assert!(set_options.next().is_none(), "no implicit effort set");
+        assert_eq!(model_set[1], "engine-choice");
+        assert_eq!(model_set[2], "gemini-helium");
+        assert_eq!(std::fs::read_to_string(&log)?, initial_probe);
+
+        std::fs::write(
+            fixture.home.path().join("mode"),
+            "delegation-model-no-effort",
+        )?;
+        let refreshed = host
+            .list_delegation_models(call(&host, &caller, "rediscover-no-effort"), filter)
+            .await?;
+        assert_eq!(refreshed.accounts.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&log)?,
+            initial_probe.repeat(2),
+            "the mismatch must age out the observation"
+        );
+        let accepted =
+            Box::pin(host.spawn(call(&host, &caller, "really-no-effort"), request()?)).await?;
+        assert!(
+            accepted.receipt.message_accepted && accepted.receipt.run_ref.is_some(),
+            "{accepted:?}"
+        );
+        let child = published_spawn_identity(&fixture, &caller, &accepted)?;
+        let desired = super::saved_config::load(paths, child.thread_id.as_str())?
+            .context("model-only DesiredConfig")?;
+        assert_eq!(desired.selections.len(), 1);
+        assert_eq!(desired.selections[0].id.to_string(), "engine-choice");
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, scenario).await
+}
+
+#[tokio::test]
+async fn explicit_acp_model_refresh_probes_the_named_account_before_applying_filters() -> Result<()>
+{
+    let fixture = Fixture::new("delegation-model").await?;
+    let scenario = std::panic::AssertUnwindSafe(async {
+        save_profile(&fixture)?;
+        change_delegation_defaults(&fixture)?;
+        let (_, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let mut expected_calls = peer_probe_calls(&fixture)?;
+        let filters = [
+            crate::ListDelegationModelsRequest {
+                min_context_window: Some(1),
+                ..Default::default()
+            },
+            crate::ListDelegationModelsRequest {
+                billing_kind: Some(crate::BillingKind::Metered),
+                ..Default::default()
+            },
+            crate::ListDelegationModelsRequest {
+                capabilities: vec![crate::DelegationModelCapability::ToolCalling],
+                ..Default::default()
+            },
+        ];
+        for (index, mut filter) in filters.into_iter().enumerate() {
+            filter.account_id = Some("acp:business-peer".into());
+            let skipped = host
+                .list_delegation_models(
+                    call(&host, &caller, &format!("ordinary-filter-{index}")),
+                    filter.clone(),
+                )
+                .await?;
+            assert!(skipped.accounts.is_empty(), "filter {index}");
+            assert_eq!(
+                peer_probe_calls(&fixture)?,
+                expected_calls,
+                "ordinary read must not probe for filter {index}"
+            );
+            filter.refresh = true;
+            let refreshed = host
+                .list_delegation_models(
+                    call(&host, &caller, &format!("refreshed-filter-{index}")),
+                    filter,
+                )
+                .await?;
+            assert!(
+                refreshed.accounts.is_empty(),
+                "probe results still obey filter {index}"
+            );
+            expected_calls.push_str(PRIVATE_PROBE_CALLS);
+            assert_eq!(
+                peer_probe_calls(&fixture)?,
+                expected_calls,
+                "explicit refresh must run exactly one probe for filter {index}",
+            );
+        }
+        let unfiltered = host
+            .list_delegation_models(
+                call(&host, &caller, "unfiltered-after-refresh"),
+                crate::ListDelegationModelsRequest {
+                    account_id: Some("acp:business-peer".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let [account] = unfiltered.accounts.as_slice() else {
+            anyhow::bail!("the refreshed account must remain visible without hard filters");
+        };
+        assert_eq!(account.account_id, "acp:business-peer");
+        assert_eq!(account.billing_kind, crate::BillingKind::Unknown);
+        let model = account
+            .models
+            .iter()
+            .find(|model| model.model_id == "gemini-helium")
+            .context("the refreshed model must be visible in the warm inventory")?;
+        assert!(
+            model.official_usd_per_mtok.is_none() && model.reference_usd_per_mtok.is_none(),
+            "a generic peer must not gain agy reference prices for a matching model name"
+        );
+        assert_eq!(peer_probe_calls(&fixture)?, expected_calls);
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, scenario).await
+}
+
+#[tokio::test]
+async fn automatic_acp_without_a_model_option_accepts_the_service_default() -> Result<()> {
+    let fixture = Fixture::new("probe-empty").await?;
+    let scenario = std::panic::AssertUnwindSafe(async {
+        save_profile(&fixture)?;
+        change_delegation_defaults(&fixture)?;
+        let (_, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let account = host.list_delegation_models(
+            call(&host, &caller, "no-model-option"),
+            crate::ListDelegationModelsRequest { account_id: Some("acp:business-peer".into()), ..Default::default() },
+        ).await?;
+        assert!(account.accounts.is_empty());
+        let request = serde_json::from_value(serde_json::json!({
+            "profileId":"acp-child", "taskSummary":"Use the service default", "message":"Default child task",
+        }))?;
+        let spawned = Box::pin(host.spawn(call(&host, &caller, "default-acp-child"), request)).await?;
+        assert!(spawned.receipt.message_accepted && spawned.receipt.run_ref.is_some(), "{spawned:?}");
+        Ok(())
+    }).catch_unwind().await;
+    close_fixture(&fixture, scenario).await
 }
 
 fn published_spawn_identity(
@@ -3140,6 +3698,15 @@ async fn invalid_acp_config_keeps_child_published_without_prompt_or_desired_conf
         save_profile(&fixture)?;
         let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
         configure_parent_format(&fixture, &owner, &caller).await?;
+        let model_override = serde_json::from_value(json!({
+            "profileId":"acp-child", "taskSummary":"Disallowed fixed-mode override",
+            "message":"Do not submit", "modelSelection":{"accountId":"acp:business-peer","modelId":"any"}
+        }))?;
+        assert!(
+            Box::pin(host.spawn(call(&host, &caller, "fixed-model-override"), model_override))
+                .await
+                .is_err()
+        );
         for (case, mode, options, error_text) in [
             (
                 "unknown-id",
@@ -3247,6 +3814,7 @@ async fn missing_spawn_profile_and_removed_acp_account_do_not_reserve_children()
             "soon-removed",
             crate::AgentWorkspaceMode::Directory,
         )?;
+        save_host_mcp_native_profile(&fixture, "http://127.0.0.1:9".into())?;
         let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
         let missing = host
             .spawn(
@@ -3266,6 +3834,27 @@ async fn missing_spawn_profile_and_removed_acp_account_do_not_reserve_children()
                 )) if message.contains("absent-profile")
             ),
             "{missing:?}"
+        );
+        assert_eq!(fixture.business_sessions()?.len(), 1);
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+
+        assert!(host.catalog.profiles.iter().any(|profile| {
+            profile.definition.definition_id == "host-mcp-native"
+                && matches!(profile.binding, crate::AgentBinding::Native(_))
+        }));
+        let native_with_acp_config = host
+            .spawn(
+                call(&host, &caller, "native-with-acp-config"),
+                acp_spawn_request("host-mcp-native", serde_json::json!([]))?,
+            )
+            .await
+            .expect_err("real Native Profile must reject even empty ACP configuration");
+        assert!(
+            native_with_acp_config
+                .to_string()
+                .contains("Native targets reject ACP session configuration"),
+            "{native_with_acp_config:#}"
         );
         let accounts = config.read_acp_definitions();
         let entry = &accounts.definitions["soon-removed"];

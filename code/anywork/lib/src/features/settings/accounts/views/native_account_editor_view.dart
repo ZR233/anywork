@@ -157,13 +157,11 @@ class NativeAccountEditorView extends StatelessWidget {
                 value: value,
                 onChanged: onFieldChanged,
                 hideApiCredentials: usesChatGpt,
-                billingControl: usesChatGpt
-                    ? null
-                    : AccountBillingControl(
-                        value: value.billing,
-                        onChanged: onBillingChanged,
-                        onReset: onResetBilling,
-                      ),
+                billingControl: AccountBillingControl(
+                  value: value.billing,
+                  onChanged: onBillingChanged,
+                  onReset: onResetBilling,
+                ),
                 onRemoteCompactionPolicyChanged:
                     onRemoteCompactionPolicyChanged,
               ),

@@ -135,6 +135,7 @@ pub enum AuthOutcome {
 pub struct ProbeConfiguration {
     pub session_id: crate::session::schema::SessionId,
     pub config_options: Option<Vec<crate::session::schema::SessionConfigOption>>,
+    pub legacy_available_models: Vec<String>,
     pub modes: Option<crate::session::schema::SessionModeState>,
 }
 

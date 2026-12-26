@@ -9938,4 +9938,26 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountResponseIdleTimeoutRange => '请输入 15–3600 秒之间的整数。';
+
+  @override
+  String get acpModelPriceInput => '输入';
+
+  @override
+  String get acpModelPriceOutput => '输出';
+
+  @override
+  String get acpModelPricePlanner => '规划';
+
+  @override
+  String get acpModelPriceExecutor => '默认执行';
+
+  @override
+  String get acpModelPriceUnit => '美元 / 百万 token';
+
+  @override
+  String get acpModelPriceReferenceLabel => '参考';
+
+  @override
+  String get acpModelPriceReference =>
+      '官方 API 参考价，并非 Antigravity 实际收费。默认执行模型可能变化。';
 }

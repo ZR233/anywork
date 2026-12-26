@@ -69,13 +69,17 @@ Native children. Non-root members have no dispatch tools such as `spawn_agent` o
 `agent_once` and cannot create grandchildren.
 
 In both `profile` and `automatic` modes an ACP child uses the account bound to its
-Profile. Only Native Profiles require `modelSelection` when spawned in `automatic`
-mode; Native Profiles in `profile` mode use their fixed route. For ACP, choose
+Profile. In `automatic` mode, select a compatible Profile from the candidate
+account's `profileIds`. Pass `modelSelection` using that account's `accountId`,
+`modelId` and a listed `effort` when available. Copy tool IDs verbatim; do not
+write them back to account files. A service without model selection can use its
+default. In `profile` mode the route stays fixed. For ACP, choose
 `unrestricted`, `directory`, or `worktree`, not `review`. Do not pass
-`modelSelection`, `writablePaths`, `parallel=true`, `reviewTargetAgentId`,
+`writablePaths`, `parallel=true`, `reviewTargetAgentId`,
 `reviewFeedback`, or Native workflow arguments to an ACP child.
 
-To set first-session options, use only the optional ordered `spawn_agent.acpConfig`
+Do not mix `modelSelection` and `acpConfig`. For explicit first-session options
+in fixed mode, use the optional ordered `spawn_agent.acpConfig`
 array, for example `[{"id":"model","value":"gemini-4-hydrogen"}]` if the service
 currently declares those IDs. Use a declared option ID and a declared value ID or
 boolean as appropriate. A new ACP child may inherit its parent's `DesiredConfig`

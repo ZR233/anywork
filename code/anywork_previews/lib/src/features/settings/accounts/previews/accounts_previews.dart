@@ -777,7 +777,7 @@ Widget accountsListManagedAcpNarrowPreview() =>
 Widget accountsListManagedStatesPreview() => accountListPreview(
   AccountListPreviewData(
     canRefresh: true,
-    category: AccountListCategory.acp,
+    category: AccountListCategory.unknown,
     rows: [
       AccountPreviewFixtures.acpManagedUpdateRow,
       AccountPreviewFixtures.acpManagedUpgradingRow.copyWith(

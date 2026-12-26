@@ -2,6 +2,8 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/model_directory.dart';
+import 'package:anywork_client/acp.dart'
+    show AcpModelReference, AcpReferenceRate;
 
 import 'support/accounts_test_runtime.dart';
 
@@ -67,6 +69,26 @@ final class _DirectoryTransport extends AccountsTestTransport {
   Future<AcpAccountCatalogView> loadAcpAccountCatalog() async => _acpCatalog;
 }
 
+final class _ReferenceTransport extends AccountsTestTransport {
+  String? accountId;
+  List<String>? modelIds;
+
+  @override
+  Future<List<AcpModelReference>> readAcpModelReferences({
+    required String accountId,
+    required List<String> modelIds,
+  }) async {
+    this.accountId = accountId;
+    this.modelIds = modelIds;
+    return const [
+      AcpModelReference(
+        modelId: 'gemini-4-neon',
+        quote: AcpReferenceRate('3', '15', 'official'),
+      ),
+    ];
+  }
+}
+
 AccountsTestRuntime _runtime({
   List<AccountSettingsView> native = const [],
   List<AcpAccountSettingsView> acp = const [],
@@ -109,6 +131,24 @@ AcpAuthSnapshotView _auth({
     AcpAuthSnapshotView(revision: revision, updatedAt: 100, accounts: accounts);
 
 void main() {
+  test('ACP reference query crosses the client port with account and exact choices', () async {
+    final transport = _ReferenceTransport();
+    final runtime = AccountsTestRuntime(transport);
+    addTearDown(runtime.close);
+    final input = ['gemini-4-neon', 'unknown'];
+    final result = await runtime.domains.acp.readModelReferences(
+      account: const AcpAccountIdentity('agy-account'),
+      modelIds: input,
+    );
+    input.clear();
+    expect(transport.accountId, 'agy-account');
+    expect(transport.modelIds, ['gemini-4-neon', 'unknown']);
+    expect(() => transport.modelIds!.clear(), throwsUnsupportedError);
+    expect(result.single.modelId, 'gemini-4-neon');
+    expect(result.single.quote!.input, '3');
+    expect(result.single.quote!.source, 'official');
+  });
+
   test('summaries retain both typed branches while templates and auth remain separately owned', () async {
     final runtime = _runtime(
       native: [_nativeAccount('native-1')],

@@ -468,6 +468,7 @@ class AccountCardViewModel extends _$AccountCardViewModel {
               ),
             )
           : AccountRowContent.acp(
+              billing: displayBilling(account.billingKind),
               status:
                   _strings[acpPhase != AcpPresentationPhase.idle
                       ? 'acp.${acpPhase.name}'

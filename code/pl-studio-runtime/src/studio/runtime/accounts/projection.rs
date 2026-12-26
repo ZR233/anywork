@@ -129,6 +129,10 @@ pub(super) fn read_changed(
                             });
                         let brand_key =
                             crate::studio::runtime::acp_accounts::account_brand_key(&account);
+                        let billing_policy = account
+                            .billing_policy
+                            .clone()
+                            .unwrap_or(pl_model::model::BillingPolicy::Unknown);
                         accounts.push(AccountSummary {
                             identity: AccountIdentity::Acp {
                                 account_id: account.account_id,
@@ -139,9 +143,9 @@ pub(super) fn read_changed(
                             chatgpt_connection: None,
                             brand_key,
                             is_default: false,
-                            billing_kind: None,
-                            billing_policy: None,
-                            billing_policy_override: None,
+                            billing_kind: Some(billing_policy.billing_kind()),
+                            billing_policy: Some(billing_policy),
+                            billing_policy_override: account.billing_policy.clone(),
                             credential_ready: None,
                             usage_query_revision: None,
                             native_enabled: None,

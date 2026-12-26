@@ -7,6 +7,7 @@ import '../../models/acp_models.dart';
 import '../../models/acp_install_models.dart';
 import '../../models/acp_local_detection_models.dart';
 import '../../observation/latest_value.dart';
+import 'acp_model_reference.dart';
 
 /// ACP 账号卡片额度刷新的本地协调结算。
 enum AcpUsageRefreshDisposition {
@@ -36,6 +37,11 @@ abstract interface class AcpUsageRefreshRequest {
 }
 
 abstract interface class AcpService {
+  /// Reference prices are scoped to this account and exact server option values.
+  Future<List<AcpModelReference>> readModelReferences({
+    required AcpAccountIdentity account,
+    required List<String> modelIds,
+  });
   ValueObservation<AcpAccountCatalogView> get templates;
   ValueObservation<AccountResource<AcpAuthSnapshotView>> get auth;
   ValueObservation<AccountResource<AcpInstallSnapshotView>> get install;

@@ -639,6 +639,9 @@ pub struct Snapshot {
     pub closing: bool,
     pub config_pending: bool,
     pub config_options: Option<Vec<SessionConfigOption>>,
+    /// Legacy `models.availableModels` IDs from the actual `session/new` response.
+    /// They do not replace or modify the SDK's standard configuration options.
+    pub legacy_available_models: Vec<String>,
     pub modes: Option<SessionModeState>,
     pub active_run: Option<RunId>,
     pub stopping_run: Option<RunId>,

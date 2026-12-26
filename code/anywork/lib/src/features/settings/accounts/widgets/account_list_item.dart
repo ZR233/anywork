@@ -68,7 +68,11 @@ class AccountListItem extends StatelessWidget {
       ),
     );
 
-    final statusBadge = value.enabled == false
+    final billing = switch (value.content) {
+      NativeAccountRowContent(:final billing) => billing,
+      AcpAccountRowContent(:final billing) => billing,
+    };
+    final connectionBadge = value.enabled == false
         ? AccountStatusBadge(
             label: l10n.accountsDisabled,
             background: scheme.surfaceContainerHighest,
@@ -80,12 +84,9 @@ class AccountListItem extends StatelessWidget {
                 label: chatGptConnectionLabel(l10n, chatGptConnection),
                 background: scheme.surfaceContainerHighest,
                 indicator: scheme.onSurfaceVariant,
-                labelLayout: AccountStatusLabelLayout.singleLine,
+                labelLayout: AccountStatusLabelLayout.wrap,
               ),
-            NativeAccountRowContent(:final billing) => AccountBillingBadge(
-              billing: billing,
-              labelLayout: AccountStatusLabelLayout.singleLine,
-            ),
+            NativeAccountRowContent() => null,
             AcpAccountRowContent(:final status, :final phase) => () {
               final style = acpPhaseStyle(context, phase);
               return AccountStatusBadge(
@@ -93,10 +94,21 @@ class AccountListItem extends StatelessWidget {
                 foreground: style.accent,
                 background: style.background,
                 indicator: style.accent,
-                labelLayout: AccountStatusLabelLayout.singleLine,
+                labelLayout: AccountStatusLabelLayout.wrap,
               );
             }(),
           };
+    final statusBadge = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        AccountBillingBadge(
+          billing: billing,
+          labelLayout: AccountStatusLabelLayout.wrap,
+        ),
+        ?connectionBadge,
+      ],
+    );
 
     final actions = value.actions;
     final canToggle =
@@ -240,9 +252,11 @@ class AccountListItem extends StatelessWidget {
                             children: [
                               Expanded(child: detailTarget),
                               const SizedBox(width: 12),
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: statusBadge,
+                              Flexible(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: statusBadge,
+                                ),
                               ),
                             ],
                           )

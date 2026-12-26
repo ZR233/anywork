@@ -1,6 +1,7 @@
 //! A bounded Native explorer call whose result is owned by the invoking program.
 use super::*;
 use crate::session::SessionRuntime;
+use crate::session::delegation_models::SelectionAccount;
 use any_agent::thread::inbox::ThreadMessage;
 use anyhow::{Context, ensure};
 use pl_tool::collaboration::{
@@ -57,6 +58,15 @@ impl Input {
             self.model_selection.is_some() == (mode == crate::DelegationMode::Automatic),
             "modelSelection is required for automatic delegation and forbidden for fixed profiles"
         );
+        if let Some(selection) = &self.model_selection {
+            ensure!(
+                matches!(
+                    SelectionAccount::parse(&selection.account_id),
+                    Some(SelectionAccount::Native(_))
+                ),
+                "agent_once requires a model candidate for its Native explorer profile"
+            );
+        }
         let title = self.task.trim().chars().take(80).collect::<String>();
         self.handoff.require_findings();
         Ok(AgentSpawn {
@@ -69,7 +79,7 @@ impl Input {
             ),
             handoff: self.handoff,
             model_selection: self.model_selection,
-            acp_config: Vec::new(),
+            acp_config: None,
             writable_paths: None,
             review_target_agent_id: None,
             review_feedback: None,
@@ -153,7 +163,7 @@ pub(super) fn register<S: AgentToolSink>(host: Arc<StudioAgentHost>, sink: &mut 
     let mut schema = pl_agent_tool::typed::input_schema_for::<Input>();
     let usage = if host.delegation().mode == crate::DelegationMode::Automatic {
         schema["required"] = serde_json::json!(["task", "modelSelection"]);
-        "tools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model,effort='low'}, timeoutSeconds=180}"
+        "Choose a candidate whose account group includes explorer in profileIds.\ntools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model,effort='low'}, timeoutSeconds=180}"
     } else {
         schema["properties"]
             .as_object_mut()
@@ -330,6 +340,18 @@ mod tests {
         let request = input(routed).request(Automatic).unwrap();
         assert_eq!(request.profile_id, PROFILE);
         assert_eq!(request.model_selection.unwrap().model_id, "test");
+        assert!(
+            input(json!({"task":"scope","modelSelection":{"accountId":"acp:fixture","modelId":"test"}}))
+                .request(Automatic)
+                .is_err()
+        );
+        let reserved_native = input(json!({"task":"scope","modelSelection":{"accountId":"native:acp:fixture","modelId":"test"}}))
+            .request(Automatic)
+            .unwrap();
+        assert_eq!(
+            reserved_native.model_selection.unwrap().account_id,
+            "native:acp:fixture"
+        );
         assert!(
             serde_json::from_value::<Input>(json!({"task":"scope","profileId":"developer"}))
                 .is_err()

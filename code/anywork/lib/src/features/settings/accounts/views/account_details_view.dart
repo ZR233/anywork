@@ -422,14 +422,12 @@ class _NativeDetails extends StatelessWidget {
                   ),
                 ],
               ),
-              if (connection == null) ...[
-                const Divider(),
-                AccountBillingControl(
-                  value: value.billing,
-                  onChanged: onBillingChanged,
-                  onReset: onResetBilling,
-                ),
-              ],
+              const Divider(),
+              AccountBillingControl(
+                value: value.billing,
+                onChanged: onBillingChanged,
+                onReset: onResetBilling,
+              ),
               if (value.advanced.isNotEmpty) const Divider(),
               if (value.advanced.isNotEmpty)
                 ExpansionTile(
