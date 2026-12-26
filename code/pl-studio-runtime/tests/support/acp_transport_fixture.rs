@@ -26,8 +26,20 @@ impl AcpTransportFixture {
     /// Use the real Host MCP from this Cargo invocation's profile when present.
     /// A fallback build is private to this call and is removed after reading it.
     pub fn cargo_host_mcp_binary() -> Result<Vec<u8>> {
-        use std::os::unix::fs::PermissionsExt;
         use std::path::{Path, PathBuf};
+
+        fn is_executable_file(path: &Path) -> bool {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                path.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                path.metadata().is_ok_and(|meta| meta.is_file())
+            }
+        }
 
         let test = std::env::current_exe()?;
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -57,23 +69,21 @@ impl AcpTransportFixture {
         };
         let host_triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
         let binary = "pl-studio-mcp";
+        let binary_file = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
         let target = std::env::var_os("CARGO_TARGET_DIR").map(|path| workspace.join(path));
         let candidates = std::env::var_os("CARGO_BIN_EXE_pl-studio-mcp")
             .map(PathBuf::from)
             .into_iter()
             .chain(option_env!("CARGO_BIN_EXE_pl-studio-mcp").map(PathBuf::from))
-            .chain(profile_dir.map(|dir| dir.join(binary)))
+            .chain(profile_dir.map(|dir| dir.join(&binary_file)))
             .chain(target.iter().flat_map(|dir| {
                 [
-                    dir.join(&host_triple).join(profile).join(binary),
-                    dir.join(profile).join(binary),
+                    dir.join(&host_triple).join(profile).join(&binary_file),
+                    dir.join(profile).join(&binary_file),
                 ]
             }));
         for path in candidates {
-            if path
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-            {
+            if is_executable_file(&path) {
                 return std::fs::read(&path)
                     .with_context(|| format!("read Cargo-built Host MCP at {}", path.display()));
             }
