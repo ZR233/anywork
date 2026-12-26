@@ -54,7 +54,8 @@ fn adopt_wake<T: Eq>(wake: &Wake, observed: T, last_observed: T, failures: usize
     }
 }
 
-/// Reinstalls a member's whole Program catalog on MCP generation or LSP readiness changes.
+/// Reinstalls a member's whole Program catalog on service changes and refreshes
+/// derived automatic ACP entries when account definitions change.
 ///
 /// Exactly one of these runs per physical instance. It holds no resources, publication or
 /// Program lock while it builds a catalog, and it rechecks the physical incarnation and the
@@ -64,6 +65,7 @@ pub(super) struct AcpCatalogInstaller {
     host: Arc<StudioAgentHost>,
     program_owner: AgentHost,
     owner: Option<Arc<ThreadMcpOwner>>,
+    dispatch_config: Option<crate::config::ConfigRuntime>,
     cancellation: CancellationToken,
 }
 
@@ -74,6 +76,7 @@ impl AcpCatalogInstaller {
         host: &Arc<StudioAgentHost>,
         program_owner: &AgentHost,
         cancellation: &CancellationToken,
+        dispatch_config: Option<&crate::config::ConfigRuntime>,
     ) -> Option<(Self, CatalogSources)> {
         let mcp = workspace.mcp_catalog().map(|(catalog, _)| catalog);
         let lsp = workspace
@@ -81,12 +84,15 @@ impl AcpCatalogInstaller {
             .lsp
             .as_ref()
             .map(|lsp| lsp.lease.subscribe_tool_readiness());
-        if mcp.is_none() && lsp.is_none() {
+        let acp_definitions =
+            dispatch_config.map(crate::config::ConfigRuntime::subscribe_acp_definitions);
+        if mcp.is_none() && lsp.is_none() && acp_definitions.is_none() {
             return None;
         }
         let changes = CatalogSources {
             mcp: mcp.as_ref().map(|c| c.changes.clone()),
             lsp,
+            acp_definitions,
         };
         Some((
             Self {
@@ -94,6 +100,7 @@ impl AcpCatalogInstaller {
                 host: host.clone(),
                 program_owner: program_owner.clone(),
                 owner: mcp.map(|c| c.owner),
+                dispatch_config: dispatch_config.cloned(),
                 cancellation: cancellation.clone(),
             },
             changes,
@@ -173,10 +180,19 @@ impl AcpCatalogInstaller {
                 }
             }
             // Building the catalog awaits without holding any resource or publication lock.
-            let catalog = crate::studio::runtime::acp_host_mcp::program_catalog(
-                self.host.clone(),
-                Some(&self.workspace),
-            )
+            let catalog = async {
+                let host = match &self.dispatch_config {
+                    Some(config) => Arc::new(
+                        self.host
+                            .as_ref()
+                            .clone()
+                            .with_latest_automatic_acp(config)?,
+                    ),
+                    None => self.host.clone(),
+                };
+                crate::studio::runtime::acp_host_mcp::program_catalog(host, Some(&self.workspace))
+                    .await
+            }
             .await;
             if changes.current() != observed {
                 continue;

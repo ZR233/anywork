@@ -78,6 +78,26 @@ void main() {
     );
   }
 
+  testWidgets('short detection status stays beside refresh below the program', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      accountAcpEditorPreviewHost(
+        AccountPreviewFixtures.acpEditor.copyWith(
+          source: AcpAccountSource.local,
+          detectionPhase: AcpDetectionPhase.idle,
+        ),
+      ),
+    );
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(AcpAccountEditorView)),
+    );
+    final status = tester.getRect(find.text(l10n.acpDetectionIdle));
+    final refresh = tester.getRect(find.byTooltip(l10n.acpDetectionRefresh));
+    expect(refresh.center.dy, closeTo(status.center.dy, 1));
+    expect(refresh.left - status.right, inInclusiveRange(0, 16));
+  });
+
   testWidgets('other detection facts keep the full message in a tooltip', (
     tester,
   ) async {

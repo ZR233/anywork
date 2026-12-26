@@ -1449,11 +1449,16 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   : null) ??
               _details?.value.failure?.message;
     final inferredBilling =
-        summary?.billingPolicyOverride == null && summary?.billingPolicy != null
+        summary?.billingPolicyOverride == null &&
+            summary?.billingPolicy != null &&
+            draft?.authentication == _baseline?.authentication &&
+            draft?.endpoint == _baseline?.endpoint
         ? summary!.billingPolicy!
         : _key.creating &&
               !_created &&
               template != null &&
+              draft?.authentication ==
+                  account_domain.AccountAuthenticationMethod.apiKey &&
               draft?.endpoint == template.baseUrl
         ? template.defaultBillingPolicy
         : null;

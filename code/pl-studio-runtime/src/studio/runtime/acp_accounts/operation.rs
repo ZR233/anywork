@@ -1,12 +1,13 @@
 //! 一次认证/额度操作租用账户连接，独占操作身份与探测 session。
 //! 进程、SDK 汇合及物理回收只属于账户连接 owner。
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use crate::{AcpAuthAction, AcpAuthFailureCode, AcpAuthStage, AcpAuthState};
 use tokio::sync::watch;
 
 use super::super::acp_worker::PROCESS_CLEANUP_LIMIT;
+use super::config_cache::ConfigurationObservation;
 use super::mapping::{AcpFailure, map_auth_error, map_auth_server, map_progress};
 use super::registry::{AcpAccountInner, Operation};
 use super::strategy::AcpAgentStrategy;
@@ -136,25 +137,26 @@ pub(super) async fn run(
                 if changed.is_err() { progress_open = false; continue; }
                 let state = map_progress(&receiver.borrow_and_update(), &operation.operation_id, &plan.action);
                 if let Some(state) = state {
-                    if !configuration_invalidated
-                        && matches!(state, AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. })
-                    {
-                        let account = operation.clone();
-                        let owner = inner.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            owner.config.with_acp_snapshot(|_, config| {
-                                if !account.cancel.is_cancelled()
-                                    && config.definitions.contains_key(&account.account_id)
-                                {
-                                    let _ = super::config_cache::invalidate(&owner.paths, &account.account_id);
-                                }
-                            })
-                        }).await;
-                        configuration_invalidated = true;
-                    }
+                    let revoke = matches!(state, AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. });
                     match state {
                         AcpAuthState::Closing { .. } => inner.publish_closing(&operation.account_id, operation.generation, operation.connection_revision, None),
                         state => inner.publish_progress(&operation.account_id, operation.generation, operation.connection_revision, state),
+                    }
+                    if !configuration_invalidated && revoke {
+                        let account = operation.clone();
+                        let owner = inner.clone();
+                        let invalidated = tokio::task::spawn_blocking(move || {
+                            owner.config.with_acp_snapshot(|_, _| {
+                                if current_operation(&owner, &account).is_some() {
+                                    super::config_cache::invalidate(&owner.paths, &account.account_id)?;
+                                }
+                                Ok::<_, anyhow::Error>(())
+                            })?
+                        }).await;
+                        if !matches!(invalidated, Ok(Ok(()))) {
+                            tracing::warn!(account_id = %operation.account_id, "ACP config cache authentication invalidation failed");
+                        }
+                        configuration_invalidated = true;
                     }
                 }
             }
@@ -225,35 +227,51 @@ pub(super) async fn run(
         usage = None;
         configuration = None;
     }
-    let configuration =
-        configuration.map(|snapshot| super::config_cache::ConfigurationObservation {
-            observation_id: uuid::Uuid::new_v4(),
-            snapshot,
-        });
-    if let Some(probe_id) = probe_id {
+    let authentication_failed = matches!(&state, AcpAuthState::Failed { failure }
+        if failure.code == AcpAuthFailureCode::Authentication);
+    if probe_id.is_some() || (authentication_failed && !configuration_invalidated) {
         let definition = plan.definition.clone();
-        let snapshot = configuration.clone();
         let owner = inner.clone();
         let account = operation.clone();
+        let terminal = state.clone();
+        let usage_update = usage.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            owner.config.with_acp_snapshot(|_, config| {
-                if !config.definitions.contains_key(&definition.id) {
-                    return Ok(());
+            owner.config.with_acp_snapshot(|_, _| {
+                let current = current_operation(&owner, &account);
+                let observation = configuration.filter(|_| {
+                    current == Some(true)
+                        && !account.cancel.is_cancelled()
+                        && !account.cancel_requested.load(Ordering::Acquire)
+                });
+                if current.is_some() {
+                    if authentication_failed && !configuration_invalidated
+                        && let Err(error) = super::config_cache::invalidate(&owner.paths, &definition.id)
+                    {
+                        tracing::warn!(account_id = %definition.id, %error, "ACP config cache authentication invalidation failed");
+                    }
+                    if let Some(probe_id) = probe_id
+                        && let Err(error) = super::config_cache::record(
+                            &owner.paths, &definition, cache_stamp, installation_id,
+                            probe_id, observation.clone(),
+                        )
+                    {
+                        tracing::warn!(account_id = %definition.id, %error, "ACP config cache write failed");
+                    }
                 }
-                super::config_cache::record(
-                    &owner.paths,
-                    &definition,
-                    cache_stamp,
-                    installation_id,
-                    probe_id,
-                    snapshot.filter(|_| !account.cancel.is_cancelled()),
-                )
-            })?
+                // Publish in the same Settings transaction as the disk write:
+                // a formal contradiction must see either the old or the new
+                // observation consistently, never a split disk/memory update.
+                owner.complete_operation(
+                    &account.account_id, account.generation, account.connection_revision,
+                    terminal, usage_update, observation,
+                );
+            })
         })
         .await;
-        if !matches!(saved, Ok(Ok(()))) {
-            tracing::warn!(account_id = %operation.account_id, "ACP config cache write failed");
+        if matches!(saved, Ok(Ok(()))) {
+            return;
         }
+        tracing::warn!(account_id = %operation.account_id, "ACP config cache transaction failed");
     }
     inner.complete_operation(
         &operation.account_id,
@@ -261,8 +279,23 @@ pub(super) async fn run(
         operation.connection_revision,
         state,
         usage,
-        configuration,
+        None,
     );
+}
+
+/// `None` is a revoked operation; `Some(false)` can still record the physical
+/// probe identity, but a formal contradiction has revoked its catalog write.
+fn current_operation(inner: &AcpAccountInner, operation: &Operation) -> Option<bool> {
+    let registry = inner.lock();
+    let slot = registry.slots.get(&operation.account_id).filter(|slot| {
+        !slot.retired
+            && slot.revision == operation.connection_revision
+            && slot
+                .operation
+                .as_ref()
+                .is_some_and(|current| current.generation == operation.generation)
+    })?;
+    Some(!registry.closed && slot.discard_configuration_from != Some(operation.generation))
 }
 
 /// 协议结果到终态；取消优先于其它失败类别，其余按类型化失败呈现。
@@ -279,7 +312,7 @@ fn terminal_result(
 ) -> (
     AcpAuthState,
     Option<crate::AcpUsageObservation>,
-    Option<crate::AcpConfigSnapshot>,
+    Option<ConfigurationObservation>,
 ) {
     match protocol {
         Ok(pl_acp::auth::AuthOutcome::Verified {
@@ -289,14 +322,25 @@ fn terminal_result(
         }) => {
             let checked_at = crate::studio::unix_seconds();
             let configuration =
-                matches!(action, AcpAuthAction::Check).then(|| crate::AcpConfigSnapshot {
-                    account_id: operation.account_id.clone(),
-                    connection_revision: operation.connection_revision,
-                    server_version: server.as_ref().map(|server| server.version.clone()),
-                    fetched_at: checked_at,
-                    capabilities,
-                    config_options: initial_configuration.config_options,
-                    modes: initial_configuration.modes,
+                matches!(action, AcpAuthAction::Check).then(|| ConfigurationObservation {
+                    observation_id: uuid::Uuid::new_v4(),
+                    probe_generation: Some(operation.generation),
+                    snapshot: crate::AcpConfigSnapshot {
+                        account_id: operation.account_id.clone(),
+                        connection_revision: operation.connection_revision,
+                        server_version: server.as_ref().map(|server| server.version.clone()),
+                        fetched_at: checked_at,
+                        capabilities,
+                        config_options: initial_configuration.config_options,
+                        modes: initial_configuration.modes,
+                    },
+                    legacy_available_models: Some(
+                        if matches!(strategy, AcpAgentStrategy::AgyCli) {
+                            initial_configuration.legacy_available_models
+                        } else {
+                            Vec::new()
+                        },
+                    ),
                 });
             let state = AcpAuthState::Verified {
                 checked_at,

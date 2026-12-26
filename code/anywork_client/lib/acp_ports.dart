@@ -2,6 +2,11 @@ import 'acp.dart';
 import 'models.dart' show OperationId, SettingsCommandReply;
 
 abstract interface class AcpPort {
+  /// Read comparison prices for exact model values on an identified ACP account.
+  Future<List<AcpModelReference>> readAcpModelReferences({
+    required String accountId,
+    required List<String> modelIds,
+  });
   Future<AcpLocalDetectionCommandReply> startAcpLocalDetection({
     required OperationId operationId,
   });

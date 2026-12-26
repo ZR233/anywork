@@ -417,8 +417,7 @@ class _MetricGrid extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         if (density == AccountMetricDensity.summary) {
-          const gap = 12.0;
-          const separator = 1.0;
+          const gap = 24.0;
           final preferred = preferredWidths.reduce(math.max);
           final columns = ((constraints.maxWidth + gap) / (preferred + gap))
               .floor()
@@ -428,29 +427,11 @@ class _MetricGrid extends StatelessWidget {
                   .floorToDouble();
           return Wrap(
             crossAxisAlignment: crossAxisAlignment,
+            spacing: gap,
             runSpacing: 10,
             children: [
-              for (var i = 0; i < children.length; i++)
-                Container(
-                  // Charge each internal gap once, leaving both outer edges bare.
-                  width: contentWidth + (i % columns == 0 ? 0 : gap),
-                  padding: EdgeInsetsDirectional.only(
-                    start: i % columns == 0 ? 0 : gap - separator,
-                  ),
-                  decoration: BoxDecoration(
-                    border: i % columns == 0
-                        ? null
-                        : BorderDirectional(
-                            start: BorderSide(
-                              width: separator,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .outlineVariant,
-                            ),
-                          ),
-                  ),
-                  child: children[i],
-                ),
+              for (final child in children)
+                SizedBox(width: contentWidth, child: child),
             ],
           );
         }

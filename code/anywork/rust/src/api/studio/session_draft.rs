@@ -16,6 +16,101 @@ use super::types::{
 };
 use crate::frb_generated::StreamSink;
 
+/// Display-only official API unit rates. They do not represent an ACP charge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeAcpReferenceRate {
+    pub input: String,
+    pub output: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeAcpModelReference {
+    pub model_id: String,
+    pub quote: Option<BridgeAcpReferenceRate>,
+    pub planner: Option<BridgeAcpReferenceRate>,
+    pub executor: Option<BridgeAcpReferenceRate>,
+}
+
+fn project_acp_model_references(
+    is_agy: bool,
+    model_ids: &[String],
+    at: i64,
+) -> Vec<BridgeAcpModelReference> {
+    if !is_agy {
+        return Vec::new();
+    }
+    fn rate(value: pl_model::model::pricing::ModelPriceQuote) -> BridgeAcpReferenceRate {
+        BridgeAcpReferenceRate {
+            input: value.rates.input_per_mtok.to_string(),
+            output: value.rates.output_per_mtok.to_string(),
+            source: value.source,
+        }
+    }
+    model_ids
+        .iter()
+        .filter_map(|id| {
+            let reference = pl_model::external_pricing::agy_model_reference(id, at)?;
+            Some(BridgeAcpModelReference {
+                model_id: id.clone(),
+                quote: reference.quote.map(rate),
+                planner: reference.planner.map(rate),
+                executor: reference.executor.map(rate),
+            })
+        })
+        .collect()
+}
+
+/// Project only requested model choices for a currently identified ACP account.
+/// Reads the existing account directory; it neither starts ACP nor mutates configuration.
+pub async fn studio_acp_model_references(
+    account_id: String,
+    model_ids: Vec<String>,
+) -> Result<Vec<BridgeAcpModelReference>, BridgeError> {
+    let is_agy = active_bridge()
+        .await?
+        .studio
+        .accounts()
+        .is_agy_account(&account_id)?;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    Ok(project_acp_model_references(is_agy, &model_ids, at))
+}
+
+#[cfg(test)]
+mod acp_reference_tests {
+    use super::*;
+
+    #[test]
+    fn projection_requires_eligible_account_and_exact_model() {
+        let models = vec![
+            "gemini-4-neon".to_owned(),
+            "gemini-pro-orchestrator".to_owned(),
+            "unknown".to_owned(),
+        ];
+        assert!(project_acp_model_references(false, &models, 1_798_243_200).is_empty());
+        let references = project_acp_model_references(true, &models, 1_798_243_200);
+        assert_eq!(references.len(), 2);
+        assert_eq!(references[0].model_id, "gemini-4-neon");
+        assert_eq!(
+            references[0]
+                .quote
+                .as_ref()
+                .unwrap()
+                .input
+                .parse::<f64>()
+                .unwrap(),
+            3.0
+        );
+        assert!(!references[0].quote.as_ref().unwrap().source.is_empty());
+        assert!(references[1].quote.is_none());
+        assert!(references[1].planner.is_some());
+        assert!(references[1].executor.is_some());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeSessionDraft {
     pub session_id: String,

@@ -13,7 +13,7 @@ pub type ThreadPreparationObserver =
 
 mod account_usage;
 pub mod accounts;
-mod acp_accounts;
+pub(crate) mod acp_accounts;
 pub(crate) use acp_accounts::AcpAccountRuntime;
 pub(crate) mod acp_business;
 mod acp_detection;

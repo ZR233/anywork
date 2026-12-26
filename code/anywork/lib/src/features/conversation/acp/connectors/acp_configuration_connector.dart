@@ -2,13 +2,16 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:anywork_client/models.dart' show AcpAgentBackendView;
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/composer_configuration_bar.dart';
+import '../../../../presentation/providers/thread_directory_store.dart';
 import '../state/acp_view_state.dart';
 import '../view_models/acp_composer_view_model.dart';
 import '../view_models/acp_configuration_view_model.dart';
 import '../widgets/acp_configuration_bar.dart';
+import 'acp_model_reference_connector.dart';
 
 /// Thin Riverpod connector binding [AcpConfigurationViewModel] to the inline
 /// composer [AcpConfigurationBar].
@@ -54,7 +57,15 @@ class AcpConfigurationConnector extends ConsumerWidget {
             AcpComposerBlockerKind.sending => l10n.acpComposerBlockerSending,
             _ => l10n.acpComposerBlockerNotReady,
           };
+    final accountId = switch (ref.watch(
+      threadMetadataStoreProvider(threadId)
+          .select((s) => s.frame?.row?.backend),
+    )) {
+      AcpAgentBackendView(:final reference) => reference.accountId,
+      _ => null,
+    };
     return AcpConfigurationBar(
+      references: watchAcpModelReferences(ref, accountId, state.controls),
       leadingEntries: leadingEntries,
       state: state,
       disabledTooltip: disabledTooltip,

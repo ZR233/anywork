@@ -1,5 +1,6 @@
 //! Transport-neutral account reads, commands and bounded observations over the original owners.
 
+mod agy_reference;
 mod observation;
 mod projection;
 
@@ -363,7 +364,7 @@ mod tests {
             template_disabled.encode()?,
         )?;
         let generic_enabled = crate::config::AcpServiceDefinition {
-            billing_policy: None,
+            billing_policy: Some(crate::BillingPolicy::NoCharge),
             id: "generic-enabled".into(),
             display_name: "agy".into(),
             enabled: true,
@@ -410,6 +411,36 @@ mod tests {
         else {
             panic!("expected summaries");
         };
+        let generic = accounts
+            .iter()
+            .find(|account| {
+                account.identity
+                    == AccountIdentity::Acp {
+                        account_id: "generic-enabled".into(),
+                    }
+            })
+            .expect("generic ACP summary");
+        assert_eq!(generic.billing_kind, Some(crate::BillingKind::NoCharge));
+        assert_eq!(generic.billing_policy, Some(crate::BillingPolicy::NoCharge));
+        assert_eq!(
+            generic.billing_policy_override,
+            Some(crate::BillingPolicy::NoCharge)
+        );
+        let automatic = accounts
+            .iter()
+            .find(|account| {
+                account.identity
+                    == AccountIdentity::Acp {
+                        account_id: "template-enabled".into(),
+                    }
+            })
+            .expect("automatic ACP summary");
+        assert_eq!(automatic.billing_kind, Some(crate::BillingKind::Unknown));
+        assert_eq!(
+            automatic.billing_policy,
+            Some(crate::BillingPolicy::Unknown)
+        );
+        assert_eq!(automatic.billing_policy_override, None);
         let query_usage_for = |id: &str| {
             accounts
                 .iter()

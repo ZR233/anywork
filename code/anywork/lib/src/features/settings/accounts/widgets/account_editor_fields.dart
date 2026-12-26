@@ -5,6 +5,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
+import 'account_editor_grid.dart';
 import 'account_sections.dart';
 
 /// Shared editor page geometry. Drafts, navigation and saving stay caller-owned.
@@ -14,10 +15,12 @@ class AccountEditorScaffold extends StatelessWidget {
     required this.title,
     required this.scrollKey,
     required this.children,
+    this.titleTrailing,
     this.scrollController,
     super.key,
   });
   final String title;
+  final Widget? titleTrailing;
   final Key scrollKey;
   final List<Widget> children;
   final ScrollController? scrollController;
@@ -26,6 +29,11 @@ class AccountEditorScaffold extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final horizontalPadding = constraints.maxWidth < 700 ? 16.0 : 28.0;
+      final heading = Text(
+        title,
+        style: Theme.of(context).textTheme.headlineMedium
+            ?.copyWith(fontWeight: FontWeight.w700),
+      );
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -45,11 +53,16 @@ class AccountEditorScaffold extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          title,
-                          style: Theme.of(context).textTheme.headlineMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
+                        if (titleTrailing case final trailing?)
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 16,
+                            runSpacing: 8,
+                            children: [heading, trailing],
+                          )
+                        else
+                          heading,
                         const SizedBox(height: 24),
                         ...children,
                       ],
@@ -120,133 +133,121 @@ class AccountNativeConnectionFields extends StatelessWidget {
     final isGemini = gemini != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 16,
       children: [
-        if (value.showRemoteCompactionPolicy) ...[
-          DropdownButtonFormField<RemoteCompactionPolicy>(
-            key: const ValueKey('account-remote-compaction-policy'),
-            initialValue: value.remoteCompactionPolicy,
-            decoration: InputDecoration(labelText: l10n.remoteCompactionPolicy),
-            items: [
-              DropdownMenuItem(
-                value: RemoteCompactionPolicy.auto,
-                child: Text(l10n.remoteCompactionAuto),
+        if (!hideApiCredentials)
+          AccountEditorGrid(
+            fields: [
+              AccountRawTextField(
+                key: ValueKey(
+                  AccountViewKeyValues.editorField(
+                    value.editorId,
+                    NativeAccountField.endpoint.name,
+                  ),
+                ),
+                value: value.endpoint,
+                enabled: !value.saving,
+                label: l10n.settingsBaseUrl,
+                keyboardType: TextInputType.url,
+                onChanged: (raw) => onChanged(NativeAccountField.endpoint, raw),
               ),
-              DropdownMenuItem(
-                value: RemoteCompactionPolicy.enabled,
-                child: Text(l10n.remoteCompactionEnabled),
-              ),
-              DropdownMenuItem(
-                value: RemoteCompactionPolicy.disabled,
-                child: Text(l10n.remoteCompactionDisabled),
+              AccountRawTextField(
+                key: ValueKey(
+                  AccountViewKeyValues.editorField(
+                    value.editorId,
+                    NativeAccountField.credential.name,
+                  ),
+                ),
+                value: isGemini
+                    ? value.credential.copyWith(helper: null)
+                    : value.credential,
+                enabled: !value.saving,
+                label: value.hasStoredCredential
+                    ? l10n.settingsApiKeyKeepCurrent
+                    : isGemini
+                    ? gemini.mode == AccountGeminiGuidanceMode.vertexAi
+                          ? l10n.accountsGeminiCredentialLabelVertex
+                          : l10n.accountsGeminiCredentialLabelAiStudio
+                    : value.credentialRequired
+                    ? l10n.settingsApiKey
+                    : l10n.settingsApiKeyOptional,
+                obscure: true,
+                onChanged: (raw) =>
+                    onChanged(NativeAccountField.credential, raw),
               ),
             ],
-            onChanged: value.saving || onRemoteCompactionPolicyChanged == null
-                ? null
-                : (policy) {
-                    if (policy != null) {
-                      onRemoteCompactionPolicyChanged!(policy);
-                    }
-                  },
           ),
-          Text(l10n.remoteCompactionResponsesOnly),
-          const SizedBox(height: 12),
-        ],
         AccountRawTextField(
           key: ValueKey(
             AccountViewKeyValues.editorField(
               value.editorId,
-              NativeAccountField.responseIdleTimeout.name,
+              NativeAccountField.name.name,
             ),
           ),
-          value: value.responseIdleTimeout,
-          label: l10n.accountResponseIdleTimeout,
-          hint: '300',
-          suffix: l10n.accountResponseIdleTimeoutUnit,
-          keyboardType: TextInputType.number,
+          value: isGemini ? value.name.copyWith(helper: null) : value.name,
           enabled: !value.saving,
-          onChanged: (raw) =>
-              onChanged(NativeAccountField.responseIdleTimeout, raw),
+          label: l10n.settingsDisplayName,
+          onChanged: (raw) => onChanged(NativeAccountField.name, raw),
         ),
-        const SizedBox(height: 12),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth >= 660
-                ? (constraints.maxWidth - 16) / 2
-                : constraints.maxWidth;
-            return Wrap(
-              spacing: 16,
-              runSpacing: 16,
-              children: [
-                SizedBox(
-                  width: width,
-                  child: AccountRawTextField(
-                    key: ValueKey(
-                      AccountViewKeyValues.editorField(
-                        value.editorId,
-                        NativeAccountField.name.name,
-                      ),
+        ?billingControl,
+        AccountEditorGrid(
+          fields: [
+            if (value.showRemoteCompactionPolicy)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 4,
+                children: [
+                  DropdownButtonFormField<RemoteCompactionPolicy>(
+                    key: const ValueKey('account-remote-compaction-policy'),
+                    initialValue: value.remoteCompactionPolicy,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: l10n.remoteCompactionPolicy,
                     ),
-                    value: isGemini
-                        ? value.name.copyWith(helper: null)
-                        : value.name,
-                    enabled: !value.saving,
-                    label: l10n.settingsDisplayName,
-                    onChanged: (raw) => onChanged(NativeAccountField.name, raw),
+                    items: [
+                      DropdownMenuItem(
+                        value: RemoteCompactionPolicy.auto,
+                        child: Text(l10n.remoteCompactionAuto),
+                      ),
+                      DropdownMenuItem(
+                        value: RemoteCompactionPolicy.enabled,
+                        child: Text(l10n.remoteCompactionEnabled),
+                      ),
+                      DropdownMenuItem(
+                        value: RemoteCompactionPolicy.disabled,
+                        child: Text(l10n.remoteCompactionDisabled),
+                      ),
+                    ],
+                    onChanged:
+                        value.saving || onRemoteCompactionPolicyChanged == null
+                        ? null
+                        : (policy) {
+                            if (policy != null) {
+                              onRemoteCompactionPolicyChanged!(policy);
+                            }
+                          },
                   ),
+                  Text(l10n.remoteCompactionResponsesOnly),
+                ],
+              ),
+            AccountRawTextField(
+              key: ValueKey(
+                AccountViewKeyValues.editorField(
+                  value.editorId,
+                  NativeAccountField.responseIdleTimeout.name,
                 ),
-                if (!hideApiCredentials)
-                  SizedBox(
-                    width: width,
-                    child: AccountRawTextField(
-                      key: ValueKey(
-                        AccountViewKeyValues.editorField(
-                          value.editorId,
-                          NativeAccountField.endpoint.name,
-                        ),
-                      ),
-                      value: value.endpoint,
-                      enabled: !value.saving,
-                      label: l10n.settingsBaseUrl,
-                      keyboardType: TextInputType.url,
-                      onChanged: (raw) =>
-                          onChanged(NativeAccountField.endpoint, raw),
-                    ),
-                  ),
-                if (!hideApiCredentials)
-                  SizedBox(
-                    width: width,
-                    child: AccountRawTextField(
-                      key: ValueKey(
-                        AccountViewKeyValues.editorField(
-                          value.editorId,
-                          NativeAccountField.credential.name,
-                        ),
-                      ),
-                      value: isGemini
-                          ? value.credential.copyWith(helper: null)
-                          : value.credential,
-                      enabled: !value.saving,
-                      label: value.hasStoredCredential
-                          ? l10n.settingsApiKeyKeepCurrent
-                          : isGemini
-                          ? gemini.mode == AccountGeminiGuidanceMode.vertexAi
-                                ? l10n.accountsGeminiCredentialLabelVertex
-                                : l10n.accountsGeminiCredentialLabelAiStudio
-                          : value.credentialRequired
-                          ? l10n.settingsApiKey
-                          : l10n.settingsApiKeyOptional,
-                      obscure: true,
-                      onChanged: (raw) =>
-                          onChanged(NativeAccountField.credential, raw),
-                    ),
-                  ),
-                if (billingControl != null)
-                  SizedBox(width: width, child: billingControl!),
-              ],
-            );
-          },
+              ),
+              value: value.responseIdleTimeout,
+              label: l10n.accountResponseIdleTimeout,
+              hint: '300',
+              suffix: l10n.accountResponseIdleTimeoutUnit,
+              keyboardType: TextInputType.number,
+              enabled: !value.saving,
+              onChanged: (raw) =>
+                  onChanged(NativeAccountField.responseIdleTimeout, raw),
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
         ExpansionTile(
           key: PageStorageKey('native-editor-advanced:${value.editorId}'),
           title: Text(l10n.accountsAdvancedSection),

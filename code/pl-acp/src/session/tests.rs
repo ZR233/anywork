@@ -6733,3 +6733,26 @@ async fn allow_all_policy_auto_allows_arbitrary_tools_and_falls_back_when_no_val
     assert!(matches!(harness.event().await, Event::Completed(_)));
     harness.finish().await;
 }
+#[test]
+fn new_session_response_preserves_legacy_model_ids_without_overriding_options() {
+    let (response, legacy) = super::decode_new_session(serde_json::json!({
+        "sessionId": "confirmed",
+        "configOptions": [],
+        "models": {
+            "currentModelId": "gemini-4-neon-low",
+            "availableModels": [
+                {"modelId": "gemini-4-neon-low", "name": "Neon low"},
+                {"name": "Malformed"},
+                {"modelId": "gemini-4-neon-xhigh", "name": "Neon xhigh"}
+            ]
+        }
+    }))
+    .expect("valid session/new response");
+    assert_eq!(response.session_id.to_string(), "confirmed");
+    assert_eq!(response.config_options, Some(Vec::new()));
+    assert_eq!(legacy, ["gemini-4-neon-low", "gemini-4-neon-xhigh"]);
+    assert!(
+        super::decode_new_session(serde_json::json!({"models": {"availableModels": []}})).is_err(),
+        "optional legacy evidence does not relax required session identity"
+    );
+}

@@ -154,12 +154,15 @@ AccountSummary vmSummary(
   bool nativeEnabled = true,
   bool queryUsage = false,
   AcpProviderView? acpTemplate,
+  BillingKind? effectiveBilling,
 }) => AccountSummary(
   identity: identity,
   name: name ?? identity.accountId,
   displayEndpoint: displayEndpoint,
   isDefault: false,
-  billingKind: identity is NativeAccountIdentity ? BillingKind.metered : null,
+  billingKind:
+      effectiveBilling ??
+      (identity is NativeAccountIdentity ? BillingKind.metered : null),
   billingPolicy: identity is NativeAccountIdentity
       ? const BillingPolicy.metered(AccountTariff.standard())
       : null,
@@ -1093,6 +1096,62 @@ DelegationModelDetail vmPerformance() => DelegationModelDetail(
 );
 
 void main() {
+  test('ACP editor submits changed billing and automatic clear as distinct intents', () async {
+    const subscription = BillingPolicy.subscription(OveragePolicy.unknown());
+    const metered = BillingPolicy.metered(AccountTariff.unknown());
+    for (final selected in <BillingPolicy?>[metered, null]) {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      final account = AcpAccountSettingsView(
+        accountId: 'acp',
+        name: 'Antigravity CLI',
+        command: 'agy',
+        args: const ['acp'],
+        billingPolicy: subscription,
+        documentRevision: BigInt.one,
+        connectionRevision: 1,
+      );
+      publishVmAcp(
+        h,
+        const AcpVerifiedState(checkedAt: 1, server: null),
+        account: account,
+      );
+      const key = AccountEditorKey(
+        editorId: 'acp-billing',
+        target: AccountDisplayKey(kind: AccountKind.acp, id: 'acp'),
+        creating: false,
+      );
+      final owner = await h.editor(key);
+      owner.changeAcpBilling(selected);
+      expect(h.editorState(key).dirty, isTrue);
+      expect(h.editorState(key).acp!.billing.billingPolicyOverride, selected);
+      expect(await owner.save(), isTrue);
+      expect(h.acp.saves.single.billingPolicy, (value: selected));
+      expect(h.acp.saveRevisions.single, BigInt.one);
+      expect(h.acp.saves.single.command, 'agy');
+      expect(h.acp.saves.single.args, ['acp']);
+    }
+  });
+
+  test(
+    'API and ChatGPT editors submit billing through the native policy command',
+    () async {
+      const metered = BillingPolicy.metered(AccountTariff.unknown());
+      for (final authentication
+          in account_domain.AccountAuthenticationMethod.values) {
+        final h = AccountsVmHarness();
+        addTearDown(h.dispose);
+        h.accounts.put(vmNative(authentication: authentication));
+        final owner = await h.editor(editKey());
+        owner.changeBilling(metered);
+        expect(h.editorState(editKey()).dirty, isTrue);
+        expect(await owner.save(), isTrue);
+        expect(h.accounts.billing, [metered]);
+        expect(h.acp.saves, isEmpty);
+      }
+    },
+  );
+
   for (final templateId in <String?>[null, 'missing-gemini-template']) {
     test(
       'Gemini guidance preserves raw drafts and save eligibility: $templateId',
@@ -1997,7 +2056,7 @@ void main() {
       expect(ids(), ['team-b', 'team-c', 'other', 'team-z', 'team-a']);
       owner.search('team');
       expect(ids(), ['team-b', 'team-c', 'team-z', 'team-a']);
-      owner.selectCategory(AccountListCategory.acp);
+      owner.selectCategory(AccountListCategory.unknown);
       expect(ids(), ['team-c', 'team-z']);
       publish(true);
       expect(ids(), ['team-z', 'team-c']);
@@ -4853,15 +4912,44 @@ void main() {
     expect(list.upgradableCount, 1);
     expect(list.members, hasLength(3));
 
-    owner.selectCategory(AccountListCategory.acp);
+    owner.selectCategory(AccountListCategory.unknown);
     list = h.container.read(accountsViewModelProvider).requireValue.list;
-    expect(list.category, AccountListCategory.acp);
+    expect(list.category, AccountListCategory.unknown);
     expect(list.members.map((key) => key.id).toList(), ['acp-1', 'acp-2']);
 
-    owner.selectCategory(AccountListCategory.native);
+    owner.selectCategory(AccountListCategory.metered);
     list = h.container.read(accountsViewModelProvider).requireValue.list;
-    expect(list.category, AccountListCategory.native);
+    expect(list.category, AccountListCategory.metered);
     expect(list.members.map((key) => key.id).toList(), ['native-1']);
+
+    h.accounts.state.publish(
+      AccountsState(
+        stamp: vmStamp,
+        accounts: [
+          vmSummary(
+            const NativeAccountIdentity('native-sub'),
+            effectiveBilling: BillingKind.subscription,
+          ),
+          vmSummary(
+            const AcpAccountIdentity('acp-sub'),
+            effectiveBilling: BillingKind.subscription,
+          ),
+          vmSummary(
+            const AcpAccountIdentity('acp-free'),
+            effectiveBilling: BillingKind.noCharge,
+          ),
+        ],
+      ),
+    );
+    owner.selectCategory(AccountListCategory.subscription);
+    list = h.container.read(accountsViewModelProvider).requireValue.list;
+    expect(list.members.map((key) => key.id).toList(), [
+      'native-sub',
+      'acp-sub',
+    ]);
+    owner.selectCategory(AccountListCategory.noCharge);
+    list = h.container.read(accountsViewModelProvider).requireValue.list;
+    expect(list.members.map((key) => key.id).toList(), ['acp-free']);
 
     owner.selectCategory(AccountListCategory.all);
     expect(

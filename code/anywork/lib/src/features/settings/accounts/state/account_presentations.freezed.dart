@@ -3126,35 +3126,66 @@ as bool,
 /// @nodoc
 mixin _$AccountRowContent {
 
- Object? get usage;
+ AccountBilling get billing; Object? get usage;
+/// Create a copy of AccountRowContent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$AccountRowContentCopyWith<AccountRowContent> get copyWith => _$AccountRowContentCopyWithImpl<AccountRowContent>(this as AccountRowContent, _$identity);
 
 
 
 @override
 bool operator ==(Object other) {
   final _this = this as AccountRowContent;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountRowContent&&const DeepCollectionEquality().equals(other.usage, _this.usage));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountRowContent&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&const DeepCollectionEquality().equals(other.usage, _this.usage));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AccountRowContent;
-  return Object.hash(runtimeType,const DeepCollectionEquality().hash(_this.usage));
+  return Object.hash(runtimeType,_this.billing,const DeepCollectionEquality().hash(_this.usage));
 }
 
 @override
 String toString() {
   final _this = this as AccountRowContent;
-  return 'AccountRowContent(usage: ${_this.usage})';
+  return 'AccountRowContent(billing: ${_this.billing}, usage: ${_this.usage})';
 }
 
 
 }
 
 /// @nodoc
-class $AccountRowContentCopyWith<$Res>  {
-$AccountRowContentCopyWith(AccountRowContent _, $Res Function(AccountRowContent) __);
+abstract mixin class $AccountRowContentCopyWith<$Res>  {
+  factory $AccountRowContentCopyWith(AccountRowContent value, $Res Function(AccountRowContent) _then) = _$AccountRowContentCopyWithImpl;
+@useResult
+$Res call({
+ AccountBilling billing
+});
+
+
+
+
+}
+/// @nodoc
+class _$AccountRowContentCopyWithImpl<$Res>
+    implements $AccountRowContentCopyWith<$Res> {
+  _$AccountRowContentCopyWithImpl(this._self, this._then);
+
+  final AccountRowContent _self;
+  final $Res Function(AccountRowContent) _then;
+
+/// Create a copy of AccountRowContent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') @override $Res call({Object? billing = null,}) {
+  return _then(_self.copyWith(
+billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
+as AccountBilling,
+  ));
+}
+
 }
 
 
@@ -3236,11 +3267,11 @@ return acp(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)?  native,TResult Function( String status,  AccountBilling billing,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
 return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel,_that.chatGptConnection);case AcpAccountRowContent() when acp != null:
-return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
+return acp(_that.status,_that.billing,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return orElse();
 
 }
@@ -3258,11 +3289,11 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)  native,required TResult Function( String status,  AccountBilling billing,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent():
 return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel,_that.chatGptConnection);case AcpAccountRowContent():
-return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);}
+return acp(_that.status,_that.billing,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -3276,11 +3307,11 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)?  native,TResult? Function( String status,  AccountBilling billing,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
 return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel,_that.chatGptConnection);case AcpAccountRowContent() when acp != null:
-return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
+return acp(_that.status,_that.billing,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return null;
 
 }
@@ -3295,7 +3326,7 @@ class NativeAccountRowContent implements AccountRowContent {
   const NativeAccountRowContent({required this.billing, required this.usage, this.displayEndpoint, this.accountLabel, this.chatGptConnection});
 
 
- final  AccountBilling billing;
+@override final  AccountBilling billing;
 @override final  AccountUsagePresentation usage;
  final  String? displayEndpoint;
  final  String? accountLabel;
@@ -3303,7 +3334,7 @@ class NativeAccountRowContent implements AccountRowContent {
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
+@override @JsonKey(includeFromJson: false, includeToJson: false)
 @pragma('vm:prefer-inline')
 $NativeAccountRowContentCopyWith<NativeAccountRowContent> get copyWith => _$NativeAccountRowContentCopyWithImpl<NativeAccountRowContent>(this, _$identity);
 
@@ -3331,7 +3362,7 @@ String toString() {
 /// @nodoc
 abstract mixin class $NativeAccountRowContentCopyWith<$Res> implements $AccountRowContentCopyWith<$Res> {
   factory $NativeAccountRowContentCopyWith(NativeAccountRowContent value, $Res Function(NativeAccountRowContent) _then) = _$NativeAccountRowContentCopyWithImpl;
-@useResult
+@override @useResult
 $Res call({
  AccountBilling billing, AccountUsagePresentation usage, String? displayEndpoint, String? accountLabel, ChatGptConnectionState? chatGptConnection
 });
@@ -3350,7 +3381,7 @@ class _$NativeAccountRowContentCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,Object? chatGptConnection = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,Object? chatGptConnection = freezed,}) {
   return _then(NativeAccountRowContent(
 billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
 as AccountBilling,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
@@ -3377,10 +3408,11 @@ $AccountUsagePresentationCopyWith<$Res> get usage {
 
 
 class AcpAccountRowContent implements AccountRowContent {
-  const AcpAccountRowContent({required this.status, this.phase = AcpPresentationPhase.idle, this.sourceLabel, this.versionLabel, this.upgrade, this.usage});
+  const AcpAccountRowContent({required this.status, this.billing = AccountBilling.unknown, this.phase = AcpPresentationPhase.idle, this.sourceLabel, this.versionLabel, this.upgrade, this.usage});
 
 
  final  String status;
+@override@JsonKey() final  AccountBilling billing;
 @JsonKey() final  AcpPresentationPhase phase;
  final  String? sourceLabel;
  final  String? versionLabel;
@@ -3389,7 +3421,7 @@ class AcpAccountRowContent implements AccountRowContent {
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
+@override @JsonKey(includeFromJson: false, includeToJson: false)
 @pragma('vm:prefer-inline')
 $AcpAccountRowContentCopyWith<AcpAccountRowContent> get copyWith => _$AcpAccountRowContentCopyWithImpl<AcpAccountRowContent>(this, _$identity);
 
@@ -3397,18 +3429,18 @@ $AcpAccountRowContentCopyWith<AcpAccountRowContent> get copyWith => _$AcpAccount
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpAccountRowContent&&(identical(other.status, status) || other.status == status)&&(identical(other.phase, phase) || other.phase == phase)&&(identical(other.sourceLabel, sourceLabel) || other.sourceLabel == sourceLabel)&&(identical(other.versionLabel, versionLabel) || other.versionLabel == versionLabel)&&(identical(other.upgrade, upgrade) || other.upgrade == upgrade)&&(identical(other.usage, usage) || other.usage == usage));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpAccountRowContent&&(identical(other.status, status) || other.status == status)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.phase, phase) || other.phase == phase)&&(identical(other.sourceLabel, sourceLabel) || other.sourceLabel == sourceLabel)&&(identical(other.versionLabel, versionLabel) || other.versionLabel == versionLabel)&&(identical(other.upgrade, upgrade) || other.upgrade == upgrade)&&(identical(other.usage, usage) || other.usage == usage));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,status,phase,sourceLabel,versionLabel,upgrade,usage);
+    return Object.hash(runtimeType,status,billing,phase,sourceLabel,versionLabel,upgrade,usage);
 }
 
 @override
 String toString() {
-    return 'AccountRowContent.acp(status: $status, phase: $phase, sourceLabel: $sourceLabel, versionLabel: $versionLabel, upgrade: $upgrade, usage: $usage)';
+    return 'AccountRowContent.acp(status: $status, billing: $billing, phase: $phase, sourceLabel: $sourceLabel, versionLabel: $versionLabel, upgrade: $upgrade, usage: $usage)';
 }
 
 
@@ -3417,9 +3449,9 @@ String toString() {
 /// @nodoc
 abstract mixin class $AcpAccountRowContentCopyWith<$Res> implements $AccountRowContentCopyWith<$Res> {
   factory $AcpAccountRowContentCopyWith(AcpAccountRowContent value, $Res Function(AcpAccountRowContent) _then) = _$AcpAccountRowContentCopyWithImpl;
-@useResult
+@override @useResult
 $Res call({
- String status, AcpPresentationPhase phase, String? sourceLabel, String? versionLabel, AcpCardUpgradePresentation? upgrade, AcpUsagePresentation? usage
+ String status, AccountBilling billing, AcpPresentationPhase phase, String? sourceLabel, String? versionLabel, AcpCardUpgradePresentation? upgrade, AcpUsagePresentation? usage
 });
 
 
@@ -3436,10 +3468,11 @@ class _$AcpAccountRowContentCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? status = null,Object? phase = null,Object? sourceLabel = freezed,Object? versionLabel = freezed,Object? upgrade = freezed,Object? usage = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? status = null,Object? billing = null,Object? phase = null,Object? sourceLabel = freezed,Object? versionLabel = freezed,Object? upgrade = freezed,Object? usage = freezed,}) {
   return _then(AcpAccountRowContent(
 status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
-as String,phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
+as String,billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
+as AccountBilling,phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
 as AcpPresentationPhase,sourceLabel: freezed == sourceLabel ? _self.sourceLabel : sourceLabel // ignore: cast_nullable_to_non_nullable
 as String?,versionLabel: freezed == versionLabel ? _self.versionLabel : versionLabel // ignore: cast_nullable_to_non_nullable
 as String?,upgrade: freezed == upgrade ? _self.upgrade : upgrade // ignore: cast_nullable_to_non_nullable

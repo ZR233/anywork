@@ -5235,5 +5235,12 @@
   "remoteCompactionResponsesOnly": "Applies only to Responses models.",
   "accountResponseIdleTimeout": "Response idle timeout (seconds)",
   "accountResponseIdleTimeoutUnit": "s",
-  "accountResponseIdleTimeoutRange": "Enter a whole number from 15 to 3600 seconds."
+  "accountResponseIdleTimeoutRange": "Enter a whole number from 15 to 3600 seconds.",
+  "acpModelPriceInput": "In",
+  "acpModelPriceOutput": "Out",
+  "acpModelPricePlanner": "Planner",
+  "acpModelPriceExecutor": "Default executor",
+  "acpModelPriceUnit": "USD / 1M tokens",
+  "acpModelPriceReferenceLabel": "Reference",
+  "acpModelPriceReference": "Official API reference price, not an Antigravity charge. The default executor may change."
 }

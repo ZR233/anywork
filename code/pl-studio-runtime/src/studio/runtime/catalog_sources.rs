@@ -1,4 +1,4 @@
-//! The two live Program catalog inputs shared by Native and ACP. Only the service
+//! The live Program catalog inputs shared by Native and ACP. Only the service
 //! owners decide what constitutes a generation or a change in readiness.
 use tokio::sync::watch;
 
@@ -6,12 +6,14 @@ use tokio::sync::watch;
 pub(super) struct CatalogSources {
     pub mcp: Option<watch::Receiver<u64>>,
     pub lsp: Option<watch::Receiver<(u64, bool)>>,
+    pub acp_definitions: Option<watch::Receiver<u64>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ServiceRevision {
     mcp: Option<u64>,
     lsp: Option<(u64, bool)>,
+    acp_definitions: Option<u64>,
 }
 
 pub(super) async fn changed_if_subscribed<T>(receiver: &mut Option<watch::Receiver<T>>) -> bool {
@@ -26,6 +28,7 @@ impl CatalogSources {
         ServiceRevision {
             mcp: self.mcp.as_ref().map(|rx| *rx.borrow()),
             lsp: self.lsp.as_ref().map(|rx| *rx.borrow()),
+            acp_definitions: self.acp_definitions.as_ref().map(|rx| *rx.borrow()),
         }
     }
 
@@ -33,12 +36,17 @@ impl CatalogSources {
         ServiceRevision {
             mcp: self.mcp.as_mut().map(|rx| *rx.borrow_and_update()),
             lsp: self.lsp.as_mut().map(|rx| *rx.borrow_and_update()),
+            acp_definitions: self
+                .acp_definitions
+                .as_mut()
+                .map(|rx| *rx.borrow_and_update()),
         }
     }
 
     pub async fn changed(&mut self) -> bool {
         tokio::select! {
             active = changed_if_subscribed(&mut self.mcp) => active,
+            active = changed_if_subscribed(&mut self.acp_definitions) => active,
             active = changed_if_subscribed(&mut self.lsp) => {
                 // A released directory must not terminate other subscriptions or spin.
                 if !active {

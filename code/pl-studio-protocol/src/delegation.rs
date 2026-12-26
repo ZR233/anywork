@@ -54,6 +54,9 @@ pub struct ListDelegationModelsRequest {
     pub billing_kind: Option<BillingKind>,
     #[serde(default)]
     pub min_context_window: Option<u64>,
+    /// Recheck one exact account from this candidate directory (requires accountId).
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 /// 完整目录的一行；价格来源、适用区间和历史评价留在详情中。
@@ -84,6 +87,9 @@ pub struct DelegationModelListItem {
     /// 显式提供的选模参考价，仅在没有当前官方报价时返回。与账号实际费率独立。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_usd_per_mtok: Option<ModelUsdRates>,
+    /// Separate reference rates for a composite model's roles, never a total price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composite_reference_usd_per_mtok: Option<DelegationCompositeRates>,
     /// 仅在本地存在同账号、同模型的 Native 样本时返回。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub performance: Option<LocalModelPerformanceSummary>,
@@ -95,6 +101,9 @@ pub struct DelegationModelListItem {
 pub struct DelegationAccountCandidates {
     pub account_id: String,
     pub account_name: String,
+    /// Usable profile IDs in this root's dispatch catalog; empty in management reads.
+    #[serde(default)]
+    pub profile_ids: Vec<String>,
     pub billing_kind: BillingKind,
     pub billing_policy_explicit: bool,
     /// 订阅超额是否按量；非订阅或规则未知时省略。
@@ -357,6 +366,9 @@ pub struct DelegationModelDetail {
     /// 显式提供的选模参考价，仅在没有当前官方报价时返回。与账号实际费率独立。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_usd_per_mtok: Option<ModelUsdRates>,
+    /// Source-bearing, component-specific quotes, not an aggregate invocation price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composite_reference_usd_price: Option<DelegationCompositeQuotes>,
     /// 该模型当前是否可作为执行选择；与路由可用性来自同一次准入结果。
     pub available: bool,
     /// 不可用原因（禁用、类型不合格、缺少合法 effort 或连接、缺少凭据等）；
@@ -373,6 +385,24 @@ pub struct DelegationModelDetail {
     pub recent_evaluations: Vec<AgentEvaluation>,
     /// 该模型在本次请求页之后是否还有更旧的评价页；摘要与页码无关。
     pub has_more_evaluations: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationCompositeRates {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<ModelUsdRates>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<ModelUsdRates>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationCompositeQuotes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<ModelPriceQuote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<ModelPriceQuote>,
 }
 
 /// 本地计费样本的既有性能指标投影。

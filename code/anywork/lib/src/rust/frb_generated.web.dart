@@ -735,6 +735,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpProvider dco_decode_box_autoadd_bridge_acp_provider(dynamic raw);
 
   @protected
+  BridgeAcpReferenceRate dco_decode_box_autoadd_bridge_acp_reference_rate(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAcpRemoteSessionId dco_decode_box_autoadd_bridge_acp_remote_session_id(
     dynamic raw,
   );
@@ -2333,6 +2338,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpModeState dco_decode_bridge_acp_mode_state(dynamic raw);
 
   @protected
+  BridgeAcpModelReference dco_decode_bridge_acp_model_reference(dynamic raw);
+
+  @protected
   BridgeAcpNewSessionResponse dco_decode_bridge_acp_new_session_response(
     dynamic raw,
   );
@@ -2408,6 +2416,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpQuotaRemaining dco_decode_bridge_acp_quota_remaining(dynamic raw);
+
+  @protected
+  BridgeAcpReferenceRate dco_decode_bridge_acp_reference_rate(dynamic raw);
 
   @protected
   BridgeAcpRemoteSessionId dco_decode_bridge_acp_remote_session_id(dynamic raw);
@@ -4658,6 +4669,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeAcpMode> dco_decode_list_bridge_acp_mode(dynamic raw);
 
   @protected
+  List<BridgeAcpModelReference> dco_decode_list_bridge_acp_model_reference(
+    dynamic raw,
+  );
+
+  @protected
   List<BridgeAcpPermissionOption> dco_decode_list_bridge_acp_permission_option(
     dynamic raw,
   );
@@ -5286,6 +5302,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpProvider? dco_decode_opt_box_autoadd_bridge_acp_provider(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAcpReferenceRate? dco_decode_opt_box_autoadd_bridge_acp_reference_rate(
     dynamic raw,
   );
 
@@ -6644,6 +6665,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpProvider sse_decode_box_autoadd_bridge_acp_provider(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpReferenceRate sse_decode_box_autoadd_bridge_acp_reference_rate(
     SseDeserializer deserializer,
   );
 
@@ -8694,6 +8720,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpModelReference sse_decode_bridge_acp_model_reference(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpNewSessionResponse sse_decode_bridge_acp_new_session_response(
     SseDeserializer deserializer,
   );
@@ -8799,6 +8830,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpQuotaRemaining sse_decode_bridge_acp_quota_remaining(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpReferenceRate sse_decode_bridge_acp_reference_rate(
     SseDeserializer deserializer,
   );
 
@@ -11673,6 +11709,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpModelReference> sse_decode_list_bridge_acp_model_reference(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<BridgeAcpPermissionOption> sse_decode_list_bridge_acp_permission_option(
     SseDeserializer deserializer,
   );
@@ -12445,6 +12486,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpProvider? sse_decode_opt_box_autoadd_bridge_acp_provider(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpReferenceRate? sse_decode_opt_box_autoadd_bridge_acp_reference_rate(
     SseDeserializer deserializer,
   );
 
@@ -14093,6 +14139,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_acp_provider(
     BridgeAcpProvider self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_reference_rate(
+    BridgeAcpReferenceRate self,
     SseSerializer serializer,
   );
 
@@ -16434,6 +16486,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_model_reference(
+    BridgeAcpModelReference self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_new_session_response(
     BridgeAcpNewSessionResponse self,
     SseSerializer serializer,
@@ -16562,6 +16620,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_quota_remaining(
     BridgeAcpQuotaRemaining self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_reference_rate(
+    BridgeAcpReferenceRate self,
     SseSerializer serializer,
   );
 
@@ -20070,6 +20134,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_acp_model_reference(
+    List<BridgeAcpModelReference> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_acp_permission_option(
     List<BridgeAcpPermissionOption> self,
     SseSerializer serializer,
@@ -20963,6 +21033,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_acp_provider(
     BridgeAcpProvider? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_reference_rate(
+    BridgeAcpReferenceRate? self,
     SseSerializer serializer,
   );
 

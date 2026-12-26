@@ -301,7 +301,10 @@ Settings to verify the saved value.
 
 The optional `billing_policy` is an actual-charge policy, not the model's official
 standard price. On a Native account, omitting it selects the current inferred
-template/endpoint policy; an explicit policy overrides inference. For example,
+template/endpoint policy. ChatGPT subscription sign-in defaults to subscription
+with unknown overage. An explicit policy overrides either default, including for
+ChatGPT accounts. Changing billing never switches authentication, purchases a
+plan, or recalculates old calls. For example,
 merge this into an existing account only when the subscription really includes
 the calls without additional charges:
 
@@ -377,7 +380,7 @@ date. Monetary rates and multipliers are exact decimal strings. Validate the
 saved tariff in Settings and inspect the matched rates; a reference estimate
 is not proof of the provider's final charge.
 
-To restore automatic Native inference, clear the override in Settings or remove
+To restore automatic inference, clear the override in Settings or remove
 the entire `billing_policy` table and its child tables from TOML. Setting
 `kind = "unknown"` instead is an explicit override and does not restore inference.
 Save through the existing settings flow and inspect the effective and inferred
@@ -709,6 +712,32 @@ absence means unknown actual-charge policy, not Native template inference.
 Clearing it removes the override; an explicit `kind = "unknown"` remains an
 override. Settings updates that omit the policy preserve it; explicitly clearing
 it removes it. Existing sessions retain their execution-bound policy.
+
+For example, to record a subscription with unknown overage on an existing
+`agy` account, add the following to that account's `acp/<id>.toml`:
+
+```toml
+[billing_policy]
+kind = "subscription"
+
+[billing_policy.overage]
+kind = "unknown"
+```
+
+For metered use with no confirmed tariff, replace **both** tables above with:
+
+```toml
+[billing_policy]
+kind = "metered"
+tariff = { kind = "unknown" }
+```
+
+Reopen the account and check its billing label separately from connection
+status. The model menu shows public comparison rates, not the bill. A paired
+model can show separate planner and executor rates. Account-level model
+observations can be reused for 30 days across restarts. Recheck the account
+to refresh its options after the provider changes its catalog.
+
 Only first-level files in this user directory are read. The required `id` equals
 the filename stem and uses ASCII letters, digits, `-`, `_` or `.`, excluding empty,
 `.` and `..`. `display_name` defaults to the ID, `enabled` to true, and args/env

@@ -278,6 +278,33 @@ mixin _FrbAccountsTransport {
         );
       });
 
+  Future<List<AcpModelReference>> readAcpModelReferences({
+    required String accountId,
+    required List<String> modelIds,
+  }) async {
+    await _ensureReady();
+    final values = await _callAccountsBridge(
+      () => frb_draft.studioAcpModelReferences(
+        accountId: accountId,
+        modelIds: modelIds,
+      ),
+    );
+    AcpReferenceRate? rate(frb_draft.BridgeAcpReferenceRate? value) =>
+        value == null
+        ? null
+        : AcpReferenceRate(value.input, value.output, value.source);
+    return List.unmodifiable(
+      values.map(
+        (value) => AcpModelReference(
+          modelId: value.modelId,
+          quote: rate(value.quote),
+          planner: rate(value.planner),
+          executor: rate(value.executor),
+        ),
+      ),
+    );
+  }
+
   Future<AcpLocalDetectionCommandReply> startAcpLocalDetection({
     required OperationId operationId,
   }) async {

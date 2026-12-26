@@ -219,7 +219,13 @@ void main() {
       await field('endpoint', 'https://custom.example.test/v1');
       await field('credential', 'api-secret-must-not-survive');
       await method('ChatGPT 订阅');
-      expect(find.text('未注册'), findsOneWidget);
+      final unregistered = find.text('未注册');
+      final startLogin = find.byKey(const ValueKey('chatgpt-login-start'));
+      expect(unregistered, findsOneWidget);
+      expect(
+        tester.getCenter(startLogin).dy,
+        closeTo(tester.getCenter(unregistered).dy, 1),
+      );
       expect(editor().credential.raw, isEmpty);
       expect(editor().canSave, isFalse);
       expect(find.text('https://custom.example.test/v1'), findsNothing);
@@ -361,6 +367,8 @@ void main() {
       expect(find.text('管理用量'), findsNothing);
 
       await openEditor();
+      expect(find.byType(AccountTemplateSelector), findsNothing);
+      expect(find.text('API · OpenAI'), findsOneWidget);
       expect(find.text('已连接，未授权使用订阅'), findsOneWidget);
       await tap('chatgpt-login-start');
       expect(transport.loginOptions.last.requestPlanConsent, isFalse);

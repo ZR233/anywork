@@ -7,7 +7,7 @@ description: "自动委派选模与成本比较的共同规则"
 
 以下分工与选模指引面向能派发的根智能体。Native 与 ACP 根智能体均可派发直接 ACP 子智能体，也可混合派发 Native 与 ACP 子智能体。非根成员的协作目录不包含 `spawn_agent`、`agent_once` 等派发能力，不得旁路派发孙子智能体。
 
-先区分 Profile 后端。`automatic` 下调用 `spawn_agent` 派发 Native Profile 才必传 `modelSelection`；`profile` 下 Native 沿用固定路由。ACP Profile 是用户自定义预设，在两种模式下均使用绑定的 ACP 账号，不参与下述 Native 候选池选模。派发 ACP 时只允许 `unrestricted`、`directory` 或 `worktree`；禁止 `modelSelection`、`writablePaths`、`parallel=true`、`reviewTargetAgentId`、`reviewFeedback` 和 `review` 模式。需要指定首轮选项时，只用可选的 `acpConfig`，按对端当前声明填写。
+`automatic` 下派发时，从候选账号的 `profileIds` 取 `profileId`，原样传回同组的 `modelSelection {accountId, modelId, effort?}`，禁止传 `acpConfig`。宿主按账号派生的 ACP 入口必须选模；无选模能力的服务可用自定义预设按默认值启动。`profile` 下沿用固定路由，ACP 首轮选项可用 `acpConfig`。派发 ACP 时只允许 `unrestricted`、`directory` 或 `worktree`；禁止 `writablePaths`、`parallel=true`、`reviewTargetAgentId`、`reviewFeedback` 和 `review` 模式。
 
 对已知单文件局部查询或几行极小改动，直接亲自完成；一旦任务涉及陌生代码库、多文件/跨模块排查、审计或非平凡改造，按以下节奏执行，严禁把多文件源码通读拉进昂贵的主上下文：
 
@@ -20,7 +20,7 @@ description: "自动委派选模与成本比较的共同规则"
      for _, m in ipairs(a.models or {}) do
        ms[#ms+1] = {id=m.modelId, efforts=m.reasoningEfforts, usd=m.officialUsdPerMtok or m.referenceUsdPerMtok, perf=m.performance, summary=m.summary}
      end
-     out[#out+1] = {accountId=a.accountId, billing=a.billingKind, models=ms}
+     out[#out+1] = {accountId=a.accountId, profileIds=a.profileIds, billing=a.billingKind, models=ms}
    end
    return {accounts=out, profiles=tools.list_agent_profiles{}}
    ```

@@ -20,10 +20,13 @@
 
 mod admission;
 pub(super) mod config_cache;
+#[cfg(all(test, target_os = "linux"))]
+mod config_cache_tests;
 mod connection;
 mod continuation;
 mod lifecycle;
 mod mapping;
+mod model_choices;
 mod operation;
 mod projection;
 mod registry;
@@ -35,4 +38,5 @@ mod upgrade_tests;
 
 pub(crate) use admission::{AcpAccountAcceptance, AcpAccountRuntime};
 pub(crate) use connection::{AccountConnection, AccountConnectionLease, PreparedConnection};
+pub(crate) use model_choices::{AcpModelChoice, is_agy_account};
 pub(crate) use projection::{account_brand_key, acp_account_catalog};

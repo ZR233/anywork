@@ -250,10 +250,15 @@ impl RefreshWorker {
         };
         let lifetime = binding.lifetime.clone();
         let project = binding.project;
-        let child = thread
-            .snapshot_shared()
+        let initial = thread.snapshot_shared();
+        let child = initial
             .extensions
             .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION);
+        let automatic_root = !child
+            && crate::studio::delegation::saved(&initial).is_ok_and(|saved| {
+                saved.is_some_and(|settings| settings.mode == crate::DelegationMode::Automatic)
+            });
+        drop(initial);
         let mut membership = (!child).then(|| {
             self.directory
                 .subscribe_child_membership(session.id().as_str())
@@ -284,7 +289,11 @@ impl RefreshWorker {
             executor,
             retry: lifetime.refresh_updates.subscribe(),
             mcp_authority: None,
-            catalog: CatalogSources::default(),
+            catalog: CatalogSources {
+                acp_definitions: automatic_root
+                    .then(|| self.reads.config.subscribe_acp_definitions()),
+                ..Default::default()
+            },
             skills: Some(self.skills.subscribe_tool_catalog(&project.id).await),
             bot_config,
             members: membership.as_mut().map(|signal| signal.receiver().clone()),

@@ -24,6 +24,7 @@ import '../state/acp_view_state.dart';
 import '../view_models/acp_start_composer_view_model.dart';
 import '../views/acp_start_composer_view.dart';
 import '../widgets/acp_configuration_bar.dart';
+import 'acp_model_reference_connector.dart';
 
 import 'package:anywork_client/models.dart';
 import 'package:anywork_client/acp_sessions.dart';
@@ -216,6 +217,11 @@ class _AcpStartComposerConnectorState
       onDropFiles: (files, isCurrent) =>
           _drop(notifier, selectedMode, files, qualify(isCurrent)),
       configurationBar: AcpConfigurationBar(
+        references: watchAcpModelReferences(
+          ref,
+          state.accountId,
+          state.configurationControls,
+        ),
         leadingEntries: [modeEntry, serviceEntry],
         state: AcpConfigurationViewState(
           enabled: state.canEditDraft,

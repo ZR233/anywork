@@ -1466,7 +1466,7 @@ Future<void> _verifyUsage(
 
   final acpCategory = find.byKey(
     ValueKey<String>(
-      AccountViewKeyValues.categoryChip(AccountListCategory.acp.name),
+      AccountViewKeyValues.categoryChip(AccountListCategory.unknown.name),
     ),
   );
   await scene.until(

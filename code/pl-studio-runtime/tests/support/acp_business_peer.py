@@ -20,10 +20,13 @@ mcp_sessions = {}
 mcp_stdio_processes = {}
 config_formats = {}
 config_styles = {}
+delegation_choices = {}
 gated_prompts = {}
 gated_prompt_lock = threading.Lock()
 guest_configs = {'child-config', 'child-config-mismatch', 'child-config-overwrite',
                  'child-config-gated'}
+delegation_modes = {'delegation-model', 'delegation-model-drift',
+                    'delegation-model-new-effort', 'delegation-model-no-effort'}
 
 def format_config(current):
     return [{'id':'format','name':'Output format','type':'select',
@@ -48,6 +51,24 @@ def interaction_echo(sid):
 def child_config(sid):
     return format_config(config_formats[sid]) + [
         {'id':'explain', 'name':'Explain', 'type':'boolean', 'currentValue':config_styles[sid]}]
+
+def delegation_config(sid, mode, probe=False):
+    model, effort = delegation_choices.setdefault(
+        sid, ('gemini-helium' if probe else 'alternate', 'shallow'))
+    deep = mode != 'delegation-model-drift' or probe or model == 'alternate'
+    values = ['shallow', 'deep'] if deep else ['shallow']
+    options = [
+        {'id':'engine-choice', 'name':'Engine', 'category':'model', 'type':'select',
+         'currentValue':model, 'options':[
+             {'value':'gemini-helium', 'name':'Synthetic Helium'},
+             {'value':'alternate', 'name':'Alternate'}]},
+        {'id':'depth-choice', 'name':'Depth', 'category':'thought_level', 'type':'select',
+         'currentValue':effort, 'options':[{'value':v, 'name':v.title()} for v in values]},
+    ]
+    if mode == 'delegation-model-no-effort' or (
+            mode == 'delegation-model-new-effort' and (probe or model != 'gemini-helium')):
+        return options[:1]
+    return options
 
 def gate_signal(file, sid):
     # The runner decides exactly when the original peer reply can proceed. EOF
@@ -402,6 +423,8 @@ for line in sys.stdin:
             elif mode == 'config':
                 default = root / 'probe-format'
                 result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
+            elif mode in delegation_modes:
+                result['configOptions'] = delegation_config(sid, mode, probe=True)
             emit({'jsonrpc':'2.0','id':rid,'result':result})
             continue
         if mode in ['mcp-http', 'mcp-http-program', 'collaboration-http', 'collaboration-wait']:
@@ -521,6 +544,8 @@ for line in sys.stdin:
             config_formats[sid] = 'plain'
             config_styles[sid] = False
             result['configOptions'] = child_config(sid)
+        if mode in delegation_modes:
+            result['configOptions'] = delegation_config(sid, mode)
         if mode in ['child-open-gated', 'child-open-rejection-gated'] and sid != 'remote-one':
             rejected = mode == 'child-open-rejection-gated'
             reply = {'code':-32602, 'message':'fixture rejected gated child open'} if rejected else result
@@ -533,7 +558,20 @@ for line in sys.stdin:
         option = params['configId']
         value = params['value']
         mode = (root / 'mode').read_text()
-        if mode in guest_configs:
+        if mode in delegation_modes:
+            model, effort = delegation_choices[sid]
+            if option == 'engine-choice':
+                assert value in ('gemini-helium', 'alternate')
+                model = value
+            else:
+                assert option == 'depth-choice' and model == 'gemini-helium'
+                assert value in ('shallow', 'deep') and mode != 'delegation-model-drift'
+                effort = value
+            delegation_choices[sid] = (model, effort)
+            with (root / 'delegation-configs.jsonl').open('a') as log:
+                log.write(json.dumps([sid, option, value]) + '\n')
+            result = {'configOptions':delegation_config(sid, mode)}
+        elif mode in guest_configs:
             if option == 'format':
                 assert value in ('plain', 'json')
                 if not (mode == 'child-config-mismatch' and sid != 'remote-one' and value == 'plain'):

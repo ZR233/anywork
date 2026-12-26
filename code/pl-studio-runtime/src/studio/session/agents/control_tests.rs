@@ -39,6 +39,7 @@ fn host(owner: &SessionRuntime, thread: &str) -> Arc<StudioAgentHost> {
             &entry.native().unwrap().attachment.resources,
         )),
         catalog: Default::default(),
+        automatic_acp: Default::default(),
         selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
             .unwrap()
             .unwrap_or_default(),
@@ -57,6 +58,7 @@ fn frontend(
                 profile_id: "fixture".into(),
                 backend: crate::AgentBackendKind::Native,
                 workspace_mode: crate::AgentWorkspaceMode::Directory,
+                requires_model_selection: false,
             }],
             crate::DelegationMode::default(),
         )
@@ -87,6 +89,106 @@ async fn member(
         ))
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn automatic_acp_profile_generation_keeps_preset_and_frozen_identity_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = SessionRuntime::default();
+    member(&owner, dir.path(), "native-root", "root-member", None).await;
+    let mut host = host(&owner, "native-root").as_ref().clone();
+    assert!(
+        !host.admits_automatic_acp(),
+        "fixed roots do not derive ACP entries"
+    );
+    host.selection.mode = crate::DelegationMode::Automatic;
+    assert!(host.admits_automatic_acp());
+
+    let mut accounts = AcpDefinitionsSnapshot::default();
+    for (id, enabled) in [("peer.A", true), ("peer-a", true), ("disabled", false)] {
+        let mut definition = crate::config::AcpServiceDefinition::template(
+            id.into(),
+            "Same Display Name".into(),
+            crate::config::AcpProvider::Antigravity,
+        );
+        definition.enabled = enabled;
+        accounts.definitions.insert(
+            id.into(),
+            AcpDefinitionEntry {
+                definition,
+                connection_revision: 4,
+                document_revision: 2,
+            },
+        );
+    }
+    host.replace_automatic_acp_profiles(&accounts);
+    let declared = host.spawn_profiles();
+    assert_eq!(declared.len(), 2, "enabled accounts need no saved profile");
+    let mut preset = host
+        .catalog
+        .profiles
+        .iter()
+        .find(|profile| {
+            matches!(
+                &profile.binding,
+                crate::AgentBinding::Acp(binding) if binding.account_id == "peer.A"
+            )
+        })
+        .unwrap()
+        .clone();
+    let id = preset.definition.definition_id.clone();
+    assert_ne!(declared[0].profile_id, declared[1].profile_id);
+    assert!(
+        declared
+            .iter()
+            .all(|profile| profile.requires_model_selection
+                && profile.backend == crate::AgentBackendKind::Acp
+                && profile.workspace_mode == crate::AgentWorkspaceMode::Directory)
+    );
+    let builtin_ids = crate::config::BuiltinAgentIds;
+    assert!(
+        pl_studio_config::agent_profile::validate_user_agent_profile_id(&id, &builtin_ids).is_err(),
+        "a dispatch identity must not be accepted as a saved user Profile ID"
+    );
+    preset.definition.definition_id = "automatic-acp-peer-a".into();
+    pl_studio_config::agent_profile::validate_user_agent_profile_id(
+        &preset.definition.definition_id,
+        &builtin_ids,
+    )
+    .expect("a similarly named user Profile should remain valid");
+    host.catalog.profiles.push(preset.clone());
+    let frozen = host.clone();
+
+    let updated = accounts.definitions.get_mut("peer.A").unwrap();
+    updated.definition.display_name = "Renamed".into();
+    updated.connection_revision = 5;
+    accounts
+        .definitions
+        .get_mut("peer-a")
+        .unwrap()
+        .definition
+        .enabled = false;
+    host.replace_automatic_acp_profiles(&accounts);
+    let refreshed = host.spawn_profiles();
+    assert_eq!(
+        refreshed.len(),
+        2,
+        "one derived entry and the custom preset"
+    );
+    assert_eq!(
+        host.automatic_acp.get(&id),
+        Some(&5),
+        "display name is not identity"
+    );
+    assert_eq!(
+        frozen.automatic_acp.get(&id),
+        Some(&4),
+        "in-flight catalog stays frozen"
+    );
+    assert!(refreshed.iter().any(|profile| {
+        profile.profile_id == preset.definition.definition_id && !profile.requires_model_selection
+    }));
+    owner.close("native-root").await.unwrap();
 }
 
 #[tokio::test]

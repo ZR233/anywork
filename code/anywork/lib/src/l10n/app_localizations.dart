@@ -18632,6 +18632,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter a whole number from 15 to 3600 seconds.'**
   String get accountResponseIdleTimeoutRange;
+
+  /// No description provided for @acpModelPriceInput.
+  ///
+  /// In en, this message translates to:
+  /// **'In'**
+  String get acpModelPriceInput;
+
+  /// No description provided for @acpModelPriceOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Out'**
+  String get acpModelPriceOutput;
+
+  /// No description provided for @acpModelPricePlanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Planner'**
+  String get acpModelPricePlanner;
+
+  /// No description provided for @acpModelPriceExecutor.
+  ///
+  /// In en, this message translates to:
+  /// **'Default executor'**
+  String get acpModelPriceExecutor;
+
+  /// No description provided for @acpModelPriceUnit.
+  ///
+  /// In en, this message translates to:
+  /// **'USD / 1M tokens'**
+  String get acpModelPriceUnit;
+
+  /// No description provided for @acpModelPriceReferenceLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Reference'**
+  String get acpModelPriceReferenceLabel;
+
+  /// No description provided for @acpModelPriceReference.
+  ///
+  /// In en, this message translates to:
+  /// **'Official API reference price, not an Antigravity charge. The default executor may change.'**
+  String get acpModelPriceReference;
 }
 
 class _AppLocalizationsDelegate

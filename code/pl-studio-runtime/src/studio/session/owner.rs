@@ -95,6 +95,11 @@ impl super::agents::StudioAgentHost {
                 "model queries require automatic delegation",
             )));
         }
+        if model && (!self.spawn_enabled()? || self.catalog.profiles.is_empty()) {
+            return Err(ControlError::service(std::io::Error::other(
+                "model queries require executable child profiles",
+            )));
+        }
         self.owner()?
             .0
             .state()
@@ -124,13 +129,16 @@ impl super::agents::StudioAgentHost {
         context: pl_tool::collaboration::control::AgentCallContext,
         request: crate::ListDelegationModelsRequest,
     ) -> Result<crate::DelegationModelList, pl_tool::collaboration::control::ControlError> {
-        self.query_services(&context, true)?
-            .delegation_models()
-            .list_delegation_models(request)
-            .await
-            .map_err(|error| {
-                pl_tool::collaboration::control::ControlError::service(ServiceError(error))
-            })
+        use pl_tool::collaboration::control::ControlError;
+        let models = self
+            .query_services(&context, true)?
+            .delegation_models(&self.catalog, &self.automatic_acp)
+            .map_err(|error| ControlError::service(ServiceError(error)))?;
+        tokio::select! { biased;
+            () = context.cancellation.cancelled() => Err(ControlError::Closed),
+            result = models.list_delegation_models(request) =>
+                result.map_err(|error| ControlError::service(ServiceError(error))),
+        }
     }
 
     pub(crate) async fn get_delegation_models(
@@ -138,13 +146,16 @@ impl super::agents::StudioAgentHost {
         context: pl_tool::collaboration::control::AgentCallContext,
         request: crate::GetDelegationModelsRequest,
     ) -> Result<crate::DelegationModelDetails, pl_tool::collaboration::control::ControlError> {
-        self.query_services(&context, true)?
-            .delegation_models()
-            .get_delegation_models(request)
-            .await
-            .map_err(|error| {
-                pl_tool::collaboration::control::ControlError::service(ServiceError(error))
-            })
+        use pl_tool::collaboration::control::ControlError;
+        let models = self
+            .query_services(&context, true)?
+            .delegation_models(&self.catalog, &self.automatic_acp)
+            .map_err(|error| ControlError::service(ServiceError(error)))?;
+        tokio::select! { biased;
+            () = context.cancellation.cancelled() => Err(ControlError::Closed),
+            result = models.get_delegation_models(request) =>
+                result.map_err(|error| ControlError::service(ServiceError(error))),
+        }
     }
 
     pub(crate) async fn read_agent_session(
@@ -250,12 +261,25 @@ impl super::agents::StudioAgentHost {
 }
 
 impl StudioSessionOwner {
-    fn delegation_models(&self) -> super::delegation_models::DelegationModels {
-        super::delegation_models::DelegationModels {
+    fn delegation_models(
+        &self,
+        profiles: &crate::config::AgentProfileCatalog,
+        automatic_acp: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<super::delegation_models::DelegationModels> {
+        use super::delegation_models::{DelegationModels, SelectionScope};
+        Ok(DelegationModels {
             config: self.config.clone(),
             store: self.store.clone(),
             statistics: self.statistics.clone(),
-        }
+            selection: Some(SelectionScope::new(
+                &self.config,
+                profiles,
+                automatic_acp,
+                self.acp_business
+                    .as_ref()
+                    .map(|business| business.account_runtime().clone()),
+            )?),
+        })
     }
 
     pub(crate) async fn saved_agents(
