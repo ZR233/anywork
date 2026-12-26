@@ -230,15 +230,13 @@ Widget _avatar(
   CatClock? clock,
   ui.Image? sheet,
   double size,
-) => data.root
-    ? const Icon(Icons.smart_toy_outlined, size: 22)
-    : SubagentCat(
-        appearance: data.appearance,
-        action: data.action,
-        size: size,
-        sheet: sheet,
-        clock: clock,
-      );
+) => SubagentCat(
+  appearance: data.appearance,
+  action: data.action,
+  size: size,
+  sheet: sheet,
+  clock: clock,
+);
 
 class SubagentOverview extends StatelessWidget {
   const SubagentOverview({

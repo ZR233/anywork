@@ -302,6 +302,28 @@ void main() {
     },
   );
 
+  testWidgets('root keeps its cat in the directory and member details', (
+    tester,
+  ) async {
+    final data = subagentListData(
+      threadId: 'thread-first',
+      agents: [_root, _agent('first')],
+    );
+    await tester.pumpWidget(_view(data));
+    final root = data.members.singleWhere((row) => row.root);
+    final avatar = find.descendant(
+      of: find.byKey(ValueKey('agent-selection-slot-${root.threadId}')),
+      matching: find.byType(SubagentCat),
+    );
+    expect(tester.widget<SubagentCat>(avatar).appearance, root.appearance);
+    await tester.tap(find.text('任务 root'));
+    await tester.pump();
+    expect(
+      tester.widget<SubagentCat>(find.byType(SubagentCat)).appearance,
+      root.appearance,
+    );
+  });
+
   testWidgets('a sibling opens only from its own navigation action', (
     tester,
   ) async {
@@ -359,10 +381,9 @@ void main() {
         phase: AgentExecutionPhase.running,
       );
       await tester.pumpWidget(_view(_list([member]), compact: true));
-      expect(
-        tester.widget<SubagentCat>(find.byType(SubagentCat)).clock,
-        isNull,
-      );
+      final cats = tester.widgetList<SubagentCat>(find.byType(SubagentCat));
+      expect(cats, hasLength(2));
+      expect(cats.map((cat) => cat.clock), everyElement(isNull));
       await tester.tap(find.text(title));
       await tester.pump();
       expect(tester.widget<Text>(find.text(title)).maxLines, isNull);
