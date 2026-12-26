@@ -30,9 +30,30 @@ use crate::{
 pub(in crate::studio::runtime) struct NativePromptAdapter {
     pub(in crate::studio::runtime) store: StudioStore,
     pub(in crate::studio::runtime) factory: StudioThreadFactory,
+    pub(in crate::studio::runtime) observations:
+        crate::session::native_delivery::ThreadObservations,
 }
 
 impl NativePromptHost for NativePromptAdapter {
+    fn await_prompt_history<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.observations.synchronize(Some(thread_id)))
+    }
+
+    fn freeze_session_references<'a>(
+        &'a self,
+        thread_id: &'a str,
+        snapshot: &'a ThreadSnapshot,
+        sources: &'a [String],
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<pl_studio_session::prompt_input::SessionReferenceCut>>> {
+        Box::pin(async move {
+            self.factory
+                .reference_history()?
+                .freeze(thread_id, snapshot, sources, cancel)
+                .await
+        })
+    }
+
     fn freeze_attachment_preparation(
         &self,
         thread_id: &str,

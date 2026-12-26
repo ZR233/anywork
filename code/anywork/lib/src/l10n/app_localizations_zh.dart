@@ -9938,4 +9938,25 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountResponseIdleTimeoutRange => '请输入 15–3600 秒之间的整数。';
+
+  @override
+  String get sessionReferenceRemove => '移除会话引用';
+
+  @override
+  String get sessionReferenceAgain => '再次引用';
+
+  @override
+  String get sessionReferenceNoMatches => '此页没有匹配的会话';
+
+  @override
+  String get sessionReferenceLimit => '一次最多引用 16 个会话';
+
+  @override
+  String get sessionReferenceUnknownProject => '项目不可用';
+
+  @override
+  String get sessionReferenceCurrentProject => '本项目';
+
+  @override
+  String get sessionReferenceOtherProjects => '其他项目';
 }

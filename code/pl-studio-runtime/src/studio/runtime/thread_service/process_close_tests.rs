@@ -111,6 +111,7 @@ async fn submit_read_program(
         .submit_prompt(StudioSubmitPromptRequest {
             thread_id: thread_id.into(),
             input: crate::StudioPromptInput {
+                session_references: Vec::new(),
                 input_id: input_id.into(),
                 text: input_id.into(),
                 attachments: vec![],

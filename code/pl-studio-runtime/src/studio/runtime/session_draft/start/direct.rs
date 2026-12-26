@@ -21,6 +21,7 @@ impl StudioRuntime {
                 service_tier: request.service_tier.clone(),
             },
             text: request.input.text.clone(),
+            session_references: request.input.session_references.clone(),
         };
         let (start, seed) = bind_direct_start(
             self.store.product().paths().clone(),
@@ -54,6 +55,10 @@ impl StudioRuntime {
         &self,
         request: crate::StudioStartAcpThreadRequest,
     ) -> Result<DraftStartState> {
+        anyhow::ensure!(
+            request.input.session_references.is_empty(),
+            StudioError::invalid_argument("ACP does not support session references")
+        );
         let content = SessionDraftContent {
             workspace_id: Some(request.workspace_id),
             text: request.input.text.clone(),
@@ -128,6 +133,8 @@ fn direct_result(state: DraftStartState) -> Result<StudioStartNewThreadResponse>
 }
 
 fn request_fingerprint(request: &StudioStartNewThreadRequest) -> Result<String> {
+    let reference_ids =
+        pl_studio_session::prompt_input::reference_ids(&request.input.session_references)?;
     let attachments = attachment_fingerprint(&request.input);
     let request = serde_json::to_vec(&(
         &request.title,
@@ -144,7 +151,13 @@ fn request_fingerprint(request: &StudioStartNewThreadRequest) -> Result<String> 
         request.options.expected_model_route_revision,
         request.options.max_model_steps,
     ))?;
-    Ok(hex::encode(Sha256::digest(request)))
+    let mut digest = Sha256::new();
+    digest.update(request);
+    // Do not change the signature of existing, reference-free direct requests.
+    if !reference_ids.is_empty() {
+        digest.update(serde_json::to_vec(&reference_ids)?);
+    }
+    Ok(hex::encode(digest.finalize()))
 }
 
 fn attachment_fingerprint(input: &crate::StudioPromptInput) -> Vec<serde_json::Value> {

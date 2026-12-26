@@ -151,6 +151,7 @@ async fn check_submit_during_request(with_prefix: bool) -> Result<()> {
                 id.clone(),
                 SubmitPromptRequest {
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-original-studio".into(),
                         text: "original studio request".into(),
                         attachments: Vec::new(),
@@ -182,6 +183,7 @@ async fn check_submit_during_request(with_prefix: bool) -> Result<()> {
                 id.clone(),
                 SubmitPromptRequest {
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-replacement-studio".into(),
                         text: "replacement studio request".into(),
                         attachments: Vec::new(),

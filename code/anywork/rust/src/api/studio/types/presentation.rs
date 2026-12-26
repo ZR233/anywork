@@ -4,12 +4,12 @@ use super::cost::BridgeMoney;
 use serde::Deserialize;
 
 use super::{
-    BridgeInteractionRequest, BridgePlanRuntimeSnapshot, BridgeThreadActivity,
-    BridgeThreadModelRouteSnapshot, BridgeThreadRuntimeSnapshot, BridgeThreadRuntimeUsage,
-    BridgeThreadStatus, BridgeThreadStorageState, BridgeTurn, BridgeTurnFailureDto,
-    BridgeUsageGapIssue, BridgeUsageIssueCountSnapshot, BridgeUsageOutcomeCountSnapshot,
-    BridgeUsagePurposeCountSnapshot, BridgeUsageReport, BridgeUsageReportStatus,
-    BridgeUsageTerminalStatus,
+    BridgeInteractionRequest, BridgePlanRuntimeSnapshot, BridgeSessionReference,
+    BridgeThreadActivity, BridgeThreadModelRouteSnapshot, BridgeThreadRuntimeSnapshot,
+    BridgeThreadRuntimeUsage, BridgeThreadStatus, BridgeThreadStorageState, BridgeTurn,
+    BridgeTurnFailureDto, BridgeUsageGapIssue, BridgeUsageIssueCountSnapshot,
+    BridgeUsageOutcomeCountSnapshot, BridgeUsagePurposeCountSnapshot, BridgeUsageReport,
+    BridgeUsageReportStatus, BridgeUsageTerminalStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +113,7 @@ pub enum BridgeTimelineItem {
         text: String,
         content_ref: Option<BridgeResourceContentRef>,
         attachments_json: String,
+        session_references: Vec<BridgeSessionReference>,
         occurred_at_ms: Option<i64>,
     },
     AssistantText {

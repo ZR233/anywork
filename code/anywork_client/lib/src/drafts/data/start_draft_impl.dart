@@ -278,6 +278,19 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   }
 
   @override
+  void updateSessionReferences(
+    String workspaceId,
+    List<SessionReference> references,
+  ) {
+    _activeWorkspaceId ??= workspaceId;
+    final controller = _controllerFor(workspaceId);
+    if (references.isNotEmpty && controller.project.acpAccountId != null) {
+      throw StateError('Only Native drafts accept session references');
+    }
+    controller.edit(controller.project.copyWith(sessionReferences: references));
+  }
+
+  @override
   void setMode(String workspaceId, ThreadModeId mode) {
     _activeWorkspaceId ??= workspaceId;
     final controller = _controllerFor(workspaceId);
@@ -727,6 +740,9 @@ final class _WorkspaceDraftController {
 
   void setAcpService(String? accountId) {
     if (!editable || project.acpAccountId == accountId) return;
+    if (accountId != null && project.sessionReferences.isNotEmpty) {
+      throw StateError('Remove session references before switching to ACP');
+    }
     acpSelections = const {};
     acpMode = null;
     acpConfig = null;
@@ -1045,6 +1061,7 @@ final class _WorkspaceDraftController {
         ComposerSubmission(
           inputId: request.operationId,
           text: draft.edit.project.text,
+          sessionReferences: draft.edit.project.sessionReferences,
           attachments: draft.attachmentReferences(_manager._transport),
           phase: ComposerSubmissionPhase.sending,
         ),
@@ -1185,11 +1202,13 @@ final class _WorkspaceDraftController {
       final owner = _manager._dependencies.composer(threadId);
       if (owner is ComposerDraftImpl &&
           owner.state.draft.isEmpty &&
-          owner.state.attachments.isEmpty) {
+          owner.state.attachments.isEmpty &&
+          owner.state.sessionReferences.isEmpty) {
         owner.apply(
           ComposerThreadState.failure(
             error: error,
             draft: settledDraft.edit.project.text,
+            sessionReferences: settledDraft.edit.project.sessionReferences,
             attachments: settledDraft.attachmentReferences(_manager._transport),
           ),
         );

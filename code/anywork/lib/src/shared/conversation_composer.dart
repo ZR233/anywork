@@ -14,6 +14,7 @@ import 'composer_input_frame.dart';
 import 'composer_notice.dart';
 import 'studio_driver_keys.dart';
 import 'skill_completion.dart';
+import 'session_reference_widgets.dart';
 
 /// The shared drop surface awaits the handler before releasing borrowed files.
 typedef ComposerDropHandler = Future<void> Function(
@@ -67,6 +68,12 @@ class ConversationComposer extends StatelessWidget {
     this.skillCompletionScope,
     this.skills = const [],
     this.skillCatalogBuilder,
+    this.sessionReferences = const [],
+    this.referenceProjectNames = const {},
+    this.sessionCatalogBuilder,
+    this.onAddSessionReference,
+    this.onRemoveSessionReference,
+    this.acceptSessionReference,
     super.key,
   });
 
@@ -76,6 +83,12 @@ class ConversationComposer extends StatelessWidget {
   final Object? skillCompletionScope;
   final List<SkillSummaryView> skills;
   final SkillCatalogBuilder? skillCatalogBuilder;
+  final List<SessionReference> sessionReferences;
+  final Map<String, String> referenceProjectNames;
+  final SessionReferenceCatalogBuilder? sessionCatalogBuilder;
+  final ValueChanged<SessionReference>? onAddSessionReference;
+  final ValueChanged<SessionReference>? onRemoveSessionReference;
+  final bool Function(SessionReference)? acceptSessionReference;
   final String text;
   final Key inputKey;
   final ValueChanged<String> onTextChanged;
@@ -129,6 +142,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
     ..addListener(_handleFocusChanged);
   var _focusGeneration = 0;
   var _dragging = false;
+  var _referenceDropRevision = 0;
   final _attachmentErrors = <String, String>{};
   final _removing = <String>{};
 
@@ -309,6 +323,9 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
       enabled: _composer.enabled,
       onChanged: _composer.onTextChanged,
       catalogBuilder: _composer.skillCatalogBuilder,
+      sessionCatalogBuilder: _composer.sessionCatalogBuilder,
+      onSessionSelected: _composer.onAddSessionReference,
+      acceptSessionReference: _composer.acceptSessionReference,
       child: buildEditor(),
     );
     if (_composer.onPaste case final onPaste?) {
@@ -323,10 +340,12 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         child: editor,
       );
     }
-    final frame = ComposerInputFrame(
+    Widget buildFrame({bool referenceDragging = false}) => ComposerInputFrame(
       creationCard: _composer.creationCard,
       compact: _composer.compact,
       dragging: _dragging || _composer.dragging,
+      referenceDragging: referenceDragging,
+      referenceDropRevision: _referenceDropRevision,
       configuration: _composer.configuration,
       attachmentAction: AttachmentMenu(
         enabled: _composer.canAttach,
@@ -343,15 +362,51 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         onPressed: action.onPressed == null ? null : _primaryAction,
       ),
       editor: editor,
-      attachments: _composer.attachments.isEmpty
-          ? null
-          : AttachmentReferenceRail(
+      attachments: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SessionReferenceRail(
+            references: _composer.sessionReferences,
+            projectNames: _composer.referenceProjectNames,
+            animateAdditions: true,
+            onRemove: _composer.onRemoveSessionReference,
+          ),
+          if (_composer.sessionReferences.length >= 16)
+            Text(
+              context.l10n.sessionReferenceLimit,
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
+          if (_composer.attachments.isNotEmpty)
+            AttachmentReferenceRail(
               attachments: _composer.attachments,
               errors: _attachmentErrors,
               enabled: _composer.onRemoveAttachment != null,
               onRemove: (id) => unawaited(_removeAttachment(id)),
             ),
+        ],
+      ),
     );
+    final frame = _composer.onAddSessionReference == null
+        ? buildFrame()
+        : DragTarget<SessionReference>(
+            key: const ValueKey('session-reference-drop-target'),
+            onWillAcceptWithDetails: (details) =>
+                _composer.enabled &&
+                (_composer.acceptSessionReference?.call(details.data) ?? false),
+            onAcceptWithDetails: (details) {
+              if (!_composer.enabled ||
+                  !(_composer.acceptSessionReference?.call(details.data) ??
+                      false)) {
+                return;
+              }
+              _composer.onAddSessionReference!(details.data);
+              setState(() => _referenceDropRevision++);
+              _focusNode.requestFocus();
+            },
+            builder: (context, candidates, rejected) =>
+                buildFrame(referenceDragging: candidates.isNotEmpty),
+          );
     final onDrop = _composer.onDropFiles;
     if (onDrop == null) return frame;
     return DesktopFileDropTarget(

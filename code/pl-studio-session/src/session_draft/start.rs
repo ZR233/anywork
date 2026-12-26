@@ -260,6 +260,7 @@ impl DraftStart {
         StudioPromptInput {
             input_id: self.request.operation_id.clone(),
             text: draft.content.text,
+            session_references: draft.content.session_references,
             attachments: draft
                 .attachments
                 .into_iter()

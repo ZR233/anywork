@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'session_reference_models.dart';
+
 enum AttachmentModalityView { image, video, file }
 
 /// A borrowed source. Selecting it does not inspect, copy or upload the file.
@@ -195,10 +197,12 @@ final class StudioPromptInput {
     required this.inputId,
     required this.text,
     required this.attachments,
+    this.sessionReferences = const [],
   });
   final String inputId;
   final String text;
   final List<AttachmentRef> attachments;
+  final List<SessionReference> sessionReferences;
   Iterable<String> get attachmentIds => attachments.map((item) => item.id);
 }
 

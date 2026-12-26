@@ -206,6 +206,7 @@ impl StudioRuntime {
                     super::super::prompt_runner::NativePromptAdapter {
                         store: store.clone(),
                         factory: thread_factory.clone(),
+                        observations: thread_observations.clone(),
                     },
                 ),
                 native: std::sync::Arc::new(super::thread_activation::NativeActivationAdapter {

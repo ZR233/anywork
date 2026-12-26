@@ -33,6 +33,7 @@ async fn native_submission_rebuilds_working_copies_from_retained_originals() -> 
                 CreateThreadRequest {
                     title: Some("Attachment locations".into()),
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: format!("input-{text}"),
                         text: text.into(),
                         attachments: vec![

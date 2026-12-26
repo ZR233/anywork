@@ -797,6 +797,7 @@ impl SessionCommandOwner {
                 super::super::StudioSubmitPromptRequest {
                     thread_id: args.session_id.clone(),
                     input: crate::StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: input_id.clone(),
                         text,
                         attachments,

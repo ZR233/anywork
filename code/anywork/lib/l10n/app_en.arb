@@ -5235,5 +5235,12 @@
   "remoteCompactionResponsesOnly": "Applies only to Responses models.",
   "accountResponseIdleTimeout": "Response idle timeout (seconds)",
   "accountResponseIdleTimeoutUnit": "s",
-  "accountResponseIdleTimeoutRange": "Enter a whole number from 15 to 3600 seconds."
+  "accountResponseIdleTimeoutRange": "Enter a whole number from 15 to 3600 seconds.",
+  "sessionReferenceRemove": "Remove session reference",
+  "sessionReferenceAgain": "Reference again",
+  "sessionReferenceNoMatches": "No matching sessions on this page",
+  "sessionReferenceLimit": "Reference up to 16 sessions per message",
+  "sessionReferenceUnknownProject": "Project unavailable",
+  "sessionReferenceCurrentProject": "This project",
+  "sessionReferenceOtherProjects": "Other projects"
 }

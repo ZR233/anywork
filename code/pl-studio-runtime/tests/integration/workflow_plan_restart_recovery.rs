@@ -271,6 +271,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
         CreateThreadRequest {
             title: Some("Native restart recovery".into()),
             input: StudioPromptInput {
+                session_references: Vec::new(),
                 input_id: "turn-1".into(),
                 text: "plan and restart".into(),
                 attachments: Vec::new(),
@@ -387,6 +388,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
         .submit_prompt(StudioSubmitPromptRequest {
             thread_id: thread_id.clone(),
             input: StudioPromptInput {
+                session_references: Vec::new(),
                 input_id: "turn-2".into(),
                 text: "continue workflow".into(),
                 attachments: Vec::new(),

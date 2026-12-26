@@ -118,6 +118,7 @@ TimelineItem _timelineItemFromFrb(
           ? null
           : _resourceContentRefFromFrb(row.contentRef!),
       attachments: jsonDecode(row.attachmentsJson) as List<Object?>,
+      sessionReferences: row.sessionReferences.map(_sessionReferenceFromFrb),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_AssistantText row =>

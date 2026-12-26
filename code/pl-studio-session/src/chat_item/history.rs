@@ -362,6 +362,11 @@ pub fn build_event_from_draft(
         captured_at: None,
     };
     prepare_product_history(event, envelope)?;
+    if let Some(cut) = &draft.private_input_cut {
+        let mut stored: Value = serde_json::from_str(&event.payload_json)?;
+        stored[pl_studio_storage::history::event::PRIVATE_INPUT_CUT_FIELD] = cut.clone();
+        event.payload_json = serde_json::to_string(&stored)?;
+    }
     Ok(())
 }
 

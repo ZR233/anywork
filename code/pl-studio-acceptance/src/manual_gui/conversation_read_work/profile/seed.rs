@@ -222,6 +222,7 @@ async fn seed_batches(
             CreateThreadRequest {
                 title: Some(format!("conversation-read-profile-{index}")),
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: input_id(1),
                     text: gui_timeline_read_profile_seed_prompt(1),
                     attachments: Vec::new(),
@@ -273,6 +274,7 @@ async fn seed_batches(
                     id.clone(),
                     SubmitPromptRequest {
                         input: StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: input_id(batch),
                             text: gui_timeline_read_profile_seed_prompt(batch),
                             attachments: Vec::new(),

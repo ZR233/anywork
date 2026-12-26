@@ -4364,5 +4364,12 @@
   "remoteCompactionResponsesOnly": "仅影响 Responses 模型。",
   "accountResponseIdleTimeout": "响应空闲超时（秒）",
   "accountResponseIdleTimeoutUnit": "秒",
-  "accountResponseIdleTimeoutRange": "请输入 15–3600 秒之间的整数。"
+  "accountResponseIdleTimeoutRange": "请输入 15–3600 秒之间的整数。",
+  "sessionReferenceRemove": "移除会话引用",
+  "sessionReferenceAgain": "再次引用",
+  "sessionReferenceNoMatches": "此页没有匹配的会话",
+  "sessionReferenceLimit": "一次最多引用 16 个会话",
+  "sessionReferenceUnknownProject": "项目不可用",
+  "sessionReferenceCurrentProject": "本项目",
+  "sessionReferenceOtherProjects": "其他项目"
 }

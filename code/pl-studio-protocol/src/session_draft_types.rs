@@ -7,6 +7,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ThreadModeId, ThreadWorkspaceMode};
 
+/// Display identity of an explicitly selected Native root session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionReference {
+    pub thread_id: String,
+    pub title: String,
+    pub workspace_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftStartRequest {
@@ -50,6 +59,8 @@ pub struct SessionDraftContent {
     pub delegation_preference: Option<DelegationPreference>,
     pub backend: DraftBackend,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_references: Vec<SessionReference>,
 }
 
 impl Default for SessionDraftContent {
@@ -66,6 +77,7 @@ impl Default for SessionDraftContent {
                 service_tier: None,
             },
             text: String::new(),
+            session_references: Vec::new(),
         }
     }
 }

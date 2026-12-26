@@ -10531,4 +10531,25 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get accountResponseIdleTimeoutRange =>
       'Enter a whole number from 15 to 3600 seconds.';
+
+  @override
+  String get sessionReferenceRemove => 'Remove session reference';
+
+  @override
+  String get sessionReferenceAgain => 'Reference again';
+
+  @override
+  String get sessionReferenceNoMatches => 'No matching sessions on this page';
+
+  @override
+  String get sessionReferenceLimit => 'Reference up to 16 sessions per message';
+
+  @override
+  String get sessionReferenceUnknownProject => 'Project unavailable';
+
+  @override
+  String get sessionReferenceCurrentProject => 'This project';
+
+  @override
+  String get sessionReferenceOtherProjects => 'Other projects';
 }

@@ -487,6 +487,26 @@ impl TaskAccess {
             .map(|_| ())
     }
 
+    /// A foreground authority cannot outlive the live Turn, even when the owner
+    /// still retains an application extension or a detached task.
+    pub fn running_turn_extension_revision(
+        &self,
+        turn_id: &str,
+        extension_id: &str,
+    ) -> Option<u64> {
+        let view = self.reader.snapshots.borrow();
+        if !view
+            .turns
+            .iter()
+            .any(|turn| turn.turn_id == turn_id && turn.state == super::TurnState::Running)
+        {
+            return None;
+        }
+        view.extensions
+            .get(extension_id)
+            .map(|entry| entry.revision)
+    }
+
     pub(crate) async fn validate_execution_with_discovery(
         &self,
         discovery: Option<crate::tool::opaque::DiscoveryPlan>,

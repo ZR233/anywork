@@ -367,6 +367,7 @@ impl Live {
             CreateThreadRequest {
                 title: Some("Native insertion probe".into()),
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: input_id.into(),
                     text: text.to_owned(),
                     attachments: Vec::new(),
@@ -424,6 +425,7 @@ async fn submit(runtime: &StudioRuntime, id: &str, input_id: &str, text: &str) -
             id.to_owned(),
             SubmitPromptRequest {
                 input: StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: input_id.into(),
                     text: text.to_owned(),
                     attachments: Vec::new(),

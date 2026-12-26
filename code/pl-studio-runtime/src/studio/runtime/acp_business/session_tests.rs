@@ -1666,6 +1666,7 @@ async fn concurrent_direct_rejection_is_shared_until_explicit_retry() -> Result<
         account_id: "business-peer".into(),
         expected_connection_revision: fixture.revision,
         input: crate::StudioPromptInput {
+            session_references: Vec::new(),
             input_id: "duplicate-open".into(),
             text: text.into(),
             attachments: Vec::new(),
@@ -1869,6 +1870,7 @@ async fn blocked_direct_acp_open_does_not_hold_desktop_draft_or_other_root() -> 
         account_id: "business-peer".into(),
         expected_connection_revision: fixture.revision,
         input: crate::StudioPromptInput {
+            session_references: Vec::new(),
             input_id: "blocked-direct".into(),
             text: "blocked".into(),
             attachments: Vec::new(),
@@ -1897,6 +1899,7 @@ async fn blocked_direct_acp_open_does_not_hold_desktop_draft_or_other_root() -> 
             account_id: "invalid-second-account".into(),
             expected_connection_revision: 1,
             input: crate::StudioPromptInput {
+                session_references: Vec::new(),
                 input_id: "second-direct".into(),
                 text: "independent".into(),
                 attachments: Vec::new(),
@@ -1934,6 +1937,7 @@ async fn direct_acp_start_leaves_the_desktop_draft_and_does_not_replay_unknown_o
         account_id: "business-peer".into(),
         expected_connection_revision: fixture.revision,
         input: crate::StudioPromptInput {
+            session_references: Vec::new(),
             input_id: "direct-acp-open-without-reply".into(),
             text: "direct first input".into(),
             attachments: Vec::new(),

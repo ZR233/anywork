@@ -347,6 +347,7 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
         account_id: account.account_id.clone(),
         expected_connection_revision: account.connection_revision,
         input: StudioPromptInput {
+            session_references: Vec::new(),
             input_id: format!("anywk-acp-{}", uuid::Uuid::new_v4()),
             text: prompt,
             attachments: Vec::new(),

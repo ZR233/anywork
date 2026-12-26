@@ -71,6 +71,7 @@ pub(in crate::studio::runtime) fn request(
     crate::CreateThreadRequest {
         title: Some("standalone".into()),
         input: crate::StudioPromptInput {
+            session_references: Vec::new(),
             input_id: "standalone-start".into(),
             text: "hello".into(),
             attachments: vec![],

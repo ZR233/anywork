@@ -42,6 +42,7 @@ async fn profile_tool_reports_frozen_mode_without_automatic_preset_routes() -> R
                     CreateThreadRequest {
                         title: Some(label.into()),
                         input: StudioPromptInput {
+                            session_references: Vec::new(),
                             input_id: format!("input-{label}"),
                             text: label.into(),
                             attachments: vec![],

@@ -299,6 +299,7 @@ final class _DraftTransport extends AccountsTestTransport
         StudioPromptInput(
           inputId: request.operationId,
           text: project.text,
+          sessionReferences: project.sessionReferences,
           attachments: draft.attachmentReferences(this),
         ),
         project.mode,
@@ -634,7 +635,95 @@ StudioTurnView _inputTurn(
   updatedAt: DateTime.utc(2026),
 );
 
+const _reference = SessionReference(
+  threadId: 'source-root',
+  title: '跨项目来源',
+  workspaceId: 'another-project',
+);
+const _nextReference = SessionReference(
+  threadId: 'next-source-root',
+  title: '下一条草稿来源',
+  workspaceId: 'another-project',
+);
+
 void main() {
+  test(
+    'reference-only input freezes once and clears only its own draft',
+    () async {
+      final transport = _DraftTransport();
+      final client = await _client(transport);
+      await client.conversations
+          .session('thread')
+          .deliverWorkspace(_workspace());
+      final owner = client.drafts.composer('thread');
+      final references = [_reference, _reference];
+      owner.updateSessionReferences(references);
+      references.clear();
+      expect(owner.state.sessionReferences, [_reference]);
+      final sending = owner.submit();
+      final input = await transport.promptEntered.future;
+      expect(input.text, isEmpty);
+      expect(input.attachments, isEmpty);
+      expect(input.sessionReferences, [_reference]);
+      expect(owner.state.sessionReferences, isEmpty);
+      expect(owner.submissions.value.single.sessionReferences, [_reference]);
+      owner.updateSessionReferences([_nextReference]);
+      transport.promptReply.complete(
+        SubmitPromptReceipt(
+          threadId: 'thread',
+          inputId: input.inputId,
+          cursor: 7,
+        ),
+      );
+      await sending;
+      expect(owner.state.sessionReferences, [_nextReference]);
+      expect(owner.submissions.value.single.sessionReferences, [_reference]);
+      await _close(client, transport);
+    },
+  );
+
+  test(
+    'new Native draft saves and freezes reference-only first input',
+    () async {
+      final transport = _DraftTransport();
+      final client = await _client(transport);
+      final owner = client.drafts.startDraft;
+      await owner.open(_project.id);
+      owner.updateSessionReferences(_project.id, [_reference, _reference]);
+      await owner.flushProject(_project.id);
+      expect(transport.storedDraft!.edit.project.sessionReferences, [
+        _reference,
+      ]);
+      final sending = owner.submit(_project.id);
+      final entered = await transport.startEntered.future;
+      expect(entered.input.text, isEmpty);
+      expect(entered.input.sessionReferences, [_reference]);
+      expect(owner.submissions.value[_project.id]!.single.sessionReferences, [
+        _reference,
+      ]);
+      transport.startEvents.add(
+        const NewThreadStartFailed(
+          StudioFailure(
+            code: StudioFailureCode.internal,
+            message: 'Reference input preparation failed',
+            retryable: false,
+            correlationId: 'reference-input-preparation',
+          ),
+        ),
+      );
+      expect(await sending, isFalse);
+      expect(owner.state.project.sessionReferences, [_reference]);
+      expect(owner.submissions.value[_project.id]!.single.sessionReferences, [
+        _reference,
+      ]);
+      await owner.removeSubmission(
+        _project.id,
+        owner.submissions.value[_project.id]!.single.inputId,
+      );
+      await _close(client, transport);
+    },
+  );
+
   test('leaving a composer retains the rejected first input until explicit discard', () async {
     final transport = _DraftTransport();
     transport.retryInputs['thread'] = SavedSessionDraft(
@@ -644,7 +733,10 @@ void main() {
       revision: 1,
       edit: SessionDraftEdit(
         workspaceId: _project.id,
-        project: const StartSessionProjectDraft(text: 'rejected input'),
+        project: const StartSessionProjectDraft(
+          text: 'rejected input',
+          sessionReferences: [_reference],
+        ),
         backend: const NativeSessionDraftBackend(),
       ),
       attachments: const [],
@@ -659,6 +751,7 @@ void main() {
     final owner = client.drafts.composer('thread');
     try {
       await owner.source.waitFor((state) => state.draft == 'rejected input');
+      expect(owner.state.sessionReferences, [_reference]);
     } finally {
       await _close(client, transport);
     }
@@ -670,8 +763,10 @@ void main() {
     addTearDown(() => _close(reopened, restarted));
     final composer = reopened.drafts.composer('thread');
     await composer.source.waitFor((state) => state.draft == 'rejected input');
+    expect(composer.state.sessionReferences, [_reference]);
     await composer.discard();
     expect(composer.state.draft, isEmpty);
+    expect(composer.state.sessionReferences, isEmpty);
     expect(restarted.retryInputs, isEmpty);
   });
 
@@ -1688,29 +1783,36 @@ void main() {
     final client = await _client(transport);
     await client.conversations.session('thread').deliverWorkspace(_workspace());
     final owner = client.drafts.composer('thread')
-      ..updateDraft('frozen request');
+      ..updateDraft('frozen request')
+      ..updateSessionReferences([_reference]);
     await owner.addLocalAttachments(['/retry-owned.bin']);
     transport.promptFailure = _knownPromptRejection;
     final first = owner.submit();
     expect(owner.state.draft, isEmpty);
     expect(owner.state.attachments, isEmpty);
+    expect(owner.state.sessionReferences, isEmpty);
     final sending = owner.submissions.value.single;
     expect(sending.text, 'frozen request');
     expect(sending.attachments.single.id, 'attachment-1-0');
     owner.updateDraft('new editor text');
+    owner.updateSessionReferences([_nextReference]);
     await first;
     transport.promptFailure = null;
     final failed = owner.submissions.value.single;
     expect(failed.phase, ComposerSubmissionPhase.failed);
     expect(failed.error, same(_knownPromptRejection));
     expect(owner.state.draft, 'new editor text');
+    expect(owner.state.sessionReferences, [_nextReference]);
 
     final retry = owner.retrySubmission(failed.inputId);
     final input = await transport.promptEntered.future;
     expect(input.inputId, isNot(failed.inputId));
     expect(input.text, 'frozen request');
+    expect(input.sessionReferences, [_reference]);
+    expect(failed.sessionReferences, [_reference]);
     expect(input.attachmentIds.toList(), ['attachment-1-0']);
     expect(owner.state.draft, 'new editor text');
+    expect(owner.state.sessionReferences, [_nextReference]);
     expect(owner.submissions.value.single.inputId, input.inputId);
     transport.promptReply.complete(
       SubmitPromptReceipt(
@@ -1721,6 +1823,7 @@ void main() {
     );
     await retry;
     expect(owner.state.draft, 'new editor text');
+    expect(owner.state.sessionReferences, [_nextReference]);
     expect(
       owner.submissions.value.single.phase,
       ComposerSubmissionPhase.accepted,
@@ -1738,15 +1841,19 @@ void main() {
           .session('thread')
           .deliverWorkspace(_workspace());
       final owner = client.drafts.composer('thread')
-        ..updateDraft('first payload');
+        ..updateDraft('first payload')
+        ..updateSessionReferences([_reference]);
       await owner.addLocalAttachments(['/first-lane.bin']);
       final first = owner.submit();
       final firstInput = await transport.promptEntered.future;
+      expect(firstInput.sessionReferences, [_reference]);
 
       owner.updateDraft('second payload');
+      owner.updateSessionReferences([_nextReference]);
       await owner.addLocalAttachments(['/second-lane.bin']);
       final second = owner.submit();
       expect(owner.state.draft, isEmpty);
+      expect(owner.state.sessionReferences, isEmpty);
       expect(transport.promptCalls, 1);
       expect(owner.submissions.value.map((item) => item.text), [
         'first payload',
@@ -1762,6 +1869,7 @@ void main() {
       );
       await first;
       final secondInput = await transport.secondPromptEntered.future;
+      expect(secondInput.sessionReferences, [_nextReference]);
       expect(transport.promptInputs.map((item) => item.text), [
         'first payload',
         'second payload',
@@ -1769,6 +1877,7 @@ void main() {
       expect(secondInput.inputId, isNot(firstInput.inputId));
       expect(secondInput.attachmentIds.toList(), ['attachment-2-0']);
       expect(owner.state.draft, isEmpty);
+      expect(owner.state.sessionReferences, isEmpty);
 
       transport.secondPromptReply!.complete(
         SubmitPromptReceipt(

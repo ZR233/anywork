@@ -12,8 +12,11 @@ import '../../../../domain/models/timeline_commands.dart';
 import '../../../../domain/timeline_file_download.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../composer/composer.dart';
+import '../../composer/view_models/composer_view_model.dart';
+import '../../../../shared/session_reference_widgets.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../presentation/providers/client_provider.dart';
+import '../../../../presentation/providers/project_store.dart';
 import '../../../../presentation/providers/thread_session_store.dart';
 import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../../../../shared/studio_driver_keys.dart';
@@ -147,6 +150,31 @@ class _TimelineConnectorBodyState
     super.dispose();
   }
 
+  Widget _sessionReferences(List<SessionReference> references) => Consumer(
+    builder: (context, ref, _) {
+      final target = ComposerTarget.thread(threadId: widget.threadId);
+      final provider = composerViewModelProvider(target);
+      final input = ref.watch(provider).value?.input;
+      final actions = ref.read(provider.notifier);
+      return SessionReferenceRail(
+        references: references,
+        projectNames: {
+          for (final project
+              in ref.watch(projectStoreProvider).projects?.values ??
+                  const <StudioProject>[])
+            project.id: project.isStandalone
+                ? context.l10n.sidebarStandaloneSessions
+                : project.name,
+        },
+        onOpen: actions.openSessionReference,
+        onReference:
+            input?.enabled == true && input!.sessionReferences.length < 16
+            ? actions.addSessionReference
+            : null,
+      );
+    },
+  );
+
   void _openLink(String raw) => openSafeExternalWebUrl(
     context,
     ref.read(externalUrlLauncherProvider),
@@ -214,6 +242,7 @@ class _TimelineConnectorBodyState
                 child: SingleChildScrollView(
                   child: ComposerSubmissionList(
                     submissions: _submissions,
+                    sessionReferencesBuilder: _sessionReferences,
                     submissionControlsBuilder: (submission) =>
                         ComposerSubmissionControls(
                           target: ComposerTarget.thread(
@@ -292,6 +321,7 @@ class _TimelineConnectorBodyState
         threadId: threadId,
         view: view,
         submissions: _submissions,
+        sessionReferencesBuilder: _sessionReferences,
         submissionControlsBuilder: (submission) => ComposerSubmissionControls(
           target: ComposerTarget.thread(threadId: widget.threadId),
           submission: submission,

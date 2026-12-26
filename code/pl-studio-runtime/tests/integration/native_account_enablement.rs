@@ -356,6 +356,7 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
                 CreateThreadRequest {
                     title: Some("Native account dispatch guard".into()),
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: format!("input-{PROMPT}"),
                         text: PROMPT.into(),
                         attachments: vec![],

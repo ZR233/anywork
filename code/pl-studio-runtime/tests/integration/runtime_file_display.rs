@@ -380,6 +380,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 thread.clone(),
                 pl_studio_runtime::SubmitPromptRequest {
                     input: pl_studio_runtime::StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-again".into(),
                         text: "again".into(),
                         attachments: Vec::new(),

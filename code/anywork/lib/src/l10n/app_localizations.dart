@@ -18632,6 +18632,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter a whole number from 15 to 3600 seconds.'**
   String get accountResponseIdleTimeoutRange;
+
+  /// No description provided for @sessionReferenceRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove session reference'**
+  String get sessionReferenceRemove;
+
+  /// No description provided for @sessionReferenceAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Reference again'**
+  String get sessionReferenceAgain;
+
+  /// No description provided for @sessionReferenceNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching sessions on this page'**
+  String get sessionReferenceNoMatches;
+
+  /// No description provided for @sessionReferenceLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Reference up to 16 sessions per message'**
+  String get sessionReferenceLimit;
+
+  /// No description provided for @sessionReferenceUnknownProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Project unavailable'**
+  String get sessionReferenceUnknownProject;
+
+  /// No description provided for @sessionReferenceCurrentProject.
+  ///
+  /// In en, this message translates to:
+  /// **'This project'**
+  String get sessionReferenceCurrentProject;
+
+  /// No description provided for @sessionReferenceOtherProjects.
+  ///
+  /// In en, this message translates to:
+  /// **'Other projects'**
+  String get sessionReferenceOtherProjects;
 }
 
 class _AppLocalizationsDelegate

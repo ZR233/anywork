@@ -984,7 +984,7 @@ impl HistoryReader {
             Some(pivot),
             true,
             demand,
-            Ok,
+            super::event::without_private_input_cut,
         )
         .await
     }

@@ -107,6 +107,22 @@ impl std::fmt::Debug for StudioCompaction {
 }
 
 impl ContextPreparationHook for StudioCompaction {
+    fn consumed_input_extensions(
+        &self,
+        turn_id: &str,
+        inputs: &[&any_agent::thread::input::InputRecord],
+        extensions: &BTreeMap<String, ExtensionRecord>,
+    ) -> Result<Vec<ExtensionMutation>, ModelError> {
+        crate::studio::runtime::session_references::consume_grants(
+            turn_id,
+            inputs,
+            extensions,
+            self.modes.is_some()
+                && !extensions.contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
+        )
+        .map_err(|error| receipt_error(std::io::Error::other(error)))
+    }
+
     fn rebase_compaction(
         &self,
         mut request: ContextPreparationRequest,
@@ -205,7 +221,7 @@ impl StudioCompaction {
                 "workflow Mode requires a model supporting function calling",
             )));
         }
-        let excluded_tool_ids = if mode.as_ref().is_some_and(|mode| mode.workflow().is_none()) {
+        let mut excluded_tool_ids = if mode.as_ref().is_some_and(|mode| mode.workflow().is_none()) {
             crate::workflow_tool::workflow_tool_ids()
                 .into_iter()
                 .map(str::to_owned)
@@ -213,6 +229,13 @@ impl StudioCompaction {
         } else {
             Vec::new()
         };
+        let references_active =
+            crate::studio::runtime::session_references::preview_has_grants(request, mode.is_some())
+                .map_err(|error| receipt_error(std::io::Error::other(error)))?;
+        if !references_active {
+            excluded_tool_ids
+                .extend(crate::studio::runtime::session_references::TOOL_IDS.map(str::to_owned));
+        }
         request.exclude_tools(&excluded_tool_ids);
         let mut instruction_repair = restore_current_instructions(
             request,
@@ -248,6 +271,7 @@ impl StudioCompaction {
                 crate::instruction::INSTRUCTIONS_EXTENSION,
                 "studio.instructions.binding",
                 "studio.workspace",
+                crate::studio::runtime::session_references::EXTENSION,
             ],
         );
         let previous_records = request.committed_context.records.clone();

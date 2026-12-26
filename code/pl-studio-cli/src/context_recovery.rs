@@ -44,6 +44,7 @@ async fn live_context_compaction_and_reopen() -> Result<()> {
             workspace_id: project.id.clone(),
             title: Some("context recovery".into()),
             input: StudioPromptInput {
+                session_references: Vec::new(),
                 input_id: uuid::Uuid::new_v4().to_string(),
                 text: prompt,
                 attachments: vec![],
@@ -125,6 +126,7 @@ async fn live_context_compaction_and_reopen() -> Result<()> {
                 .submit_prompt(StudioSubmitPromptRequest {
                     thread_id: thread.clone(),
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: input_id.clone(),
                         text: "不要调用工具，只返回上轮要求保留的唯一交接码。".into(),
                         attachments: vec![],

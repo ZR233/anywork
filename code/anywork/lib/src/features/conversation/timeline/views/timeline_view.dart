@@ -10,6 +10,7 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../domain/models/timeline_commands.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/session_reference_widgets.dart';
 import '../../../../shared/draft_attachment_image.dart';
 import '../../../../shared/widgets/attachment_display.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
@@ -56,6 +57,7 @@ class TimelineView extends StatefulWidget {
     this.groupMembersBuilder,
     this.canonicalPresentationBuilder,
     this.inputStatusBuilder,
+    this.sessionReferencesBuilder,
   });
   final String threadId;
   final TimelineSessionViewState view;
@@ -82,6 +84,7 @@ class TimelineView extends StatefulWidget {
   final Widget Function(TimelineDisplayUnit unit)? groupMembersBuilder;
   final CanonicalPresentationBuilder? canonicalPresentationBuilder;
   final Widget Function(String inputId)? inputStatusBuilder;
+  final Widget Function(List<SessionReference>)? sessionReferencesBuilder;
 
   @override
   State<TimelineView> createState() => _TimelineViewState();
@@ -302,6 +305,14 @@ class _TimelineViewState extends State<TimelineView> {
                     _ComposerSubmissionCard(
                       submission: submission,
                       bodyBuilder: _body,
+                      references: submission.sessionReferences.isEmpty
+                          ? null
+                          : widget.sessionReferencesBuilder?.call(
+                                  submission.sessionReferences,
+                                ) ??
+                                SessionReferenceRail(
+                                  references: submission.sessionReferences,
+                                ),
                       controls: widget.submissionControlsBuilder?.call(
                         submission,
                       ),
@@ -324,7 +335,13 @@ class _TimelineViewState extends State<TimelineView> {
           if (isRemoved == true) {
             return const SizedBox.shrink();
           }
-          if (chatItemPresentationOf(message)?.isKnownEmptyText == true) {
+          final hasReferences = switch (timelineFeedItemOf(message)) {
+            TimelineUserMessage(:final sessionReferences) =>
+              sessionReferences.isNotEmpty,
+            _ => false,
+          };
+          if (chatItemPresentationOf(message)?.isKnownEmptyText == true &&
+              !hasReferences) {
             return const SizedBox.shrink();
           }
           return ChatMessage(
@@ -363,10 +380,18 @@ class _TimelineViewState extends State<TimelineView> {
         widget.inputStatusBuilder?.call(inputId),
       _ => null,
     };
+    final references = switch (timelineFeedItemOf(message)) {
+      TimelineUserMessage(:final sessionReferences) => sessionReferences,
+      _ => const <SessionReference>[],
+    };
     Widget render(ChatItemPresentation resolved) => ChatItemView(
       item: resolved,
       promptBubble: promptBubble,
       inputStatus: inputStatus,
+      promptLeading: references.isEmpty
+          ? null
+          : widget.sessionReferencesBuilder?.call(references) ??
+                SessionReferenceRail(references: references),
       bodyBuilder: _body,
       attachmentBuilder: widget.attachmentBuilder,
       monotonicMicros: widget.monotonicMicros,
@@ -480,11 +505,13 @@ class _ComposerSubmissionCard extends StatelessWidget {
     required this.submission,
     required this.bodyBuilder,
     this.controls,
+    this.references,
   });
 
   final ComposerSubmission submission;
   final Widget Function(String id, String text) bodyBuilder;
   final Widget? controls;
+  final Widget? references;
 
   @override
   Widget build(BuildContext context) {
@@ -524,6 +551,7 @@ class _ComposerSubmissionCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
+            ?references,
             if (submission.text.isNotEmpty)
               Align(
                 alignment: AlignmentDirectional.centerStart,
@@ -562,11 +590,13 @@ class ComposerSubmissionList extends StatelessWidget {
     required this.submissions,
     required this.bodyBuilder,
     this.submissionControlsBuilder,
+    this.sessionReferencesBuilder,
   });
 
   final List<ComposerSubmission> submissions;
   final Widget Function(String id, String text) bodyBuilder;
   final Widget Function(ComposerSubmission)? submissionControlsBuilder;
+  final Widget Function(List<SessionReference>)? sessionReferencesBuilder;
 
   @override
   Widget build(BuildContext context) => SelectionArea(
@@ -577,6 +607,14 @@ class ComposerSubmissionList extends StatelessWidget {
           _ComposerSubmissionCard(
             submission: submission,
             bodyBuilder: bodyBuilder,
+            references: submission.sessionReferences.isEmpty
+                ? null
+                : sessionReferencesBuilder?.call(
+                        submission.sessionReferences,
+                      ) ??
+                      SessionReferenceRail(
+                        references: submission.sessionReferences,
+                      ),
             controls: submissionControlsBuilder?.call(submission),
           ),
       ],

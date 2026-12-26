@@ -321,6 +321,9 @@ SavedSessionDraft _savedDraftFromFrb(frb_draft.BridgeSessionDraft draft) {
         workspaceMode: ThreadWorkspaceMode.fromId(content.workspaceMode.name),
         worktreeBaseRef: content.worktreeBaseRef,
         text: content.text,
+        sessionReferences: content.sessionReferences
+            .map(_sessionReferenceFromFrb)
+            .toList(),
         acpAccountId: backend is AcpSessionDraftBackend
             ? backend.accountId
             : null,
@@ -355,6 +358,9 @@ frb_draft.BridgeSessionDraftContent _draftEditToFrb(SessionDraftEdit edit) {
     worktreeBaseRef: project.worktreeBaseRef,
     mode: project.mode.id,
     text: project.text,
+    sessionReferences: project.sessionReferences
+        .map(_sessionReferenceToFrb)
+        .toList(),
     delegationMode: project.delegationModeOverride == null
         ? null
         : _delegationModeToFrb(project.delegationModeOverride!),

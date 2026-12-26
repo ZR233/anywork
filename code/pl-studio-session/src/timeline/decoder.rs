@@ -270,6 +270,11 @@ pub fn decode_boundary_content(
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
+        let session_references = envelope
+            .data
+            .get("sessionReferences")
+            .and_then(|references| serde_json::from_value(references.clone()).ok())
+            .unwrap_or_default();
         return TimelineItem::UserMessage {
             id,
             seq: record.seq,
@@ -279,6 +284,7 @@ pub fn decode_boundary_content(
             text,
             content_ref: content_ref(envelope, "text"),
             attachments,
+            session_references,
             occurred_at_ms,
         };
     }

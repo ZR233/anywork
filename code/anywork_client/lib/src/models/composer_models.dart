@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'attachment_models.dart';
+import 'session_reference_models.dart';
 import 'delegation_models.dart';
 import 'collection_equality.dart';
 import 'thread_directory_models.dart';
@@ -62,6 +63,7 @@ sealed class ComposerThreadState {
   const factory ComposerThreadState.idle({
     String draft,
     List<AttachmentRef> attachments,
+    List<SessionReference> sessionReferences,
     int submissionRevision,
     int attachmentGeneration,
   }) = IdleComposerThreadState;
@@ -69,6 +71,7 @@ sealed class ComposerThreadState {
     required Object error,
     String draft,
     List<AttachmentRef> attachments,
+    List<SessionReference> sessionReferences,
     int submissionRevision,
     int attachmentGeneration,
     String? inputId,
@@ -76,6 +79,7 @@ sealed class ComposerThreadState {
 
   String get draft;
   List<AttachmentRef> get attachments;
+  List<SessionReference> get sessionReferences;
   int get submissionRevision;
   int get attachmentGeneration;
   String? get inputId => switch (this) {
@@ -96,6 +100,7 @@ sealed class ComposerThreadState {
       return SubmittingComposerThreadState(
         draft: value,
         attachments: attachments,
+        sessionReferences: sessionReferences,
         submissionRevision: submissionRevision,
         attachmentGeneration: attachmentGeneration,
         inputId: inputId,
@@ -104,6 +109,7 @@ sealed class ComposerThreadState {
     return IdleComposerThreadState(
       draft: value,
       attachments: attachments,
+      sessionReferences: sessionReferences,
       submissionRevision: submissionRevision,
       attachmentGeneration: attachmentGeneration,
     );
@@ -114,6 +120,7 @@ sealed class ComposerThreadState {
       return SubmittingComposerThreadState(
         draft: draft,
         attachments: List.unmodifiable(value),
+        sessionReferences: sessionReferences,
         submissionRevision: submissionRevision,
         attachmentGeneration: attachmentGeneration + 1,
         inputId: inputId,
@@ -122,8 +129,31 @@ sealed class ComposerThreadState {
     return IdleComposerThreadState(
       draft: draft,
       attachments: List.unmodifiable(value),
+      sessionReferences: sessionReferences,
       submissionRevision: submissionRevision,
       attachmentGeneration: attachmentGeneration + 1,
+    );
+  }
+
+  ComposerThreadState updateSessionReferences(List<SessionReference> value) {
+    final references = normalizeSessionReferences(value);
+    if (listEquals(references, sessionReferences)) return this;
+    if (this case SubmittingComposerThreadState(:final inputId)) {
+      return SubmittingComposerThreadState(
+        draft: draft,
+        attachments: attachments,
+        sessionReferences: references,
+        submissionRevision: submissionRevision,
+        attachmentGeneration: attachmentGeneration,
+        inputId: inputId,
+      );
+    }
+    return IdleComposerThreadState(
+      draft: draft,
+      attachments: attachments,
+      sessionReferences: references,
+      submissionRevision: submissionRevision,
+      attachmentGeneration: attachmentGeneration,
     );
   }
 
@@ -140,6 +170,7 @@ sealed class ComposerThreadState {
       return SubmittingComposerThreadState(
         draft: draft,
         attachments: List.unmodifiable(next),
+        sessionReferences: sessionReferences,
         submissionRevision: submissionRevision,
         attachmentGeneration: attachmentGeneration + 1,
         inputId: inputId!,
@@ -155,6 +186,7 @@ sealed class ComposerThreadState {
             runtimeType == other.runtimeType &&
             draft == other.draft &&
             listEquals(attachments, other.attachments) &&
+            listEquals(sessionReferences, other.sessionReferences) &&
             submissionRevision == other.submissionRevision &&
             attachmentGeneration == other.attachmentGeneration &&
             inputId == other.inputId &&
@@ -166,6 +198,7 @@ sealed class ComposerThreadState {
     runtimeType,
     draft,
     Object.hashAll(attachments),
+    Object.hashAll(sessionReferences),
     submissionRevision,
     attachmentGeneration,
     inputId,
@@ -177,6 +210,7 @@ sealed class ComposerThreadState {
     return FailedComposerThreadState(
       draft: draft,
       attachments: attachments,
+      sessionReferences: sessionReferences,
       error: error,
       submissionRevision: submissionRevision,
       attachmentGeneration: attachmentGeneration,
@@ -185,7 +219,10 @@ sealed class ComposerThreadState {
   }
 
   ComposerThreadState beginSubmission() {
-    if (isSubmissionPending || (draft.trim().isEmpty && attachments.isEmpty)) {
+    if (isSubmissionPending ||
+        (draft.trim().isEmpty &&
+            attachments.isEmpty &&
+            sessionReferences.isEmpty)) {
       return this;
     }
     return _startSubmission();
@@ -196,6 +233,7 @@ sealed class ComposerThreadState {
   ComposerThreadState _startSubmission() => SubmittingComposerThreadState(
     draft: draft,
     attachments: attachments,
+    sessionReferences: sessionReferences,
     submissionRevision: submissionRevision + 1,
     attachmentGeneration: attachmentGeneration,
     inputId: inputId ?? newPromptInputId(),
@@ -221,6 +259,7 @@ sealed class ComposerThreadState {
     return FailedComposerThreadState(
       draft: draft,
       attachments: attachments,
+      sessionReferences: sessionReferences,
       error: error,
       submissionRevision: this.submissionRevision,
       attachmentGeneration: attachmentGeneration,
@@ -236,6 +275,7 @@ final class IdleComposerThreadState extends ComposerThreadState {
   const IdleComposerThreadState({
     this.draft = '',
     this.attachments = const [],
+    this.sessionReferences = const [],
     this.submissionRevision = 0,
     this.attachmentGeneration = 0,
   });
@@ -243,6 +283,8 @@ final class IdleComposerThreadState extends ComposerThreadState {
   final String draft;
   @override
   final List<AttachmentRef> attachments;
+  @override
+  final List<SessionReference> sessionReferences;
   @override
   final int submissionRevision;
   @override
@@ -253,6 +295,7 @@ final class SubmittingComposerThreadState extends ComposerThreadState {
   const SubmittingComposerThreadState({
     required this.draft,
     required this.attachments,
+    this.sessionReferences = const [],
     required this.submissionRevision,
     required this.attachmentGeneration,
     required this.inputId,
@@ -261,6 +304,8 @@ final class SubmittingComposerThreadState extends ComposerThreadState {
   final String draft;
   @override
   final List<AttachmentRef> attachments;
+  @override
+  final List<SessionReference> sessionReferences;
   @override
   final int submissionRevision;
   @override
@@ -274,6 +319,7 @@ final class FailedComposerThreadState extends ComposerThreadState {
     required Object error,
     this.draft = '',
     this.attachments = const [],
+    this.sessionReferences = const [],
     this.submissionRevision = 0,
     this.attachmentGeneration = 0,
     this.inputId,
@@ -286,6 +332,8 @@ final class FailedComposerThreadState extends ComposerThreadState {
   final String draft;
   @override
   final List<AttachmentRef> attachments;
+  @override
+  final List<SessionReference> sessionReferences;
   @override
   final int submissionRevision;
   @override
@@ -383,6 +431,7 @@ class StartSessionDraft {
 class StartSessionProjectDraft {
   const StartSessionProjectDraft({
     this.text = '',
+    this.sessionReferences = const [],
     this.mode = ThreadModeId.auto,
     this.workspaceMode = ThreadWorkspaceMode.local,
     this.worktreeBaseRef,
@@ -392,6 +441,7 @@ class StartSessionProjectDraft {
   });
 
   final String text;
+  final List<SessionReference> sessionReferences;
   final ThreadModeId mode;
   final ThreadWorkspaceMode workspaceMode;
 
@@ -409,6 +459,7 @@ class StartSessionProjectDraft {
 
   StartSessionProjectDraft copyWith({
     String? text,
+    List<SessionReference>? sessionReferences,
     ThreadModeId? mode,
     ThreadWorkspaceMode? workspaceMode,
     Object? worktreeBaseRef = _delegationUnchanged,
@@ -418,6 +469,9 @@ class StartSessionProjectDraft {
   }) {
     return StartSessionProjectDraft(
       text: text ?? this.text,
+      sessionReferences: sessionReferences == null
+          ? this.sessionReferences
+          : normalizeSessionReferences(sessionReferences),
       mode: mode ?? this.mode,
       workspaceMode: workspaceMode ?? this.workspaceMode,
       worktreeBaseRef: identical(worktreeBaseRef, _delegationUnchanged)
@@ -442,6 +496,7 @@ class StartSessionProjectDraft {
       identical(this, other) ||
       other is StartSessionProjectDraft &&
           text == other.text &&
+          listEquals(sessionReferences, other.sessionReferences) &&
           mode == other.mode &&
           acpAccountId == other.acpAccountId &&
           delegationModeOverride == other.delegationModeOverride &&
@@ -452,6 +507,7 @@ class StartSessionProjectDraft {
   @override
   int get hashCode => Object.hash(
     text,
+    Object.hashAll(sessionReferences),
     mode,
     workspaceMode,
     worktreeBaseRef,

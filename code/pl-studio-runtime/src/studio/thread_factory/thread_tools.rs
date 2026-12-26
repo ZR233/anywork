@@ -437,6 +437,12 @@ impl StudioThreadFactory {
                 config.runtime.tool_capabilities.ask_user && thread_id == root_thread_id,
             );
         tools = tools.with_tools(crate::plan_tool::plan_registrations(plan_options)?);
+        if thread_id == root_thread_id && !self.services.non_interactive {
+            let history = self
+                .reference_history()
+                .map_err(|error| resource_error("bind referenced session history", error))?;
+            tools = tools.with_tools(history.registrations(thread_id)?);
+        }
         let mut mcp_owner = None;
         if config.runtime.tool_capabilities.mcp && workspace_unavailable.is_none() {
             let mcp_started = std::time::Instant::now();

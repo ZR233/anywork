@@ -34,6 +34,8 @@ pub(super) enum ItemDescriptor {
 pub(super) struct TextDescriptor {
     pub channel: ThreadTextChannel,
     pub attachments: Vec<ThreadAttachment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub session_references: Vec<crate::SessionReference>,
     pub outcome: ContentOutcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_recovery: Option<crate::ModelRecoveryNotice>,

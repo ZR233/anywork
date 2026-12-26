@@ -893,6 +893,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
                 id.clone(),
                 SubmitPromptRequest {
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-restart-r2".into(),
                         text: "restart-r2".into(),
                         attachments: Vec::new(),
@@ -965,6 +966,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
                 id.clone(),
                 SubmitPromptRequest {
                     input: StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: "input-restart-r3".into(),
                         text: "restart-r3".into(),
                         attachments: Vec::new(),

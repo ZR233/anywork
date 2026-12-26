@@ -22,6 +22,7 @@ fn submission(thread_id: &str, id: &str, with_attachment: bool) -> StudioSubmitP
     StudioSubmitPromptRequest {
         thread_id: thread_id.to_owned(),
         input: StudioPromptInput {
+            session_references: Vec::new(),
             input_id: id.into(),
             text: id.into(),
             attachments,

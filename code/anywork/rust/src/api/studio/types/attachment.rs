@@ -1,9 +1,38 @@
+/// Explicit source identity and presentation only; history cuts remain host-private.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeSessionReference {
+    pub thread_id: String,
+    pub title: String,
+    pub workspace_id: String,
+}
+
+impl From<BridgeSessionReference> for pl_studio_runtime::SessionReference {
+    fn from(value: BridgeSessionReference) -> Self {
+        Self {
+            thread_id: value.thread_id,
+            title: value.title,
+            workspace_id: value.workspace_id,
+        }
+    }
+}
+
+impl From<pl_studio_runtime::SessionReference> for BridgeSessionReference {
+    fn from(value: pl_studio_runtime::SessionReference) -> Self {
+        Self {
+            thread_id: value.thread_id,
+            title: value.title,
+            workspace_id: value.workspace_id,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeStudioPromptInput {
     /// Also used as the operation identity for the ordered attachment sources.
     pub input_id: String,
     pub text: String,
     pub attachments: Vec<BridgeComposerAttachmentSource>,
+    pub session_references: Vec<BridgeSessionReference>,
 }
 
 impl From<BridgeStudioPromptInput> for pl_studio_runtime::StudioPromptInput {
@@ -11,6 +40,11 @@ impl From<BridgeStudioPromptInput> for pl_studio_runtime::StudioPromptInput {
         Self {
             input_id: value.input_id,
             text: value.text,
+            session_references: value
+                .session_references
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             attachments: value.attachments.into_iter().map(Into::into).collect(),
         }
     }

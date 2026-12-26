@@ -275,6 +275,7 @@ async fn exercise(
         CreateThreadRequest {
             title: Some("Native model switch probe".into()),
             input: StudioPromptInput {
+                session_references: Vec::new(),
                 input_id: INPUT.into(),
                 text: prompt,
                 attachments: Vec::new(),

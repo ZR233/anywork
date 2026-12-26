@@ -274,8 +274,26 @@ pub(crate) fn decode_business_head_raw(
     }
 }
 
-/// Task receipts are cold internal evidence, not part of the public event payload.
+/// A source database cut belongs to the host, not to public history or run exports.
+pub const PRIVATE_INPUT_CUT_FIELD: &str = "privateInputCut";
+
+pub(super) fn without_private_input_cut(
+    mut record: HistoryEventRecord,
+) -> Result<HistoryEventRecord> {
+    if record.payload_json.contains(PRIVATE_INPUT_CUT_FIELD) {
+        let mut payload: Value = serde_json::from_str(&record.payload_json)?;
+        if let Some(fields) = payload.as_object_mut()
+            && fields.remove(PRIVATE_INPUT_CUT_FIELD).is_some()
+        {
+            record.payload_json = serde_json::to_string(&payload)?;
+        }
+    }
+    Ok(record)
+}
+
+/// Task receipts and accepted reference cuts are internal evidence, not public payload.
 pub fn public_event(mut record: HistoryEventRecord) -> Result<HistoryEventRecord> {
+    record = without_private_input_cut(record)?;
     if record.payload_json.contains("receiptRef") {
         let mut payload: Value = serde_json::from_str(&record.payload_json)?;
         if let Some(fields) = payload.as_object_mut()

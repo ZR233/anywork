@@ -97,6 +97,7 @@ fn visible_prompt(record: &ContextRecord, text: &str, inputs: &[InputIdentity]) 
         return false;
     }
     let prompt = StudioPromptInput {
+        session_references: Vec::new(),
         input_id: input.id.clone(),
         text: text.to_owned(),
         attachments: vec![],
@@ -182,6 +183,7 @@ mod tests {
         });
         user.id = "input:prompt".into();
         let prompt = StudioPromptInput {
+            session_references: Vec::new(),
             input_id: "prompt".into(),
             text: "goal\nnext".into(),
             attachments: vec![],

@@ -10,6 +10,7 @@ export 'src/models/bot_models.dart';
 export 'src/models/collection_extensions.dart';
 export 'src/models/command_receipts.dart';
 export 'src/models/composer_models.dart';
+export 'src/models/session_reference_models.dart' show SessionReference;
 export 'src/models/composer_submission_models.dart';
 export 'src/models/conversation_activity_models.dart';
 export 'src/models/current_state_field.dart';

@@ -63,12 +63,15 @@ pub fn project_input_shape(
         Ok(InputView::Content(content)) if content.presentation == MessagePresentation::Hidden => {
             return Ok(None);
         }
-        Ok(InputView::Content(content)) => ExecutionShape::Text(ThreadTextItem::new(
-            ThreadTextChannel::User,
-            content.text,
-            content.attachments,
-            lifecycle,
-        )),
+        Ok(InputView::Content(content)) => ExecutionShape::Text(
+            ThreadTextItem::new(
+                ThreadTextChannel::User,
+                content.text,
+                content.attachments,
+                lifecycle,
+            )
+            .with_session_references(content.session_references),
+        ),
         Ok(InputView::ControlNotice { notice }) => match projection {
             InputProjection::Admission => return Ok(None),
             InputProjection::Placement => {

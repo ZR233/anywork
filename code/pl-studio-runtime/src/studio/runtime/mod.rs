@@ -69,6 +69,7 @@ mod session_command;
 mod session_draft;
 mod session_entry;
 mod session_read;
+pub(crate) mod session_references;
 use latest_observation::{LatestObservation, validate_scope};
 pub use session_draft::{
     DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,

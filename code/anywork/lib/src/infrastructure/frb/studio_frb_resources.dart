@@ -6,9 +6,28 @@ Future<frb_attachment_types.BridgeStudioPromptInput> _bridgePromptInput(
   return frb_attachment_types.BridgeStudioPromptInput(
     inputId: input.inputId,
     text: input.text,
+    sessionReferences: input.sessionReferences
+        .map(_sessionReferenceToFrb)
+        .toList(),
     attachments: await Future.wait(input.attachments.map(_bridgeAttachment)),
   );
 }
+
+frb_attachment_types.BridgeSessionReference _sessionReferenceToFrb(
+  SessionReference value,
+) => frb_attachment_types.BridgeSessionReference(
+  threadId: value.threadId,
+  title: value.title,
+  workspaceId: value.workspaceId,
+);
+
+SessionReference _sessionReferenceFromFrb(
+  frb_attachment_types.BridgeSessionReference value,
+) => SessionReference(
+  threadId: value.threadId,
+  title: value.title,
+  workspaceId: value.workspaceId,
+);
 
 Future<frb_attachment_types.BridgeComposerAttachmentSource> _bridgeAttachment(
   AttachmentRef ref,

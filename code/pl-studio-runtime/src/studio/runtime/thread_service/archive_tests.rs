@@ -1577,6 +1577,7 @@ mod worktree_relocation {
                 workspace_id: project.id.clone(),
                 title: Some("native-hooks-lfs-large".into()),
                 input: crate::StudioPromptInput {
+                    session_references: Vec::new(),
                     input_id: "input-hooks-lfs-large".into(),
                     text: "hello".into(),
                     attachments: vec![],
@@ -1710,6 +1711,7 @@ mod worktree_relocation {
                     workspace_id: project.id.clone(),
                     title: Some(format!("native-{scenario}")),
                     input: crate::StudioPromptInput {
+                        session_references: Vec::new(),
                         input_id: format!("input-{scenario}"),
                         text: "hello".into(),
                         attachments: vec![],

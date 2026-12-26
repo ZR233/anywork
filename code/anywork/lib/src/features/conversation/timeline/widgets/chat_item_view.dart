@@ -46,6 +46,7 @@ class ChatItemView extends StatefulWidget {
     this.initiallyExpanded = false,
     this.promptBubble = false,
     this.inputStatus,
+    this.promptLeading,
   });
   final ChatItemPresentation item;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -62,6 +63,7 @@ class ChatItemView extends StatefulWidget {
   final bool initiallyExpanded;
   final bool promptBubble;
   final Widget? inputStatus;
+  final Widget? promptLeading;
   @override
   State<ChatItemView> createState() => _ChatItemViewState();
 }
@@ -111,7 +113,9 @@ class _ChatItemViewState extends State<ChatItemView> {
   }
 
   Widget _buildContent(BuildContext context) {
-    if (item.isKnownEmptyText) return const SizedBox.shrink();
+    if (item.isKnownEmptyText && widget.promptLeading == null) {
+      return const SizedBox.shrink();
+    }
     if (item.type == 'text' &&
         item.finalTurnDelivery &&
         item.compatibility == ChatItemCompatibility.current &&
@@ -260,7 +264,7 @@ class _ChatItemViewState extends State<ChatItemView> {
   }) {
     Widget column(List<Widget> children) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [...children, ?trailing],
+      children: [?widget.promptLeading, ...children, ?trailing],
     );
     if (widget.promptBubble && bodies.length == 1) {
       return buildBody(bodies.single, (body) => _promptBubble(column([body])));

@@ -605,6 +605,9 @@ class _EditorHostState extends State<_EditorHost> implements ComposerActions {
   ComposerInputState? projection;
   void show(ComposerInputState value) => setState(() => projection = value);
   @override
+  void updateSessionReferences(List<SessionReference> references) {}
+
+  @override
   Widget build(BuildContext context) => PromptComposerView(
     targetKey: 'editor-test',
     actions: this,

@@ -147,7 +147,23 @@ fn freeze_accepted(
     )?;
     let mut bodies = content_fields(item.state())
         .map_err(|error| ProjectionError::History(error.to_string()))?;
-    let original_block = ContentBlock::from_text(original.content());
+    // The visible original has display metadata only. The cut is a separate private
+    // admission fact, never an exported body or a history resource capability.
+    let mut public_prompt = None;
+    let mut private_input_cut = None;
+    if original.format() == "pl.studio.prompt" && original.version() == 3 {
+        let mut input: serde_json::Value = serde_json::from_str(original.content())
+            .map_err(|error| ProjectionError::History(error.to_string()))?;
+        let fields = input
+            .as_object_mut()
+            .ok_or_else(|| ProjectionError::History("invalid referenced prompt".into()))?;
+        private_input_cut = fields.remove("sessionReferenceCuts");
+        descriptor["data"]["referenceInputFingerprint"] = fields["inputFingerprint"].clone();
+        descriptor["data"]["presentation"] = fields["presentation"].clone();
+        public_prompt = Some(input.to_string());
+    }
+    let original_block =
+        ContentBlock::from_text(public_prompt.as_deref().unwrap_or(original.content()));
     let original_key = [BodyKey::Body, raw_payload_field(0)]
         .into_iter()
         .find(|key| {
@@ -173,7 +189,7 @@ fn freeze_accepted(
         ended: Some(accepted_at),
         outcome: ChatTerminalOutcome::Completed,
     };
-    freeze(
+    let mut draft = freeze(
         item,
         CompletionStamp {
             id: &item.id,
@@ -185,7 +201,9 @@ fn freeze_accepted(
         &mut bodies,
         Some(metadata),
     )
-    .map_err(|error| ProjectionError::History(error.to_string()))
+    .map_err(|error| ProjectionError::History(error.to_string()))?;
+    draft.private_input_cut = private_input_cut;
+    Ok(draft)
 }
 
 #[cfg(test)]
@@ -195,6 +213,43 @@ mod tests {
     use any_agent::thread::inbox::ThreadMessage;
     use any_agent::thread::input::{InputPurpose, InputState, ThreadInput};
 
+    #[test]
+    fn reference_only_input_projects_labels_without_exposing_the_cut() -> Result<()> {
+        let thread = crate::Thread::placeholder("thread");
+        let mut record = input("reference-only");
+        record.input.payload = OpaquePayload::new("pl.studio.prompt", 3, serde_json::json!({
+            "text": "",
+            "presentation": "visible",
+            "inputFingerprint": "fingerprint",
+            "attachments": [],
+            "sessionReferences": [{
+                "threadId": "source", "title": "Source", "workspaceId": "project"
+            }],
+            "sessionReferenceCuts": [{
+                "reference": {"threadId": "source", "title": "Source", "workspaceId": "project"},
+                "databaseId": "private-history-database", "through": 100,
+            }],
+        }).to_string())?;
+        let draft = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+            .expect("a reference-only input is visible");
+        assert_eq!(draft.atom.content_present, Some(true));
+        assert_eq!(
+            draft.payload["data"]["sessionReferences"][0]["threadId"],
+            "source"
+        );
+        let mut event = crate::history::HistoryEvent::new(
+            "reference-only",
+            crate::history::HistoryEventKind::InputAccepted,
+            crate::history::HistoryTimelineRole::Boundary,
+            123,
+        );
+        build_event_from_draft(&mut event, &draft.atom, &draft)?;
+        assert!(event.payload_json.contains("private-history-database"));
+        let public = crate::history::public_event(event.to_record())?;
+        assert!(!public.payload_json.contains("private-history-database"));
+        assert!(public.payload_json.contains("sessionReferences"));
+        Ok(())
+    }
     fn at() -> ChatFactPosition {
         ChatFactPosition {
             effect_seq: 7,

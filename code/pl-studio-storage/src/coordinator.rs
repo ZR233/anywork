@@ -1224,6 +1224,26 @@ impl ThreadPersistenceCoordinator {
         (shared, per_thread)
     }
 
+    /// Pin a bounded set against History replacement. Take the shared gate once
+    /// and the same per-Thread gates in sorted order; do not re-enter these gates.
+    pub async fn history_threads_fence(
+        &self,
+        ids: &[&str],
+    ) -> (
+        tokio::sync::RwLockReadGuard<'_, ()>,
+        Vec<pl_lifecycle::KeyedMutexGuard<String>>,
+    ) {
+        let shared = self.0.history_admission.read().await;
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut guards = Vec::with_capacity(ids.len());
+        for id in ids {
+            guards.push(self.0.history_locks.lock(id.to_owned()).await);
+        }
+        (shared, guards)
+    }
+
     /// Reuse the live writer if possible; otherwise prepare and open one under per-Thread admission.
     /// The assembly supplies the product deletion fence and its explicit old-format policy.
     pub async fn open_history_writer<Check: Future<Output = Result<()>>>(

@@ -1,8 +1,11 @@
+import 'package:anywork_client/models.dart';
+
 import '../../../../platform/dropped_file.dart';
 
 /// UI dispatches intents; only the component model talks to Client/platforms.
 abstract interface class ComposerActions {
   void updateText(String text);
+  void updateSessionReferences(List<SessionReference> references);
   void submit();
   void cancelPreparation();
   void stop(String expectedExecutionId);

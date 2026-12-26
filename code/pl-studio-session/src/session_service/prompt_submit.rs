@@ -19,7 +19,7 @@ use crate::{
     composer_staging::Operation,
     interaction_command::{UserThreadAction, ensure_thread_not_archived, ensure_user_root_target},
     prompt_input::{
-        PromptIdentity, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
+        PromptIdentity, SessionReferenceCut, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
         submission_step_limit, validate_prompt_content,
     },
     records::ThreadRecord,
@@ -29,6 +29,16 @@ use crate::{
 
 /// Native file and tool capabilities. These ports never admit, execute or replay an input.
 pub trait NativePromptHost: Send + Sync {
+    fn await_prompt_history<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, Result<()>>;
+
+    fn freeze_session_references<'a>(
+        &'a self,
+        thread_id: &'a str,
+        snapshot: &'a ThreadSnapshot,
+        sources: &'a [String],
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<SessionReferenceCut>>>;
+
     /// Freeze the destination with the original member permit held. No file is read here.
     fn freeze_attachment_preparation(
         &self,
@@ -168,6 +178,11 @@ impl<G: SessionGeneration> SessionService<G> {
                 .draft_start
                 .ensure_first_input_admission(&thread_id, first.map(Arc::as_ref))?;
             validate_prompt_content(&input)?;
+            anyhow::ensure!(
+                input.session_references.is_empty()
+                    || options.presentation == pl_studio_protocol::MessagePresentation::Visible,
+                "session references require a visible Native input"
+            );
             let frozen = input.clone();
             let presentation = options.presentation;
             let identity =
@@ -212,9 +227,18 @@ impl<G: SessionGeneration> SessionService<G> {
                     } => result?,
                 };
                 ensure_thread_not_archived(&record, UserThreadAction::Submit)?;
-                if let Some(receipt) = identity.accepted(&thread, &thread_id)? {
+                if let Some(receipt) = accepted_prompt(
+                    &self.reads,
+                    self.prompt_host.as_ref(),
+                    &identity,
+                    &thread,
+                    &thread_id,
+                )
+                .await?
+                {
                     return Ok(receipt);
                 }
+                let replay_checked_through = thread.snapshot().input_ordinal;
                 // Replays may reference staging consumed by the already accepted input.
                 let operation = operation?;
                 let route_revision = route_revision(&thread, &record)?;
@@ -234,6 +258,7 @@ impl<G: SessionGeneration> SessionService<G> {
                     config_revision,
                     route_revision,
                     identity,
+                    replay_checked_through,
                     options,
                     caller_cancel: cancel.cloned(),
                     operation_cancel: operation.cancellation().clone(),
@@ -342,7 +367,16 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
             permit = fence.session.member_operation(thread_id) => permit,
         };
         let record = self.validate_fence(&fence)?;
-        if let Some(receipt) = fence.identity.accepted(&fence.thread, thread_id)? {
+        if fence.thread.snapshot().input_ordinal != fence.replay_checked_through
+            && let Some(receipt) = accepted_prompt(
+                &self.reads,
+                self.prompt_host.as_ref(),
+                &fence.identity,
+                &fence.thread,
+                thread_id,
+            )
+            .await?
+        {
             return Ok(receipt);
         }
 
@@ -364,7 +398,6 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
             context.push(part.content);
             attachments.push(part.record);
         }
-        let payload = fence.identity.payload(&attachments)?;
         if let Some(suggestions) =
             self.prompt_host
                 .skill_suggestions(thread_id, prompt, &fence.thread.snapshot())
@@ -377,13 +410,12 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
         ensure_live(fence.caller_cancel.as_ref())?;
         ensure_live(Some(&fence.operation_cancel))?;
         anyhow::ensure!(!self.shutdown.is_committed(), "Studio is shutting down");
-        let publication = write.publish(thread_id, attachments).await?;
-        let input = any_agent::thread::input::ThreadInput {
-            purpose: any_agent::thread::input::InputPurpose::Message,
-            id: fence.identity.id().to_owned(),
-            payload,
-            context,
+        let (plain_payload, reference_attachments) = if fence.identity.references().is_empty() {
+            (Some(fence.identity.payload(&attachments)?), Vec::new())
+        } else {
+            (None, attachments.clone())
         };
+        let publication = write.publish(thread_id, attachments).await?;
         let driver = any_agent::thread::input::InputDriverOptions {
             max_model_steps: submission_step_limit(
                 fence.options.max_model_steps,
@@ -392,6 +424,34 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
         };
         let submission = async {
             self.validate_fence(&fence)?;
+            let payload = match plain_payload {
+                Some(payload) => payload,
+                None => {
+                    let snapshot = fence.thread.snapshot();
+                    let cuts = self
+                        .prompt_host
+                        .freeze_session_references(
+                            thread_id,
+                            &snapshot,
+                            fence.identity.references(),
+                            &fence.operation_cancel,
+                        )
+                        .await?;
+                    context.push(ContextContent::Text {
+                        text: crate::prompt_input::REFERENCE_INPUT_GUIDANCE.into(),
+                    });
+                    self.validate_fence(&fence)?;
+                    fence
+                        .identity
+                        .payload_with_references(&reference_attachments, &cuts)?
+                }
+            };
+            let input = any_agent::thread::input::ThreadInput {
+                purpose: any_agent::thread::input::InputPurpose::Message,
+                id: fence.identity.id().to_owned(),
+                payload,
+                context,
+            };
             if let Some(start) = &fence.first_input {
                 let start = start.clone();
                 tokio::task::spawn_blocking(move || {
@@ -399,7 +459,13 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
                 })
                 .await??;
             }
-            Ok::<_, anyhow::Error>(fence.thread.submit_input(input, Some(driver)).await?)
+            let marker = reference_replay_marker(&fence.thread, &fence.identity)?;
+            Ok::<_, anyhow::Error>(
+                fence
+                    .thread
+                    .submit_input_with_extensions(input, Some(driver), marker)
+                    .await?,
+            )
         }
         .await;
         let accepted = match submission {
@@ -431,6 +497,118 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
     }
 }
 
+async fn accepted_prompt<G: SessionGeneration>(
+    reads: &SessionReadLease<G>,
+    host: &dyn NativePromptHost,
+    identity: &PromptIdentity,
+    thread: &AgentHost,
+    thread_id: &str,
+) -> Result<Option<StudioSubmitPromptResponse>> {
+    let snapshot = thread.snapshot();
+    let protected = snapshot.extensions.contains_key(REFERENCE_REPLAY_MARKER);
+    let requires_history = protected || !identity.references().is_empty();
+    if let Some(receipt) = identity.accepted(thread, thread_id, requires_history)? {
+        return Ok(Some(receipt));
+    }
+    // A permanent host bit is installed in the very same commit as the first
+    // referenced input. Threads without any referenced admissions use the old
+    // no-SQL path for normal inputs. Once set it also protects *removed* refs.
+    if !requires_history || (!protected && snapshot.input_ordinal == 0) {
+        return Ok(None);
+    }
+    let known_admission = snapshot
+        .inputs
+        .iter()
+        .any(|entry| entry.input.id == identity.id())
+        || snapshot
+            .terminal_inputs
+            .iter()
+            .any(|entry| entry.id == identity.id());
+    drop(snapshot);
+    // Resolve absence only behind the original member's durable observation
+    // barrier. A handed-off but unwritten original is not proof of a new ID.
+    host.await_prompt_history(thread_id).await?;
+    use pl_studio_storage::history::{HISTORY_PROTOCOL_VERSION, HistoryDemand, HistoryEventKind};
+    let reader = match reads
+        .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION)
+        .await
+    {
+        Ok(reader) => reader,
+        Err(error)
+            if !known_admission
+                && !protected
+                && error
+                    .downcast_ref::<pl_studio_protocol::StudioError>()
+                    .is_some_and(|error| {
+                        error.code == pl_studio_protocol::StudioErrorCode::NotFound
+                    }) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let result = reader
+        .original_for_entity(
+            identity.id().to_owned(),
+            None,
+            HistoryDemand {
+                max_rows: 1,
+                max_bytes: 1024 * 1024,
+            },
+        )
+        .await;
+    reader.close().await;
+    let Some(event) = result? else {
+        anyhow::ensure!(
+            !known_admission || identity.references().is_empty(),
+            "previously accepted input is not yet available in History"
+        );
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        event.kind == HistoryEventKind::InputAccepted
+            && matches!(&event.source, Some(crate::ChatSourceId::Input { input_id }) if input_id == identity.id()),
+        "previously accepted input has no matching History original"
+    );
+    let envelope: pl_studio_storage::history::EventPayloadEnvelope =
+        serde_json::from_str(&event.payload_json)?;
+    if let Some(receipt) = identity.accepted_reference_receipt(thread_id, &envelope.data)? {
+        return Ok(Some(receipt));
+    }
+    anyhow::ensure!(
+        identity.references().is_empty(),
+        "input identity conflicts with an accepted prompt"
+    );
+    Ok(None)
+}
+
+const REFERENCE_REPLAY_MARKER: &str = "studio.reference-input-replay";
+
+fn reference_replay_marker(
+    thread: &AgentHost,
+    identity: &PromptIdentity,
+) -> Result<Vec<any_agent::thread::extensions::ExtensionMutation>> {
+    if identity.references().is_empty()
+        || thread
+            .snapshot()
+            .extensions
+            .contains_key(REFERENCE_REPLAY_MARKER)
+    {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        any_agent::thread::extensions::ExtensionMutation::Put {
+            id: REFERENCE_REPLAY_MARKER.into(),
+            expected_revision: None,
+            payload: any_agent::context::OpaquePayload::new(
+                "pl.studio.reference-input-replay",
+                1,
+                "true",
+            )?,
+        },
+    ])
+}
+
 struct NativeFence<G> {
     thread_id: String,
     thread: AgentHost,
@@ -438,6 +616,7 @@ struct NativeFence<G> {
     config_revision: u64,
     route_revision: u64,
     identity: PromptIdentity,
+    replay_checked_through: u64,
     options: StudioSubmitPromptOptions,
     caller_cancel: Option<CancellationToken>,
     operation_cancel: CancellationToken,

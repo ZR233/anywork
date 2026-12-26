@@ -217,6 +217,7 @@ pub struct CompletionDraft {
     pub atom: crate::ChatAtom,
     pub payload: serde_json::Value,
     pub contents: Vec<ChatContent>,
+    private_input_cut: Option<serde_json::Value>,
 }
 
 #[cfg(test)]
@@ -353,7 +354,8 @@ fn freeze(
         atom.content_present = Some(
             bodies.iter().any(|(key, block)| {
                 atom_content_role(key) == Some(crate::ChatContentRole::Body) && !block.is_empty()
-            }) || !text.attachments().is_empty(),
+            }) || !text.attachments().is_empty()
+                || !text.session_references().is_empty(),
         );
     }
     // Frozen completions (including background handoff receipts) carry the original
@@ -384,6 +386,7 @@ fn freeze(
         atom,
         payload: envelope,
         contents,
+        private_input_cut: None,
     })
 }
 
@@ -496,6 +499,7 @@ pub fn static_state(state: &ExecutionShape) -> ExecutionShape {
                 text.attachments().to_vec(),
                 text.lifecycle().clone(),
             )
+            .with_session_references(text.session_references().to_vec())
             .with_model_recovery(text.model_recovery().cloned()),
         ),
         ExecutionShape::Thinking(thinking) => ExecutionShape::Thinking(ThreadThinkingItem::new(

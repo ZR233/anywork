@@ -39,6 +39,7 @@ pub struct StudioPromptInput {
     pub text: String,
     /// Ordered sources frozen for this input and scoped to `input_id`.
     pub attachments: Vec<crate::ComposerAttachmentSource>,
+    pub session_references: Vec<crate::SessionReference>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

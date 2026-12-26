@@ -11,8 +11,8 @@ use super::types::{
     BridgeAcpConfigOption, BridgeAcpConfigValue, BridgeAcpConfigValueId, BridgeAcpModeId,
     BridgeAcpModeState, BridgeAcpSessionTarget, BridgeAcpWorkspaceMode,
     BridgeComposerAttachmentSource, BridgeDelegationMode, BridgeDelegationPreference, BridgeError,
-    BridgeNewThreadModelRoute, BridgeThreadPreparationProgress, StartNewThreadResponse,
-    SubmitPromptResponse,
+    BridgeNewThreadModelRoute, BridgeSessionReference, BridgeThreadPreparationProgress,
+    StartNewThreadResponse, SubmitPromptResponse,
 };
 use crate::frb_generated::StreamSink;
 
@@ -46,6 +46,7 @@ pub struct BridgeSessionDraftContent {
     pub delegation_preference: Option<BridgeDelegationPreference>,
     pub backend: BridgeDraftBackend,
     pub text: String,
+    pub session_references: Vec<BridgeSessionReference>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -468,6 +469,11 @@ fn draft_view(source: studio::SessionDraft) -> Result<BridgeSessionDraft, Bridge
             delegation_preference: content.delegation_preference.map(Into::into),
             backend,
             text: content.text,
+            session_references: content
+                .session_references
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         },
         attachments: source
             .attachments
@@ -551,6 +557,11 @@ impl TryFrom<BridgeSessionDraftContent> for studio::SessionDraftContent {
             delegation_preference: source.delegation_preference.map(Into::into),
             backend,
             text: source.text,
+            session_references: source
+                .session_references
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         })
     }
 }

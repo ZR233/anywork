@@ -252,7 +252,9 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
       return await _lane.enqueue(() async {
         if (beforeDispatch != null) await beforeDispatch();
         _throwIfExecutionClosed(threadId);
-        if (input.text.trim().isEmpty && input.attachmentIds.toList().isEmpty) {
+        if (input.text.trim().isEmpty &&
+            input.attachmentIds.toList().isEmpty &&
+            input.sessionReferences.isEmpty) {
           throw ArgumentError('Prompt cannot be empty');
         }
         final issue = _executionBlockerForThread(threadId);
@@ -419,7 +421,9 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
       final navigation = _client.selection.beginNavigation();
       final selection = _client.selection.state;
       return await _lane.enqueue(() async {
-        if (input.text.trim().isEmpty && input.attachmentIds.toList().isEmpty) {
+        if (input.text.trim().isEmpty &&
+            input.attachmentIds.toList().isEmpty &&
+            input.sessionReferences.isEmpty) {
           return null;
         }
         final project = (_client.project.state.projects?.values ?? const [])

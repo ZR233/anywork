@@ -102,14 +102,14 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
         result = ComposerViewState(
           start: start,
           submissions: submissions,
-          projects:
-              ref.watch(projectStoreProvider).projects?.values.toList() ??
-              const [],
           delegation: ref.watch(settingsStoreProvider).canonical?.delegation,
           standalonePreparing: directory.standalonePreparationInProgress,
           input: ComposerInputState(
             composer: start.composer,
             draftText: start.draftText,
+            draftSessionReferences: start.sessionDraft
+                .forProject(start.project?.id)
+                .sessionReferences,
             enabled: start.canEdit && !start.submitting,
             submissionLocked: start.submitting,
             blocker: start.recoveryIssue == null
@@ -135,6 +135,8 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
       }
     }
     return result.copyWith(
+      projects:
+          ref.watch(projectStoreProvider).projects?.values.toList() ?? const [],
       modeCatalog:
           ref.watch(modeCatalogStoreProvider).value ??
           const ThreadModeCatalogView(),
@@ -177,6 +179,41 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
       case StartComposerTarget(:final workspaceId):
         _client.drafts.startDraft.updateDraft(workspaceId, text);
     }
+  }
+
+  @override
+  void updateSessionReferences(List<SessionReference> references) {
+    if (_current?.input.enabled != true) return;
+    switch (target) {
+      case ThreadComposerTarget(:final threadId):
+        _client.drafts
+            .existingComposer(threadId)
+            ?.updateSessionReferences(references);
+      case StartComposerTarget(:final workspaceId):
+        _client.drafts.startDraft.updateSessionReferences(
+          workspaceId,
+          references,
+        );
+    }
+  }
+
+  void addSessionReference(SessionReference reference) {
+    final input = _current?.input;
+    if (input == null ||
+        !input.enabled ||
+        input.sessionReferences.any((r) => r.threadId == reference.threadId)) {
+      return;
+    }
+    if (input.sessionReferences.length >= 16) return;
+    if (target case ThreadComposerTarget(:final threadId)
+        when threadId == reference.threadId) {
+      return;
+    }
+    updateSessionReferences([...input.sessionReferences, reference]);
+  }
+
+  void openSessionReference(SessionReference reference) {
+    _run(() => _client.directoryCommands.selectThread(reference.threadId));
   }
 
   @override

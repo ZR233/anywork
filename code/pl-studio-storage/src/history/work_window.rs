@@ -269,6 +269,9 @@ impl WorkRevision {
     pub fn decode_envelope(&self) -> Result<EventPayloadEnvelope> {
         let mut envelope = decode_event_envelope(&self.0.record)?;
         envelope.receipt_ref = None;
+        envelope
+            .fields
+            .remove(super::event::PRIVATE_INPUT_CUT_FIELD);
         Ok(envelope)
     }
 }

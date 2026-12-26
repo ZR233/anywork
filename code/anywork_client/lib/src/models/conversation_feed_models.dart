@@ -1,3 +1,4 @@
+import 'session_reference_models.dart';
 import '../statistics/agent/domain/agent_statistics_models.dart';
 import 'runtime_models.dart';
 import 'agent_models.dart';
@@ -193,8 +194,10 @@ final class TimelineUserMessage extends TimelineItem {
     required this.text,
     this.contentRef,
     required Iterable<Object?> attachments,
+    Iterable<SessionReference> sessionReferences = const [],
     this.occurredAtMs,
-  }) : attachments = _freezeJsonList(attachments);
+  }) : attachments = _freezeJsonList(attachments),
+       sessionReferences = List.unmodifiable(sessionReferences);
   final int seq;
   final String? turnId;
   final String? inputId;
@@ -202,6 +205,7 @@ final class TimelineUserMessage extends TimelineItem {
   final String text;
   final ResourceContentRef? contentRef;
   final List<Object?> attachments;
+  final List<SessionReference> sessionReferences;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -215,10 +219,12 @@ final class TimelineUserMessage extends TimelineItem {
           text == other.text &&
           contentRef == other.contentRef &&
           _jsonEquals(attachments, other.attachments) &&
+          _jsonEquals(sessionReferences, other.sessionReferences) &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
     TimelineUserMessage,
+    Object.hashAll(sessionReferences),
     id,
     seq,
     turnId,

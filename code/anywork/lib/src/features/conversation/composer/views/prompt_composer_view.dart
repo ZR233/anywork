@@ -1,4 +1,5 @@
 import '../../../../shared/skill_completion.dart';
+import '../../../../shared/session_reference_widgets.dart';
 
 import 'package:anywork_client/models.dart' show SkillSummaryView;
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +28,9 @@ class PromptComposerView extends StatelessWidget {
     this.compact = false,
     this.skills = const [],
     this.skillCatalogBuilder,
+    this.sessionCatalogBuilder,
+    this.receiverThreadId,
+    this.referenceProjectNames = const {},
     this.skillCompletionScope,
     super.key,
   });
@@ -42,6 +46,9 @@ class PromptComposerView extends StatelessWidget {
   final bool compact;
   final List<SkillSummaryView> skills;
   final SkillCatalogBuilder? skillCatalogBuilder;
+  final SessionReferenceCatalogBuilder? sessionCatalogBuilder;
+  final String? receiverThreadId;
+  final Map<String, String> referenceProjectNames;
   final Object? skillCompletionScope;
 
   ComposerPrimaryAction get _action => state.action;
@@ -59,6 +66,37 @@ class PromptComposerView extends StatelessWidget {
       skillCompletionScope: skillCompletionScope,
       skills: skills,
       skillCatalogBuilder: skillCatalogBuilder,
+      sessionCatalogBuilder: sessionCatalogBuilder,
+      sessionReferences: state.sessionReferences,
+      referenceProjectNames: referenceProjectNames,
+      acceptSessionReference: (reference) =>
+          reference.threadId != receiverThreadId &&
+          (state.sessionReferences.any(
+                (r) => r.threadId == reference.threadId,
+              ) ||
+              state.sessionReferences.length < 16),
+      onAddSessionReference: (reference) {
+        if (!state.enabled ||
+            reference.threadId == receiverThreadId ||
+            state.sessionReferences.any(
+              (r) => r.threadId == reference.threadId,
+            ) ||
+            state.sessionReferences.length >= 16) {
+          return;
+        }
+        actions.updateSessionReferences([
+          ...state.sessionReferences,
+          reference,
+        ]);
+      },
+      onRemoveSessionReference: state.enabled
+          ? (reference) {
+              actions.updateSessionReferences([
+                for (final item in state.sessionReferences)
+                  if (item.threadId != reference.threadId) item,
+              ]);
+            }
+          : null,
       text: state.text,
       inputKey: StudioDriverKeys.composerInput,
       enabled: state.enabled,
@@ -92,7 +130,8 @@ class PromptComposerView extends StatelessWidget {
               (state.submissionPending ||
                   state.preparingOperationId != null &&
                       state.text.trim().isEmpty &&
-                      composer.attachments.isEmpty)
+                      composer.attachments.isEmpty &&
+                      state.sessionReferences.isEmpty)
           ? ComposerActionPresentation(
               buttonKey: StudioDriverKeys.composerStop,
               state: ComposerActionButtonState.stop,

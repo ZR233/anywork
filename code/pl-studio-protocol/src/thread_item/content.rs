@@ -9,6 +9,8 @@ pub struct ThreadTextItem {
     text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<ThreadAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    session_references: Vec<crate::SessionReference>,
     lifecycle: ThreadContentLifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_recovery: Option<crate::ModelRecoveryNotice>,
@@ -25,6 +27,7 @@ impl ThreadTextItem {
             channel,
             text,
             attachments,
+            session_references: Vec::new(),
             lifecycle,
             model_recovery: None,
         }
@@ -40,6 +43,15 @@ impl ThreadTextItem {
 
     pub fn attachments(&self) -> &[ThreadAttachment] {
         &self.attachments
+    }
+
+    pub fn with_session_references(mut self, references: Vec<crate::SessionReference>) -> Self {
+        self.session_references = references;
+        self
+    }
+
+    pub fn session_references(&self) -> &[crate::SessionReference] {
+        &self.session_references
     }
 
     pub fn lifecycle(&self) -> &ThreadContentLifecycle {

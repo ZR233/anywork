@@ -218,6 +218,22 @@ impl StudioStore {
         .await
     }
 
+    /// The caller already holds the coordinator's History replacement fence.
+    pub(in crate::studio) async fn open_fenced_history_reader(
+        &self,
+        thread_id: &str,
+    ) -> anyhow::Result<crate::history::HistoryReader> {
+        self.product().ensure_delete_read_allowed(thread_id).await?;
+        if let Some(shared) = self
+            .product()
+            .thread_persistence()
+            .shared_history(thread_id)
+        {
+            return Ok(shared.reader());
+        }
+        self.open_history_database_read_only(thread_id).await
+    }
+
     #[cfg(test)]
     pub(in crate::studio) fn observed_conversation_store_for_test(
         &self,

@@ -124,6 +124,8 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_ref: Option<ResourceReference>,
         attachments: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        session_references: Vec<crate::SessionReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },

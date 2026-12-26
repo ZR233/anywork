@@ -13,6 +13,8 @@ pub struct ContextPreparationRequest {
     /// The Turn's initiating input while it is still pending admission.
     /// Later steps and steering do not turn a consumed input into a new initiation.
     pub turn_input: Option<input::ThreadInput>,
+    /// The immutable pending Thread inputs selected for this exact model request.
+    pub pending_inputs: Vec<input::ThreadInput>,
     /// One capacity-recovery pass for a refused local preparation or an admitted service request.
     pub force_compaction: bool,
     /// This step has already committed its capacity recovery replacement.
@@ -203,6 +205,17 @@ pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
         Ok(())
     }
 
+    /// Stages host metadata at actual model admission, not during speculative
+    /// preparation. The owner commits these writes with the exact input consumption.
+    fn consumed_input_extensions(
+        &self,
+        _turn_id: &str,
+        _inputs: &[&input::InputRecord],
+        _extensions: &BTreeMap<String, ExtensionRecord>,
+    ) -> Result<Vec<ExtensionMutation>, ModelError> {
+        Ok(Vec::new())
+    }
+
     /// Produces a candidate without mutating its caller. Must finish cleanup on cancellation.
     fn before_step(
         &self,
@@ -210,6 +223,13 @@ pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
     ) -> impl Future<Output = ContextPreparation> + Send;
 }
 trait ErasedHook: Send + Sync + fmt::Debug {
+    fn consumed_input_extensions(
+        &self,
+        turn_id: &str,
+        inputs: &[&input::InputRecord],
+        extensions: &BTreeMap<String, ExtensionRecord>,
+    ) -> Result<Vec<ExtensionMutation>, ModelError>;
+
     fn rebase_compaction(
         &self,
         request: ContextPreparationRequest,
@@ -228,6 +248,15 @@ trait ErasedHook: Send + Sync + fmt::Debug {
     ) -> futures::future::BoxFuture<'_, ContextPreparation>;
 }
 impl<T: ContextPreparationHook> ErasedHook for T {
+    fn consumed_input_extensions(
+        &self,
+        turn_id: &str,
+        inputs: &[&input::InputRecord],
+        extensions: &BTreeMap<String, ExtensionRecord>,
+    ) -> Result<Vec<ExtensionMutation>, ModelError> {
+        ContextPreparationHook::consumed_input_extensions(self, turn_id, inputs, extensions)
+    }
+
     fn rebase_compaction(
         &self,
         request: ContextPreparationRequest,
@@ -259,6 +288,17 @@ impl ContextPreparer {
     /// Erases a policy without invoking it or opening model resources.
     pub fn new(hook: impl ContextPreparationHook) -> Self {
         Self(Arc::new(hook))
+    }
+
+    pub(super) fn consumed_input_extensions(
+        &self,
+        turn_id: &str,
+        inputs: &[&input::InputRecord],
+        extensions: &BTreeMap<String, ExtensionRecord>,
+    ) -> Result<Vec<ExtensionMutation>, ThreadError> {
+        self.0
+            .consumed_input_extensions(turn_id, inputs, extensions)
+            .map_err(|error| ThreadError::Model(Arc::new(error)))
     }
 }
 
@@ -311,6 +351,7 @@ impl Owner {
         input: &StepInput,
         plan: &mut crate::tool::opaque::ToolPlan,
         frozen_input: &[ContextRecord],
+        pending_input_ids: &[String],
         force_compaction: bool,
         compaction_applied: bool,
         source_attempt_id: Option<&str>,
@@ -346,6 +387,13 @@ impl Owner {
         };
         let request = ContextPreparationRequest {
             runtime_epoch: self.runtime_epoch,
+            pending_inputs: self
+                .state
+                .inputs
+                .iter()
+                .filter(|record| pending_input_ids.contains(&record.input.id))
+                .map(|record| record.input.clone())
+                .collect(),
             turn_input: self
                 .state
                 .turns

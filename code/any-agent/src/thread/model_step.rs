@@ -220,6 +220,7 @@ impl Owner {
             &step.input,
             &mut step.plan,
             &step.inputs.records,
+            &step.inputs.input_ids,
             forced,
             step.compaction_applied && !forced,
             if forced {
@@ -627,7 +628,22 @@ impl Owner {
         let previous_current = self.current_call.clone();
         let previous_retry_plan = self.retry_plan.clone();
         let admission = (|| {
+            let writes = if let Some(hook) = &self.context_preparation {
+                let mut selected: Vec<_> = self
+                    .state
+                    .inputs
+                    .iter()
+                    .filter(|record| inputs.input_ids.contains(&record.input.id))
+                    .collect();
+                selected.sort_unstable_by_key(|record| record.ordinal);
+                hook.consumed_input_extensions(&input.turn_id, &selected, &self.state.extensions)?
+            } else {
+                Vec::new()
+            };
             self.commit_step_inputs(inputs, &input.turn_id, &input.attempt_id)?;
+            if !writes.is_empty() {
+                extensions::stage_extensions(&mut self.state, writes)?;
+            }
             self.retry_plan = Some((input.attempt_id.clone(), plan.clone()));
             self.state.context = context.clone();
             // Direct input enters confirmed context and loses its temporary ownership in this
