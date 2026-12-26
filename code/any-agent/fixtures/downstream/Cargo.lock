@@ -2383,6 +2383,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "tungstenite 0.29.0",
  "url",
  "windows-sys 0.61.2",
 ]
