@@ -465,7 +465,8 @@ TimelinePatch _timelinePatchFromFrb(
   ),
 };
 
-LiveStatusSnapshot _liveStatusFromFrb(
+@visibleForTesting
+LiveStatusSnapshot liveStatusFromFrb(
   frb_presentation.BridgeLiveStatusSnapshot value,
 ) => LiveStatusSnapshot(
   revision: exactTimelineInt(value.revision, 'live status revision'),
@@ -477,6 +478,9 @@ LiveStatusSnapshot _liveStatusFromFrb(
         waitingForEvent: phase.waitingForEvent,
         reasoningPreview: phase.reasoningPreview,
         startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
+        waitingApiStartedAtMs: _timelineMillisFromFrb(
+          phase.waitingApiStartedAtMs,
+        ),
       ),
     final frb_presentation.BridgeLiveStatusPhase_StreamingText phase =>
       LiveStatusStreamingText(
@@ -518,7 +522,7 @@ ConversationFeedEvent _conversationEventFromFrb(
   frb_presentation.BridgeConversationEvent_Timeline(:final patch) =>
     ConversationTimeline(patch: _timelinePatchFromFrb(patch)),
   frb_presentation.BridgeConversationEvent_LiveStatus(:final snapshot) =>
-    ConversationLiveStatus(snapshot: _liveStatusFromFrb(snapshot)),
+    ConversationLiveStatus(snapshot: liveStatusFromFrb(snapshot)),
   frb_presentation.BridgeConversationEvent_SessionMeta(:final snapshot) =>
     ConversationSessionMeta(snapshot: _sessionMetaFromFrb(snapshot)),
   frb_presentation.BridgeConversationEvent_InputPresented(

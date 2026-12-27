@@ -13,7 +13,7 @@ final class FrbConversationFeedHandle
 
   @override
   LiveStatusSnapshot get liveStatusSnapshot =>
-      _snapshot(() => _liveStatusFromFrb(_raw.handle.liveStatusSnapshot()));
+      _snapshot(() => liveStatusFromFrb(_raw.handle.liveStatusSnapshot()));
 
   @override
   SessionMetaSnapshot get sessionMetaSnapshot =>

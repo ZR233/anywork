@@ -459,6 +459,9 @@ pub enum LiveStatusPhase {
         reasoning_preview: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at_ms: Option<i64>,
+        /// Start of the current provider-call wait, distinct from the work-group start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_api_started_at_ms: Option<i64>,
     },
     StreamingText {
         attempt_id: String,

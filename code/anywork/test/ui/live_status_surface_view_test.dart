@@ -51,11 +51,12 @@ Widget _host(
 
 LiveStatusState _project(
   feed.LiveStatusPhase phase, {
+  String threadId = 'thread-1',
   feed.ThreadStorageStateView? storageState,
   feed.ThreadActivityView? activity,
   feed.PendingInteraction? interaction,
 }) => LiveStatusMachine.project(
-  'thread-1',
+  threadId,
   feed.LiveStatusSnapshot(revision: 1, phase: phase),
   receivedAt: DateTime.utc(2026),
   storageState: storageState,
@@ -412,6 +413,84 @@ void main() {
       expect(find.text('等待中'), findsOneWidget);
       final header = _workingHeader(tester);
       expect(header.expandable, isFalse);
+    },
+  );
+
+  testWidgets(
+    'API wait keeps this group summary until its own 60-second limit',
+    (tester) async {
+      const summary = '本组最新推理摘要';
+      const member = feed.WorkGroupReasoning(
+        payloadJson: '{}',
+        id: 'reasoning:attempt',
+        seq: 1,
+        text: '当前组内的推理正文',
+        summary: summary,
+        outcome: 'completed',
+      );
+      var currentMillis = 159_999;
+      Future<void> show({
+        String threadId = 'thread-1',
+        String attemptId = 'attempt-1',
+        required String? reasoningPreview,
+        required int? waitingStartedAt,
+        required DateTime Function() now,
+      }) async {
+        await tester.pumpWidget(
+          _host(
+            _project(
+              feed.LiveStatusWorking(
+                items: const [member],
+                reasoningPreview: reasoningPreview,
+                waitingApiStartedAtMs: waitingStartedAt,
+                startedAtMs: 10_000,
+              ),
+              threadId: threadId,
+              activity: feed.ThreadActivityView(
+                threadId: threadId,
+                identity: attemptId,
+                revision: 1,
+                turnId: 'turn-a',
+                attemptId: attemptId,
+                kind: feed.ThreadActivityKind.waitingApi,
+                summary: '',
+              ),
+            ),
+            expanded: true,
+            now: now,
+          ),
+        );
+      }
+
+      await show(
+        reasoningPreview: summary,
+        waitingStartedAt: 100_000,
+        now: () => DateTime.fromMillisecondsSinceEpoch(currentMillis),
+      );
+      expect(_workingHeader(tester).label, summary);
+      expect(find.byType(WorkGroupMemberView), findsOneWidget);
+      currentMillis = 160_000;
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('等待响应'), findsOneWidget);
+      expect(find.byType(WorkGroupMemberView), findsOneWidget);
+
+      await show(
+        attemptId: 'attempt-2',
+        reasoningPreview: summary,
+        waitingStartedAt: 200_000,
+        now: () => DateTime.fromMillisecondsSinceEpoch(200_001),
+      );
+      expect(_workingHeader(tester).label, summary);
+      expect(find.byType(WorkGroupMemberView), findsOneWidget);
+
+      await show(
+        threadId: 'thread-2',
+        attemptId: 'new-group-attempt',
+        reasoningPreview: null,
+        waitingStartedAt: 200_000,
+        now: () => DateTime.fromMillisecondsSinceEpoch(200_001),
+      );
+      expect(find.text('等待响应'), findsOneWidget);
     },
   );
 

@@ -126,6 +126,7 @@ sealed class BridgeLiveStatusPhase with _$BridgeLiveStatusPhase {
     required bool waitingForEvent,
     String? reasoningPreview,
     PlatformInt64? startedAtMs,
+    PlatformInt64? waitingApiStartedAtMs,
   }) = BridgeLiveStatusPhase_Working;
   const factory BridgeLiveStatusPhase.streamingText({
     required String attemptId,

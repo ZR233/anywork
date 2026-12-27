@@ -2112,6 +2112,89 @@ fn live_status_reasoning_completed_matches_fifo_and_refreshes_preview() -> Resul
 }
 
 #[test]
+fn live_status_model_wait_clock_is_scoped_to_running_attempt() {
+    use any_agent::thread::{
+        ActiveExecution, AttemptStatus, ExecutionPhase, RequestAttempt, ThreadSnapshot,
+    };
+
+    let layer = LiveStatusDataLayer::new();
+    let snapshot_for_attempt = |attempt_id: &str| ThreadSnapshot {
+        execution: Some(ActiveExecution {
+            id: "exec".into(),
+            phase: ExecutionPhase::Running,
+            turn_id: Some("turn".into()),
+        }),
+        // A running attempt with no phase fact is also a canonical WaitingApi state.
+        attempts: std::sync::Arc::from([RequestAttempt::new(
+            "turn".into(),
+            attempt_id.into(),
+            1,
+            AttemptStatus::Running,
+        )]),
+        ..Default::default()
+    };
+    let first_snapshot = snapshot_for_attempt("attempt-1");
+
+    let first = layer.update_from_snapshot(&first_snapshot).unwrap();
+    let LiveStatusPhase::Working {
+        started_at_ms,
+        waiting_api_started_at_ms,
+        ..
+    } = first.phase
+    else {
+        panic!("expected working phase");
+    };
+    let wait_started = waiting_api_started_at_ms.expect("provider wait has a start time");
+    let group_started = started_at_ms.expect("work group has a start time");
+
+    assert!(layer.update_from_snapshot(&first_snapshot).is_none());
+    let retained = layer.snapshot();
+    assert!(matches!(
+        retained.phase,
+        LiveStatusPhase::Working {
+            waiting_api_started_at_ms: Some(started_at),
+            ..
+        } if started_at == wait_started
+    ));
+
+    let next_snapshot = snapshot_for_attempt("attempt-2");
+    let next_attempt = layer.update_from_snapshot(&next_snapshot).unwrap();
+    assert!(matches!(
+        next_attempt.phase,
+        LiveStatusPhase::Working {
+            started_at_ms: Some(started),
+            waiting_api_started_at_ms: Some(_),
+            ..
+        } if started == group_started
+    ));
+    assert!(layer.update_from_snapshot(&next_snapshot).is_none());
+
+    let completed_snapshot = ThreadSnapshot {
+        execution: Some(ActiveExecution {
+            id: "exec".into(),
+            phase: ExecutionPhase::Running,
+            turn_id: Some("turn".into()),
+        }),
+        attempts: std::sync::Arc::from([RequestAttempt::new(
+            "turn".into(),
+            "attempt-2".into(),
+            1,
+            AttemptStatus::Committed,
+        )]),
+        ..Default::default()
+    };
+    let completed = layer.update_from_snapshot(&completed_snapshot).unwrap();
+    assert!(matches!(
+        completed.phase,
+        LiveStatusPhase::Working {
+            started_at_ms: Some(started),
+            waiting_api_started_at_ms: None,
+            ..
+        } if started == group_started
+    ));
+}
+
+#[test]
 fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resources = &FileResourceStore::new(directory.path().join("resources"));

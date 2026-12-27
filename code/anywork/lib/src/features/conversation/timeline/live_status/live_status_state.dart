@@ -66,6 +66,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
     this.waitingForEvent = false,
     this.reasoningPreview,
     this.startedAtMs,
+    this.waitingApiStartedAtMs,
   }) : items = List.unmodifiable(items);
 
   final String threadId;
@@ -74,6 +75,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
   final bool waitingForEvent;
   final String? reasoningPreview;
   final int? startedAtMs;
+  final int? waitingApiStartedAtMs;
 
   @override
   bool operator ==(Object other) =>
@@ -84,7 +86,8 @@ final class LiveStatusWorkingState extends LiveStatusState {
           activityKind == other.activityKind &&
           waitingForEvent == other.waitingForEvent &&
           reasoningPreview == other.reasoningPreview &&
-          startedAtMs == other.startedAtMs;
+          startedAtMs == other.startedAtMs &&
+          waitingApiStartedAtMs == other.waitingApiStartedAtMs;
 
   @override
   int get hashCode => Object.hash(
@@ -95,6 +98,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
     waitingForEvent,
     reasoningPreview,
     startedAtMs,
+    waitingApiStartedAtMs,
   );
 }
 
