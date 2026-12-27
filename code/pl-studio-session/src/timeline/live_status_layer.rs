@@ -57,6 +57,8 @@ struct State {
     reasoning_buffers: Vec<LiveReasoningBuffer>,
     reasoning_dirty: bool,
     working_started_at_ms: Option<i64>,
+    waiting_api_attempt_id: Option<String>,
+    waiting_api_started_at_ms: Option<i64>,
     stream_text: String,
     stream_attempt_id: Option<String>,
     stream_item_id: Option<String>,
@@ -104,6 +106,8 @@ impl State {
         self.reasoning_buffers.clear();
         self.reasoning_dirty = false;
         self.working_started_at_ms = None;
+        self.waiting_api_attempt_id = None;
+        self.waiting_api_started_at_ms = None;
         self.sync_coalesce_deadline();
     }
 
@@ -128,6 +132,7 @@ impl State {
                 .is_some_and(|run| run.phase == ExecutionPhase::Waiting),
             reasoning_preview: self.reasoning_preview.clone(),
             started_at_ms: self.working_started_at_ms,
+            waiting_api_started_at_ms: self.waiting_api_started_at_ms,
         });
     }
 
@@ -1019,6 +1024,50 @@ impl LiveStatusDataLayer {
                 }
                 changed = true;
             }
+        }
+
+        let running_attempt_id = snapshot
+            .execution
+            .as_ref()
+            .and_then(|run| run.turn_id.as_deref())
+            .and_then(|turn_id| {
+                snapshot
+                    .attempts
+                    .iter()
+                    .rev()
+                    .find(|attempt| attempt.turn_id == turn_id)
+            })
+            .filter(|attempt| matches!(&attempt.status, any_agent::thread::AttemptStatus::Running))
+            .map(|attempt| attempt.attempt_id.clone());
+        let model_wait_running = snapshot
+            .model_execution
+            .map_or(running_attempt_id.is_some(), |phase| {
+                phase == any_agent::thread::ModelExecutionPhase::Running
+            });
+        let waiting_api_attempt_id = model_wait_running.then(|| {
+            running_attempt_id.unwrap_or_else(|| {
+                snapshot
+                    .execution
+                    .as_ref()
+                    .and_then(|run| run.turn_id.as_deref())
+                    .map_or_else(
+                        || "running-model-call".to_owned(),
+                        |turn| format!("turn:{turn}"),
+                    )
+            })
+        });
+        if waiting_api_attempt_id != state.waiting_api_attempt_id {
+            state.waiting_api_attempt_id = waiting_api_attempt_id.clone();
+            state.waiting_api_started_at_ms = waiting_api_attempt_id.map(|_| now_ms);
+            let waiting_api_started_at_ms = state.waiting_api_started_at_ms;
+            if let Some(LiveStatusPhase::Working {
+                waiting_api_started_at_ms: phase_started_at_ms,
+                ..
+            }) = state.phase.as_mut()
+            {
+                *phase_started_at_ms = waiting_api_started_at_ms;
+            }
+            changed = true;
         }
 
         if matches!(state.phase, Some(LiveStatusPhase::Working { .. })) {

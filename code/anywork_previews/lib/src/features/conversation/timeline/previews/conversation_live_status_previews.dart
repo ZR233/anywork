@@ -266,6 +266,86 @@ Widget _liveMachineSurface({
   );
 }
 
+Widget _waitingApiPreview({
+  required String? summary,
+  required int? startedAtMs,
+  required int nowMs,
+}) => _liveMachineSurface(
+  snapshot: LiveStatusSnapshot(
+    revision: 1,
+    phase: LiveStatusWorking(
+      items: const [],
+      reasoningPreview: summary,
+      startedAtMs: 90_000,
+      waitingApiStartedAtMs: startedAtMs,
+    ),
+  ),
+  activity: const ThreadActivityView(
+    threadId: 'preview-thread',
+    identity: 'preview-attempt',
+    revision: 1,
+    turnId: 'preview-turn',
+    attemptId: 'preview-attempt',
+    kind: ThreadActivityKind.waitingApi,
+    summary: '',
+  ),
+  now: () => DateTime.fromMillisecondsSinceEpoch(nowMs),
+);
+
+@Preview(name: '模型等待 · 摘要保留与超时对照', group: '实时状态栏', size: Size(980, 440))
+Widget conversationLiveStatusWaitingSummaryTimeoutPreview() =>
+    liveStatusPreviewHost(
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('等待模型响应：本次请求起点独立计时，60 秒整切换'),
+          const SizedBox(height: 18),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  children: [
+                    const Text('短等待 · 有摘要'),
+                    _waitingApiPreview(
+                      summary: '正在核对本组最新的推理结论',
+                      startedAtMs: 100_000,
+                      nowMs: 159_999,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  children: [
+                    const Text('已满 60 秒 · 有摘要'),
+                    _waitingApiPreview(
+                      summary: '本组摘要已保留，但等待已超时',
+                      startedAtMs: 100_000,
+                      nowMs: 160_000,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  children: [
+                    const Text('无摘要'),
+                    _waitingApiPreview(
+                      summary: null,
+                      startedAtMs: 150_000,
+                      nowMs: 150_001,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
 @Preview(name: '思考中展开单卡 · run_code 与命令收敛', group: '实时状态栏', size: Size(820, 320))
 Widget conversationLiveStatusWorkingExpandedFixPreview() =>
     liveStatusPreviewHost(

@@ -115,6 +115,7 @@ abstract final class LiveStatusMachine {
         :final waitingForEvent,
         :final reasoningPreview,
         :final startedAtMs,
+        :final waitingApiStartedAtMs,
       ):
         return LiveStatusWorkingState(
           threadId: threadId,
@@ -126,6 +127,7 @@ abstract final class LiveStatusMachine {
           waitingForEvent: waitingForEvent,
           reasoningPreview: reasoningPreview,
           startedAtMs: startedAtMs,
+          waitingApiStartedAtMs: waitingApiStartedAtMs,
         );
       case feed.LiveStatusStopping():
       case feed.LiveStatusIdle():

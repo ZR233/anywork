@@ -1259,11 +1259,13 @@ final class LiveStatusWorking extends LiveStatusPhase {
     this.waitingForEvent = false,
     this.reasoningPreview,
     this.startedAtMs,
+    this.waitingApiStartedAtMs,
   }) : items = List.unmodifiable(items);
   final List<WorkGroupMember> items;
   final bool waitingForEvent;
   final String? reasoningPreview;
   final int? startedAtMs;
+  final int? waitingApiStartedAtMs;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1271,7 +1273,8 @@ final class LiveStatusWorking extends LiveStatusPhase {
           listEquals(items, other.items) &&
           waitingForEvent == other.waitingForEvent &&
           reasoningPreview == other.reasoningPreview &&
-          startedAtMs == other.startedAtMs;
+          startedAtMs == other.startedAtMs &&
+          waitingApiStartedAtMs == other.waitingApiStartedAtMs;
   @override
   int get hashCode => Object.hashAll([
     LiveStatusWorking,
@@ -1279,6 +1282,7 @@ final class LiveStatusWorking extends LiveStatusPhase {
     waitingForEvent,
     reasoningPreview,
     startedAtMs,
+    waitingApiStartedAtMs,
   ]);
 }
 

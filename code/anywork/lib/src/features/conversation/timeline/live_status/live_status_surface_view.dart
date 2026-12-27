@@ -202,29 +202,41 @@ class _WorkingCard extends StatelessWidget {
                 seconds,
                 kind: ActivityDurationKind.executing,
               );
+        final preview = working.reasoningPreview?.trim();
+        final hasSummary = preview != null && preview.isNotEmpty;
+        final waitingApiStartedAtMs = working.waitingApiStartedAtMs;
+        final waitingApiElapsedMs = waitingApiStartedAtMs == null
+            ? null
+            : (now?.call() ?? DateTime.now()).millisecondsSinceEpoch -
+                  waitingApiStartedAtMs;
+        final canShowSummaryWhileWaitingApi =
+            waitingApiElapsedMs != null &&
+            waitingApiElapsedMs >= 0 &&
+            waitingApiElapsedMs < const Duration(seconds: 60).inMilliseconds;
         final phaseTitle = working.waitingForEvent
             ? context.l10n.timelineToolStateWaiting
             : switch (working.activityKind) {
-                ConversationActivityKind.waitingApi =>
+                ConversationActivityKind.waitingApi
+                    when !hasSummary || !canShowSummaryWhileWaitingApi =>
                   context.l10n.conversationActivityWaitingApi,
+                ConversationActivityKind.waitingApi => null,
                 ConversationActivityKind.steering =>
                   context.l10n.conversationActivitySteering,
                 ConversationActivityKind.preparing =>
                   context.l10n.conversationActivityPreparing,
                 _ => null,
               };
-        final preview = phaseTitle == null
-            ? working.reasoningPreview?.trim()
-            : null;
-        final hasSummary = preview != null && preview.isNotEmpty;
         final fallbackTitle =
             phaseTitle ?? context.l10n.timelineReasoningActive;
-        final plain = hasSummary ? timelineMarkdownPlainText(preview) : '';
-        final label = plain.isEmpty ? fallbackTitle : plain;
+        final displaySummary = hasSummary && phaseTitle == null;
+        final plain = displaySummary ? timelineMarkdownPlainText(preview) : '';
+        final label = displaySummary && plain.isNotEmpty
+            ? plain
+            : fallbackTitle;
         return WorkGroupActivityHeader(
           key: ValueKey('live-work-header:${working.threadId}'),
           label: label,
-          labelWidget: hasSummary
+          labelWidget: displaySummary && plain.isNotEmpty
               ? TimelineReasoningSummary(
                   key: ValueKey('live-work-summary:${working.threadId}'),
                   id: 'live-work-summary',

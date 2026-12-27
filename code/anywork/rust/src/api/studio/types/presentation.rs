@@ -389,6 +389,7 @@ pub enum BridgeLiveStatusPhase {
         waiting_for_event: bool,
         reasoning_preview: Option<String>,
         started_at_ms: Option<i64>,
+        waiting_api_started_at_ms: Option<i64>,
     },
     StreamingText {
         attempt_id: String,

@@ -601,11 +601,13 @@ fn live_status_phase(value: protocol::LiveStatusPhase) -> BridgeLiveStatusPhase 
             waiting_for_event,
             reasoning_preview,
             started_at_ms,
+            waiting_api_started_at_ms,
         } => BridgeLiveStatusPhase::Working {
             items: items.into_iter().map(work_group_member).collect(),
             waiting_for_event,
             reasoning_preview,
             started_at_ms,
+            waiting_api_started_at_ms,
         },
         protocol::LiveStatusPhase::StreamingText {
             attempt_id,
