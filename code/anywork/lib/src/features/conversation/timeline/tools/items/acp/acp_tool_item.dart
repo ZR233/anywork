@@ -218,8 +218,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
     if (item.acpProgram != null) return l10n.timelineToolNameRunCode;
     final control = _namedControl(l10n, item.acpHostToolName);
     if (control != null) return control;
+    final displayArguments = item.displayArguments ?? item.arguments;
     final input = item.payload['acpInputIsObject'] == true
-        ? decodeJsonObject(item.arguments)
+        ? decodeJsonObject(displayArguments)
         : <String, dynamic>{};
     final args = jsonObject(input['args']);
     String? field(String key) =>
@@ -357,7 +358,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
         ToolDetailText(luaSourceLabel, programSource, code: true),
       ],
       final ExecToolItem host
-          when hasArguments && item.payload['acpInputIsObject'] == true =>
+          when hasArguments &&
+              item.displayArguments == null &&
+              item.payload['acpInputIsObject'] == true =>
         host.commandValues(l10n, item.arguments),
       _ => const <ToolDetailValue>[],
     };
@@ -372,6 +375,11 @@ class AcpToolItem extends TimelineToolItemAdapter {
       if (arguments.isNotEmpty)
         ...arguments
       else if (hasArguments)
+        ToolDetailText(l10n.timelineToolArguments, item.arguments, code: true),
+      if (programSource != null &&
+          programSource.trim().isNotEmpty &&
+          item.displayArguments != null &&
+          hasArguments)
         ToolDetailText(l10n.timelineToolArguments, item.arguments, code: true),
       if (resultText.isNotEmpty &&
           result?.isError != true &&

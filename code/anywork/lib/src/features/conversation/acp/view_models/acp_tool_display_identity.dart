@@ -45,15 +45,24 @@ String? _hostToolFromName(String value) {
 
 /// Uses the Client's merged name and metadata without changing either. A title
 /// can only be shortened literally; it never supplies a semantic tool identity.
-({String? hostToolName, String? literalTitle, String? titleToolName})
+({
+  String? hostToolName,
+  AcpJsonObject? hostToolArguments,
+  bool isWrappedHostCall,
+  String? literalTitle,
+  String? titleToolName,
+})
 acpToolDisplayIdentity({
   required String? name,
   required String? title,
   required AcpJsonObject? meta,
+  AcpJsonValue? rawInput,
   bool isHostExecution = false,
 }) {
   const unchanged = (
     hostToolName: null,
+    hostToolArguments: null,
+    isWrappedHostCall: false,
     literalTitle: null,
     titleToolName: null,
   );
@@ -63,6 +72,42 @@ acpToolDisplayIdentity({
   }
   final hasName = name != null && name.trim().isNotEmpty;
   final fromName = hasName ? _hostToolFromName(name) : null;
+  if (name == 'call_mcp_tool') {
+    if (rawInput is! AcpJsonObject) return unchanged;
+    final values = rawInput.values;
+    final server = _aliasedString(values, const [
+      'ServerName',
+      'serverName',
+      'server_name',
+    ]);
+    final tool = _aliasedString(values, const [
+      'ToolName',
+      'toolName',
+      'tool_name',
+    ]);
+    final arguments = _aliasedObject(values, const ['Arguments', 'arguments']);
+    if (server != 'anywork' || tool == null || !_isToolName(tool)) {
+      return unchanged;
+    }
+    if (arguments == null) return unchanged;
+    if (meta?.values.containsKey('mcp') ?? false) {
+      final mcp = meta!.values['mcp'];
+      if (mcp is! AcpJsonObject ||
+          mcp.values['server'] is! AcpJsonString ||
+          (mcp.values['server'] as AcpJsonString).value != server ||
+          mcp.values['tool'] is! AcpJsonString ||
+          (mcp.values['tool'] as AcpJsonString).value != tool) {
+        return unchanged;
+      }
+    }
+    return (
+      hostToolName: tool,
+      hostToolArguments: arguments,
+      isWrappedHostCall: true,
+      literalTitle: null,
+      titleToolName: null,
+    );
+  }
   if (meta?.values.containsKey('mcp') ?? false) {
     final mcp = meta!.values['mcp'];
     if (mcp is! AcpJsonObject) return unchanged;
@@ -75,13 +120,25 @@ acpToolDisplayIdentity({
         (hasName && name != tool.value && fromName != tool.value)) {
       return unchanged;
     }
-    return (hostToolName: tool.value, literalTitle: null, titleToolName: null);
+    return (
+      hostToolName: tool.value,
+      hostToolArguments: rawInput is AcpJsonObject ? rawInput : null,
+      isWrappedHostCall: false,
+      literalTitle: null,
+      titleToolName: null,
+    );
   }
   if (hasName) {
     final hostName = isHostExecution && _isToolName(name.trim())
         ? name.trim()
         : fromName;
-    return (hostToolName: hostName, literalTitle: null, titleToolName: null);
+    return (
+      hostToolName: hostName,
+      hostToolArguments: rawInput is AcpJsonObject ? rawInput : null,
+      isWrappedHostCall: false,
+      literalTitle: null,
+      titleToolName: null,
+    );
   }
   if (title == null) return unchanged;
   // agy emits "Run <programmatic name>". Do not search within arbitrary prose
@@ -95,11 +152,68 @@ acpToolDisplayIdentity({
   final literal = _hostToolFromName(nameInTitle);
   return (
     hostToolName: null,
+    hostToolArguments: null,
+    isWrappedHostCall: false,
     literalTitle: literal == null ? null : '$prefix$literal',
     titleToolName: prefix == 'MCP Tool ' && _isToolName(nameInTitle)
         ? nameInTitle
         : null,
   );
+}
+
+String? _aliasedString(Map<String, AcpJsonValue> values, List<String> keys) {
+  final supplied = [
+    for (final key in keys)
+      if (values.containsKey(key)) values[key],
+  ];
+  if (supplied.isEmpty ||
+      supplied.any((value) => value is! AcpJsonString) ||
+      supplied.map((value) => (value as AcpJsonString).value).toSet().length !=
+          1) {
+    return null;
+  }
+  return (supplied.first as AcpJsonString).value;
+}
+
+AcpJsonObject? _aliasedObject(
+  Map<String, AcpJsonValue> values,
+  List<String> keys,
+) {
+  final supplied = [
+    for (final key in keys)
+      if (values.containsKey(key)) values[key],
+  ];
+  if (supplied.isEmpty ||
+      supplied.any((value) => value is! AcpJsonObject) ||
+      supplied
+          .skip(1)
+          .any(
+            (value) =>
+                value is! AcpJsonObject ||
+                !_sameJsonValue(value, supplied.first as AcpJsonObject),
+          )) {
+    return null;
+  }
+  return supplied.first as AcpJsonObject;
+}
+
+bool _sameJsonValue(AcpJsonValue left, AcpJsonValue right) {
+  return switch ((left, right)) {
+    (AcpJsonObject(values: final a), AcpJsonObject(values: final b)) =>
+      a.length == b.length &&
+          a.keys.every(
+            (key) => b.containsKey(key) && _sameJsonValue(a[key]!, b[key]!),
+          ),
+    (AcpJsonArray(values: final a), AcpJsonArray(values: final b)) =>
+      a.length == b.length &&
+          a.indexed.every((entry) => _sameJsonValue(entry.$2, b[entry.$1])),
+    (AcpJsonNull(), AcpJsonNull()) => true,
+    (AcpJsonBool(value: final a), AcpJsonBool(value: final b)) => a == b,
+    (AcpJsonInteger(value: final a), AcpJsonInteger(value: final b)) => a == b,
+    (AcpJsonDecimal(value: final a), AcpJsonDecimal(value: final b)) => a == b,
+    (AcpJsonString(value: final a), AcpJsonString(value: final b)) => a == b,
+    _ => false,
+  };
 }
 
 /// An exact receipt-only Host Program echo can use the owner's existing row.
@@ -110,26 +224,33 @@ acpToolDisplayIdentity({
   final fields = entry.fields;
   final meta = entry.meta?.values;
   final mcp = meta?['mcp'];
+  final identity = acpToolDisplayIdentity(
+    name: fields.name,
+    title: fields.title,
+    meta: entry.meta,
+    rawInput: fields.rawInput,
+  );
+  final rawInput = fields.rawInput;
+  final hasExtraWrapperFields =
+      fields.name == 'call_mcp_tool' &&
+      rawInput is AcpJsonObject &&
+      rawInput.values.length != 3;
   if (entry.isHostExecution ||
       fields.status != AcpToolCallStatusView.completed ||
       fields.content?.isNotEmpty == true ||
       fields.locations?.isNotEmpty == true ||
+      hasExtraWrapperFields ||
       (meta != null &&
           !meta.keys.every(const {'mcp', 'is_mcp_tool_call'}.contains)) ||
       (mcp is AcpJsonObject &&
           !mcp.values.keys.every(const {'server', 'tool'}.contains)) ||
-      acpToolDisplayIdentity(
-            name: fields.name,
-            title: fields.title,
-            meta: entry.meta,
-          ).hostToolName !=
-          'anywork_run_code') {
+      identity.hostToolName != 'anywork_run_code') {
     return null;
   }
   // The owner exposes the submitted Lua source, not the peer's envelope.
   // Extra parameters (including control fields) have no equivalent there.
   final String? source;
-  switch (fields.rawInput) {
+  switch (identity.hostToolArguments ?? fields.rawInput) {
     case null:
       source = null;
     case AcpJsonObject(values: final input)
@@ -264,6 +385,7 @@ String? extractAcpFileDisplayId(
     name: fields.name,
     title: fields.title,
     meta: meta,
+    rawInput: fields.rawInput,
     isHostExecution: isHostExecution,
   );
   final isShowFiles =

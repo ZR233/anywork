@@ -50,7 +50,7 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
 
   /// Extracts the compact display target from arguments.
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
-    final arguments = decodeJsonObject(item.arguments);
+    final arguments = decodeJsonObject(item.displayArguments ?? item.arguments);
     for (final key in targetFields) {
       final value = toolFirstLine(jsonStringValue(arguments[key]));
       if (value != null) {

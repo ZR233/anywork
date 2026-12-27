@@ -245,12 +245,13 @@ TimelineToolPresentation mapAcpToolPresentation(
     name: fields.name,
     title: fields.title,
     meta: meta,
+    rawInput: fields.rawInput,
     isHostExecution: isHostExecution,
   );
   // The owner path carries bounded source text directly. The provider's
   // identified Host MCP call carries its published `input` parameter.
   final hostName = identity.hostToolName;
-  final source = switch (fields.rawInput) {
+  final source = switch (identity.hostToolArguments ?? fields.rawInput) {
     AcpJsonString(:final value) when isHostExecution => value,
     AcpJsonObject(:final values) when !isHostExecution =>
       switch (values['input']) {
@@ -284,6 +285,9 @@ TimelineToolPresentation mapAcpToolPresentation(
     },
     arguments: formatAcpJsonText(fields.rawInput),
     output: formatAcpJsonText(fields.rawOutput),
+    displayArguments: identity.isWrappedHostCall
+        ? formatAcpJsonText(identity.hostToolArguments)
+        : null,
     payload: {
       'acpInputIsObject': fields.rawInput is AcpJsonObject,
       'acpLocations': [
@@ -296,6 +300,7 @@ TimelineToolPresentation mapAcpToolPresentation(
               title != fields.name &&
               title != hostName &&
               title != 'Run $hostName' &&
+              !identity.isWrappedHostCall &&
               acpToolDisplayIdentity(
                     name: null,
                     title: title,

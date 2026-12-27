@@ -14,6 +14,7 @@ final class TimelineToolPresentation {
     required this.statusString,
     required this.arguments,
     required this.output,
+    this.displayArguments,
     this.acpHostToolName,
     this.acpTitleToolName,
     this.acpProgram,
@@ -56,6 +57,10 @@ final class TimelineToolPresentation {
   final String presentationContract;
   final String statusString;
   final String arguments;
+
+  /// Optional normalized argument JSON used only to derive compact row labels.
+  /// [arguments] remains the original serialized input for expanded details.
+  final String? displayArguments;
   final String output;
   final DateTime? createdAt;
   final DateTime? completedAt;

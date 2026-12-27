@@ -276,6 +276,7 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
                         name: fields.name,
                         title: fields.title,
                         meta: owner.meta,
+                        rawInput: fields.rawInput,
                         isHostExecution: true,
                       ).hostToolName ==
                       'anywork_run_code')
