@@ -36,6 +36,8 @@ pub(crate) struct StudioAgentHost {
     pub(crate) catalog: crate::config::AgentProfileCatalog,
     pub(super) automatic_acp: BTreeMap<String, u64>,
     selection: crate::DelegationSettings,
+    #[cfg(all(test, target_os = "linux"))]
+    child_preparation_gate: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// This namespace is outside the saved Profile ID grammar.
@@ -97,6 +99,19 @@ enum AgentHostResources {
 }
 
 impl StudioAgentHost {
+    /// Hold this host's spawns after admission/reservation but before preparation.
+    /// Dropping the guard also releases the worker if the test fails or unwinds.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn pause_child_preparation_for_test(&mut self) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let hold = gate
+            .clone()
+            .try_lock_owned()
+            .expect("new child preparation gate is unlocked");
+        self.child_preparation_gate = Some(gate);
+        hold
+    }
+
     fn receipt_wake(
         &self,
         lease: &super::wake_leases::ChildWakeGuard,
@@ -1187,6 +1202,10 @@ impl StudioAgentHost {
         let thread_id = reservation.id.clone();
         let id = thread_id.as_str();
         let preparation = async {
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(gate) = &self.child_preparation_gate {
+                drop(gate.lock().await);
+            }
             if let Some(services) = &services {
                 services
                     .factory
@@ -2033,6 +2052,8 @@ impl SessionRuntime {
             catalog,
             automatic_acp: Default::default(),
             selection,
+            #[cfg(all(test, target_os = "linux"))]
+            child_preparation_gate: None,
         };
         if let Some(config) = host.automatic_acp_config() {
             return host.with_latest_automatic_acp(&config).map_err(|source| {
@@ -2142,6 +2163,8 @@ impl SessionRuntime {
             catalog: Default::default(),
             automatic_acp: Default::default(),
             selection: Default::default(),
+            #[cfg(all(test, target_os = "linux"))]
+            child_preparation_gate: None,
         });
         let mut sink = super::host_agent_tools::NativeAgentTools(Vec::new());
         super::host_agent_tools::register(host, false, false, &mut sink).map_err(|source| {

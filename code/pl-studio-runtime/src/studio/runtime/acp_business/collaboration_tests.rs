@@ -4537,8 +4537,6 @@ async fn missing_spawn_profile_and_removed_acp_account_do_not_reserve_children()
 
 #[tokio::test]
 async fn acp_spawn_with_stale_connection_revision_discards_its_reservation() -> Result<()> {
-    use sea_orm::{ConnectOptions, ConnectionTrait, Database};
-
     let fixture = Fixture::new("replay").await?;
     let scenario = async {
         let config = &fixture.runtime.config_runtime;
@@ -4552,15 +4550,11 @@ async fn acp_spawn_with_stale_connection_revision_discards_its_reservation() -> 
             "changing-peer",
             crate::AgentWorkspaceMode::Directory,
         )?;
-        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let (owner, caller, mut host) = Box::pin(host(&fixture, false)).await?;
 
-        // A real, separate SQLite writer allows the admission reads but fences
-        // the child's first preparation write after it captured the old account.
-        let db_path = fixture.runtime.store.product().paths().database();
-        let mut options = ConnectOptions::new(format!("sqlite://{}", db_path.display()));
-        options.max_connections(1);
-        let gate = Database::connect(options).await?;
-        gate.execute_unprepared("BEGIN IMMEDIATE").await?;
+        // Admission captures the old account before reserving the child. Hold the
+        // real worker there without making SQLite contention part of the scenario.
+        let preparation_hold = host.pause_child_preparation_for_test();
         let spawn = host.spawn(
             call(&host, &caller, "change-admitted-account"),
             acp_spawn_request("changing-child", serde_json::json!([]))?,
@@ -4575,9 +4569,11 @@ async fn acp_spawn_with_stale_connection_revision_discards_its_reservation() -> 
             }
         };
         let child_id = tokio::select! {
-            result = &mut spawn => anyhow::bail!("spawn passed the SQLite gate: {result:?}"),
+            result = &mut spawn => anyhow::bail!("spawn settled before preparation was released: {result:?}"),
             id = tokio::time::timeout(Duration::from_secs(3), admission) => id?,
         };
+        assert!(owner.resident_acp(&child_id)?.is_none());
+        assert_eq!(fixture.business_sessions()?.len(), 1);
         let before = config.read_acp_definitions();
         let entry = &before.definitions["changing-peer"];
         child_account
@@ -4588,8 +4584,7 @@ async fn acp_spawn_with_stale_connection_revision_discards_its_reservation() -> 
             updated.acp.definitions["changing-peer"].connection_revision,
             entry.connection_revision
         );
-        gate.execute_unprepared("ROLLBACK").await?;
-        gate.close().await?;
+        drop(preparation_hold);
 
         let error = tokio::time::timeout(Duration::from_secs(10), spawn)
             .await?

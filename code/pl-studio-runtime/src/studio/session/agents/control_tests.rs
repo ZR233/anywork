@@ -40,6 +40,8 @@ fn host(owner: &SessionRuntime, thread: &str) -> Arc<StudioAgentHost> {
         )),
         catalog: Default::default(),
         automatic_acp: Default::default(),
+        #[cfg(all(test, target_os = "linux"))]
+        child_preparation_gate: None,
         selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
             .unwrap()
             .unwrap_or_default(),
