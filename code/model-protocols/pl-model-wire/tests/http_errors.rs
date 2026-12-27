@@ -5,6 +5,120 @@ use pl_protocol::{ProviderFailureKind, PureError, RetryDisposition};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
+async fn pre_header_remote_h2_failures_are_classified_without_leaking_request_data() {
+    use pl_model_wire::provider_error::reqwest_error_to_pure;
+    use pl_protocol::ProviderFailureStage;
+
+    #[derive(Clone, Copy)]
+    enum ServerFailure {
+        Reset(h2::Reason),
+        GoAway,
+    }
+
+    // Static RFC 9113 §6.8 response: abrupt_shutdown cannot choose last_stream_id or debug data.
+    const GOAWAY_INTERNAL_ERROR: &[u8; 29] = b"\x00\x00\x14\x07\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x02debug-marker";
+
+    for (server_failure, expected_event, expected_reason, expected_kind, retryable) in [
+        (
+            ServerFailure::Reset(h2::Reason::REFUSED_STREAM),
+            "remote_rst_stream",
+            "REFUSED_STREAM",
+            ProviderFailureKind::Transport,
+            true,
+        ),
+        (
+            ServerFailure::Reset(h2::Reason::CANCEL),
+            "remote_rst_stream",
+            "CANCEL",
+            ProviderFailureKind::Transport,
+            true,
+        ),
+        (
+            ServerFailure::GoAway,
+            "remote_goaway",
+            "INTERNAL_ERROR",
+            ProviderFailureKind::Transport,
+            true,
+        ),
+        (
+            ServerFailure::Reset(h2::Reason::INADEQUATE_SECURITY),
+            "remote_rst_stream",
+            "INADEQUATE_SECURITY",
+            ProviderFailureKind::Unknown,
+            false,
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/secret-url-marker",
+            listener.local_addr().unwrap()
+        );
+        let client = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .retry(reqwest::retry::never())
+            .no_proxy()
+            .build()
+            .unwrap();
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut connection = h2::server::handshake(&mut socket).await.unwrap();
+            let (request, mut respond) = connection.accept().await.unwrap().unwrap();
+            match server_failure {
+                ServerFailure::Reset(reason) => {
+                    respond.send_reset(reason);
+                    std::future::poll_fn(|cx| connection.poll_closed(cx)).await
+                }
+                ServerFailure::GoAway => {
+                    drop(request);
+                    drop(respond);
+                    drop(connection);
+                    socket.write_all(GOAWAY_INTERNAL_ERROR).await.unwrap();
+                    std::future::pending::<Result<(), h2::Error>>().await
+                }
+            }
+        };
+        let request = client
+            .get(&url)
+            .header("authorization", "sk-sensitive-request-marker")
+            .send();
+        let error = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                result = request => result.unwrap_err(),
+                result = server => panic!("H2 server exited before client result: {result:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        let error = reqwest_error_to_pure(error);
+
+        let PureError::Provider(failure) = error else {
+            panic!("expected a typed provider failure: {error}");
+        };
+        assert_eq!(failure.context.stage, ProviderFailureStage::Request);
+        assert_eq!(failure.kind, expected_kind);
+        assert_eq!(failure.retry.is_retryable(), retryable);
+        assert!(
+            failure.message.contains(&format!("h2={expected_event}"))
+                && failure
+                    .message
+                    .contains(&format!("reason={expected_reason}")),
+            "H2 case {expected_event}/{expected_reason} failed: {}",
+            failure.message,
+        );
+        assert!(!failure.message.contains("secret-url-marker"));
+        assert!(!failure.message.contains("sk-sensitive-request-marker"));
+        assert!(!failure.message.contains("debug-marker"));
+        assert!(
+            failure
+                .sources()
+                .any(|source| source.is::<reqwest::Error>())
+        );
+    }
+}
+
+#[tokio::test]
 async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
     use pl_model_wire::provider_error::is_timeout_failure;
     use pl_model_wire::transport::sse_frames;
