@@ -1,11 +1,11 @@
+import 'dart:convert';
+
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
-import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
-import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -147,102 +147,68 @@ AcpTimelineProcessRow sampleAcpProcessRow({
   );
 }
 
-AcpTimelineToolCallItem _agyHostTool({
-  required String id,
-  required String name,
-  required String title,
-  required AcpJsonValue rawInput,
-  required String result,
-  bool isHostExecution = false,
-}) {
-  const status = AcpToolCallStatusView.completed;
-  const kind = AcpToolKindView.execute;
-  final contentBlock = AcpTextContentView(text: result);
-  final fields = AcpToolCallUpdateFieldsView(
-    name: name,
-    title: title,
-    kind: kind,
-    status: status,
-    rawInput: rawInput,
-    content: [AcpToolContentView(content: contentBlock)],
-    rawOutput: AcpJsonString(result),
-  );
-  final tool = mapAcpToolPresentation(
-    AcpToolCallId(id),
-    fields,
-    isHostExecution: isHostExecution,
-  );
-  return AcpTimelineItemPresentation.toolCall(
-    id: id,
-    toolCallId: id,
-    tool: tool,
-    status: mapAcpToolStatus(status),
-    kindLabel: kind.name,
-    rawName: fields.name,
-    contentBlocks: [
-      mapAcpContentBlock(contentBlock, fallbackKey: '$id:tool:$id:0'),
-    ],
-  ) as AcpTimelineToolCallItem;
-}
-
 AcpTimelineProcessRow _agyLoadReplayRow() {
-  final tools = [
-    _agyHostTool(
-      id: 'agy-replay:anywork-api',
-      name: 'call_mcp_tool',
-      title: 'MCP Tool anywork_api',
-      rawInput: AcpJsonObject({
-        'ServerName': const AcpJsonString('anywork'),
-        'ToolName': const AcpJsonString('anywork_api'),
-        'Arguments': AcpJsonObject({'group': const AcpJsonString('workspace')}),
-      }),
-      result: 'workspace 工具目录读取完成。',
-    ),
-    _agyHostTool(
-      id: 'agy-replay:anywork-run-code',
-      name: 'call_mcp_tool',
-      title: 'MCP Tool anywork_run_code',
-      rawInput: AcpJsonObject({
-        'ServerName': const AcpJsonString('anywork'),
-        'ToolName': const AcpJsonString('anywork_run_code'),
-        'Arguments': AcpJsonObject({'input': const AcpJsonString('return 42')}),
-      }),
-      result: '程序返回值：42。',
-    ),
-    _agyHostTool(
-      id: 'agy-replay:anywork-task',
-      name: 'call_mcp_tool',
-      title: 'MCP Tool anywork_task',
-      rawInput: AcpJsonObject({
-        'ServerName': const AcpJsonString('anywork'),
-        'ToolName': const AcpJsonString('anywork_task'),
-        'Arguments': AcpJsonObject({'op': const AcpJsonString('list')}),
-      }),
-      result: '任务列表读取完成。',
-    ),
-    _agyHostTool(
-      id: 'agy-replay:anywork-wait',
-      name: 'call_mcp_tool',
-      title: 'MCP Tool anywork_wait',
-      rawInput: AcpJsonObject({
-        'ServerName': const AcpJsonString('anywork'),
-        'ToolName': const AcpJsonString('anywork_wait'),
-        'Arguments': AcpJsonObject({}),
-      }),
-      result: '等待检查结束：当前没有待处理任务。',
-    ),
-    _agyHostTool(
-      id: 'agy-replay:exec-command',
-      name: 'exec_command',
-      title: 'printf "preview\\n"',
-      rawInput: AcpJsonObject({
-        'command': const AcpJsonString('printf "preview\\n"'),
-      }),
-      result: 'preview',
-      isHostExecution: true,
-    ),
-  ];
-  return AcpTimelineProcessRow(id: 'agy-load-replay', items: tools);
+  const json = JsonEncoder.withIndent('  ');
+  const source = 'return 42';
+  const command = r'printf "preview\n"';
+
+  // Fixtures represent the already projected rows, not a second ACP parser.
+  AcpTimelineToolCallItem entry(
+    String name,
+    Map<String, String> arguments,
+    String result, {
+    bool wrapped = true,
+    String? programSource,
+  }) {
+    final id = 'agy-replay:$name';
+    return AcpTimelineToolCallItem(
+      id: id,
+      toolCallId: id,
+      status: AcpToolStatusKind.completed,
+      kindLabel: 'execute',
+      rawName: wrapped ? 'call_mcp_tool' : 'exec_command',
+      contentBlocks: [AcpTextBlockPresentation(text: result)],
+      tool: TimelineToolPresentation(
+        id: id,
+        toolCallId: id,
+        name: name,
+        acpHostToolName: wrapped ? name : null,
+        acpProgram: programSource == null
+            ? null
+            : (ownerObservation: false, source: programSource),
+        presentationContract: 'acp.tool.execute',
+        statusString: 'succeeded',
+        arguments: json.convert(
+          wrapped
+              ? {
+                  'ServerName': 'anywork',
+                  'ToolName': name,
+                  'Arguments': arguments,
+                }
+              : arguments,
+        ),
+        displayArguments: wrapped ? json.convert(arguments) : null,
+        output: result,
+        payload: const {'acpInputIsObject': true},
+      ),
+    );
+  }
+
+  return AcpTimelineProcessRow(
+    id: 'agy-load-replay',
+    items: [
+      entry('anywork_api', {'group': 'workspace'}, 'workspace 工具目录读取完成。'),
+      entry(
+        'anywork_run_code',
+        {'input': source},
+        '程序返回值：42。',
+        programSource: source,
+      ),
+      entry('anywork_task', {'op': 'list'}, '任务列表读取完成。'),
+      entry('anywork_wait', {}, '等待检查结束：当前没有待处理任务。'),
+      entry(command, {'command': command}, 'preview', wrapped: false),
+    ],
+  );
 }
 
 AcpTimelineProcessRow sampleAcpRichExpandedRow({
