@@ -98,8 +98,9 @@ impl<S: SkillReader> TypedTool for SkillView<S> {
             resource_hint,
             content,
         };
-        let output = Output { viewed, preview };
+        let mut output = Output { viewed, preview };
         if let Err(source) = self.reader.record_view(&input.name, cancellation).await {
+            output.viewed.success = false;
             return Err(ViewError::Record {
                 source,
                 output: Box::new(output),

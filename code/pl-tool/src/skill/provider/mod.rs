@@ -368,6 +368,7 @@ impl SkillProviderInvalidator {
 #[derive(Clone)]
 struct FrozenSkillEntry {
     ordering: (u16, usize, usize),
+    ambiguous: bool,
     candidate: SkillCandidate,
     provider: Arc<dyn SkillProvider>,
 }
@@ -425,12 +426,32 @@ impl fmt::Debug for FrozenSkillCatalog {
 impl PartialEq for FrozenSkillCatalog {
     fn eq(&self, other: &Self) -> bool {
         self.snapshot == other.snapshot
+            && self
+                .entries
+                .values()
+                .map(|entry| entry.ambiguous)
+                .eq(other.entries.values().map(|entry| entry.ambiguous))
     }
 }
 
 impl Eq for FrozenSkillCatalog {}
 
 impl FrozenSkillCatalog {
+    pub(super) fn ensure_complete(&self) -> Result<()> {
+        if self.snapshot.complete {
+            return Ok(());
+        }
+        let warnings = self.snapshot.warnings.join("; ");
+        let reason = if warnings.is_empty() {
+            "provider reported an incomplete observation"
+        } else {
+            &warnings
+        };
+        Err(PureError::ConfigError(format!(
+            "Skill directory discovery is incomplete: {reason}"
+        )))
+    }
+
     pub(crate) fn directory_resource_location(
         &self,
         summary: &SkillSummary,
@@ -503,6 +524,13 @@ impl FrozenSkillCatalog {
     /// Finds a winning Skill by case-insensitive name.
     pub fn find(&self, name: &str) -> Option<&SkillMetadata> {
         self.snapshot.find(name)
+    }
+
+    /// 胜出提供方在胜出优先级下是否提供了多个同名候选，名称匹配不区分 ASCII 大小写。
+    pub fn is_ambiguous(&self, name: &str) -> bool {
+        self.entries
+            .get(&name.to_ascii_lowercase())
+            .is_some_and(|entry| entry.ambiguous)
     }
 
     /// Finds a winning project-owned Skill by case-insensitive name.
@@ -659,7 +687,7 @@ impl FrozenSkillCatalog {
             let invocation_id = format!("user-skill-{}", activations.len());
             activations.push(SkillActivation {
                 name: definition.summary.name.clone(),
-                source: source_label(definition.summary.source).to_string(),
+                source: definition.summary.source.as_str().to_string(),
                 provider_id: definition.summary.provider_id.as_str().to_string(),
                 resource_base: activation_resource_base(&definition.summary.resource_base),
                 turn_id: turn_id.to_string(),
@@ -758,15 +786,6 @@ fn validate_provider_candidate(
         ));
     }
     Ok(())
-}
-
-pub(super) fn source_label(source: SkillSourceKind) -> &'static str {
-    match source {
-        SkillSourceKind::Project => "project",
-        SkillSourceKind::User => "user",
-        SkillSourceKind::System => "system",
-        SkillSourceKind::External => "external",
-    }
 }
 
 pub(super) fn activation_resource_base(base: &SkillResourceBase) -> SkillActivationResourceBase {

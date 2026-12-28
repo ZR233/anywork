@@ -120,17 +120,7 @@ impl SkillDiscoverySources {
                 );
             }
         }
-        if !catalog.snapshot.complete {
-            let warnings = catalog.snapshot.warnings.join("; ");
-            return Err(PureError::ConfigError(format!(
-                "Skill directory discovery is incomplete{}",
-                if warnings.is_empty() {
-                    ": provider reported an incomplete observation".to_string()
-                } else {
-                    format!(": {warnings}")
-                }
-            )));
-        }
+        catalog.ensure_complete()?;
         Ok(catalog)
     }
 
@@ -190,19 +180,24 @@ impl SkillDiscoverySources {
                 }
                 let key = candidate.summary.name.to_ascii_lowercase();
                 let ordering = (candidate.rank, provider_order, candidate.local_order);
-                if winners
-                    .get(&key)
-                    .is_none_or(|existing| ordering < existing.ordering)
-                {
-                    winners.insert(
-                        key,
-                        FrozenSkillEntry {
-                            ordering,
-                            candidate,
-                            provider: provider.clone(),
-                        },
-                    );
+                let mut ambiguous = false;
+                if let Some(existing) = winners.get_mut(&key) {
+                    let (rank, order, _) = existing.ordering;
+                    ambiguous = (rank, order) == (candidate.rank, provider_order);
+                    if ordering >= existing.ordering {
+                        existing.ambiguous |= ambiguous;
+                        continue;
+                    }
                 }
+                winners.insert(
+                    key,
+                    FrozenSkillEntry {
+                        ordering,
+                        ambiguous,
+                        candidate,
+                        provider: provider.clone(),
+                    },
+                );
             }
         }
         let skills = winners

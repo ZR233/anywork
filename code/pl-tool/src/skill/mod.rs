@@ -36,8 +36,6 @@ pub use scanning::{
 };
 pub use selection::{SkillSelection, SkillSelectionRequest, SkillSelector};
 
-pub(crate) use pl_tool_skill::support::is_main_skill_path;
-
 pub const SKILL_FILE_NAME: &str = "SKILL.md";
 pub const USAGE_FILE_NAME: &str = ".usage.json";
 pub const SKILL_VIEW_PRESENTATION: &str = "builtin.skill_view@1";
@@ -51,6 +49,18 @@ pub enum SkillSourceKind {
     User,
     System,
     External,
+}
+
+impl SkillSourceKind {
+    /// 返回持久化激活和来源标识使用的名称。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::User => "user",
+            Self::System => "system",
+            Self::External => "external",
+        }
+    }
 }
 
 /// Successful skill activation fact for a session.

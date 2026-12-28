@@ -139,7 +139,7 @@ impl SkillProvider for FileSystemSkillProvider {
             FileSystemSkillSources::Explicit(sources) => {
                 part(b"explicit");
                 for source in sources {
-                    part(super::source_label(source.source).as_bytes());
+                    part(source.source.as_str().as_bytes());
                     part(source.root.as_os_str().as_encoded_bytes());
                 }
             }

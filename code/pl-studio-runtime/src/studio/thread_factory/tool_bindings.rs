@@ -342,9 +342,10 @@ impl StudioThreadFactory {
             .extensions
             .values()
             .filter_map(|record| {
-                pl_tool::skill::saved_skill_extension(&record.payload)
+                pl_tool::skill::saved_skill_document(&record.payload)
                     .ok()
-                    .map(|(name, _)| name)
+                    .flatten()
+                    .map(|skill| skill.name)
             })
             .collect::<Vec<_>>();
         pl_tool::skill::build_skill_suggestions_from_catalog(catalog.snapshot(), query, &loaded)
