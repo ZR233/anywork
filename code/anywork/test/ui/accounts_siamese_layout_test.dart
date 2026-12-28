@@ -177,6 +177,8 @@ void main() {
           .getSize(find.byKey(const PageStorageKey<String>('accounts-list')))
           .width;
       expect(listWidth, greaterThan(1040));
+      expect(find.text(l10n.accountsAuthorizedBadge), findsOneWidget);
+      expect(find.text(l10n.accountsChatGptConnected), findsNothing);
 
       final billingHeader = find.text(l10n.accountsBillingColumn);
       final rowBilling = find.descendant(

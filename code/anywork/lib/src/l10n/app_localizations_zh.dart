@@ -6534,6 +6534,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsChatGptConnected => '已授权使用 ChatGPT 订阅';
 
   @override
+  String get accountsAuthorizedBadge => '已授权';
+
+  @override
   String get accountsChatGptPermissionMissing => '已连接，未授权使用订阅';
 
   @override

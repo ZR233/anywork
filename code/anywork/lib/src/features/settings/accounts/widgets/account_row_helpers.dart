@@ -136,7 +136,7 @@ Widget buildAccountConnectionBadge(
     NativeAccountRowContent(:final chatGptConnection?) =>
       switch (chatGptConnection) {
         ChatGptConnectionState.connectedWithSubscription => (
-          chatGptConnectionLabel(l10n, chatGptConnection),
+          l10n.accountsAuthorizedBadge,
           semantic.success,
           semantic.successContainer,
         ),

@@ -12327,6 +12327,12 @@ abstract class AppLocalizations {
   /// **'ChatGPT plan authorized'**
   String get accountsChatGptConnected;
 
+  /// No description provided for @accountsAuthorizedBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorized'**
+  String get accountsAuthorizedBadge;
+
   /// No description provided for @accountsChatGptPermissionMissing.
   ///
   /// In en, this message translates to:

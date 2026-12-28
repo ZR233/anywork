@@ -2681,6 +2681,7 @@
   "accountsChatGptWaitingBrowser": "请在浏览器中完成登录。",
   "accountsChatGptChecking": "正在验证 ChatGPT 连接…",
   "accountsChatGptConnected": "已授权使用 ChatGPT 订阅",
+  "accountsAuthorizedBadge": "已授权",
   "accountsChatGptPermissionMissing": "已连接，未授权使用订阅",
   "accountsChatGptCancelled": "登录已取消。",
   "accountsChatGptAuthorizationDenied": "ChatGPT 未授予权限。",

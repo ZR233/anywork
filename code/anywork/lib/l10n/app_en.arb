@@ -3369,6 +3369,7 @@
   "accountsChatGptWaitingBrowser": "Complete sign-in in your browser.",
   "accountsChatGptChecking": "Verifying the ChatGPT connection…",
   "accountsChatGptConnected": "ChatGPT plan authorized",
+  "accountsAuthorizedBadge": "Authorized",
   "accountsChatGptPermissionMissing": "Connected without plan access",
   "accountsChatGptCancelled": "Sign-in was cancelled.",
   "accountsChatGptAuthorizationDenied": "ChatGPT did not grant authorization.",

@@ -21,7 +21,7 @@ AccountTableGeometry accountTableGeometry(double width, double textScale) {
     horizontalEnd: compact ? 8.0 : 14.0,
     gap: compact ? 10.0 : 16.0,
     billingWidth: (compact ? 90.0 : 102.0) * scale,
-    statusWidth: (compact ? 130.0 : 184.0) * scale,
+    statusWidth: (compact ? 104.0 : 120.0) * scale,
     menuWidth: 36.0,
   );
 }

@@ -6868,6 +6868,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsChatGptConnected => 'ChatGPT plan authorized';
 
   @override
+  String get accountsAuthorizedBadge => 'Authorized';
+
+  @override
   String get accountsChatGptPermissionMissing =>
       'Connected without plan access';
 
