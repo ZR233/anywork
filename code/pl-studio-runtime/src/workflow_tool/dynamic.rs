@@ -61,6 +61,22 @@ impl RestartInput {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum DecodedWorkflowInput {
+    Empty(WorkflowOperationKind),
+    Transition(TransitionInput),
+    Restart(RestartInput),
+}
+
+const WORKFLOW_OPERATION_KINDS: [WorkflowOperationKind; 6] = [
+    WorkflowOperationKind::Current,
+    WorkflowOperationKind::Next,
+    WorkflowOperationKind::Graph,
+    WorkflowOperationKind::History,
+    WorkflowOperationKind::Transition,
+    WorkflowOperationKind::Restart,
+];
+
 /// Encodes a product state without exposing its structure to core.
 ///
 /// # Errors
@@ -88,6 +104,22 @@ pub(crate) enum WorkflowOperationKind {
     Restart,
 }
 impl WorkflowOperationKind {
+    pub(crate) fn decode(
+        self,
+        input: &JsonToolInput<'_>,
+    ) -> Result<DecodedWorkflowInput, ToolError> {
+        match self {
+            Self::Current | Self::Next | Self::Graph | Self::History => {
+                input.decode::<EmptyInput>()?;
+                Ok(DecodedWorkflowInput::Empty(self))
+            }
+            Self::Transition => Ok(DecodedWorkflowInput::Transition(TransitionInput::decode(
+                input,
+            )?)),
+            Self::Restart => Ok(DecodedWorkflowInput::Restart(RestartInput::decode(input)?)),
+        }
+    }
+
     pub(crate) fn definition(self) -> Result<ToolDefinition, pl_agent_tool::DefinitionError> {
         let (name, description, input_schema, output_schema) = match self {
             Self::Current => (
@@ -210,45 +242,30 @@ impl Tool for ThreadWorkflowTool {
             return Err(ToolError::new(WorkflowPayloadError::GraphMismatch));
         }
         let mut machine = WorkflowMachine::new(binding, previous.clone());
+        let decoded = self.kind.decode(&input)?;
         let identity = WorkflowOperation {
             turn_id: context.turn_id,
             call_id: context.call_id,
         };
         let hash = input.argument_hash();
-        let mut output = match self.kind {
-            WorkflowOperationKind::Current
-            | WorkflowOperationKind::Next
-            | WorkflowOperationKind::Graph
-            | WorkflowOperationKind::History => {
-                let _: EmptyInput = input.decode()?;
-                match self.kind {
-                    WorkflowOperationKind::Current => json_output(&machine.current_snapshot()),
-                    WorkflowOperationKind::Next => json_output(&machine.next_snapshot()),
-                    WorkflowOperationKind::Graph => json_output(&machine.graph_snapshot()),
-                    WorkflowOperationKind::History => json_output(&machine.history_snapshot()),
-                    WorkflowOperationKind::Transition | WorkflowOperationKind::Restart => {
-                        return Err(ToolError::new(WorkflowPayloadError::GraphMismatch));
-                    }
+        let mut output = match decoded {
+            DecodedWorkflowInput::Empty(kind) => match kind {
+                WorkflowOperationKind::Current => json_output(&machine.current_snapshot()),
+                WorkflowOperationKind::Next => json_output(&machine.next_snapshot()),
+                WorkflowOperationKind::Graph => json_output(&machine.graph_snapshot()),
+                WorkflowOperationKind::History => json_output(&machine.history_snapshot()),
+                WorkflowOperationKind::Transition | WorkflowOperationKind::Restart => {
+                    unreachable!("mutation operation cannot decode empty input")
                 }
-            }
-            WorkflowOperationKind::Transition => json_output(
+            },
+            DecodedWorkflowInput::Transition(args) => json_output(
                 &machine
-                    .apply_transition(
-                        TransitionInput::decode(&input)?,
-                        &identity,
-                        hash,
-                        crate::studio::unix_seconds(),
-                    )
+                    .apply_transition(args, &identity, hash, crate::studio::unix_seconds())
                     .map_err(ToolError::new)?,
             ),
-            WorkflowOperationKind::Restart => json_output(
+            DecodedWorkflowInput::Restart(args) => json_output(
                 &machine
-                    .apply_restart(
-                        RestartInput::decode(&input)?,
-                        &identity,
-                        hash,
-                        crate::studio::unix_seconds(),
-                    )
+                    .apply_restart(args, &identity, hash, crate::studio::unix_seconds())
                     .map_err(ToolError::new)?,
             ),
         }?;
@@ -268,17 +285,10 @@ impl Tool for ThreadWorkflowTool {
 /// Creates ToolDefinitions for all built-in workflow operations.
 pub(crate) fn workflow_tool_definitions()
 -> Result<Vec<(WorkflowOperationKind, ToolDefinition)>, pl_agent_tool::DefinitionError> {
-    [
-        WorkflowOperationKind::Current,
-        WorkflowOperationKind::Next,
-        WorkflowOperationKind::Graph,
-        WorkflowOperationKind::History,
-        WorkflowOperationKind::Transition,
-        WorkflowOperationKind::Restart,
-    ]
-    .into_iter()
-    .map(|kind| Ok((kind, kind.definition()?)))
-    .collect()
+    WORKFLOW_OPERATION_KINDS
+        .into_iter()
+        .map(|kind| Ok((kind, kind.definition()?)))
+        .collect()
 }
 
 /// Creates Thread-owned workflow operations from a frozen product Mode.
@@ -288,41 +298,35 @@ pub(crate) fn workflow_tool_definitions()
 pub(crate) fn workflow_registrations(
     resolve_workflow: ResolveWorkflow,
 ) -> Result<Vec<Registration>, BindingError> {
-    [
-        WorkflowOperationKind::Current,
-        WorkflowOperationKind::Next,
-        WorkflowOperationKind::Graph,
-        WorkflowOperationKind::History,
-        WorkflowOperationKind::Transition,
-        WorkflowOperationKind::Restart,
-    ]
-    .into_iter()
-    .map(|kind| {
-        let definition = kind.definition()?;
-        let prepared = prepare_registration(kind.id(), &definition, ToolCallPolicy::DirectOnly)?;
-        let contract = match kind {
-            WorkflowOperationKind::Current => "builtin.workflow_current@1",
-            WorkflowOperationKind::Next => "builtin.workflow_next@1",
-            WorkflowOperationKind::Graph => "builtin.workflow_graph@1",
-            WorkflowOperationKind::History => "builtin.workflow_history@1",
-            WorkflowOperationKind::Transition => "builtin.workflow_transition@1",
-            WorkflowOperationKind::Restart => "builtin.workflow_restart@1",
-        };
-        let registration = prepared
-            .attach(ToolHandle::new(ThreadWorkflowTool {
-                definition,
-                kind,
-                resolve_workflow,
-            }))
-            .with_presentation_contract(ToolPresentationContract::new(contract));
-        Ok(match kind {
-            WorkflowOperationKind::Transition | WorkflowOperationKind::Restart => {
-                registration.with_extension_updates()
-            }
-            _ => registration,
+    WORKFLOW_OPERATION_KINDS
+        .into_iter()
+        .map(|kind| {
+            let definition = kind.definition()?;
+            let prepared =
+                prepare_registration(kind.id(), &definition, ToolCallPolicy::DirectOnly)?;
+            let contract = match kind {
+                WorkflowOperationKind::Current => "builtin.workflow_current@1",
+                WorkflowOperationKind::Next => "builtin.workflow_next@1",
+                WorkflowOperationKind::Graph => "builtin.workflow_graph@1",
+                WorkflowOperationKind::History => "builtin.workflow_history@1",
+                WorkflowOperationKind::Transition => "builtin.workflow_transition@1",
+                WorkflowOperationKind::Restart => "builtin.workflow_restart@1",
+            };
+            let registration = prepared
+                .attach(ToolHandle::new(ThreadWorkflowTool {
+                    definition,
+                    kind,
+                    resolve_workflow,
+                }))
+                .with_presentation_contract(ToolPresentationContract::new(contract));
+            Ok(match kind {
+                WorkflowOperationKind::Transition | WorkflowOperationKind::Restart => {
+                    registration.with_extension_updates()
+                }
+                _ => registration,
+            })
         })
-    })
-    .collect()
+        .collect()
 }
 
 #[cfg(test)]

@@ -15,10 +15,10 @@ pub use compiler::{
     compile_workflow_definition,
 };
 pub(crate) use context::workflow_model_context_section;
-pub use dynamic::{WORKFLOW_EXTENSION, decode_workflow_state, encode_workflow_state};
 pub(crate) use dynamic::{
-    WorkflowOperationKind, workflow_registrations, workflow_tool_definitions,
+    DecodedWorkflowInput, WorkflowOperationKind, workflow_registrations, workflow_tool_definitions,
 };
+pub use dynamic::{WORKFLOW_EXTENSION, decode_workflow_state, encode_workflow_state};
 pub(crate) use preview::preview_workflow;
 pub(crate) use runtime::{WorkflowBinding, new_run, reconcile_workflow_for_turn};
 pub(crate) use state::archive_workflow_for_mode_change;
