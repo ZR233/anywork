@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:pasteboard/pasteboard.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
@@ -70,6 +71,20 @@ Future<void> openLocalFile(
   await _validateExistingLocalFile(path, isActive: isActive);
   if (!isActive()) return;
   await _fileDialogs.invokeMethod<void>('openFile', path);
+}
+
+/// Writes a file, not its path as text. A retired display must not replace
+/// the user's clipboard after a delayed file operation.
+Future<bool> copyLocalFileToClipboard(
+  String path, {
+  required bool Function() isActive,
+}) async {
+  await _validateExistingLocalFile(path, isActive: isActive);
+  if (!isActive()) return false;
+  if (!await Pasteboard.writeFiles([path])) {
+    throw StateError('系统剪贴板拒绝或不支持复制该文件');
+  }
+  return true;
 }
 
 /// 选择一个本地可执行文件（例如官方 ACP server 程序）。

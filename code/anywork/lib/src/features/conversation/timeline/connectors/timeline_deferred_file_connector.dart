@@ -1,11 +1,12 @@
 import 'dart:async';
 
 import 'package:anywork_client/desktop_files.dart';
-
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/timeline_file_download.dart';
+import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/local_file_dialogs.dart';
+import 'file_reading_panel.dart';
 import 'timeline_file_download.dart';
 
 class TimelineDeferredFileState {
@@ -14,28 +15,36 @@ class TimelineDeferredFileState {
     this.selecting = false,
     this.completed = false,
     this.paused = false,
+    this.busy = false,
     this.savedPath,
     this.error,
     this.onDownload,
     this.onPauseOrResume,
     this.onStop,
+    this.onOpenOriginal,
+    this.onRevealOriginal,
+    this.onOpenIndependentCopy,
+    this.onCopyFile,
     this.onRevealSaved,
     this.onOpenSaved,
-    this.onCopy,
   });
 
   final double? progress;
   final bool selecting;
   final bool completed;
   final bool paused;
+  final bool busy;
   final String? savedPath;
   final String? error;
   final VoidCallback? onDownload;
   final VoidCallback? onPauseOrResume;
   final VoidCallback? onStop;
+  final VoidCallback? onOpenOriginal;
+  final VoidCallback? onRevealOriginal;
+  final VoidCallback? onOpenIndependentCopy;
+  final VoidCallback? onCopyFile;
   final VoidCallback? onRevealSaved;
   final VoidCallback? onOpenSaved;
-  final VoidCallback? onCopy;
 }
 
 class TimelineDeferredFileConnector extends StatefulWidget {
@@ -78,6 +87,8 @@ class _TimelineDeferredFileConnectorState
   TimelineFileDownloadScope? _scope;
   Object? _selection;
   _DownloadAttempt? _attempt;
+  int _generation = 0;
+  bool _busy = false;
   bool _completed = false;
   String? _savedPath;
   String? _error;
@@ -87,6 +98,9 @@ class _TimelineDeferredFileConnectorState
     super.didChangeDependencies();
     final next = TimelineFileDownloadScope.maybeOf(context);
     if (_scope?.start != next?.start ||
+        _scope?.links?.files != next?.links?.files ||
+        _scope?.links?.threadId != next?.links?.threadId ||
+        _scope?.links?.base != next?.links?.base ||
         _scope?.pickSavePath != next?.pickSavePath) {
       _retire();
     }
@@ -112,9 +126,11 @@ class _TimelineDeferredFileConnectorState
   }
 
   void _retire() {
+    ++_generation;
     _selection = null;
     final attempt = _attempt;
     _attempt = null;
+    _busy = false;
     _completed = false;
     _savedPath = null;
     _error = null;
@@ -133,6 +149,7 @@ class _TimelineDeferredFileConnectorState
   Future<void> _download() async {
     final scope = _scope;
     if (scope == null ||
+        _busy ||
         _selection != null ||
         _attempt != null ||
         !widget.isActive()) {
@@ -211,23 +228,96 @@ class _TimelineDeferredFileConnectorState
     });
   }
 
-  Future<void> _revealSaved() async {
+  Future<void> _runLocalSavedAction(
+    Future<void> Function(String path, {required bool Function() isActive}) run,
+  ) async {
     final path = _savedPath;
-    if (path == null || !widget.isActive()) return;
+    if (path == null || _busy || !widget.isActive()) return;
+    final generation = _generation;
+    bool current() => mounted && generation == _generation && widget.isActive();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
-      await revealLocalFile(path, isActive: widget.isActive);
+      await run(path, isActive: current);
     } catch (error) {
-      if (mounted && widget.isActive()) setState(() => _error = '$error');
+      if (current()) setState(() => _error = '$error');
+    } finally {
+      _finishAction(generation);
     }
   }
 
-  Future<void> _openSaved() async {
-    final path = _savedPath;
-    if (path == null || !widget.isActive()) return;
+  // Deactivation cancels side effects, not cleanup of this row's own spinner.
+  void _finishAction(int generation) {
+    if (mounted && generation == _generation) setState(() => _busy = false);
+  }
+
+  Future<void> _runWorkspaceAction(
+    WorkspaceLinks links,
+    DesktopAction action,
+  ) async {
+    if (_busy || _attempt != null || _selection != null || !widget.isActive()) {
+      return;
+    }
+    final generation = _generation;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
-      await openLocalFile(path, isActive: widget.isActive);
+      await links.external(
+        context,
+        action,
+        receipt: (itemId: widget.itemId, index: widget.index),
+      );
+    } finally {
+      _finishAction(generation);
+    }
+  }
+
+  Future<void> _copyFile(WorkspaceLinks links) async {
+    if (_busy || _attempt != null || _selection != null || !widget.isActive()) {
+      return;
+    }
+    final generation = _generation;
+    bool current() =>
+        mounted &&
+        generation == _generation &&
+        widget.isActive() &&
+        links.active();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final local = await links.fetchCopyFilePath(
+        receipt: (itemId: widget.itemId, index: widget.index),
+      );
+      if (!current()) return;
+      if (local == null) throw StateError('未返回可用本机副本');
+      final copied = await copyLocalFileToClipboard(local, isActive: current);
+      if (copied &&
+          mounted &&
+          generation == _generation &&
+          widget.isActive() &&
+          links.active()) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(context.l10n.timelineFileCopied)),
+        );
+      }
     } catch (error) {
-      if (mounted && widget.isActive()) setState(() => _error = '$error');
+      if (current()) {
+        setState(() => _error = '$error');
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text('${context.l10n.timelineFileCopyFailed}\n$error'),
+          ),
+        );
+      }
+    } finally {
+      _finishAction(generation);
     }
   }
 
@@ -274,14 +364,16 @@ class _TimelineDeferredFileConnectorState
     final attempt = _attempt;
     final active = widget.isActive();
     final links = _scope?.links;
-    VoidCallback? workspaceAction(DesktopAction action) =>
-        links == null || !active || attempt != null || _selection != null
+    final canWorkspace =
+        links != null &&
+        active &&
+        !_busy &&
+        attempt == null &&
+        _selection == null;
+    VoidCallback? workspaceAction(DesktopAction action) => !canWorkspace
         ? null
-        : () => links.external(
-            context,
-            action,
-            receipt: (itemId: widget.itemId, index: widget.index),
-          );
+        : () => unawaited(_runWorkspaceAction(links, action));
+    final hasSaved = _completed && _savedPath != null && active && !_busy;
     return widget.builder(
       TimelineDeferredFileState(
         progress: attempt == null
@@ -292,14 +384,20 @@ class _TimelineDeferredFileConnectorState
         selecting: _selection != null,
         completed: _completed,
         paused: attempt?.paused ?? false,
+        busy: _busy,
         savedPath: _completed ? _savedPath : null,
         error: _error,
         onDownload:
-            active && _scope != null && attempt == null && _selection == null
+            active &&
+                !_busy &&
+                _scope != null &&
+                attempt == null &&
+                _selection == null
             ? () => unawaited(_download())
             : null,
         onPauseOrResume:
             active &&
+                !_busy &&
                 attempt != null &&
                 !attempt.changingPause &&
                 attempt.stopping == null
@@ -308,13 +406,16 @@ class _TimelineDeferredFileConnectorState
         onStop: active && attempt != null && attempt.stopping == null
             ? () => unawaited(_stop(attempt))
             : null,
-        onRevealSaved: _completed && _savedPath != null && active
-            ? () => unawaited(_revealSaved())
-            : workspaceAction(DesktopAction.reveal),
-        onOpenSaved: _completed && _savedPath != null && active
-            ? () => unawaited(_openSaved())
-            : workspaceAction(DesktopAction.open),
-        onCopy: workspaceAction(DesktopAction.copy),
+        onOpenOriginal: workspaceAction(DesktopAction.open),
+        onRevealOriginal: workspaceAction(DesktopAction.reveal),
+        onOpenIndependentCopy: workspaceAction(DesktopAction.copy),
+        onCopyFile: canWorkspace ? () => unawaited(_copyFile(links)) : null,
+        onRevealSaved: hasSaved
+            ? () => unawaited(_runLocalSavedAction(revealLocalFile))
+            : null,
+        onOpenSaved: hasSaved
+            ? () => unawaited(_runLocalSavedAction(openLocalFile))
+            : null,
       ),
     );
   }

@@ -2415,6 +2415,48 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineFileSaveAs => '另存为';
 
   @override
+  String get timelineFileMoreActions => '更多操作';
+
+  @override
+  String get timelineFileReadInPanel => '在面板中阅读';
+
+  @override
+  String get timelineFileCopyFile => '复制文件';
+
+  @override
+  String get timelineFileCopyLocalPath => '复制本地路径';
+
+  @override
+  String get timelineFileCopyRemotePath => '复制远程路径';
+
+  @override
+  String get timelineFileCopyRelativePath => '复制相对路径';
+
+  @override
+  String get timelineFileOpenSavedCopy => '打开已保存副本';
+
+  @override
+  String get timelineFileRevealSavedCopy => '定位已保存副本';
+
+  @override
+  String get timelineFileCopied => '已复制文件到剪贴板';
+
+  @override
+  String get timelineFileCopyFailed => '无法复制文件到剪贴板';
+
+  @override
+  String get timelineFilePathCopied => '已复制本地路径';
+
+  @override
+  String get timelineFileRemotePathCopied => '已复制远程路径';
+
+  @override
+  String get timelineFileRelativePathCopied => '已复制相对路径';
+
+  @override
+  String get timelineFileCopyPathFailed => '无法复制路径';
+
+  @override
   String get timelineJumpToLatest => '回到最新';
 
   @override

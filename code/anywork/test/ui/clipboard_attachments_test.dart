@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:anywork/src/platform/clipboard_attachments.dart';
+import 'package:anywork/src/platform/local_file_dialogs.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -105,4 +106,83 @@ void main() {
     final result = await tester.runAsync(reader.read);
     expect((result as ClipboardAttachmentImage).encodedBytes, [1, 2, 3]);
   });
+
+  testWidgets(
+    'copyLocalFileToClipboard validates path, active state and platform failures',
+    (tester) async {
+      final dir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('copy-file-test-'),
+      );
+      addTearDown(() => dir!.delete(recursive: true));
+      final file = File('${dir!.path}/report.pdf');
+      await tester.runAsync(() => file.writeAsString('pdf-body'));
+
+      final calls = <List<Object?>>[];
+      var failWrite = false;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        if (call.method == 'writeFiles') {
+          calls.add((call.arguments as List).cast<Object?>());
+          if (failWrite) throw PlatformException(code: 'clipboard-denied');
+          return true;
+        }
+        throw StateError('Unexpected clipboard method: ${call.method}');
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        ),
+      );
+
+      expect(
+        await tester.runAsync(
+          () => copyLocalFileToClipboard(file.path, isActive: () => false),
+        ),
+        isFalse,
+      );
+      expect(calls, isEmpty);
+
+      await tester.runAsync(
+        () => expectLater(
+          copyLocalFileToClipboard('relative.pdf', isActive: () => true),
+          throwsA(isA<StateError>()),
+        ),
+      );
+      await tester.runAsync(
+        () => expectLater(
+          copyLocalFileToClipboard(
+            '${dir.path}/missing.pdf',
+            isActive: () => true,
+          ),
+          throwsA(isA<StateError>()),
+        ),
+      );
+      expect(calls, isEmpty);
+
+      expect(
+        await tester.runAsync(
+          () => copyLocalFileToClipboard(file.path, isActive: () => true),
+        ),
+        isTrue,
+      );
+      expect(calls, [
+        [file.path],
+      ]);
+
+      failWrite = true;
+      await tester.runAsync(
+        () => expectLater(
+          copyLocalFileToClipboard(file.path, isActive: () => true),
+          throwsA(isA<StateError>()),
+        ),
+      );
+
+      expect(calls, [
+        [file.path],
+        [file.path],
+      ]);
+    },
+  );
 }

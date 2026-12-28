@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../../app/theme/studio_tokens.dart';
+import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_display.dart';
@@ -12,6 +13,7 @@ import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../connectors/timeline_deferred_file_connector.dart';
 import '../state/timeline_file_presentation.dart';
 import '../tools/tool_item_adapter.dart';
+import 'timeline_file_action_menu.dart';
 
 /// Unified file and media delivery view for production and previews.
 ///
@@ -34,6 +36,10 @@ class TimelineAttachmentsView extends StatelessWidget {
     this.onOpenExternal,
     this.onSave,
     this.onReveal,
+    this.onOpenSaved,
+    this.onRevealSaved,
+    this.onCopyFile,
+    this.onCopyPath,
     this.busyIds = const {},
     this.errors = const {},
     this.savedPaths = const {},
@@ -53,6 +59,10 @@ class TimelineAttachmentsView extends StatelessWidget {
   final ValueChanged<TimelineFileEntry>? onOpenExternal;
   final ValueChanged<TimelineFileEntry>? onSave;
   final ValueChanged<TimelineFileEntry>? onReveal;
+  final ValueChanged<TimelineFileEntry>? onOpenSaved;
+  final ValueChanged<TimelineFileEntry>? onRevealSaved;
+  final ValueChanged<TimelineFileEntry>? onCopyFile;
+  final ValueChanged<TimelineFileEntry>? onCopyPath;
   final Set<String> busyIds;
   final Map<String, String> errors;
   final Map<String, String> savedPaths;
@@ -121,6 +131,10 @@ class TimelineAttachmentsView extends StatelessWidget {
             networkImageBuilder: networkImageBuilder,
             onOpenExternal: onOpenExternal,
             onReveal: onReveal,
+            onOpenSaved: onOpenSaved,
+            onRevealSaved: onRevealSaved,
+            onCopyFile: onCopyFile,
+            onCopyPath: onCopyPath,
             onSave: onSave,
             busyIds: busyIds,
             savedPaths: savedPaths,
@@ -161,6 +175,10 @@ class TimelineAttachmentsView extends StatelessWidget {
             onOpenExternal: onOpenExternal,
             onSave: onSave,
             onReveal: onReveal,
+            onOpenSaved: onOpenSaved,
+            onRevealSaved: onRevealSaved,
+            onCopyFile: onCopyFile,
+            onCopyPath: onCopyPath,
             busyIds: busyIds,
             errors: errors,
             savedPaths: savedPaths,
@@ -193,6 +211,10 @@ class TimelineAttachmentsView extends StatelessWidget {
       onOpenExternal: onOpenExternal,
       onSave: onSave,
       onReveal: onReveal,
+      onOpenSaved: onOpenSaved,
+      onRevealSaved: onRevealSaved,
+      onCopyFile: onCopyFile,
+      onCopyPath: onCopyPath,
       busyIds: busyIds,
       errors: errors,
       savedPaths: savedPaths,
@@ -204,89 +226,95 @@ class TimelineAttachmentsView extends StatelessWidget {
     final attachment = file.attachment!;
     final id = attachment.id;
     final busy = busyIds.contains(id);
-    final localPath = file.origin == TimelineFileOrigin.local
-        ? file.localPath
-        : savedPaths[id];
-    final hasLocal = localPath != null;
-    final hasActions =
-        (hasLocal && onOpenExternal != null) ||
-        (hasLocal && onReveal != null) ||
-        onSave != null;
-    final showFooter = file.filename.isNotEmpty || hasActions;
     final l10n = context.l10n;
     final colors = context.colors;
+    final isLocal =
+        file.origin == TimelineFileOrigin.local && file.localPath != null;
+    final savedPath = savedPaths[id];
+    final menuActions = busy
+        ? const <TimelineFileMenuAction>[]
+        : _buildFileMenuActions(
+            l10n: l10n,
+            file: file,
+            savedPath: savedPath,
+            onOpenExternal: onOpenExternal,
+            onReveal: onReveal,
+            onOpenSaved: onOpenSaved,
+            onRevealSaved: onRevealSaved,
+            onSave: onSave,
+            onCopyFile: onCopyFile,
+            onCopyPath: onCopyPath,
+          );
+    final quickAction = busy
+        ? null
+        : _primaryImageQuickAction(
+            l10n: l10n,
+            file: file,
+            savedPath: savedPath,
+            isLocal: isLocal,
+            onReveal: onReveal,
+            onRevealSaved: onRevealSaved,
+            onSave: onSave,
+          );
+    final showMore =
+        menuActions.length > 1 ||
+        (quickAction == null && menuActions.isNotEmpty);
+    final showFooter =
+        file.filename.isNotEmpty || quickAction != null || showMore;
     return KeyedSubtree(
       key: ValueKey((id, entry.index)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          imageBuilder(attachment),
-          if (showFooter) ...[
-            const SizedBox(height: 4),
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: hasActions ? 160 : 120),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (file.filename.isNotEmpty)
-                    Flexible(
-                      child: Tooltip(
-                        message: file.filename,
-                        child: Text(
-                          file.filename,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.text.bodySmall?.copyWith(
-                            color: colors.onSurface,
-                            fontWeight: FontWeight.w500,
+      child: TimelineFileMenuHost(
+        actions: menuActions,
+        moreButtonSize: 28,
+        moreIconSize: 16,
+        builder: (context, moreButton) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            imageBuilder(attachment),
+            if (showFooter) ...[
+              const SizedBox(height: 4),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: (quickAction != null || showMore) ? 180 : 120,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (file.filename.isNotEmpty)
+                      Flexible(
+                        child: Tooltip(
+                          message: file.filename,
+                          child: Text(
+                            file.filename,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.text.bodySmall?.copyWith(
+                              color: colors.onSurface,
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  if (hasLocal && onOpenExternal != null)
-                    IconButton(
-                      tooltip: l10n.timelineFileOpenExternal,
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 28,
-                        height: 28,
+                    if (quickAction case final action?)
+                      IconButton(
+                        tooltip: action.tooltip,
+                        visualDensity: VisualDensity.standard,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 28,
+                          height: 28,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: action.onPressed,
+                        icon: Icon(action.icon, size: 16),
                       ),
-                      padding: EdgeInsets.zero,
-                      onPressed: busy ? null : () => onOpenExternal!(file),
-                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                    ),
-                  if (hasLocal && onReveal != null)
-                    IconButton(
-                      tooltip: l10n.timelineFileOpenFolder,
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 28,
-                        height: 28,
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: busy ? null : () => onReveal!(file),
-                      icon: const Icon(Icons.folder_open_outlined, size: 16),
-                    ),
-                  if (onSave != null)
-                    IconButton(
-                      tooltip: hasLocal
-                          ? l10n.timelineFileSaveAs
-                          : l10n.timelineFileDownload,
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 28,
-                        height: 28,
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: busy ? null : () => onSave!(file),
-                      icon: const Icon(Icons.download_outlined, size: 16),
-                    ),
-                ],
+                    if (showMore && moreButton != null) moreButton,
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -325,6 +353,10 @@ class _TimelineImageGallery extends StatelessWidget {
     required this.networkImageBuilder,
     required this.onOpenExternal,
     required this.onReveal,
+    required this.onOpenSaved,
+    required this.onRevealSaved,
+    required this.onCopyFile,
+    required this.onCopyPath,
     required this.onSave,
     required this.busyIds,
     required this.savedPaths,
@@ -336,6 +368,10 @@ class _TimelineImageGallery extends StatelessWidget {
   final Widget Function(TimelineFileEntry file)? networkImageBuilder;
   final ValueChanged<TimelineFileEntry>? onOpenExternal;
   final ValueChanged<TimelineFileEntry>? onReveal;
+  final ValueChanged<TimelineFileEntry>? onOpenSaved;
+  final ValueChanged<TimelineFileEntry>? onRevealSaved;
+  final ValueChanged<TimelineFileEntry>? onCopyFile;
+  final ValueChanged<TimelineFileEntry>? onCopyPath;
   final ValueChanged<TimelineFileEntry>? onSave;
   final Set<String> busyIds;
   final Map<String, String> savedPaths;
@@ -371,22 +407,25 @@ class _TimelineImageGallery extends StatelessWidget {
       final image = lightboxImages[lbIndex];
       final attachment = file.attachment!;
       final id = attachment.id;
-      final hasLocalPath =
-          (file.origin == TimelineFileOrigin.local && file.localPath != null) ||
-          savedPaths.containsKey(id);
       final busy = busyIds.contains(id);
+      final menuActions = busy
+          ? const <TimelineFileMenuAction>[]
+          : _buildFileMenuActions(
+              l10n: context.l10n,
+              file: file,
+              savedPath: savedPaths[id],
+              onOpenExternal: onOpenExternal,
+              onReveal: onReveal,
+              onOpenSaved: onOpenSaved,
+              onRevealSaved: onRevealSaved,
+              onSave: onSave,
+              onCopyFile: onCopyFile,
+              onCopyPath: onCopyPath,
+            );
 
       return _HoverImageTile(
         single: single,
-        overlayBuilder: (context) => _ImageOverlayActions(
-          canOpenExternal: hasLocalPath && onOpenExternal != null && !busy,
-          canReveal: hasLocalPath && onReveal != null && !busy,
-          canSave: onSave != null && !busy,
-          isSavedOrLocal: hasLocalPath,
-          onOpenExternal: () => onOpenExternal!(file),
-          onReveal: () => onReveal!(file),
-          onSave: () => onSave!(file),
-        ),
+        menuActions: menuActions,
         child: AttachmentThumbnail(
           entry: image,
           tileSize: tileSize,
@@ -487,12 +526,12 @@ class _ImageCardFrame extends StatelessWidget {
 class _HoverImageTile extends StatefulWidget {
   const _HoverImageTile({
     required this.single,
-    required this.overlayBuilder,
+    required this.menuActions,
     required this.child,
   });
 
   final bool single;
-  final WidgetBuilder overlayBuilder;
+  final List<TimelineFileMenuAction> menuActions;
   final Widget child;
 
   @override
@@ -501,99 +540,52 @@ class _HoverImageTile extends StatefulWidget {
 
 class _HoverImageTileState extends State<_HoverImageTile> {
   bool _hovered = false;
+  bool _focused = false;
+  bool _menuOpen = false;
+
+  bool get _showOverlay => _hovered || _focused || _menuOpen;
 
   @override
   Widget build(BuildContext context) {
-    final overlay = widget.overlayBuilder(context);
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: Stack(
-        fit: widget.single ? StackFit.passthrough : StackFit.expand,
-        children: [
-          widget.child,
-          PositionedDirectional(
-            top: 6,
-            end: 6,
-            child: IgnorePointer(
-              ignoring: !_hovered,
-              child: AnimatedOpacity(
-                opacity: _hovered ? 1 : 0,
-                duration: const Duration(milliseconds: 140),
-                child: overlay,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ImageOverlayActions extends StatelessWidget {
-  const _ImageOverlayActions({
-    required this.canOpenExternal,
-    required this.canReveal,
-    required this.canSave,
-    required this.isSavedOrLocal,
-    required this.onOpenExternal,
-    required this.onReveal,
-    required this.onSave,
-  });
-
-  final bool canOpenExternal;
-  final bool canReveal;
-  final bool canSave;
-  final bool isSavedOrLocal;
-  final VoidCallback onOpenExternal;
-  final VoidCallback onReveal;
-  final VoidCallback onSave;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!canOpenExternal && !canReveal && !canSave) {
-      return const SizedBox.shrink();
-    }
-    final l10n = context.l10n;
-    const fg = Color(0xFFF6F0E7);
-    IconButton button(String tooltip, IconData icon, VoidCallback onPressed) =>
-        IconButton(
-          tooltip: tooltip,
-          onPressed: onPressed,
-          visualDensity: VisualDensity.compact,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-          icon: Icon(icon, size: 15, color: fg),
-        );
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: const Color(0xB32A221D),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+      child: TimelineFileMenuHost(
+        actions: widget.menuActions,
+        moreButtonColor: const Color(0xFFF6F0E7),
+        moreButtonSize: 26,
+        moreIconSize: 16,
+        onMenuOpenChanged: (open) {
+          if (mounted) setState(() => _menuOpen = open);
+        },
+        builder: (context, moreButton) => Stack(
+          fit: widget.single ? StackFit.passthrough : StackFit.expand,
           children: [
-            if (canOpenExternal)
-              button(
-                l10n.timelineFileOpenExternal,
-                Icons.open_in_new_rounded,
-                onOpenExternal,
-              ),
-            if (canReveal)
-              button(
-                l10n.timelineFileOpenFolder,
-                Icons.folder_open_outlined,
-                onReveal,
-              ),
-            if (canSave)
-              button(
-                isSavedOrLocal
-                    ? l10n.timelineFileSaveAs
-                    : l10n.timelineFileDownload,
-                Icons.download_outlined,
-                onSave,
+            widget.child,
+            if (moreButton != null)
+              PositionedDirectional(
+                top: 6,
+                end: 6,
+                child: Focus(
+                  canRequestFocus: false,
+                  onFocusChange: (focused) {
+                    if (mounted) setState(() => _focused = focused);
+                  },
+                  child: IgnorePointer(
+                    ignoring: !_showOverlay,
+                    child: AnimatedOpacity(
+                      opacity: _showOverlay ? 1 : 0,
+                      duration: const Duration(milliseconds: 140),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xB32A221D),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: moreButton,
+                      ),
+                    ),
+                  ),
+                ),
               ),
           ],
         ),
@@ -611,6 +603,10 @@ class _FileListCard extends StatelessWidget {
     required this.onOpenExternal,
     required this.onSave,
     required this.onReveal,
+    required this.onOpenSaved,
+    required this.onRevealSaved,
+    required this.onCopyFile,
+    required this.onCopyPath,
     required this.busyIds,
     required this.errors,
     required this.savedPaths,
@@ -623,6 +619,10 @@ class _FileListCard extends StatelessWidget {
   final ValueChanged<TimelineFileEntry>? onOpenExternal;
   final ValueChanged<TimelineFileEntry>? onSave;
   final ValueChanged<TimelineFileEntry>? onReveal;
+  final ValueChanged<TimelineFileEntry>? onOpenSaved;
+  final ValueChanged<TimelineFileEntry>? onRevealSaved;
+  final ValueChanged<TimelineFileEntry>? onCopyFile;
+  final ValueChanged<TimelineFileEntry>? onCopyPath;
   final Set<String> busyIds;
   final Map<String, String> errors;
   final Map<String, String> savedPaths;
@@ -665,7 +665,7 @@ class _FileListCard extends StatelessWidget {
     final attachment = file.attachment;
     Widget row([TimelineDeferredFileState? download]) => _FileListRow(
       file: file,
-      busy: busyIds.contains(attachment?.id),
+      busy: busyIds.contains(attachment?.id) || (download?.busy ?? false),
       savedPath:
           download?.savedPath ??
           (attachment != null ? savedPaths[attachment.id] : null),
@@ -675,6 +675,10 @@ class _FileListCard extends StatelessWidget {
       onOpenExternal: onOpenExternal,
       onSave: onSave,
       onReveal: onReveal,
+      onOpenSaved: onOpenSaved,
+      onRevealSaved: onRevealSaved,
+      onCopyFile: onCopyFile,
+      onCopyPath: onCopyPath,
     );
 
     final size = file.deferredSize;
@@ -707,6 +711,10 @@ class _FileListRow extends StatelessWidget {
     required this.onOpenExternal,
     required this.onSave,
     required this.onReveal,
+    required this.onOpenSaved,
+    required this.onRevealSaved,
+    required this.onCopyFile,
+    required this.onCopyPath,
   });
 
   final TimelineFileEntry file;
@@ -718,13 +726,10 @@ class _FileListRow extends StatelessWidget {
   final ValueChanged<TimelineFileEntry>? onOpenExternal;
   final ValueChanged<TimelineFileEntry>? onSave;
   final ValueChanged<TimelineFileEntry>? onReveal;
-
-  String? get _effectiveLocalPath {
-    if (file.origin == TimelineFileOrigin.local && file.localPath != null) {
-      return file.localPath;
-    }
-    return savedPath;
-  }
+  final ValueChanged<TimelineFileEntry>? onOpenSaved;
+  final ValueChanged<TimelineFileEntry>? onRevealSaved;
+  final ValueChanged<TimelineFileEntry>? onCopyFile;
+  final ValueChanged<TimelineFileEntry>? onCopyPath;
 
   @override
   Widget build(BuildContext context) {
@@ -740,45 +745,123 @@ class _FileListRow extends StatelessWidget {
         progress != null || (downloadState?.selecting ?? false);
     final isFreshlySaved =
         (downloadState?.completed ?? false) || savedPath != null;
-    final localPath = _effectiveLocalPath;
-    final hasLocalTarget = localPath != null;
     final displayError = file.error ?? operationError;
     final hasFileFailure = file.error != null;
 
-    final VoidCallback? revealAction = busy
-        ? null
-        : downloadState?.onRevealSaved ??
-              (hasLocalTarget && onReveal != null
-                  ? () => onReveal!(file)
-                  : null);
-    final VoidCallback? openExternalAction = busy
-        ? null
-        : downloadState?.onOpenSaved ??
-              (hasLocalTarget && onOpenExternal != null
-                  ? () => onOpenExternal!(file)
-                  : null);
-    final VoidCallback? saveAction = busy
+    final isLocalOriginal =
+        file.origin == TimelineFileOrigin.local && file.localPath != null;
+    final isRemoteMarkdown =
+        file.origin == TimelineFileOrigin.remote &&
+        file.remoteDocument != null &&
+        file.isMarkdown;
+    final canOriginalWorkspace = isLocalOriginal || isRemoteMarkdown;
+    final isSavedDifferentFromOriginal =
+        savedPath != null && savedPath != file.localPath;
+
+    final VoidCallback? readInPanelAction =
+        attachment != null && file.isMarkdown && onOpen != null
+        ? () => onOpen!(file)
+        : null;
+    final allowDeferredQuickLaunch =
+        downloadState == null || file.supportsDeferredQuickLaunch;
+    final VoidCallback? openOriginalAction = !allowDeferredQuickLaunch
         ? null
         : downloadState != null
+        ? downloadState.onOpenOriginal
+        : canOriginalWorkspace && onOpenExternal != null
+        ? () => onOpenExternal!(file)
+        : null;
+    final VoidCallback? revealOriginalAction = downloadState != null
+        ? downloadState.onRevealOriginal
+        : canOriginalWorkspace && onReveal != null
+        ? () => onReveal!(file)
+        : null;
+    final VoidCallback? openIndependentCopyAction = allowDeferredQuickLaunch
+        ? downloadState?.onOpenIndependentCopy
+        : null;
+    final VoidCallback? copyFileAction = !allowDeferredQuickLaunch
+        ? null
+        : downloadState != null
+        ? downloadState.onCopyFile
+        : canOriginalWorkspace && onCopyFile != null
+        ? () => onCopyFile!(file)
+        : null;
+    final VoidCallback? saveAction = downloadState != null
         ? downloadState.onDownload
         : attachment != null && onSave != null
         ? () => onSave!(file)
         : null;
+    final VoidCallback? openSavedAction = downloadState != null
+        ? downloadState.onOpenSaved
+        : isSavedDifferentFromOriginal && onOpenSaved != null
+        ? () => onOpenSaved!(file)
+        : null;
+    final VoidCallback? revealSavedAction = downloadState != null
+        ? downloadState.onRevealSaved
+        : isSavedDifferentFromOriginal && onRevealSaved != null
+        ? () => onRevealSaved!(file)
+        : null;
+    final copyPathLabel = _copyPathLabel(l10n, file);
+    final VoidCallback? copyPathAction =
+        copyPathLabel != null && onCopyPath != null
+        ? () => onCopyPath!(file)
+        : null;
 
+    final blocked = hasFileFailure || busy || isDownloading;
     final VoidCallback? primaryTap;
-    if (hasFileFailure || busy || isDownloading) {
+    if (blocked) {
       primaryTap = null;
-    } else if (attachment != null && file.isMarkdown && onOpen != null) {
-      primaryTap = () => onOpen!(file);
-    } else if (openExternalAction != null) {
-      primaryTap = openExternalAction;
-    } else if (downloadState != null && !hasLocalTarget) {
-      primaryTap = downloadState.onDownload;
-    } else if (saveAction != null) {
-      primaryTap = saveAction;
+    } else if (readInPanelAction != null) {
+      primaryTap = readInPanelAction;
+    } else if (downloadState != null) {
+      primaryTap = openOriginalAction ?? (isFreshlySaved ? null : saveAction);
+    } else if (openOriginalAction != null) {
+      primaryTap = openOriginalAction;
+    } else if (openSavedAction != null) {
+      primaryTap = openSavedAction;
     } else {
-      primaryTap = null;
+      primaryTap = saveAction;
     }
+
+    final saveLabel = (isLocalOriginal || isFreshlySaved)
+        ? l10n.timelineFileSaveAs
+        : l10n.timelineFileDownload;
+
+    final menuActions = blocked
+        ? const <TimelineFileMenuAction>[]
+        : _composeMenuActions(
+            l10n: l10n,
+            readInPanel: readInPanelAction,
+            openOriginal: openOriginalAction,
+            revealOriginal: revealOriginalAction,
+            openIndependentCopy: openIndependentCopyAction,
+            save: saveAction,
+            copyFile: copyFileAction,
+            copyPathLabel: copyPathLabel,
+            copyPath: copyPathAction,
+            openSaved: openSavedAction,
+            revealSaved: revealSavedAction,
+          );
+
+    final _QuickIconAction? quickAction = blocked
+        ? null
+        : _selectRowQuickAction(
+            l10n: l10n,
+            successColor: successColor,
+            isDownloadRow: downloadState != null,
+            hasMarkdownPanelPrimary: readInPanelAction != null,
+            isFreshlySaved: isFreshlySaved,
+            saveLabel: saveLabel,
+            openOriginalAction: openOriginalAction,
+            revealOriginalAction: revealOriginalAction,
+            saveAction: saveAction,
+            revealSavedAction: revealSavedAction,
+          );
+    final saveAsRowIndicator =
+        quickAction != null && quickAction.onPressed == primaryTap;
+    final showMore =
+        menuActions.length > 1 ||
+        (quickAction == null && menuActions.isNotEmpty);
 
     final badge = _fileBadgeStyle(
       context,
@@ -810,123 +893,130 @@ class _FileListRow extends StatelessWidget {
 
     return Stack(
       children: [
-        InkWell(
-          onTap: primaryTap,
-          hoverColor: colors.surfaceContainerLow,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 50),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              child: Row(
-                children: [
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: badge.background,
-                          borderRadius: BorderRadius.circular(8),
+        TimelineFileMenuHost(
+          actions: menuActions,
+          moreButtonSize: 28,
+          moreIconSize: 17,
+          builder: (context, moreButton) => InkWell(
+            onTap: primaryTap,
+            hoverColor: colors.surfaceContainerLow,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 50),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                child: Row(
+                  children: [
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: badge.background,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            hasFileFailure ? Icons.error_outline : fileIcon,
+                            size: 18,
+                            color: badge.foreground,
+                          ),
                         ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          hasFileFailure ? Icons.error_outline : fileIcon,
-                          size: 18,
-                          color: badge.foreground,
-                        ),
-                      ),
-                      if (isFreshlySaved && !isDownloading && !hasFileFailure)
-                        PositionedDirectional(
-                          bottom: -2,
-                          end: -2,
-                          child: Tooltip(
-                            message: l10n.timelineFileDownloadComplete,
-                            child: Container(
-                              width: 15,
-                              height: 15,
-                              decoration: BoxDecoration(
-                                color: successColor,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: colors.surfaceContainerLowest,
-                                  width: 1.5,
+                        if (isFreshlySaved && !isDownloading && !hasFileFailure)
+                          PositionedDirectional(
+                            bottom: -2,
+                            end: -2,
+                            child: Tooltip(
+                              message: l10n.timelineFileDownloadComplete,
+                              child: Container(
+                                width: 15,
+                                height: 15,
+                                decoration: BoxDecoration(
+                                  color: successColor,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: colors.surfaceContainerLowest,
+                                    width: 1.5,
+                                  ),
                                 ),
-                              ),
-                              alignment: Alignment.center,
-                              child: Icon(
-                                Icons.check,
-                                size: 9,
-                                color: colors.surfaceContainerLowest,
+                                alignment: Alignment.center,
+                                child: Icon(
+                                  Icons.check,
+                                  size: 9,
+                                  color: colors.surfaceContainerLowest,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Tooltip(
-                                message: file.filename,
-                                child: Text(
-                                  file.filename,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: context.text.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w500,
-                                    color: colors.onSurface,
+                      ],
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Tooltip(
+                                  message: file.filename,
+                                  child: Text(
+                                    file.filename,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: context.text.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w500,
+                                      color: colors.onSurface,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                            if (inlineMeta case final meta?) ...[
-                              const SizedBox(width: 8),
-                              Text(
-                                meta,
-                                style: context.text.labelSmall?.copyWith(
-                                  color: metaColor,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                              if (inlineMeta case final meta?) ...[
+                                const SizedBox(width: 8),
+                                Text(
+                                  meta,
+                                  maxLines: 1,
+                                  style: context.text.labelSmall?.copyWith(
+                                    color: metaColor,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
                                 ),
-                              ),
+                              ],
                             ],
-                          ],
-                        ),
-                        if (displayError case final err?) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            err,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.text.labelSmall?.copyWith(
-                              color: colors.error,
-                            ),
                           ),
+                          if (displayError case final err?) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              err,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.text.labelSmall?.copyWith(
+                                color: colors.error,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  _buildTrailingActions(
-                    context,
-                    busy: busy,
-                    hasFileFailure: hasFileFailure,
-                    download: downloadState,
-                    isFreshlySaved: isFreshlySaved,
-                    hasLocalTarget: hasLocalTarget,
-                    revealAction: revealAction,
-                    openExternalAction: openExternalAction,
-                    saveAction: saveAction,
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    _buildTrailingActions(
+                      context,
+                      busy: busy,
+                      hasFileFailure: hasFileFailure,
+                      download: downloadState,
+                      quickAction: quickAction,
+                      saveAsRowIndicator: saveAsRowIndicator,
+                      moreButton: showMore ? moreButton : null,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -954,11 +1044,9 @@ class _FileListRow extends StatelessWidget {
     required bool busy,
     required bool hasFileFailure,
     required TimelineDeferredFileState? download,
-    required bool isFreshlySaved,
-    required bool hasLocalTarget,
-    required VoidCallback? revealAction,
-    required VoidCallback? openExternalAction,
-    required VoidCallback? saveAction,
+    required _QuickIconAction? quickAction,
+    required bool saveAsRowIndicator,
+    required Widget? moreButton,
   }) {
     if (hasFileFailure) return const SizedBox.shrink();
     if (busy) {
@@ -979,8 +1067,8 @@ class _FileListRow extends StatelessWidget {
       Color? color,
     }) => IconButton(
       tooltip: tooltip,
-      visualDensity: VisualDensity.compact,
-      constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+      visualDensity: VisualDensity.standard,
+      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
       padding: EdgeInsets.zero,
       onPressed: onPressed,
       icon: Icon(icon, size: 17, color: color ?? colors.onSurfaceVariant),
@@ -1005,48 +1093,301 @@ class _FileListRow extends StatelessWidget {
         ],
       );
     }
-    if (download != null && !hasLocalTarget && openExternalAction == null) {
-      return action(
-        l10n.timelineFileDownload,
+    Widget indicator(IconData icon, {Color? color}) => SizedBox.square(
+      dimension: 28,
+      child: Icon(icon, size: 17, color: color ?? colors.onSurfaceVariant),
+    );
+    if (download != null && download.selecting) {
+      return indicator(
         Icons.download_outlined,
-        download.onDownload,
+        color: colors.onSurfaceVariant.withValues(alpha: 0.38),
       );
     }
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (revealAction != null)
-          action(
-            l10n.timelineFileOpenFolder,
-            Icons.folder_open_outlined,
-            revealAction,
-            color: isFreshlySaved
-                ? (Theme.of(context)
-                          .extension<StudioSemanticColors>()
-                          ?.success ??
-                      colors.primary)
-                : null,
-          ),
-        if (download?.onCopy case final copy?)
-          action(l10n.openIndependentCopy, Icons.file_copy_outlined, copy),
-        if (openExternalAction != null)
-          action(
-            l10n.timelineFileOpenExternal,
-            Icons.open_in_new_rounded,
-            openExternalAction,
-          ),
-        if (saveAction != null)
-          action(
-            hasLocalTarget
-                ? l10n.timelineFileSaveAs
-                : l10n.timelineFileDownload,
-            Icons.download_outlined,
-            saveAction,
-          ),
+        if (quickAction != null)
+          saveAsRowIndicator
+              ? Tooltip(
+                  message: quickAction.tooltip,
+                  child: indicator(quickAction.icon, color: quickAction.color),
+                )
+              : action(
+                  quickAction.tooltip,
+                  quickAction.icon,
+                  quickAction.onPressed,
+                  color: quickAction.color,
+                ),
+        ?moreButton,
       ],
     );
   }
+}
+
+final class _QuickIconAction {
+  const _QuickIconAction({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.color,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+  final Color? color;
+}
+
+String? _copyPathLabel(AppLocalizations l10n, TimelineFileEntry file) {
+  if (file.origin == TimelineFileOrigin.local && file.localPath != null) {
+    return l10n.timelineFileCopyLocalPath;
+  }
+  if (file.origin == TimelineFileOrigin.remote &&
+      file.deferredSize != null &&
+      file.deferredPath != null) {
+    return l10n.timelineFileCopyRemotePath;
+  }
+  if (file.origin == TimelineFileOrigin.remote && file.remoteDocument != null) {
+    return l10n.timelineFileCopyRelativePath;
+  }
+  return null;
+}
+
+_QuickIconAction? _primaryImageQuickAction({
+  required AppLocalizations l10n,
+  required TimelineFileEntry file,
+  required String? savedPath,
+  required bool isLocal,
+  required ValueChanged<TimelineFileEntry>? onReveal,
+  required ValueChanged<TimelineFileEntry>? onRevealSaved,
+  required ValueChanged<TimelineFileEntry>? onSave,
+}) {
+  if (isLocal && onReveal != null) {
+    return _QuickIconAction(
+      tooltip: l10n.timelineFileOpenFolder,
+      icon: Icons.folder_open_outlined,
+      onPressed: () => onReveal(file),
+    );
+  }
+  if (!isLocal && savedPath != null && onRevealSaved != null) {
+    return _QuickIconAction(
+      tooltip: l10n.timelineFileRevealSavedCopy,
+      icon: Icons.folder_open_outlined,
+      onPressed: () => onRevealSaved(file),
+    );
+  }
+  if (onSave != null) {
+    return _QuickIconAction(
+      tooltip: (isLocal || savedPath != null)
+          ? l10n.timelineFileSaveAs
+          : l10n.timelineFileDownload,
+      icon: Icons.download_outlined,
+      onPressed: () => onSave(file),
+    );
+  }
+  return null;
+}
+
+List<TimelineFileMenuAction> _composeMenuActions({
+  required AppLocalizations l10n,
+  VoidCallback? readInPanel,
+  VoidCallback? openOriginal,
+  VoidCallback? revealOriginal,
+  VoidCallback? openIndependentCopy,
+  VoidCallback? save,
+  VoidCallback? copyFile,
+  String? copyPathLabel,
+  VoidCallback? copyPath,
+  VoidCallback? openSaved,
+  VoidCallback? revealSaved,
+}) => <TimelineFileMenuAction>[
+  if (readInPanel != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.open,
+      icon: Icons.article_outlined,
+      label: l10n.timelineFileReadInPanel,
+      onSelected: readInPanel,
+    ),
+  if (openOriginal != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.open,
+      icon: Icons.open_in_new_rounded,
+      label: l10n.timelineFileOpenExternal,
+      onSelected: openOriginal,
+    ),
+  if (revealOriginal != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.open,
+      icon: Icons.folder_open_outlined,
+      label: l10n.timelineFileOpenFolder,
+      onSelected: revealOriginal,
+    ),
+  if (openIndependentCopy != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.open,
+      icon: Icons.file_copy_outlined,
+      label: l10n.openIndependentCopy,
+      onSelected: openIndependentCopy,
+    ),
+  if (save != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.saveAndCopy,
+      icon: Icons.download_outlined,
+      label: l10n.timelineFileSaveAs,
+      onSelected: save,
+    ),
+  if (copyFile != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.saveAndCopy,
+      icon: Icons.content_copy_rounded,
+      label: l10n.timelineFileCopyFile,
+      onSelected: copyFile,
+    ),
+  if (copyPathLabel != null && copyPath != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.saveAndCopy,
+      icon: Icons.link_rounded,
+      label: copyPathLabel,
+      onSelected: copyPath,
+    ),
+  if (openSaved != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.savedCopy,
+      icon: Icons.open_in_new_rounded,
+      label: l10n.timelineFileOpenSavedCopy,
+      onSelected: openSaved,
+    ),
+  if (revealSaved != null)
+    TimelineFileMenuAction(
+      group: TimelineFileMenuGroup.savedCopy,
+      icon: Icons.folder_open_outlined,
+      label: l10n.timelineFileRevealSavedCopy,
+      onSelected: revealSaved,
+    ),
+];
+
+List<TimelineFileMenuAction> _buildFileMenuActions({
+  required AppLocalizations l10n,
+  required TimelineFileEntry file,
+  required String? savedPath,
+  required ValueChanged<TimelineFileEntry>? onOpenExternal,
+  required ValueChanged<TimelineFileEntry>? onReveal,
+  required ValueChanged<TimelineFileEntry>? onOpenSaved,
+  required ValueChanged<TimelineFileEntry>? onRevealSaved,
+  required ValueChanged<TimelineFileEntry>? onSave,
+  required ValueChanged<TimelineFileEntry>? onCopyFile,
+  required ValueChanged<TimelineFileEntry>? onCopyPath,
+}) {
+  final isLocal =
+      file.origin == TimelineFileOrigin.local && file.localPath != null;
+  final isSavedDifferent = savedPath != null && savedPath != file.localPath;
+  final copyPathLabel = _copyPathLabel(l10n, file);
+  return _composeMenuActions(
+    l10n: l10n,
+    openOriginal: isLocal && onOpenExternal != null
+        ? () => onOpenExternal(file)
+        : null,
+    revealOriginal: isLocal && onReveal != null ? () => onReveal(file) : null,
+    save: onSave != null ? () => onSave(file) : null,
+    copyFile: isLocal && onCopyFile != null ? () => onCopyFile(file) : null,
+    copyPathLabel: copyPathLabel,
+    copyPath: copyPathLabel != null && onCopyPath != null
+        ? () => onCopyPath(file)
+        : null,
+    openSaved: isSavedDifferent && onOpenSaved != null
+        ? () => onOpenSaved(file)
+        : null,
+    revealSaved: isSavedDifferent && onRevealSaved != null
+        ? () => onRevealSaved(file)
+        : null,
+  );
+}
+
+_QuickIconAction? _selectRowQuickAction({
+  required AppLocalizations l10n,
+  required Color successColor,
+  required bool isDownloadRow,
+  required bool hasMarkdownPanelPrimary,
+  required bool isFreshlySaved,
+  required String saveLabel,
+  required VoidCallback? openOriginalAction,
+  required VoidCallback? revealOriginalAction,
+  required VoidCallback? saveAction,
+  required VoidCallback? revealSavedAction,
+}) {
+  if (hasMarkdownPanelPrimary) {
+    if (openOriginalAction != null) {
+      return _QuickIconAction(
+        tooltip: l10n.timelineFileOpenExternal,
+        icon: Icons.open_in_new_rounded,
+        onPressed: openOriginalAction,
+      );
+    }
+    if (revealOriginalAction != null) {
+      return _QuickIconAction(
+        tooltip: l10n.timelineFileOpenFolder,
+        icon: Icons.folder_open_outlined,
+        onPressed: revealOriginalAction,
+      );
+    }
+    if (saveAction != null) {
+      return _QuickIconAction(
+        tooltip: saveLabel,
+        icon: Icons.download_outlined,
+        onPressed: saveAction,
+      );
+    }
+    return null;
+  }
+  if (isDownloadRow) {
+    if (openOriginalAction != null && saveAction != null) {
+      return _QuickIconAction(
+        tooltip: saveLabel,
+        icon: Icons.download_outlined,
+        onPressed: saveAction,
+      );
+    }
+    if (revealSavedAction != null) {
+      return _QuickIconAction(
+        tooltip: l10n.timelineFileRevealSavedCopy,
+        icon: Icons.folder_open_outlined,
+        onPressed: revealSavedAction,
+        color: isFreshlySaved ? successColor : null,
+      );
+    }
+    if (saveAction != null) {
+      return _QuickIconAction(
+        tooltip: saveLabel,
+        icon: Icons.download_outlined,
+        onPressed: saveAction,
+      );
+    }
+    return null;
+  }
+  if (revealOriginalAction != null) {
+    return _QuickIconAction(
+      tooltip: l10n.timelineFileOpenFolder,
+      icon: Icons.folder_open_outlined,
+      onPressed: revealOriginalAction,
+    );
+  }
+  if (revealSavedAction != null) {
+    return _QuickIconAction(
+      tooltip: l10n.timelineFileRevealSavedCopy,
+      icon: Icons.folder_open_outlined,
+      onPressed: revealSavedAction,
+      color: isFreshlySaved ? successColor : null,
+    );
+  }
+  if (saveAction != null) {
+    return _QuickIconAction(
+      tooltip: saveLabel,
+      icon: Icons.download_outlined,
+      onPressed: saveAction,
+    );
+  }
+  return null;
 }
 
 /// Location facts and actions are supplied by the original backend query owner.

@@ -2,7 +2,7 @@ import '../support/test_app_lifecycle.dart';
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
@@ -18,7 +18,7 @@ import 'package:anywork_client/desktop_files.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/chat_fixtures.dart';
@@ -121,8 +121,10 @@ class _AttachmentTransport extends RecordingDemoTransport {
 }
 
 class _DocumentFiles implements DesktopFiles {
-  _DocumentFiles({this.image});
+  _DocumentFiles({this.image, this.openPath});
   final Uint8List? image;
+  final String? openPath;
+  String connection = 'original';
   bool offline = false;
   final reads = <(String, DesktopAction, String, DesktopSource?)>[];
 
@@ -136,14 +138,20 @@ class _DocumentFiles implements DesktopFiles {
   }) async {
     reads.add((threadId, action, path, base));
     if (offline) throw StateError('SSH disconnected');
+    if (base != null && base.connection != connection) {
+      throw StateError(
+        'Workspace connection changed. Reopen the document from the conversation.',
+      );
+    }
     return DesktopFile(
       source: '/project/docs/guide.md',
-      connection: 'original',
+      connection: connection,
       bytes: action == DesktopAction.image
           ? image!
           : Uint8List.fromList(utf8.encode('text')),
       enabled: true,
       remote: true,
+      path: openPath,
     );
   }
 
@@ -151,6 +159,22 @@ class _DocumentFiles implements DesktopFiles {
   Future<bool> enabled() async => true;
   @override
   Future<void> setEnabled(bool enabled) => throw UnimplementedError();
+}
+
+Future<void> _waitForLocalFileCall(
+  WidgetTester tester,
+  String path,
+  Completer<void> called,
+  String stage,
+) async {
+  final deadline = Stopwatch()..start();
+  while (!called.isCompleted && deadline.elapsed < const Duration(seconds: 2)) {
+    await tester.runAsync(() => File(path).exists());
+    await tester.pump();
+  }
+  if (!called.isCompleted) {
+    fail('Platform call did not arrive: $stage');
+  }
 }
 
 void main() {
@@ -344,6 +368,95 @@ void main() {
       expect(workspaceLinkPath(value), isNull, reason: value);
     }
   });
+  for (final document in [
+    'docs/guide.md',
+    '/project/docs/guide.md',
+    r'\\?\C:\project\docs\guide.md',
+    r'\\?\UNC\server\share\docs\guide.md',
+  ]) {
+    testWidgets(
+      'open external document passes bound base and filename ($document)',
+      (tester) async {
+        const dialogs = MethodChannel('io.github.zr233.anywork/file_dialogs');
+        final openedPaths = <String>[];
+        final openCalled = Completer<void>();
+        final tempDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('file-reading-open-'),
+        );
+        addTearDown(() => tempDir!.delete(recursive: true));
+        final localCopy = File('${tempDir!.path}/guide.md');
+        await tester.runAsync(() => localCopy.writeAsString('# Guide'));
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          dialogs,
+          (call) async {
+            if (call.method == 'openFile') {
+              openedPaths.add(call.arguments as String);
+              if (!openCalled.isCompleted) openCalled.complete();
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            dialogs,
+            null,
+          ),
+        );
+        final files = _DocumentFiles(openPath: localCopy.path);
+        final expectedBase = (document: document, connection: 'original');
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              localizationsDelegates: const [AppLocalizations.delegate],
+              home: Scaffold(
+                body: FileReadingPanel(
+                  request: FileReadingRequest(
+                    identity: Object(),
+                    filename: 'guide.md',
+                    readBytes: () async => utf8.encode('# Guide'),
+                    isActive: () => true,
+                    links: WorkspaceLinks(
+                      files,
+                      'thread',
+                      () => true,
+                      base: expectedBase,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Open with default app'));
+        await _waitForLocalFileCall(
+          tester,
+          localCopy.path,
+          openCalled,
+          'open external document ($document)',
+        );
+        await tester.pumpAndSettle();
+        expect(files.reads, [
+          ('thread', DesktopAction.open, 'guide.md', expectedBase),
+        ]);
+        expect(openedPaths, [localCopy.path]);
+
+        files.reads.clear();
+        openedPaths.clear();
+        files.connection = 'changed';
+        await tester.tap(find.byTooltip('Open with default app'));
+        await tester.pumpAndSettle();
+        expect(files.reads, [
+          ('thread', DesktopAction.open, 'guide.md', expectedBase),
+        ]);
+        expect(openedPaths, isEmpty);
+        expect(
+          find.textContaining('Workspace connection changed'),
+          findsOneWidget,
+        );
+      },
+    );
+  }
   for (final revokeDuringRead in [false, true]) {
     testWidgets(
       revokeDuringRead

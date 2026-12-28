@@ -8,6 +8,7 @@ import '../../../../presentation/providers/client_provider.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/connectors/file_reading_panel.dart';
+import '../../timeline/connectors/timeline_file_download.dart';
 import '../../timeline/connectors/timeline_media_connector.dart';
 import '../../timeline/state/timeline_file_presentation.dart';
 import '../../timeline/widgets/timeline_attachments_view.dart';
@@ -50,14 +51,17 @@ class _AcpFileDisplayConnectorState
   Future<void> _operate(
     TimelineFileEntry file,
     TimelineFileAction action,
-    bool Function() isActive,
-  ) => _actions.run(
+    bool Function() isActive, [
+    WorkspaceLinks? links,
+  ]) => _actions.run(
     file: file,
     action: action,
     readAttachment: (id) => ref
         .read(anyworkClientProvider)
         .readAttachmentBytes(widget.threadId, id),
     isActive: isActive,
+    context: mounted ? context : null,
+    links: links,
     notifyChanged: () {
       if (mounted) setState(() {});
     },
@@ -81,6 +85,7 @@ class _AcpFileDisplayConnectorState
         final displayItemId = 'acp-display:${widget.displayId}';
         bool current() => mounted;
         final fileScope = FileReadingScope.maybeOf(context);
+        final workspace = TimelineFileDownloadScope.maybeOf(context)?.links;
         return TimelineAttachmentsView(
           attachments: attachments,
           files: presentation.files,
@@ -116,11 +121,24 @@ class _AcpFileDisplayConnectorState
                     ),
                   );
                 },
-          onOpenExternal: (file) =>
-              _operate(file, TimelineFileAction.openExternal, current),
+          onOpenExternal: (file) => _operate(
+            file,
+            TimelineFileAction.openExternal,
+            current,
+            workspace,
+          ),
           onSave: (file) => _operate(file, TimelineFileAction.save, current),
           onReveal: (file) =>
-              _operate(file, TimelineFileAction.reveal, current),
+              _operate(file, TimelineFileAction.reveal, current, workspace),
+          onOpenSaved: (file) =>
+              _operate(file, TimelineFileAction.openSaved, current),
+          onRevealSaved: (file) =>
+              _operate(file, TimelineFileAction.revealSaved, current),
+          onCopyFile: (file) =>
+              _operate(file, TimelineFileAction.copyFile, current, workspace),
+          onCopyPath: (file) => unawaited(
+            copyTimelineFileSourcePath(context, file, isActive: current),
+          ),
           attachmentImageBuilder: (file) {
             final attachment = file.attachment!;
             final id = attachment.id;
@@ -153,6 +171,10 @@ class _AcpFileDisplayConnectorState
                     _operate(file, TimelineFileAction.openExternal, current),
                 onReveal: () =>
                     _operate(file, TimelineFileAction.reveal, current),
+                onOpenSaved: () =>
+                    _operate(file, TimelineFileAction.openSaved, current),
+                onRevealSaved: () =>
+                    _operate(file, TimelineFileAction.revealSaved, current),
                 onSave: () => _operate(file, TimelineFileAction.save, current),
               ),
               onRetry: () {
