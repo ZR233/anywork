@@ -236,6 +236,9 @@ impl CommandProcessState {
                 self.finish_or_drain(result);
             }
             CommandProcessTransition::ProcessWaitFailed { error, interrupted } => {
+                // wait 失败后不再有独立捕获回调。保留等待错误，仍须等两个输出流关闭。
+                // 这里仅结束捕获等待，不确认物理退出、输出完整或任何退出码。
+                self.capture_completion_observed = true;
                 let result = match &self.lifecycle {
                     CommandProcessLifecycle::Terminating(_)
                     | CommandProcessLifecycle::Running(_) => {

@@ -67,6 +67,7 @@ impl crate::exec::CommandOutputArchive for NoArchive {
 #[derive(Debug)]
 struct ClockBackend {
     expected_deadline: tokio::time::Instant,
+    wait_error: Option<&'static str>,
 }
 impl crate::command::CommandBackend for ClockBackend {
     type Error = std::io::Error;
@@ -94,6 +95,7 @@ impl crate::command::CommandBackend for ClockBackend {
         );
         assert_eq!(request.start_control.check(), Ok(()));
         request.start_control.mark_start_attempted();
+        let wait_error = self.wait_error;
         Ok(crate::command::ManagedCommand::new(
             None,
             crate::command::CommandIo {
@@ -101,8 +103,11 @@ impl crate::command::CommandBackend for ClockBackend {
                 stdout: None,
                 stderr: None,
             },
-            |cancel| async move {
+            move |cancel| async move {
                 cancel.cancelled().await;
+                if let Some(error) = wait_error {
+                    return Err(crate::command::CommandWaitError::Backend(error.into()));
+                }
                 Ok(crate::command::CommandExit {
                     exit_code: None,
                     signal: None,
@@ -136,6 +141,7 @@ async fn preflight_occupies_capacity_without_charging_approval_wait_to_process_d
     let now = tokio::time::Instant::now();
     let backend = Arc::new(ClockBackend {
         expected_deadline: now + Duration::from_secs(605),
+        wait_error: None,
     });
     let manager = CommandProcessManager::with_limits(CommandProcessLimits {
         total: Some(1),
@@ -174,6 +180,43 @@ async fn preflight_occupies_capacity_without_charging_approval_wait_to_process_d
     ));
     assert_eq!(snapshot.elapsed_ms, 5000);
     assert_eq!((snapshot.exit_code, snapshot.signal), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_command_without_separate_capture_reports_wait_failure_and_releases_capacity() {
+    let manager = CommandProcessManager::with_limits(CommandProcessLimits {
+        total: Some(1),
+        ..Default::default()
+    });
+    let target = Arc::new(CommandTarget::standalone(Arc::new(ClockBackend {
+        expected_deadline: tokio::time::Instant::now() + Duration::from_secs(30),
+        wait_error: Some("未确认命令清理"),
+    })));
+    let cancel = CancellationToken::new();
+    let request = CommandStartRequest {
+        timeout: Some(Duration::from_secs(30)),
+        cancellation_token: Some(cancel.clone()),
+        ..request("cancel".into(), false)
+    };
+    let mut execution =
+        Box::pin(manager.run_bound_task(target.clone(), "pid:cancel", request, None));
+    assert!(futures::poll!(execution.as_mut()).is_pending());
+    manager.wait_for_registration("pid:cancel").await.unwrap();
+    cancel.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(1), execution).await;
+    let capacity = manager.prepare_bound_task(target, "proc-unit", "pid:next");
+    manager.close().await;
+    let snapshot = outcome.expect("命令等待失败后应交付终态").unwrap();
+    assert_eq!(
+        snapshot.state.final_result(),
+        Some(&CommandProcessFinalResult::Failed {
+            failure: CommandProcessFailure::Wait {
+                message: "failed to wait for process: 未确认命令清理".into(),
+            },
+        })
+    );
+    assert_eq!((snapshot.exit_code, snapshot.signal), (None, None));
+    assert!(capacity.is_ok(), "失败的命令仍占用执行名额");
 }
 
 #[tokio::test]
@@ -531,7 +574,6 @@ async fn explicit_start_deadline_does_not_turn_into_a_cancellation_request() {
     assert!(!control.start_attempted());
 }
 
-#[cfg(target_os = "linux")]
 fn request(command: String, interactive: bool) -> CommandStartRequest {
     CommandStartRequest {
         command,
