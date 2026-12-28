@@ -20,14 +20,19 @@ import '../../support/fake_studio/fake_app_graph.dart';
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/rust/api/studio/accounts/types.dart'
     as frb_accounts;
+import 'package:anywork/src/rust/api/studio/types/account_quota.dart'
+    as frb_quota;
 import 'package:anywork/src/rust/api/studio/types/acp.dart' as frb_acp;
 import 'package:anywork/src/rust/api/studio/types/command.dart' as frb_command;
 import 'package:anywork/src/rust/frb_generated.dart' show RustLib, RustLibApi;
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show PlatformInt64Util;
 
 /// Only supplies generated DTOs. The production transport performs target and
 /// summary conversion; no native library or parallel mapper is installed.
 final class _SummaryBridgeApi implements RustLibApi {
   late frb_accounts.BridgeAccountDomainFrame frame;
+  late frb_acp.BridgeAcpAuthCommandReply acpReply;
   final targets = <frb_accounts.BridgeAccountObservationTarget>[];
 
   @override
@@ -38,6 +43,15 @@ final class _SummaryBridgeApi implements RustLibApi {
     targets.add(target);
     return frame;
   }
+
+  @override
+  Future<frb_acp.BridgeAcpAuthCommandReply>
+  crateApiStudioHandlersAcpStartAcpAuth({
+    required String operationId,
+    required String accountId,
+    required BigInt expectedConnectionRevision,
+    required frb_acp.BridgeAcpAuthAction action,
+  }) async => acpReply;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -138,6 +152,227 @@ void main() {
       frb_accounts.BridgeAccountObservationTarget.summaries(),
       frb_accounts.BridgeAccountObservationTarget.summaries(),
     ]);
+  });
+
+  test('FRB usage, ACP auth observations, and auth replies share mapped quota restrictions', () async {
+    final api = _SummaryBridgeApi();
+    RustLib.initMock(api: api);
+    addTearDown(RustLib.dispose);
+
+    final transport = TestFrbStudioTransport();
+    final wireRestrictions = [
+      frb_quota.BridgeAccountQuotaRestriction(
+        reason: frb_quota.BridgeAccountQuotaRestrictionReason.exhausted,
+        modelId: null,
+        nextCheckAt: PlatformInt64Util.from(0),
+        pendingVerification: false,
+      ),
+      frb_quota.BridgeAccountQuotaRestriction(
+        reason: frb_quota.BridgeAccountQuotaRestrictionReason.expired,
+        modelId: 'model-a',
+        nextCheckAt: null,
+        pendingVerification: true,
+      ),
+      frb_quota.BridgeAccountQuotaRestriction(
+        reason:
+            frb_quota.BridgeAccountQuotaRestrictionReason.insufficientBalance,
+        modelId: 'model-b',
+        nextCheckAt: PlatformInt64Util.from(9007199254740993),
+        pendingVerification: false,
+      ),
+    ];
+    const expectedRestrictions = [
+      AccountQuotaRestriction(
+        reason: AccountQuotaRestrictionReason.exhausted,
+        nextCheckAt: 0,
+        pendingVerification: false,
+      ),
+      AccountQuotaRestriction(
+        reason: AccountQuotaRestrictionReason.expired,
+        modelId: 'model-a',
+        pendingVerification: true,
+      ),
+      AccountQuotaRestriction(
+        reason: AccountQuotaRestrictionReason.insufficientBalance,
+        modelId: 'model-b',
+        nextCheckAt: 9007199254740993,
+        pendingVerification: false,
+      ),
+    ];
+
+    api.frame = frb_accounts.BridgeAccountDomainFrame.usage(
+      stamp: frb_command.BridgeResourceStamp(
+        resourceKey: 'account-usage',
+        ownerEpoch: 'usage-owner',
+        revision: BigInt.from(4),
+      ),
+      accounts: [
+        frb_accounts.BridgeAccountUsageObservation(
+          accountId: 'native-1',
+          queryRevision: BigInt.from(2),
+          revision: BigInt.from(4),
+          phase: frb_accounts.BridgeAccountUsagePhase.succeeded,
+          quotaRestrictions: wireRestrictions,
+        ),
+      ],
+    );
+    final usageFrame = await transport.readAccountDomain(
+      const AccountUsageTarget(),
+    ) as AccountUsageFrame;
+    expect(usageFrame.accounts.single.quotaRestrictions, expectedRestrictions);
+    expect(
+      () => usageFrame.accounts.single.quotaRestrictions.add(
+        expectedRestrictions.first,
+      ),
+      throwsUnsupportedError,
+    );
+
+    final failedUsage = frb_acp.BridgeAcpUsageObservation(
+      checkedAt: PlatformInt64Util.from(1760000200),
+      state: const frb_acp.BridgeAcpUsageState.failed(
+        code: frb_acp.BridgeAcpUsageFailureCode.timeout,
+      ),
+    );
+    final previousReady = frb_acp.BridgeAcpUsageObservation(
+      checkedAt: PlatformInt64Util.from(1760000050),
+      state: frb_acp.BridgeAcpUsageState.ready(
+        groups: [
+          frb_acp.BridgeAcpQuotaGroup(
+            name: 'Gemini',
+            limits: [
+              frb_acp.BridgeAcpQuotaLimit(
+                label: '5h',
+                remaining: const frb_acp.BridgeAcpQuotaRemaining.percentage(
+                  value: 40,
+                ),
+                nextResetAt: PlatformInt64Util.from(1760003600),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    final snapshot = frb_acp.BridgeAcpAuthSnapshot(
+      revision: BigInt.from(9),
+      updatedAt: PlatformInt64Util.from(1760000000),
+      accounts: [
+        frb_acp.BridgeAcpAuthAccount(
+          accountId: 'acp-1',
+          connectionRevision: BigInt.from(3),
+          connection: const frb_acp.BridgeAcpConnectionState.ready(),
+          state: const frb_acp.BridgeAcpAuthState.unchecked(),
+          usage: failedUsage,
+          lastSuccessfulUsage: previousReady,
+          quotaRestrictions: wireRestrictions,
+        ),
+        frb_acp.BridgeAcpAuthAccount(
+          accountId: 'acp-2',
+          connectionRevision: BigInt.from(4),
+          connection: const frb_acp.BridgeAcpConnectionState.ready(),
+          state: const frb_acp.BridgeAcpAuthState.unchecked(),
+          quotaRestrictions: const [],
+          usage: frb_acp.BridgeAcpUsageObservation(
+            checkedAt: PlatformInt64Util.from(1760000205),
+            state: const frb_acp.BridgeAcpUsageState.unavailable(),
+          ),
+        ),
+      ],
+    );
+    api.frame = frb_accounts.BridgeAccountDomainFrame.acpAuth(
+      stamp: frb_command.BridgeResourceStamp(
+        resourceKey: 'acp-auth',
+        ownerEpoch: 'acp-owner',
+        revision: BigInt.from(9),
+      ),
+      snapshot: snapshot,
+    );
+    final authFrame = await transport.readAccountDomain(
+      const AcpAuthTarget(),
+    ) as AcpAuthFrame;
+    final acp1 = authFrame.snapshot.accounts[0];
+    final acp2 = authFrame.snapshot.accounts[1];
+    expect(acp1.quotaRestrictions, expectedRestrictions);
+    expect(
+      () => acp1.quotaRestrictions.add(expectedRestrictions.first),
+      throwsUnsupportedError,
+    );
+    expect(
+      acp1.usage,
+      const AcpUsageObservationView(
+        checkedAt: 1760000200,
+        state: AcpUsageFailedView(code: AcpUsageFailureCodeView.timeout),
+      ),
+    );
+    expect(
+      acp1.lastSuccessfulUsage,
+      const AcpUsageObservationView(
+        checkedAt: 1760000050,
+        state: AcpUsageReadyView(
+          groups: [
+            AcpQuotaGroupView(
+              name: 'Gemini',
+              limits: [
+                AcpQuotaLimitView(
+                  label: '5h',
+                  remaining: AcpQuotaPercentageView(40),
+                  nextResetAt: 1760003600,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    final lastReady = acp1.lastSuccessfulUsage!.state as AcpUsageReadyView;
+    expect(
+      () => lastReady.groups.add(
+        const AcpQuotaGroupView(name: 'Extra', limits: []),
+      ),
+      throwsUnsupportedError,
+    );
+    expect(
+      () => lastReady.groups.single.limits.add(
+        const AcpQuotaLimitView(
+          label: 'extra',
+          remaining: AcpQuotaUnknownView(),
+        ),
+      ),
+      throwsUnsupportedError,
+    );
+    expect(
+      acp2.usage,
+      const AcpUsageObservationView(
+        checkedAt: 1760000205,
+        state: AcpUsageUnavailableView(),
+      ),
+    );
+    expect(acp2.lastSuccessfulUsage, isNull);
+
+    api.acpReply = frb_acp.BridgeAcpAuthCommandReply(
+      receipt: frb_command.BridgeStudioCommandReceipt(
+        operationId: 'op-1',
+        disposition: frb_command.BridgeCommandDisposition.applied,
+        targets: [
+          frb_command.BridgeResourceStamp(
+            resourceKey: 'acp-auth',
+            ownerEpoch: 'acp-owner',
+            revision: BigInt.from(9),
+          ),
+        ],
+        effect: frb_command.BridgeCommandEffectPoint.immediate,
+        effective: true,
+        durable: false,
+        requiresIdentityObservation: false,
+      ),
+      snapshot: snapshot,
+    );
+    final reply = await transport.startAcpAuth(
+      operationId: const OperationId('op-1'),
+      accountId: 'acp-1',
+      expectedConnectionRevision: 3,
+      action: const AcpCheckActionView(),
+    );
+    expect(reply.snapshot.accounts, authFrame.snapshot.accounts);
   });
 
   test('demo shutdown cancels accepted install and LSP timers before reporting clean', () async {

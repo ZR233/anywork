@@ -893,6 +893,13 @@ abstract final class StudioDriverState {
                 'usage': account.usage == null
                     ? null
                     : _acpUsageJson(account.usage!),
+                'lastSuccessfulUsage': account.lastSuccessfulUsage == null
+                    ? null
+                    : _acpUsageJson(account.lastSuccessfulUsage!),
+                'quotaRestrictions': [
+                  for (final restriction in account.quotaRestrictions)
+                    _quotaRestrictionJson(restriction),
+                ],
               },
           ],
         },
@@ -1600,6 +1607,19 @@ Map<String, Object?> _usageJson(AccountUsageObservation observation) => {
             },
           },
         },
+  'quotaRestrictions': [
+    for (final restriction in observation.quotaRestrictions)
+      _quotaRestrictionJson(restriction),
+  ],
+};
+
+Map<String, Object?> _quotaRestrictionJson(
+  AccountQuotaRestriction restriction,
+) => {
+  'reason': restriction.reason.name,
+  'modelId': restriction.modelId,
+  'nextCheckAt': restriction.nextCheckAt,
+  'pendingVerification': restriction.pendingVerification,
 };
 
 Map<String, Object?> _acpUsageJson(AcpUsageObservationView usage) => {

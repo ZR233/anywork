@@ -43,6 +43,7 @@ import 'api/studio/statistics/types/agent.dart';
 import 'api/studio/subscription.dart';
 import 'api/studio/subscription/shutdown.dart';
 import 'api/studio/subscription/startup.dart';
+import 'api/studio/types/account_quota.dart';
 import 'api/studio/types/acp.dart';
 import 'api/studio/types/acp_business.dart';
 import 'api/studio/types/acp_business/content.dart';
@@ -1932,6 +1933,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAccountQuotaDetail dco_decode_bridge_account_quota_detail(dynamic raw);
+
+  @protected
+  BridgeAccountQuotaRestriction dco_decode_bridge_account_quota_restriction(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAccountQuotaRestrictionReason
+  dco_decode_bridge_account_quota_restriction_reason(dynamic raw);
 
   @protected
   BridgeAccountQuotaWindow dco_decode_bridge_account_quota_window(dynamic raw);
@@ -4573,6 +4583,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeAccountQuotaDetail> dco_decode_list_bridge_account_quota_detail(
     dynamic raw,
   );
+
+  @protected
+  List<BridgeAccountQuotaRestriction>
+  dco_decode_list_bridge_account_quota_restriction(dynamic raw);
 
   @protected
   List<BridgeAccountSettingsDto> dco_decode_list_bridge_account_settings_dto(
@@ -8200,6 +8214,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAccountQuotaRestriction sse_decode_bridge_account_quota_restriction(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAccountQuotaRestrictionReason
+  sse_decode_bridge_account_quota_restriction_reason(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAccountQuotaWindow sse_decode_bridge_account_quota_window(
     SseDeserializer deserializer,
   );
@@ -11607,6 +11632,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeAccountQuotaDetail> sse_decode_list_bridge_account_quota_detail(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeAccountQuotaRestriction>
+  sse_decode_list_bridge_account_quota_restriction(
     SseDeserializer deserializer,
   );
 
@@ -15872,6 +15903,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_account_quota_restriction(
+    BridgeAccountQuotaRestriction self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_account_quota_restriction_reason(
+    BridgeAccountQuotaRestrictionReason self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_account_quota_window(
     BridgeAccountQuotaWindow self,
     SseSerializer serializer,
@@ -20020,6 +20063,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_account_quota_detail(
     List<BridgeAccountQuotaDetail> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_account_quota_restriction(
+    List<BridgeAccountQuotaRestriction> self,
     SseSerializer serializer,
   );
 

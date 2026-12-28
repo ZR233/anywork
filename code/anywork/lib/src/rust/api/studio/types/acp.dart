@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
+import 'account_quota.dart';
 import 'acp_install.dart';
 import 'billing.dart';
 import 'command.dart';
@@ -197,8 +198,12 @@ class BridgeAcpAuthAccount {
   final BridgeAcpAuthState state;
   final BridgeAcpUsageObservation? usage;
 
+  /// 当前 `usage` 为 `Failed` / `Unavailable` 时保留的同连接前一次 `Ready` 观察。
+  final BridgeAcpUsageObservation? lastSuccessfulUsage;
+
   /// 当前操作槽位上的进行中操作；由 owner 与 state 同一提交边界投影。
   final BridgeAcpAuthActiveOperation? activeOperation;
+  final List<BridgeAccountQuotaRestriction> quotaRestrictions;
 
   const BridgeAcpAuthAccount({
     required this.accountId,
@@ -206,7 +211,9 @@ class BridgeAcpAuthAccount {
     required this.connection,
     required this.state,
     this.usage,
+    this.lastSuccessfulUsage,
     this.activeOperation,
+    required this.quotaRestrictions,
   });
 
   @override
@@ -216,7 +223,9 @@ class BridgeAcpAuthAccount {
       connection.hashCode ^
       state.hashCode ^
       usage.hashCode ^
-      activeOperation.hashCode;
+      lastSuccessfulUsage.hashCode ^
+      activeOperation.hashCode ^
+      quotaRestrictions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -228,7 +237,9 @@ class BridgeAcpAuthAccount {
           connection == other.connection &&
           state == other.state &&
           usage == other.usage &&
-          activeOperation == other.activeOperation;
+          lastSuccessfulUsage == other.lastSuccessfulUsage &&
+          activeOperation == other.activeOperation &&
+          quotaRestrictions == other.quotaRestrictions;
 }
 
 /// 认证命令输入动作。

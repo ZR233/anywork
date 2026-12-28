@@ -795,20 +795,35 @@ class AccountsViewModel extends _$AccountsViewModel {
         }
       }
     }
+    var subscriptionCount = 0;
+    var meteredCount = 0;
+    var noChargeCount = 0;
+    var unknownBillingCount = 0;
+    var disabledCount = 0;
     final enabled = <AccountDisplayKey>[];
     final disabled = <AccountDisplayKey>[];
     final query = _search.trim().toLowerCase();
     for (final account in source.accounts) {
+      final billing = displayBilling(account.billingKind);
+      switch (billing) {
+        case AccountBilling.subscription:
+          subscriptionCount += 1;
+        case AccountBilling.metered:
+          meteredCount += 1;
+        case AccountBilling.noCharge:
+          noChargeCount += 1;
+        case AccountBilling.unknown:
+          unknownBillingCount += 1;
+      }
+      final isDisabled = (account.nativeEnabled ?? account.acpEnabled) == false;
+      if (isDisabled) disabledCount += 1;
       final matchesCategory = switch (_category) {
         AccountListCategory.all => true,
         AccountListCategory.subscription =>
-          displayBilling(account.billingKind) == AccountBilling.subscription,
-        AccountListCategory.metered =>
-          displayBilling(account.billingKind) == AccountBilling.metered,
-        AccountListCategory.noCharge =>
-          displayBilling(account.billingKind) == AccountBilling.noCharge,
-        AccountListCategory.unknown =>
-          displayBilling(account.billingKind) == AccountBilling.unknown,
+          billing == AccountBilling.subscription,
+        AccountListCategory.metered => billing == AccountBilling.metered,
+        AccountListCategory.noCharge => billing == AccountBilling.noCharge,
+        AccountListCategory.unknown => billing == AccountBilling.unknown,
       };
       if (!matchesCategory) continue;
       if (query.isNotEmpty &&
@@ -816,9 +831,7 @@ class AccountsViewModel extends _$AccountsViewModel {
           !account.identity.accountId.toLowerCase().contains(query)) {
         continue;
       }
-      final target = (account.nativeEnabled ?? account.acpEnabled) == false
-          ? disabled
-          : enabled;
+      final target = isDisabled ? disabled : enabled;
       target.add(displayIdentity(account.identity));
     }
     final members = [...enabled, ...disabled];
@@ -856,6 +869,11 @@ class AccountsViewModel extends _$AccountsViewModel {
             (_search.trim().isNotEmpty || _category != AccountListCategory.all),
         category: _category,
         totalCount: source.accounts.length,
+        subscriptionCount: subscriptionCount,
+        meteredCount: meteredCount,
+        noChargeCount: noChargeCount,
+        unknownBillingCount: unknownBillingCount,
+        disabledCount: disabledCount,
         acpCount: acpCount,
         nativeCount: nativeCount,
         upgradableCount: upgradableCount,
@@ -864,6 +882,7 @@ class AccountsViewModel extends _$AccountsViewModel {
         canRefresh: source.loaded,
         error: source.stale ? _strings['stale'] : source.failure?.message,
         members: members,
+        disabledMembers: disabled,
       ),
     );
   }

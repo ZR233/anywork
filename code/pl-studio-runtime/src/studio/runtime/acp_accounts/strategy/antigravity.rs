@@ -5,6 +5,8 @@
 
 use crate::{AcpQuotaGroup, AcpQuotaLimit, AcpQuotaRemaining, AcpUsageFailureCode, AcpUsageState};
 
+use super::{BucketQuotaStatus, ParsedUsageReport};
+
 const SECTION: &str = "### Quota Limits";
 const MAX_GROUPS: usize = 64;
 const MAX_LIMITS_PER_GROUP: usize = 64;
@@ -12,23 +14,27 @@ const MAX_TOTAL_LIMITS: usize = 256;
 const MAX_NAME_BYTES: usize = 256;
 const MAX_LINE_BYTES: usize = 1024;
 
-pub(super) fn map_report(report: pl_acp::auth::ProbeReport) -> AcpUsageState {
+pub(super) fn map_report(report: pl_acp::auth::ProbeReport) -> ParsedUsageReport {
     match report {
-        pl_acp::auth::ProbeReport::Text(text) => parse(&text).unwrap_or(AcpUsageState::Failed {
-            code: AcpUsageFailureCode::InvalidResponse,
+        pl_acp::auth::ProbeReport::Text(text) => parse(&text).unwrap_or_else(|()| {
+            ParsedUsageReport::without_evidence(AcpUsageState::Failed {
+                code: AcpUsageFailureCode::InvalidResponse,
+            })
         }),
-        pl_acp::auth::ProbeReport::Failed(failure) => AcpUsageState::Failed {
-            code: match failure {
-                pl_acp::auth::ProbeFailure::Query => AcpUsageFailureCode::Query,
-                pl_acp::auth::ProbeFailure::Timeout => AcpUsageFailureCode::Timeout,
-                pl_acp::auth::ProbeFailure::Transport => AcpUsageFailureCode::Transport,
-                pl_acp::auth::ProbeFailure::ResourceLimit => AcpUsageFailureCode::ResourceLimit,
-            },
-        },
+        pl_acp::auth::ProbeReport::Failed(failure) => {
+            ParsedUsageReport::without_evidence(AcpUsageState::Failed {
+                code: match failure {
+                    pl_acp::auth::ProbeFailure::Query => AcpUsageFailureCode::Query,
+                    pl_acp::auth::ProbeFailure::Timeout => AcpUsageFailureCode::Timeout,
+                    pl_acp::auth::ProbeFailure::Transport => AcpUsageFailureCode::Transport,
+                    pl_acp::auth::ProbeFailure::ResourceLimit => AcpUsageFailureCode::ResourceLimit,
+                },
+            })
+        }
     }
 }
 
-fn parse(report: &str) -> Result<AcpUsageState, ()> {
+fn parse(report: &str) -> Result<ParsedUsageReport, ()> {
     let lines: Vec<&str> = report.lines().collect();
     if lines.iter().any(|line| line.len() > MAX_LINE_BYTES) {
         return Err(());
@@ -54,24 +60,34 @@ fn parse(report: &str) -> Result<AcpUsageState, ()> {
         .collect();
     match body.as_slice() {
         ["- Not applicable for current authentication method."] => {
-            return Ok(AcpUsageState::NotApplicable);
+            return Ok(ParsedUsageReport::without_evidence(
+                AcpUsageState::NotApplicable,
+            ));
         }
-        ["- data not available yet"] => return Ok(AcpUsageState::Unavailable),
+        ["- data not available yet"] => {
+            return Ok(ParsedUsageReport::without_evidence(
+                AcpUsageState::Unavailable,
+            ));
+        }
         ["- No quota limits reported."] => {
-            return Ok(AcpUsageState::Ready { groups: Vec::new() });
+            return Ok(ParsedUsageReport::with_evidence(
+                AcpUsageState::Ready { groups: Vec::new() },
+                Vec::new(),
+            ));
         }
         [line]
             if line.starts_with("- Unable to retrieve quota status (") && line.ends_with(')') =>
         {
-            return Ok(AcpUsageState::Failed {
+            return Ok(ParsedUsageReport::without_evidence(AcpUsageState::Failed {
                 code: AcpUsageFailureCode::Query,
-            });
+            }));
         }
         [] => return Err(()),
         _ => {}
     }
 
     let mut groups = Vec::new();
+    let mut groups_status = Vec::new();
     let mut total_limits = 0usize;
     let mut cursor = 0usize;
     while cursor < body.len() {
@@ -85,6 +101,7 @@ fn parse(report: &str) -> Result<AcpUsageState, ()> {
         }
 
         let mut limits = Vec::new();
+        let mut bucket_statuses = Vec::new();
         let mut saw_empty = false;
         while cursor < body.len() && body[cursor].starts_with("  ") {
             let line = body[cursor];
@@ -100,15 +117,21 @@ fn parse(report: &str) -> Result<AcpUsageState, ()> {
             {
                 return Err(());
             }
-            limits.push(parse_limit(line)?);
+            let (limit, status) = parse_limit(line)?;
+            limits.push(limit);
+            bucket_statuses.push(status);
             total_limits += 1;
         }
         if limits.is_empty() && !saw_empty {
             return Err(());
         }
         groups.push(AcpQuotaGroup { name, limits });
+        groups_status.push(bucket_statuses);
     }
-    Ok(AcpUsageState::Ready { groups })
+    Ok(ParsedUsageReport::with_evidence(
+        AcpUsageState::Ready { groups },
+        groups_status,
+    ))
 }
 
 fn parse_group(line: &str) -> Result<String, ()> {
@@ -124,7 +147,7 @@ fn is_description(line: &str) -> bool {
     trimmed.len() >= 2 && trimmed.starts_with('*') && trimmed.ends_with('*')
 }
 
-fn parse_limit(line: &str) -> Result<AcpQuotaLimit, ()> {
+fn parse_limit(line: &str) -> Result<(AcpQuotaLimit, BucketQuotaStatus), ()> {
     let rest = line.strip_prefix("  - **").ok_or(())?;
     let (label, status) = rest.split_once(":** ").ok_or(())?;
     let label = bounded_name(label)?;
@@ -135,32 +158,47 @@ fn parse_limit(line: &str) -> Result<AcpQuotaLimit, ()> {
         },
         None => (status, None),
     };
-    let remaining = if let Some(value) = status.strip_suffix("% remaining") {
+    let (remaining, quota_status) = if let Some(value) = status.strip_suffix("% remaining") {
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(());
+        }
         let value = value.parse::<u8>().map_err(|_| ())?;
         if value > 100 {
             return Err(());
         }
-        AcpQuotaRemaining::Percentage { value }
+        let quota_status = if value == 0 {
+            BucketQuotaStatus::Exhausted { next_reset_at }
+        } else {
+            BucketQuotaStatus::Remaining
+        };
+        (AcpQuotaRemaining::Percentage { value }, quota_status)
     } else if let Some(value) = status.strip_suffix(" units remaining") {
-        AcpQuotaRemaining::Units {
-            value: parse_units(value)?,
-        }
+        let value = parse_units(value)?;
+        let quota_status = if value == 0 {
+            BucketQuotaStatus::Exhausted { next_reset_at }
+        } else {
+            BucketQuotaStatus::Remaining
+        };
+        (AcpQuotaRemaining::Units { value }, quota_status)
     } else if status == "Available" {
-        AcpQuotaRemaining::Unknown
+        (AcpQuotaRemaining::Unknown, BucketQuotaStatus::Unknown)
     } else if status == "Disabled"
         || status
             .strip_prefix("Disabled: ")
             .is_some_and(|description| !description.is_empty())
     {
-        AcpQuotaRemaining::Disabled
+        (AcpQuotaRemaining::Disabled, BucketQuotaStatus::Disabled)
     } else {
         return Err(());
     };
-    Ok(AcpQuotaLimit {
-        label,
-        remaining,
-        next_reset_at,
-    })
+    Ok((
+        AcpQuotaLimit {
+            label,
+            remaining,
+            next_reset_at,
+        },
+        quota_status,
+    ))
 }
 
 fn bounded_name(value: &str) -> Result<String, ()> {
@@ -269,7 +307,7 @@ mod tests {
 - **Empty**
   - No active bucket limits";
         assert_eq!(
-            parse(report),
+            parse(report).map(|parsed| parsed.state),
             Ok(AcpUsageState::Ready {
                 groups: vec![
                     AcpQuotaGroup {
@@ -314,19 +352,21 @@ mod tests {
     #[test]
     fn parses_special_states_without_exposing_raw_query_error() {
         assert_eq!(
-            parse("### Quota Limits\n- Not applicable for current authentication method."),
+            parse("### Quota Limits\n- Not applicable for current authentication method.")
+                .map(|parsed| parsed.state),
             Ok(AcpUsageState::NotApplicable)
         );
         assert_eq!(
-            parse("### Quota Limits\n- data not available yet"),
+            parse("### Quota Limits\n- data not available yet").map(|parsed| parsed.state),
             Ok(AcpUsageState::Unavailable)
         );
         assert_eq!(
-            parse("### Quota Limits\n- No quota limits reported."),
+            parse("### Quota Limits\n- No quota limits reported.").map(|parsed| parsed.state),
             Ok(AcpUsageState::Ready { groups: Vec::new() })
         );
         assert_eq!(
-            parse("### Quota Limits\n- Unable to retrieve quota status (secret backend text)"),
+            parse("### Quota Limits\n- Unable to retrieve quota status (secret backend text)")
+                .map(|parsed| parsed.state),
             Ok(AcpUsageState::Failed {
                 code: AcpUsageFailureCode::Query,
             })
@@ -339,6 +379,8 @@ mod tests {
             "### Session Usage\n- **Session total:** 42 tokens",
             "### Quota Limits\n- data not available yet\n- **Gemini Models**\n  - No active bucket limits",
             "### Quota Limits\n- **Gemini Models**\n  - **Weekly:** 101% remaining",
+            "### Quota Limits\n- **Gemini Models**\n  - **Weekly:** +0% remaining",
+            "### Quota Limits\n- **Gemini Models**\n  - **Weekly:** 0.4% remaining",
             "### Quota Limits\n- **Gemini Models**\n  - **Weekly:** 12,34 units remaining",
             "### Quota Limits\n- **Gemini Models**\n  - **Weekly:** Available (resets not-a-date)",
             "### Quota Limits\n- **Gemini Models**",
@@ -346,5 +388,61 @@ mod tests {
         ] {
             assert_eq!(parse(report), Err(()), "{report}");
         }
+    }
+
+    #[test]
+    fn evaluates_markdown_zero_partial_empty_and_disabled_groups() {
+        use super::super::QuotaReportVerdict;
+
+        let now = 1_790_900_000;
+        let all_zero = "\
+### Quota Limits
+- **Gemini Models**
+  - **Weekly Limit Remaining:** 0% remaining (resets Oct 02, 2026, 08:22 UTC)
+- **Other Models**
+  - **Credits:** 0 units remaining (resets Oct 02, 2026, 09:22 UTC)
+- **Legacy Models**
+  - **Legacy:** Disabled";
+        assert_eq!(
+            parse(all_zero).unwrap().verdict_at(now),
+            Some(QuotaReportVerdict::AllExhausted {
+                next_reset_at: Some(1_790_929_320)
+            })
+        );
+
+        let partial = "\
+### Quota Limits
+- **Gemini Models**
+  - **Weekly Limit Remaining:** 0% remaining (resets Oct 02, 2026, 08:22 UTC)
+- **Other Models**
+  - **Burst:** 1 units remaining";
+        assert_eq!(
+            parse(partial).unwrap().verdict_at(now),
+            Some(QuotaReportVerdict::HasRemaining)
+        );
+
+        let with_empty = "\
+### Quota Limits
+- **Gemini Models**
+  - **Weekly Limit Remaining:** 0% remaining (resets Oct 02, 2026, 08:22 UTC)
+- **Empty**
+  - No active bucket limits";
+        assert_eq!(
+            parse(with_empty).unwrap().verdict_at(now),
+            Some(QuotaReportVerdict::Indeterminate)
+        );
+
+        assert_eq!(
+            parse("### Quota Limits\n- No quota limits reported.")
+                .unwrap()
+                .verdict_at(now),
+            Some(QuotaReportVerdict::Indeterminate)
+        );
+        assert_eq!(
+            parse("### Quota Limits\n- data not available yet")
+                .unwrap()
+                .verdict_at(now),
+            None
+        );
     }
 }

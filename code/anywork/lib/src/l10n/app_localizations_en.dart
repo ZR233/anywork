@@ -6868,6 +6868,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsChatGptConnected => 'ChatGPT plan authorized';
 
   @override
+  String get accountsAuthorizedBadge => 'Authorized';
+
+  @override
   String get accountsChatGptPermissionMissing =>
       'Connected without plan access';
 
@@ -10574,4 +10577,72 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionReferenceOtherProjects => 'Other projects';
+
+  @override
+  String get accountsNameColumn => 'Account';
+
+  @override
+  String get accountsBillingColumn => 'Billing';
+
+  @override
+  String get accountsStateColumn => 'Status';
+
+  @override
+  String get accountsUsageColumn => 'Balance / Remaining';
+
+  @override
+  String get accountsDisabledGroup => 'Disabled';
+
+  @override
+  String get accountsInspectorTitle => 'Account details';
+
+  @override
+  String get accountsInspectorPrev => 'Previous account';
+
+  @override
+  String get accountsInspectorNext => 'Next account';
+
+  @override
+  String get accountsInspectorClose => 'Collapse details';
+
+  @override
+  String get accountsInspectorOpen => 'Show selected details';
+
+  @override
+  String get accountsInspectorOpenDetails => 'Full details';
+
+  @override
+  String get accountsInspectorRemainingQuota => 'Remaining quota';
+
+  @override
+  String get accountsUsageRetainedShort => 'Last reading kept';
+
+  @override
+  String get accountsQuotaExhausted => 'Quota exhausted';
+
+  @override
+  String get accountsQuotaExpired => 'Plan expired';
+
+  @override
+  String get accountsQuotaInsufficientBalance => 'Insufficient balance';
+
+  @override
+  String get accountsQuotaPendingVerification => 'Pending verification';
+
+  @override
+  String get accountsQuotaPendingVerificationHint =>
+      'Check time reached; awaiting the next request to confirm.';
+
+  @override
+  String get accountsQuotaScopeAccount => 'Entire account';
+
+  @override
+  String accountsQuotaScopeModel(String modelId) {
+    return 'Model $modelId';
+  }
+
+  @override
+  String accountsQuotaNextCheck(String time) {
+    return 'Next check $time';
+  }
 }

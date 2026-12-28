@@ -216,6 +216,7 @@ impl AcpAccountRuntime {
                 }
                 let mut changed = false;
                 let mut retiring = Vec::new();
+                let mut quota_changes = 0u64;
                 for (id, entry) in &snapshot.definitions {
                     let matches = match provider {
                         crate::AcpProvider::Antigravity => {
@@ -231,6 +232,16 @@ impl AcpAccountRuntime {
                     };
                     if slot.retired {
                         continue;
+                    }
+                    if !slot.quota_restrictions.is_empty() && slot.quota_recovery.paused {
+                        slot.quota_recovery.paused = false;
+                        slot.quota_recovery.next_attempt_at = Some(crate::studio::unix_seconds());
+                        super::quota::sync_next_check_at(
+                            &mut slot.quota_restrictions,
+                            &slot.quota_recovery,
+                        );
+                        quota_changes = quota_changes.saturating_add(1);
+                        changed = true;
                     }
                     if matches!(
                         &slot.lifecycle.state,
@@ -290,6 +301,8 @@ impl AcpAccountRuntime {
                         changed = true;
                     }
                 }
+                registry.quota_persist_seq =
+                    registry.quota_persist_seq.saturating_add(quota_changes);
                 registry.retiring.extend(retiring);
                 {
                     if changed {
@@ -410,10 +423,19 @@ impl AcpAccountRuntime {
                 };
                 let _ = inner.config.with_acp_snapshot(|revision, snapshot| {
                     runtime.background_prepare(revision, snapshot);
+                    runtime.background_quota_recheck(revision, snapshot);
                 });
+                flush_quota_state_once(&inner).await;
                 let (done, deadline) = {
+                    let now_unix = crate::studio::unix_seconds();
+                    let now_instant = Instant::now();
+                    let snapshot = inner.config.read_acp_definitions();
                     let registry = inner.lock();
+                    let quota_pending = registry.quota_load_ok
+                        && registry.quota_persist_seq > registry.quota_flushed_seq
+                        && registry.quota_final_flush_attempted_seq < registry.quota_persist_seq;
                     let done = registry.closed
+                        && !quota_pending
                         && registry
                             .retiring
                             .iter()
@@ -423,7 +445,7 @@ impl AcpAccountRuntime {
                             .values()
                             .filter_map(|slot| slot.connection.as_ref())
                             .all(|account| account.supervisor_finished.load(Ordering::Acquire));
-                    let deadline = registry
+                    let conn_deadline = registry
                         .slots
                         .values()
                         .filter(|slot| {
@@ -433,6 +455,20 @@ impl AcpAccountRuntime {
                                 && slot.operation.is_none()
                         })
                         .filter_map(|slot| slot.lifecycle.retry_at)
+                        .min();
+                    let quota_deadline = super::quota::next_recheck_deadline(
+                        &registry,
+                        &snapshot,
+                        now_unix,
+                        now_instant,
+                    );
+                    let flush_deadline = (!registry.closed
+                        && registry.quota_load_ok
+                        && registry.quota_persist_seq > registry.quota_flushed_seq)
+                        .then(|| registry.quota_flush_retry_at.unwrap_or(now_instant));
+                    let deadline = [conn_deadline, quota_deadline, flush_deadline]
+                        .into_iter()
+                        .flatten()
                         .min();
                     (done, deadline)
                 };
@@ -531,6 +567,99 @@ impl AcpAccountRuntime {
         for request in requests {
             let _ =
                 AcpAccountInner::admit_background(self.inner.clone(), revision, snapshot, request);
+        }
+    }
+
+    pub(super) fn background_quota_recheck(
+        &self,
+        revision: u64,
+        snapshot: &crate::config::AcpDefinitionsSnapshot,
+    ) {
+        let now = crate::studio::unix_seconds();
+        let requests = {
+            let registry = self.inner.lock();
+            if registry.closed || registry.settings_revision != revision {
+                return;
+            }
+            super::quota::select_due_rechecks(&registry, snapshot, now)
+        };
+        for request in requests {
+            if AcpAccountInner::admit_quota_recheck(
+                self.inner.clone(),
+                revision,
+                snapshot,
+                request.clone(),
+            )
+            .is_err()
+            {
+                let mut registry = self.inner.lock();
+                if let Some(slot) = registry.slots.get_mut(&request.account_id).filter(|slot| {
+                    !slot.retired
+                        && slot.revision == request.expected_connection_revision
+                        && slot.operation.is_none()
+                        && !slot.quota_restrictions.is_empty()
+                }) {
+                    super::quota::record_backoff(
+                        &mut slot.quota_restrictions,
+                        &mut slot.quota_recovery,
+                        now,
+                    );
+                    registry.quota_persist_seq = registry.quota_persist_seq.saturating_add(1);
+                }
+            }
+        }
+    }
+}
+
+async fn flush_quota_state_once(inner: &Arc<AcpAccountInner>) {
+    let snapshot = {
+        let registry = inner.lock();
+        if !registry.quota_load_ok || registry.quota_persist_seq <= registry.quota_flushed_seq {
+            return;
+        }
+        if registry.closed {
+            if registry.quota_final_flush_attempted_seq >= registry.quota_persist_seq {
+                return;
+            }
+        } else if registry
+            .quota_flush_retry_at
+            .is_some_and(|retry_at| retry_at > Instant::now())
+        {
+            return;
+        }
+        let seq = registry.quota_persist_seq;
+        let encoded = super::quota::encode_persisted(&registry, crate::studio::unix_seconds());
+        (seq, registry.closed, encoded)
+    };
+    let (seq, closed, encoded) = snapshot;
+    let result = match encoded {
+        Ok(payload) => {
+            inner
+                .settings
+                .put(super::quota::STORAGE_KEY, &payload)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    let mut registry = inner.lock();
+    match result {
+        Ok(()) => {
+            registry.quota_flushed_seq = registry.quota_flushed_seq.max(seq);
+            registry.quota_flush_retry_at = None;
+        }
+        Err(error) => {
+            if closed {
+                registry.quota_final_flush_attempted_seq =
+                    registry.quota_final_flush_attempted_seq.max(seq);
+                registry.retirement_issue.get_or_insert_with(|| {
+                    "ACP quota state persistence failed during shutdown".into()
+                });
+            } else {
+                registry.quota_flush_retry_at = Some(
+                    Instant::now() + Duration::from_secs(super::quota::QUOTA_PERSIST_RETRY_SECS),
+                );
+                tracing::warn!(%error, "ACP quota state persistence failed");
+            }
         }
     }
 }

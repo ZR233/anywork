@@ -29,6 +29,8 @@ pub struct OpenAiError {
     pub param: Option<String>,
     pub http_status: Option<u16>,
     pub retry_hint: RetryHint,
+    pub resets_at: Option<i64>,
+    pub resets_in_seconds: Option<u64>,
     pub terminal_kind: Option<Kind>,
 }
 
@@ -169,8 +171,24 @@ pub fn decode_openai_error(
         param: inner.param.or(fields.param).map(String::from),
         http_status,
         retry_hint: wait(inner.retry_after_ms).combine(wait(fields.retry_after_ms)),
+        resets_at: inner
+            .resets_at
+            .or(fields.resets_at)
+            .and_then(positive_unix_seconds),
+        resets_in_seconds: inner
+            .resets_in_seconds
+            .or(fields.resets_in_seconds)
+            .and_then(positive_seconds),
         terminal_kind,
     }))
+}
+
+fn positive_unix_seconds(value: Value) -> Option<i64> {
+    value.as_i64().filter(|secs| *secs > 0)
+}
+
+fn positive_seconds(value: Value) -> Option<u64> {
+    value.as_u64().filter(|secs| *secs > 0)
 }
 
 fn terminal_reason<'a>(

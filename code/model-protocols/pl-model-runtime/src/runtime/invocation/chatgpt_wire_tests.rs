@@ -42,6 +42,153 @@ fn wire_fixture(subscription: bool, listener: &TcpListener) -> (tempfile::TempDi
     (dir, runtime)
 }
 
+#[tokio::test]
+async fn request_observer_reports_quota_and_success_without_non_quota_or_unsent_noise() {
+    use crate::runtime::{ModelInvocationGuard, ModelRequestObserver};
+    use pl_protocol::{ProviderFailure, ProviderFailureKind};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Recorder {
+        begins: AtomicUsize,
+        successes: AtomicUsize,
+        failures: Mutex<Vec<ProviderFailure>>,
+    }
+
+    struct Guard(Arc<Recorder>);
+
+    impl ModelInvocationGuard for Guard {
+        fn record_failure<'a>(
+            &'a self,
+            failure: &'a ProviderFailure,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            self.0.failures.lock().unwrap().push(failure.clone());
+            Box::pin(std::future::ready(()))
+        }
+
+        fn record_success(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            self.0.successes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    struct SharedObserver(Arc<Recorder>);
+
+    impl ModelRequestObserver for SharedObserver {
+        fn begin(&self) -> Option<Box<dyn ModelInvocationGuard>> {
+            self.0.begins.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(Guard(self.0.clone())))
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, base_runtime) = wire_fixture(true, &listener);
+
+    // 1. Unsent request_admission rejection must not invoke begin/success/failure.
+    let unsent = Arc::new(Recorder::default());
+    let rejected = base_runtime
+        .clone()
+        .with_request_observer(Arc::new(SharedObserver(unsent.clone())))
+        .with_request_admission(Arc::new(|| Err(PureError::ConfigError("blocked".into()))));
+    assert!(
+        rejected
+            .complete(prompt(), ModelInvocationContext::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(unsent.begins.load(Ordering::SeqCst), 0);
+    assert_eq!(unsent.successes.load(Ordering::SeqCst), 0);
+    assert!(unsent.failures.lock().unwrap().is_empty());
+
+    // 2. HTTP 429 insufficient_quota records the structured Quota failure untouched.
+    let http_quota = Arc::new(Recorder::default());
+    let runtime = base_runtime
+        .clone()
+        .with_request_observer(Arc::new(SharedObserver(http_quota.clone())));
+    let (result, _) = tokio::join!(
+        runtime.complete(prompt(), ModelInvocationContext::default()),
+        reply(
+            &listener,
+            "429 Too Many Requests",
+            Some("application/json"),
+            r#"{"error":{"code":"insufficient_quota","message":"quota exhausted"}}"#,
+        ),
+    );
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.source.provider_failure_ref().map(|f| f.kind),
+        Some(ProviderFailureKind::Quota)
+    );
+    assert_eq!(http_quota.begins.load(Ordering::SeqCst), 1);
+    assert_eq!(http_quota.successes.load(Ordering::SeqCst), 0);
+    {
+        let failures = http_quota.failures.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].code.as_deref(), Some("insufficient_quota"));
+        assert_eq!(failures[0].reported_wait_ms, Some(1));
+    }
+
+    // 3. SSE response.failed with usage_limit_reached records the Quota failure.
+    let sse_quota = Arc::new(Recorder::default());
+    let runtime = base_runtime
+        .clone()
+        .with_request_observer(Arc::new(SharedObserver(sse_quota.clone())));
+    let sse_body = format!(
+        "data: {}\n\n",
+        serde_json::json!({
+            "type": "response.failed",
+            "response": {
+                "id": "resp-quota",
+                "error": {
+                    "code": "usage_limit_reached",
+                    "message": "usage limit reached"
+                }
+            }
+        })
+    );
+    let (result, _) = tokio::join!(
+        runtime.complete(prompt(), ModelInvocationContext::default()),
+        reply(&listener, "200 OK", Some("text/event-stream"), &sse_body),
+    );
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.source.provider_failure_ref().map(|f| f.kind),
+        Some(ProviderFailureKind::Quota)
+    );
+    assert_eq!(sse_quota.begins.load(Ordering::SeqCst), 1);
+    assert_eq!(sse_quota.successes.load(Ordering::SeqCst), 0);
+    {
+        let failures = sse_quota.failures.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].code.as_deref(), Some("usage_limit_reached"));
+    }
+
+    // 4. Non-quota 429 rate_limit_exceeded followed by 200 OK records zero failures and one success.
+    let rate_limit_then_ok = Arc::new(Recorder::default());
+    let runtime =
+        base_runtime.with_request_observer(Arc::new(SharedObserver(rate_limit_then_ok.clone())));
+    let (result, _) = tokio::join!(
+        runtime.complete(prompt(), ModelInvocationContext::default()),
+        async {
+            reply(
+                &listener,
+                "429 Too Many Requests",
+                Some("application/json"),
+                r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
+            )
+            .await;
+            record(&listener, false).await;
+        },
+    );
+    assert!(result.is_ok());
+    assert_eq!(rate_limit_then_ok.begins.load(Ordering::SeqCst), 1);
+    assert_eq!(rate_limit_then_ok.successes.load(Ordering::SeqCst), 1);
+    assert!(rate_limit_then_ok.failures.lock().unwrap().is_empty());
+}
+
 fn prompt() -> CompletionRequest {
     CompletionRequest::builder()
         .messages(vec![Message {

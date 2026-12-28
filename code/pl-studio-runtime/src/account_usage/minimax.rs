@@ -1,9 +1,14 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use pl_model::protocol::providers::minimax::usage::{ModelRemain, Usage, UsageError};
 
-use super::AccountUsageQueryOutcome;
+use super::{
+    AccountUsageQueryOutcome, QueryQuotaEvidence, QuotaWindowObservation, QuotaWindowRestriction,
+    balance_quota_evidence, merge_window_slot, ms_to_reset_secs,
+};
 use crate::protocol::{
-    AccountMoneyBalance, AccountQuota, AccountQuotaWindow, AccountUsageFailure,
-    AccountUsageFailureCode, AccountUsageValue,
+    AccountMoneyBalance, AccountQuota, AccountQuotaRestrictionReason, AccountQuotaWindow,
+    AccountUsageFailure, AccountUsageFailureCode, AccountUsageValue,
 };
 
 const FIVE_HOURS_MS: i64 = 5 * 60 * 60 * 1_000;
@@ -24,22 +29,128 @@ pub(super) fn query_failure(error: UsageError) -> AccountUsageQueryOutcome {
     })
 }
 
-pub(super) fn usage_value(usage: Usage) -> Result<AccountUsageValue, UsageError> {
+pub(super) fn usage_value_and_evidence(
+    usage: Usage,
+    known_model_ids: &BTreeSet<String>,
+) -> Result<(AccountUsageValue, QueryQuotaEvidence), UsageError> {
     Ok(match usage {
-        Usage::Balance(balance) => AccountUsageValue::Balance {
-            available: balance.has_available_funds(),
-            balances: vec![AccountMoneyBalance {
-                currency: String::new(),
-                total: balance.available_amount,
-                granted: balance.voucher_balance,
-                topped_up: balance.cash_balance,
-            }],
-        },
-        Usage::Subscription(models) => AccountUsageValue::Subscription {
-            level: None,
-            quotas: subscription_quotas(&models)?,
-        },
+        Usage::Balance(balance) => {
+            let available = balance.has_available_funds();
+            (
+                AccountUsageValue::Balance {
+                    available,
+                    balances: vec![AccountMoneyBalance {
+                        currency: String::new(),
+                        total: balance.available_amount,
+                        granted: balance.voucher_balance,
+                        topped_up: balance.cash_balance,
+                    }],
+                },
+                balance_quota_evidence(available),
+            )
+        }
+        Usage::Subscription(models) => {
+            let quotas = subscription_quotas(&models)?;
+            let evidence = subscription_quota_evidence(&models, known_model_ids);
+            (
+                AccountUsageValue::Subscription {
+                    level: None,
+                    quotas,
+                },
+                evidence,
+            )
+        }
     })
+}
+
+#[derive(Default)]
+struct ModelWindowEvidence {
+    current: Option<Option<QuotaWindowRestriction>>,
+    weekly: Option<Option<QuotaWindowRestriction>>,
+    saw_uninterpretable: bool,
+}
+
+fn subscription_quota_evidence(
+    models: &[ModelRemain],
+    known_model_ids: &BTreeSet<String>,
+) -> QueryQuotaEvidence {
+    let mut by_model: BTreeMap<&str, ModelWindowEvidence> = BTreeMap::new();
+    for model in models {
+        let model_id = model.model_name.as_str();
+        // Only exact catalog model IDs produce model-scoped restrictions.
+        // Wildcards, pool labels and display names never block models or the account.
+        if !known_model_ids.contains(model_id) {
+            continue;
+        }
+        let entry = by_model.entry(model_id).or_default();
+        let current_facts = WindowFacts {
+            start: model.start_time,
+            end: model.end_time,
+            status: model.current_interval_status,
+            remaining_percent: model.current_interval_remaining_percent,
+            total: model.current_interval_total_count,
+            reported_count: model.current_interval_usage_count,
+            boost: None,
+        };
+        let weekly_facts = WindowFacts {
+            start: model.weekly_start_time,
+            end: model.weekly_end_time,
+            status: model.current_weekly_status,
+            remaining_percent: model.current_weekly_remaining_percent,
+            total: model.current_weekly_total_count,
+            reported_count: model.current_weekly_usage_count,
+            boost: model.weekly_boost_permille,
+        };
+        for (facts, slot) in [
+            (current_facts, &mut entry.current),
+            (weekly_facts, &mut entry.weekly),
+        ] {
+            match facts.exhaustion() {
+                WindowEvidence::Absent => {}
+                WindowEvidence::Uninterpretable => entry.saw_uninterpretable = true,
+                WindowEvidence::Healthy => merge_window_slot(slot, None),
+                WindowEvidence::Exhausted { reset_at } => {
+                    merge_window_slot(
+                        slot,
+                        Some(QuotaWindowRestriction {
+                            reason: AccountQuotaRestrictionReason::Exhausted,
+                            reset_at,
+                        }),
+                    );
+                }
+            }
+        }
+    }
+    let mut windows = Vec::new();
+    let mut covered_model_reasons = Vec::new();
+    for (model_id, entry) in by_model {
+        for (prefix, slot) in [
+            ("minimax:current", entry.current),
+            ("minimax:weekly", entry.weekly),
+        ] {
+            if let Some(restriction) = slot {
+                windows.push(QuotaWindowObservation {
+                    scope_key: format!("{prefix}:{model_id}"),
+                    model_id: Some(model_id.to_owned()),
+                    restriction,
+                });
+            }
+        }
+        let saw_exhausted =
+            matches!(entry.current, Some(Some(_))) || matches!(entry.weekly, Some(Some(_)));
+        let saw_healthy = matches!(entry.current, Some(None)) || matches!(entry.weekly, Some(None));
+        if saw_exhausted || (saw_healthy && !entry.saw_uninterpretable) {
+            covered_model_reasons.push((
+                model_id.to_owned(),
+                AccountQuotaRestrictionReason::Exhausted,
+            ));
+        }
+    }
+    QueryQuotaEvidence {
+        windows,
+        covered_account_reasons: Vec::new(),
+        covered_model_reasons,
+    }
 }
 
 fn subscription_quotas(models: &[ModelRemain]) -> Result<Vec<AccountQuota>, UsageError> {
@@ -125,7 +236,76 @@ enum WindowObservation {
     Reading(WindowReading),
 }
 
+enum WindowEvidence {
+    Absent,
+    Uninterpretable,
+    Healthy,
+    Exhausted { reset_at: Option<i64> },
+}
+
 impl WindowFacts {
+    fn reset_at_secs(&self) -> Option<i64> {
+        let start = self.start.filter(|ms| *ms > 0);
+        let end = self.end.filter(|ms| *ms > 0);
+        let bounds = start.zip(end).filter(|(start, end)| end > start);
+        end.filter(|_| start.is_none() || bounds.is_some())
+            .and_then(ms_to_reset_secs)
+    }
+
+    /// Evaluates raw provider fields without display rounding or percentage inversion.
+    /// Both `remaining_percent` and legacy `usage_count` represent remaining quota.
+    fn exhaustion(self) -> WindowEvidence {
+        match self.status {
+            Some(3) => return WindowEvidence::Absent,
+            None if self.has_no_window() => return WindowEvidence::Absent,
+            None | Some(1 | 2) => {}
+            Some(_) => return WindowEvidence::Uninterpretable,
+        }
+        let reset_at = self.reset_at_secs();
+        match (self.remaining_percent, self.reported_count, self.total) {
+            (Some(remaining), _, _)
+                if !remaining.is_finite() || !(0.0..=100.0).contains(&remaining) =>
+            {
+                WindowEvidence::Uninterpretable
+            }
+            (Some(remaining), Some(count), Some(total)) if total > 0 && count <= total => {
+                if remaining == 0.0 && count > 0 {
+                    return WindowEvidence::Healthy;
+                }
+                if remaining > 0.0 && (count == 0 || self.status == Some(2)) {
+                    return WindowEvidence::Uninterpretable;
+                }
+                if remaining == 0.0 {
+                    WindowEvidence::Exhausted { reset_at }
+                } else {
+                    WindowEvidence::Healthy
+                }
+            }
+            (Some(remaining), _, _) => {
+                if remaining > 0.0 && self.status == Some(2) {
+                    WindowEvidence::Uninterpretable
+                } else if remaining == 0.0 {
+                    WindowEvidence::Exhausted { reset_at }
+                } else {
+                    WindowEvidence::Healthy
+                }
+            }
+            (None, Some(count), Some(total)) => {
+                if total == 0 || count > total {
+                    WindowEvidence::Uninterpretable
+                } else if count == 0 {
+                    WindowEvidence::Exhausted { reset_at }
+                } else if self.status == Some(2) {
+                    WindowEvidence::Uninterpretable
+                } else {
+                    WindowEvidence::Healthy
+                }
+            }
+            (None, _, _) if self.status == Some(2) => WindowEvidence::Exhausted { reset_at },
+            (None, _, _) => WindowEvidence::Uninterpretable,
+        }
+    }
+
     fn reading(self) -> WindowObservation {
         // 1 = finite, 2 = exhausted, 3 = unlimited (also used for absent
         // buckets). Neither unlimited nor an unknown status is a bar.
@@ -238,11 +418,14 @@ mod tests {
 
     #[test]
     fn minimax_balance_keeps_wire_precision_and_does_not_infer_currency() {
-        let value = usage_value(Usage::Balance(Balance {
-            available_amount: "9007199254740993.012345678901".into(),
-            cash_balance: "2.120000".into(),
-            voucher_balance: "0.000000000000001".into(),
-        }))
+        let (value, evidence) = usage_value_and_evidence(
+            Usage::Balance(Balance {
+                available_amount: "9007199254740993.012345678901".into(),
+                cash_balance: "2.120000".into(),
+                voucher_balance: "0.000000000000001".into(),
+            }),
+            &known_models(),
+        )
         .unwrap();
         assert_eq!(
             value,
@@ -255,6 +438,27 @@ mod tests {
                     topped_up: "2.120000".into(),
                 }],
             }
+        );
+        assert_eq!(evidence.windows[0].restriction, None);
+        assert_eq!(
+            evidence.covered_account_reasons,
+            vec![AccountQuotaRestrictionReason::InsufficientBalance]
+        );
+        let (_, exhausted) = usage_value_and_evidence(
+            Usage::Balance(Balance {
+                available_amount: "0.000000".into(),
+                cash_balance: "0".into(),
+                voucher_balance: "0".into(),
+            }),
+            &known_models(),
+        )
+        .unwrap();
+        assert_eq!(
+            exhausted.windows[0].restriction,
+            Some(QuotaWindowRestriction {
+                reason: AccountQuotaRestrictionReason::InsufficientBalance,
+                reset_at: None,
+            })
         );
     }
 
@@ -309,7 +513,8 @@ mod tests {
             let rows = serde_json::from_str(fixture).unwrap();
             assert!(
                 matches!(
-                    usage_value(Usage::Subscription(rows)).map_err(query_failure),
+                    usage_value_and_evidence(Usage::Subscription(rows), &known_models())
+                        .map_err(query_failure),
                     Err(AccountUsageQueryOutcome::Failed(AccountUsageFailure {
                         code: AccountUsageFailureCode::Query,
                         retryable: false,
@@ -369,11 +574,98 @@ mod tests {
         );
     }
 
+    #[test]
+    fn minimax_evidence_uses_remaining_direction_exact_model_ids_and_independent_windows() {
+        let rows: Vec<ModelRemain> = serde_json::from_str(
+            r#"[
+              {"model_name":"MiniMax-M*","start_time":1776355200000,"end_time":1776373200000,
+               "current_interval_status":2,"current_interval_remaining_percent":0},
+              {"model_name":"MiniMax M4","current_interval_status":2,"current_interval_remaining_percent":0},
+              {"model_name":"general","current_weekly_status":2,"current_weekly_remaining_percent":0},
+              {"model_name":"video","current_weekly_status":2,"current_weekly_remaining_percent":0},
+              {"model_name":"MiniMax-M4","start_time":1776355200000,"end_time":1776373200999,
+               "current_interval_status":2,"current_interval_remaining_percent":0,
+               "weekly_start_time":1777009600000,"weekly_end_time":1776614400999,
+               "current_weekly_total_count":1000,"current_weekly_usage_count":1000},
+              {"model_name":"MiniMax-M3.1-Flash","start_time":1776355200000,"end_time":1776373200000,
+               "current_interval_total_count":1000,"current_interval_usage_count":1,
+               "current_interval_remaining_percent":0,
+               "weekly_start_time":1776009600000,"weekly_end_time":1776614400000,
+               "current_weekly_status":2,"current_weekly_remaining_percent":5.0}
+            ]"#,
+        )
+        .unwrap();
+        let (_, evidence) =
+            usage_value_and_evidence(Usage::Subscription(rows), &known_models()).unwrap();
+        assert_eq!(
+            evidence.windows,
+            vec![
+                QuotaWindowObservation {
+                    scope_key: "minimax:current:MiniMax-M3.1-Flash".into(),
+                    model_id: Some("MiniMax-M3.1-Flash".into()),
+                    restriction: None,
+                },
+                QuotaWindowObservation {
+                    scope_key: "minimax:current:MiniMax-M4".into(),
+                    model_id: Some("MiniMax-M4".into()),
+                    restriction: Some(QuotaWindowRestriction {
+                        reason: AccountQuotaRestrictionReason::Exhausted,
+                        reset_at: Some(1_776_373_201),
+                    }),
+                },
+                QuotaWindowObservation {
+                    scope_key: "minimax:weekly:MiniMax-M4".into(),
+                    model_id: Some("MiniMax-M4".into()),
+                    restriction: None,
+                },
+            ]
+        );
+        assert_eq!(
+            evidence.covered_model_reasons,
+            vec![(
+                "MiniMax-M4".into(),
+                AccountQuotaRestrictionReason::Exhausted
+            )]
+        );
+        assert!(evidence.covered_account_reasons.is_empty());
+
+        let legacy_full: Vec<ModelRemain> = serde_json::from_str(
+            r#"[{"model_name":"MiniMax-M4","current_interval_total_count":100,"current_interval_usage_count":100}]"#,
+        )
+        .unwrap();
+        let (_, full_evidence) =
+            usage_value_and_evidence(Usage::Subscription(legacy_full), &known_models()).unwrap();
+        assert_eq!(full_evidence.windows[0].restriction, None);
+
+        let legacy_empty: Vec<ModelRemain> = serde_json::from_str(
+            r#"[{"model_name":"MiniMax-M4","current_interval_total_count":100,"current_interval_usage_count":0,"end_time":1776373200000}]"#,
+        )
+        .unwrap();
+        let (_, empty_evidence) =
+            usage_value_and_evidence(Usage::Subscription(legacy_empty), &known_models()).unwrap();
+        assert_eq!(
+            empty_evidence.windows[0].restriction,
+            Some(QuotaWindowRestriction {
+                reason: AccountQuotaRestrictionReason::Exhausted,
+                reset_at: Some(1_776_373_200),
+            })
+        );
+    }
+
+    fn known_models() -> BTreeSet<String> {
+        ["MiniMax-M4", "MiniMax-M3.1-Flash"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
     fn assert_plan(rows: Vec<ModelRemain>, expected: &[(AccountQuotaWindow, f64, Option<i64>)]) {
         let AccountUsageValue::Subscription {
             level: None,
             quotas,
-        } = usage_value(Usage::Subscription(rows)).unwrap()
+        } = usage_value_and_evidence(Usage::Subscription(rows), &known_models())
+            .unwrap()
+            .0
         else {
             panic!("expected a subscription without an inferred plan level");
         };

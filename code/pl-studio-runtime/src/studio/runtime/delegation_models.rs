@@ -21,6 +21,7 @@ impl StudioDelegationHandle<'_> {
     fn models(self) -> crate::session::delegation_models::DelegationModels {
         crate::session::delegation_models::DelegationModels {
             config: self.runtime.config_runtime.clone(),
+            account_usage: None,
             store: self.runtime.store.clone(),
             statistics: self.runtime.statistics.clone(),
             selection: None,
@@ -155,6 +156,7 @@ mod projection {
         Ok(Projection {
             models: DelegationModels {
                 config,
+                account_usage: None,
                 store,
                 statistics,
                 selection: None,

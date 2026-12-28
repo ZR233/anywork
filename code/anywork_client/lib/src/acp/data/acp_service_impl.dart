@@ -1962,7 +1962,11 @@ AcpAuthSnapshotView _immutableAuth(AcpAuthSnapshotView snapshot) =>
             connectionRevision: account.connectionRevision,
             connection: account.connection,
             usage: _immutableUsage(account.usage),
+            lastSuccessfulUsage: _immutableUsage(account.lastSuccessfulUsage),
             activeOperation: account.activeOperation,
+            quotaRestrictions: account.quotaRestrictions.isEmpty
+                ? const []
+                : List.unmodifiable(account.quotaRestrictions),
             state: account.state is AcpRequiredState
                 ? AcpRequiredState(
                     operationId:

@@ -13,11 +13,29 @@ use pl_model_wire::transport::HTTP_REQUEST_TIMEOUT;
 use pl_model_wire::wire_codec::WireCodec;
 use pl_protocol::PureError;
 use pl_protocol::Result;
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 /// A product-owned local check, called immediately before outbound model work.
 /// It must be synchronous and must not perform I/O or revoke admitted sends.
 pub type ModelRequestAdmission = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+
+/// Tracks one logical outbound model invocation across transport attempts.
+///
+/// Implementations observe provider outcomes without altering the returned error
+/// or blocking admission for already-bound sessions.
+pub trait ModelInvocationGuard: Send + Sync {
+    fn record_failure<'a>(
+        &'a self,
+        failure: &'a pl_protocol::ProviderFailure,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+    fn record_success(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+
+/// Product-owned observer invoked when a logical model request starts outbound work.
+pub trait ModelRequestObserver: Send + Sync {
+    fn begin(&self) -> Option<Box<dyn ModelInvocationGuard>>;
+}
 
 /// One frozen account/model route and its shared HTTP client.
 #[derive(Clone)]
@@ -37,6 +55,7 @@ pub struct ModelRuntime {
     pub(super) location_resolver: Option<Arc<dyn LocationResolver>>,
     pub(super) run_budget: Option<super::RunBudget>,
     pub(super) request_admission: Option<ModelRequestAdmission>,
+    pub(super) request_observer: Option<Arc<dyn ModelRequestObserver>>,
     context: crate::model::ModelContextResolution,
     pub(super) service_tier: Option<String>,
     pub(super) remote_compaction_policy: crate::config::RemoteCompactionPolicy,
@@ -87,6 +106,12 @@ impl ModelRuntime {
     /// Re-checks the host's current policy for this frozen route on each transport attempt.
     pub fn with_request_admission(mut self, admission: ModelRequestAdmission) -> Self {
         self.request_admission = Some(admission);
+        self
+    }
+
+    /// Observes logical outbound request outcomes without affecting route identity or admission.
+    pub fn with_request_observer(mut self, observer: Arc<dyn ModelRequestObserver>) -> Self {
+        self.request_observer = Some(observer);
         self
     }
 
@@ -172,6 +197,7 @@ impl ModelRuntime {
             location_resolver: None,
             run_budget: None,
             request_admission: None,
+            request_observer: None,
             billing_context: BillingContext {
                 account_id: crate::config::AccountId::new(account_id.clone())
                     .map_err(|error| PureError::ConfigError(error.to_string()))?,

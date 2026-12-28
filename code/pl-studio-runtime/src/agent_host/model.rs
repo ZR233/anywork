@@ -11,6 +11,7 @@ pub(crate) fn configured_model(
     instructions: std::sync::Arc<crate::instruction::InstructionCatalog>,
     config_owner: Option<&crate::config::ConfigRuntime>,
     checkpoint_history: crate::context_preparation::CheckpointHistory,
+    quota_observation: Option<super::quota::NativeQuotaObservation>,
 ) -> Result<RuntimeModel> {
     let key = model_identity(route);
     let runtime = match config_owner {
@@ -19,6 +20,17 @@ pub(crate) fn configured_model(
     };
     let runtime = match locations {
         Some(locations) => runtime.with_location_resolver(locations),
+        None => runtime,
+    };
+    let runtime = match quota_observation {
+        Some(observation) => runtime.with_request_observer(std::sync::Arc::new(
+            super::quota::AccountUsageObserver::new(
+                observation,
+                route.endpoint.protocol.clone(),
+                route.account_id.to_string(),
+                route.model.spec.metadata.model_id.clone(),
+            ),
+        )),
         None => runtime,
     };
     let model = ThreadModel::new(runtime, route.reasoning_config());

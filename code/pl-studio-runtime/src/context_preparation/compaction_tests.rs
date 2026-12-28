@@ -635,6 +635,7 @@ async fn larger_model_replays_history_directly_even_after_target_failure() -> Re
         instructions,
         None,
         Default::default(),
+        None,
     )?;
     let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread

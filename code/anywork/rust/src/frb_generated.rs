@@ -10546,6 +10546,35 @@ impl SseDecode for crate::api::studio::accounts::types::BridgeAccountQuotaDetail
     }
 }
 
+impl SseDecode for crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_reason = <crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason>::sse_decode(deserializer);
+        let mut var_modelId = <Option<String>>::sse_decode(deserializer);
+        let mut var_nextCheckAt = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pendingVerification = <bool>::sse_decode(deserializer);
+        return crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction {
+            reason: var_reason,
+            model_id: var_modelId,
+            next_check_at: var_nextCheckAt,
+            pending_verification: var_pendingVerification,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason::Exhausted,
+1 => crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason::Expired,
+2 => crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason::InsufficientBalance,
+            _ => unreachable!("Invalid variant for BridgeAccountQuotaRestrictionReason: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::accounts::types::BridgeAccountQuotaWindow {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -10873,6 +10902,9 @@ impl SseDecode for crate::api::studio::accounts::types::BridgeAccountUsageObserv
         let mut var_lastGood = <Option<
             crate::api::studio::accounts::types::BridgeAccountUsageSuccess,
         >>::sse_decode(deserializer);
+        let mut var_quotaRestrictions = <Vec<
+            crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction,
+        >>::sse_decode(deserializer);
         return crate::api::studio::accounts::types::BridgeAccountUsageObservation {
             account_id: var_accountId,
             query_revision: var_queryRevision,
@@ -10882,6 +10914,7 @@ impl SseDecode for crate::api::studio::accounts::types::BridgeAccountUsageObserv
             checked_at: var_checkedAt,
             failure: var_failure,
             last_good: var_lastGood,
+            quota_restrictions: var_quotaRestrictions,
         };
     }
 }
@@ -11234,8 +11267,14 @@ impl SseDecode for crate::api::studio::types::acp::BridgeAcpAuthAccount {
             <Option<crate::api::studio::types::acp::BridgeAcpUsageObservation>>::sse_decode(
                 deserializer,
             );
+        let mut var_lastSuccessfulUsage = <Option<
+            crate::api::studio::types::acp::BridgeAcpUsageObservation,
+        >>::sse_decode(deserializer);
         let mut var_activeOperation = <Option<
             crate::api::studio::types::acp::BridgeAcpAuthActiveOperation,
+        >>::sse_decode(deserializer);
+        let mut var_quotaRestrictions = <Vec<
+            crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction,
         >>::sse_decode(deserializer);
         return crate::api::studio::types::acp::BridgeAcpAuthAccount {
             account_id: var_accountId,
@@ -11243,7 +11282,9 @@ impl SseDecode for crate::api::studio::types::acp::BridgeAcpAuthAccount {
             connection: var_connection,
             state: var_state,
             usage: var_usage,
+            last_successful_usage: var_lastSuccessfulUsage,
             active_operation: var_activeOperation,
+            quota_restrictions: var_quotaRestrictions,
         };
     }
 }
@@ -27892,6 +27933,18 @@ impl SseDecode for Vec<crate::api::studio::accounts::types::BridgeAccountQuotaDe
     }
 }
 
+impl SseDecode for Vec<crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::studio::types::settings::BridgeAccountSettingsDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -34255,6 +34308,63 @@ impl
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.reason.into_into_dart().into_dart(),
+            self.model_id.into_into_dart().into_dart(),
+            self.next_check_at.into_into_dart().into_dart(),
+            self.pending_verification.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction,
+    > for crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction
+{
+    fn into_into_dart(
+        self,
+    ) -> crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Exhausted => 0.into_dart(),
+            Self::Expired => 1.into_dart(),
+            Self::InsufficientBalance => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason,
+    > for crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason
+{
+    fn into_into_dart(
+        self,
+    ) -> crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
     for crate::api::studio::accounts::types::BridgeAccountQuotaWindow
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -34570,6 +34680,7 @@ impl flutter_rust_bridge::IntoDart
             self.checked_at.into_into_dart().into_dart(),
             self.failure.into_into_dart().into_dart(),
             self.last_good.into_into_dart().into_dart(),
+            self.quota_restrictions.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -34959,7 +35070,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::acp::BridgeAcp
             self.connection.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
             self.usage.into_into_dart().into_dart(),
+            self.last_successful_usage.into_into_dart().into_dart(),
             self.active_operation.into_into_dart().into_dart(),
+            self.quota_restrictions.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -56751,6 +56864,29 @@ impl SseEncode for crate::api::studio::accounts::types::BridgeAccountQuotaDetail
     }
 }
 
+impl SseEncode for crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason>::sse_encode(
+            self.reason,
+            serializer,
+        );
+        <Option<String>>::sse_encode(self.model_id, serializer);
+        <Option<i64>>::sse_encode(self.next_check_at, serializer);
+        <bool>::sse_encode(self.pending_verification, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(match self {crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason::Exhausted => { 0 }
+crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason::Expired => { 1 }
+crate::api::studio::types::account_quota::BridgeAccountQuotaRestrictionReason::InsufficientBalance => { 2 }
+ _ => { unimplemented!(""); }}, serializer);
+    }
+}
+
 impl SseEncode for crate::api::studio::accounts::types::BridgeAccountQuotaWindow {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -57015,6 +57151,10 @@ impl SseEncode for crate::api::studio::accounts::types::BridgeAccountUsageObserv
         );
         <Option<crate::api::studio::accounts::types::BridgeAccountUsageSuccess>>::sse_encode(
             self.last_good,
+            serializer,
+        );
+        <Vec<crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction>>::sse_encode(
+            self.quota_restrictions,
             serializer,
         );
     }
@@ -57289,8 +57429,16 @@ impl SseEncode for crate::api::studio::types::acp::BridgeAcpAuthAccount {
         <Option<crate::api::studio::types::acp::BridgeAcpUsageObservation>>::sse_encode(
             self.usage, serializer,
         );
+        <Option<crate::api::studio::types::acp::BridgeAcpUsageObservation>>::sse_encode(
+            self.last_successful_usage,
+            serializer,
+        );
         <Option<crate::api::studio::types::acp::BridgeAcpAuthActiveOperation>>::sse_encode(
             self.active_operation,
+            serializer,
+        );
+        <Vec<crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction>>::sse_encode(
+            self.quota_restrictions,
             serializer,
         );
     }
@@ -70127,6 +70275,18 @@ impl SseEncode for Vec<crate::api::studio::accounts::types::BridgeAccountQuotaDe
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::studio::accounts::types::BridgeAccountQuotaDetail>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::account_quota::BridgeAccountQuotaRestriction>::sse_encode(
                 item, serializer,
             );
         }

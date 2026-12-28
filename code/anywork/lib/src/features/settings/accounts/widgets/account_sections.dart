@@ -148,36 +148,98 @@ class AccountFacts extends StatelessWidget {
 }
 
 class AccountInlineError extends StatelessWidget {
-  const AccountInlineError({required this.message, this.onRetry, super.key});
+  const AccountInlineError({
+    required this.message,
+    this.onRetry,
+    this.callout = false,
+    super.key,
+  });
   final String message;
   final VoidCallback? onRetry;
+  final bool callout;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    child: Wrap(
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        Icon(
-          Icons.error_outline,
-          size: 18,
-          color: Theme.of(context).colorScheme.error,
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final l10n = AppLocalizations.of(context);
+    if (callout) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.errorContainer,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: scheme.error.withValues(alpha: 0.25)),
         ),
-        Text(
-          message,
-          style: Theme.of(context).textTheme.bodyMedium
-              ?.copyWith(color: Theme.of(context).colorScheme.error),
-        ),
-        if (onRetry != null)
-          TextButton(
-            onPressed: onRetry,
-            child: Text(AppLocalizations.of(context).accountsRetry),
+        child: Padding(
+          padding: const EdgeInsets.all(13),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(Icons.error_outline, size: 17, color: scheme.error),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      message,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontSize: 13,
+                        height: 1.45,
+                        color: scheme.onErrorContainer,
+                      ),
+                    ),
+                    if (onRetry != null) ...[
+                      const SizedBox(height: 6),
+                      InkWell(
+                        onTap: onRetry,
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                            l10n.accountsRetry,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  fontSize: 13,
+                                  color: scheme.error,
+                                  fontWeight: FontWeight.w600,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: scheme.error,
+                                ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ),
-      ],
-    ),
-  );
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          Icon(Icons.error_outline, size: 18, color: scheme.error),
+          Text(
+            message,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: scheme.error),
+          ),
+          if (onRetry != null)
+            TextButton(onPressed: onRetry, child: Text(l10n.accountsRetry)),
+        ],
+      ),
+    );
+  }
 }
 
 /// Controller owns only Flutter editing geometry/composing, never a business draft.
@@ -194,6 +256,8 @@ class AccountRawTextField extends StatefulWidget {
     this.hint,
     this.suffix,
     this.prefixIcon,
+    this.suffixIcon,
+    this.decoration,
     this.focusNode,
     super.key,
   });
@@ -207,6 +271,8 @@ class AccountRawTextField extends StatefulWidget {
   final String? hint;
   final String? suffix;
   final Widget? prefixIcon;
+  final Widget? suffixIcon;
+  final InputDecoration? decoration;
   final FocusNode? focusNode;
 
   @override
@@ -264,32 +330,34 @@ class _AccountRawTextFieldState extends State<AccountRawTextField> {
       maxLines: widget.maxLines,
       keyboardType: widget.keyboardType,
       style: Theme.of(context).textTheme.bodyLarge,
-      decoration: InputDecoration(
-        labelStyle: Theme.of(context).textTheme.bodyLarge,
-        prefixIcon: widget.prefixIcon,
-        labelText: widget.label,
-        hintText: widget.hint,
-        suffixText: widget.suffix,
-        errorText: widget.value.error,
-        helperText: widget.value.helper,
-        errorMaxLines: 4,
-        helperMaxLines: 4,
-        suffixIcon: widget.obscure
-            ? IconButton(
-                tooltip: _reveal
-                    ? AppLocalizations.of(context).accountsHideCredential
-                    : AppLocalizations.of(context).accountsShowCredential,
-                onPressed: widget.enabled
-                    ? () => setState(() => _reveal = !_reveal)
-                    : null,
-                icon: Icon(
-                  _reveal
-                      ? Icons.visibility_off_outlined
-                      : Icons.visibility_outlined,
-                ),
-              )
-            : null,
-      ),
+      decoration:
+          widget.decoration ??
+          InputDecoration(
+            labelStyle: Theme.of(context).textTheme.bodyLarge,
+            prefixIcon: widget.prefixIcon,
+            labelText: widget.label,
+            hintText: widget.hint,
+            suffixText: widget.suffix,
+            errorText: widget.value.error,
+            helperText: widget.value.helper,
+            errorMaxLines: 4,
+            helperMaxLines: 4,
+            suffixIcon: widget.obscure
+                ? IconButton(
+                    tooltip: _reveal
+                        ? AppLocalizations.of(context).accountsHideCredential
+                        : AppLocalizations.of(context).accountsShowCredential,
+                    onPressed: widget.enabled
+                        ? () => setState(() => _reveal = !_reveal)
+                        : null,
+                    icon: Icon(
+                      _reveal
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                    ),
+                  )
+                : widget.suffixIcon,
+          ),
     ),
   );
 }

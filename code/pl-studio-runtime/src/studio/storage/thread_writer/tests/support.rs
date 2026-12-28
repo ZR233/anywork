@@ -167,6 +167,10 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         recovery: crate::studio::StudioRecoveryRegistry::new(),
         directory_state: events.clone(),
         config_runtime: config.clone(),
+        account_usage: crate::studio::runtime::AccountUsageRuntime::new(
+            store.product().clone(),
+            config.clone(),
+        ),
         instructions: crate::config::test_instructions(),
         builtin_agents: crate::config::test_builtin_agents(),
         mcp_connector: pl_tool::mcp::McpConnector::default(),

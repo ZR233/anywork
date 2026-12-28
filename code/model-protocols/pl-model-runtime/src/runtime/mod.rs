@@ -31,7 +31,8 @@ pub use billing::{
     model_sub_attempt_id, model_sub_attempt_receipt,
 };
 pub use client::{
-    ModelRequestAdmission, ModelRuntime, NativeCompactionCheckpoint, RemoteCompaction,
+    ModelInvocationGuard, ModelRequestAdmission, ModelRequestObserver, ModelRuntime,
+    NativeCompactionCheckpoint, RemoteCompaction,
 };
 pub use clock::InferenceClock;
 pub use invocation_context::ModelInvocationContext;

@@ -175,6 +175,7 @@ impl ConfigRuntime {
                     error.into()
                 }
             })?;
+        let usage_query_revision = snapshot.usage_query_revision(&route.account_id);
         Ok(ResolvedAgentProfile {
             config: snapshot.config,
             revision: snapshot.revision,
@@ -182,6 +183,7 @@ impl ConfigRuntime {
             binding: profile.binding.clone(),
             profile: profile.freeze_native()?,
             route,
+            usage_query_revision,
         })
     }
 

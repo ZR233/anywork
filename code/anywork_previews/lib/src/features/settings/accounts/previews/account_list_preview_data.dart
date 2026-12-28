@@ -13,6 +13,9 @@ final class AccountListPreviewData {
     this.canAdd = true,
     this.canRefresh = false,
     this.error,
+    this.selected,
+    this.drawerOpen = false,
+    this.disabledExpanded = true,
   });
 
   final List<AccountRowPresentation> rows;
@@ -24,31 +27,66 @@ final class AccountListPreviewData {
   final bool canAdd;
   final bool canRefresh;
   final String? error;
+  final AccountDisplayKey? selected;
+  final bool drawerOpen;
+  final bool disabledExpanded;
 
   AccountsListPresentation get presentation {
-    final acpCount = rows
-        .where((row) => row.key.kind == AccountKind.acp)
-        .length;
-    final nativeCount = rows
-        .where((row) => row.key.kind == AccountKind.native)
-        .length;
-    final upgradableCount = rows
-        .where(
-          (row) => switch (row.content) {
-            AcpAccountRowContent(:final upgrade) =>
-              upgrade?.phase == AcpUpgradePhase.updateAvailable,
-            _ => false,
-          },
-        )
-        .length;
+    final enabledMembers = <AccountDisplayKey>[];
+    final disabledMembers = <AccountDisplayKey>[];
+    var acpCount = 0;
+    var nativeCount = 0;
+    var subscriptionCount = 0;
+    var meteredCount = 0;
+    var noChargeCount = 0;
+    var unknownBillingCount = 0;
+    var upgradableCount = 0;
+    for (final row in rows) {
+      if (row.enabled == false) {
+        disabledMembers.add(row.key);
+      } else {
+        enabledMembers.add(row.key);
+      }
+      if (row.key.kind == AccountKind.acp) {
+        acpCount++;
+      } else {
+        nativeCount++;
+      }
+      final billing = switch (row.content) {
+        NativeAccountRowContent(:final billing) => billing,
+        AcpAccountRowContent(:final billing) => billing,
+      };
+      switch (billing) {
+        case AccountBilling.subscription:
+          subscriptionCount++;
+        case AccountBilling.metered:
+          meteredCount++;
+        case AccountBilling.noCharge:
+          noChargeCount++;
+        case AccountBilling.unknown:
+          unknownBillingCount++;
+      }
+      final upgradable = switch (row.content) {
+        AcpAccountRowContent(:final upgrade) =>
+          upgrade?.phase == AcpUpgradePhase.updateAvailable,
+        _ => false,
+      };
+      if (upgradable) upgradableCount++;
+    }
     return AccountsListPresentation(
-      members: [for (final row in rows) row.key],
+      members: [...enabledMembers, ...disabledMembers],
+      disabledMembers: disabledMembers,
       phase: phase,
       search: search,
       category: category,
       totalCount: rows.length,
       acpCount: acpCount,
       nativeCount: nativeCount,
+      subscriptionCount: subscriptionCount,
+      meteredCount: meteredCount,
+      noChargeCount: noChargeCount,
+      unknownBillingCount: unknownBillingCount,
+      disabledCount: disabledMembers.length,
       upgradableCount: upgradableCount,
       searchHasNoResults: searchHasNoResults,
       refreshing: refreshing,
@@ -62,6 +100,10 @@ final class AccountListPreviewData {
     List<AccountRowPresentation>? rows,
     AccountListCategory? category,
     bool? refreshing,
+    AccountDisplayKey? selected,
+    bool clearSelected = false,
+    bool? drawerOpen,
+    bool? disabledExpanded,
   }) => AccountListPreviewData(
     rows: rows ?? this.rows,
     phase: phase,
@@ -72,5 +114,8 @@ final class AccountListPreviewData {
     canAdd: canAdd,
     canRefresh: canRefresh,
     error: error,
+    selected: clearSelected ? null : (selected ?? this.selected),
+    drawerOpen: drawerOpen ?? this.drawerOpen,
+    disabledExpanded: disabledExpanded ?? this.disabledExpanded,
   );
 }

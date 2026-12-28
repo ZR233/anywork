@@ -1,3 +1,4 @@
+pub mod account_quota;
 pub mod acp;
 pub mod acp_business;
 pub mod acp_detection;
@@ -29,6 +30,7 @@ pub mod thread_stream;
 pub mod updater;
 pub mod worktree;
 
+pub use account_quota::*;
 pub use acp::*;
 pub use acp_business::*;
 pub use acp_detection::*;

@@ -30,6 +30,31 @@ pub struct AccountUsageSettingPayload {
 pub struct AccountUsageSettingBinding {
     pub query_identity: String,
     pub observation: AccountUsageObservation,
+    /// Private recovery progress aligned 1-to-1 with `observation.quota_restrictions`.
+    /// Omitted when empty so existing caches stay unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_recovery: Vec<AccountQuotaRecoveryState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountQuotaRestrictionSource {
+    Query,
+    ModelCall,
+}
+
+/// Private persistence metadata for one quota restriction entry.
+/// Never contains credentials, raw provider error bodies or task handles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountQuotaRecoveryState {
+    pub scope_key: String,
+    pub source: AccountQuotaRestrictionSource,
+    pub observed_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<i64>,
+    #[serde(default)]
+    pub backoff_attempts: u32,
 }
 
 /// Parses and validates a current payload. Account ids must be valid and unique so an
@@ -45,6 +70,31 @@ fn validate_bindings(accounts: &[AccountUsageSettingBinding]) -> Result<()> {
     for binding in accounts {
         let id = AccountId::new(&binding.observation.account_id)?;
         ensure!(seen.insert(id), "duplicate account usage cache identity");
+        for restriction in &binding.observation.quota_restrictions {
+            if let Some(model_id) = &restriction.model_id {
+                ensure!(
+                    !model_id.trim().is_empty(),
+                    "account quota restriction modelId must not be blank"
+                );
+            }
+        }
+        if !binding.quota_recovery.is_empty() {
+            ensure!(
+                binding.quota_recovery.len() == binding.observation.quota_restrictions.len(),
+                "account quota recovery metadata length mismatch"
+            );
+            let mut scopes = BTreeSet::new();
+            for recovery in &binding.quota_recovery {
+                ensure!(
+                    !recovery.scope_key.trim().is_empty(),
+                    "account quota recovery scopeKey must not be blank"
+                );
+                ensure!(
+                    scopes.insert(recovery.scope_key.as_str()),
+                    "duplicate account quota recovery scopeKey"
+                );
+            }
+        }
     }
     Ok(())
 }

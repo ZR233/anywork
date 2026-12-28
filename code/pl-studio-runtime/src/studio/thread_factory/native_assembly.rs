@@ -217,6 +217,7 @@ impl StudioThreadFactory {
         &self,
         thread_id: &str,
         route: &ResolvedModelRoute,
+        usage_query_revision: Option<u64>,
         availability: NativeModelAvailability,
     ) -> Result<Option<any_agent::thread::RuntimeModel>, ThreadAssemblyError> {
         match availability {
@@ -228,6 +229,12 @@ impl StudioThreadFactory {
                 self.services.instructions.clone(),
                 Some(&self.services.config_runtime),
                 self.checkpoint_history(thread_id),
+                usage_query_revision.map(|query_revision| {
+                    crate::agent_host::quota::NativeQuotaObservation {
+                        account_usage: self.services.account_usage.clone(),
+                        query_revision,
+                    }
+                }),
             )
             .map(Some)
             .map_err(|error| resource_error("prepare Native model binding", error)),

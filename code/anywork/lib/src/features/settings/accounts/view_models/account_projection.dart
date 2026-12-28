@@ -137,20 +137,52 @@ void releaseAccountDemand(AccountDemand? demand) {
   );
 }
 
+/// Maps SDK quota restrictions strictly verbatim. Never infers status from
+/// remaining percentages, balance strings, low-quota flags, or local clock.
+List<AccountQuotaRestrictionPresentation> projectQuotaRestrictions(
+  List<AccountQuotaRestriction> restrictions,
+  AccountStrings strings,
+) => [
+  for (final item in restrictions)
+    AccountQuotaRestrictionPresentation(
+      reason: switch (item.reason) {
+        AccountQuotaRestrictionReason.exhausted =>
+          AccountQuotaRestrictionReasonPresentation.exhausted,
+        AccountQuotaRestrictionReason.expired =>
+          AccountQuotaRestrictionReasonPresentation.expired,
+        AccountQuotaRestrictionReason.insufficientBalance =>
+          AccountQuotaRestrictionReasonPresentation.insufficientBalance,
+      },
+      modelId: item.modelId,
+      nextCheckAt: item.nextCheckAt,
+      nextCheckLabel: item.nextCheckAt == null || item.nextCheckAt! <= 0
+          ? null
+          : strings.date(item.nextCheckAt),
+      pendingVerification: item.pendingVerification,
+    ),
+];
+
 AccountUsagePresentation projectUsage(
   AccountSummary summary,
   AccountResource<Map<NativeAccountIdentity, AccountUsageObservation>> resource,
   Map<NativeAccountIdentity, StudioFailure> queryFailures,
   AccountStrings strings,
 ) {
-  if (summary.chatgptConnection != null) {
-    return const AccountUsagePresentation(phase: AccountQueryPhase.unsupported);
-  }
   final identity = summary.identity as NativeAccountIdentity;
   final candidate = resource.value?[identity];
   final usage = candidate?.queryRevision == summary.usageQueryRevision
       ? candidate
       : null;
+  final quotaRestrictions = projectQuotaRestrictions(
+    resource.stale ? const [] : usage?.quotaRestrictions ?? const [],
+    strings,
+  );
+  if (summary.chatgptConnection != null) {
+    return AccountUsagePresentation(
+      phase: AccountQueryPhase.unsupported,
+      quotaRestrictions: quotaRestrictions,
+    );
+  }
   final success = usage?.lastGood;
   final value = success?.value;
   final transport = queryFailures[identity];
@@ -233,6 +265,7 @@ AccountUsagePresentation projectUsage(
         (transport != null ||
             usage?.failure?.retryable == true ||
             resource.failure?.retryable == true),
+    quotaRestrictions: quotaRestrictions,
   );
 }
 
@@ -273,52 +306,76 @@ AcpUsagePresentation projectAcpUsage({
       strings['acpUsage.noLimits'],
     AcpUsageReadyView() => null,
   };
+  final allowsLastGood =
+      usage is AcpUsageFailedView || usage is AcpUsageUnavailableView;
+  final lastGoodObs = allowsLastGood ? account?.lastSuccessfulUsage : null;
+  final lastGoodState = lastGoodObs?.state;
   return AcpUsagePresentation(
     status: status,
     busy: busy,
     queried: observation != null,
+    failed: usage is AcpUsageFailedView,
+    lastSuccessfulUsage:
+        lastGoodObs != null && lastGoodState is AcpUsageReadyView
+        ? AcpLastSuccessfulUsagePresentation(
+            groups: _projectAcpQuotaGroups(lastGoodState.groups, strings),
+            updatedLabel: strings.date(lastGoodObs.checkedAt),
+          )
+        : null,
+    quotaRestrictions: projectQuotaRestrictions(
+      account?.quotaRestrictions ?? const [],
+      strings,
+    ),
     updatedLabel: observation == null
         ? null
         : strings.date(observation.checkedAt),
     groups: switch (usage) {
-      AcpUsageReadyView(:final groups) => [
-        for (final group in groups)
-          AccountQuotaGroupPresentation(
-            name: group.name,
-            emptyLabel: group.limits.isEmpty
-                ? strings['acpUsage.noActiveLimits']
-                : null,
-            quotas: [
-              for (final limit in group.limits)
-                AccountQuotaPresentation(
-                  label: limit.label,
-                  remaining: switch (limit.remaining) {
-                    AcpQuotaPercentageView(:final value) => '$value%',
-                    AcpQuotaUnitsView(:final value) => '$value',
-                    AcpQuotaUnknownView() => strings['acpUsage.unknown'],
-                    AcpQuotaDisabledView() => strings['acpUsage.disabled'],
-                  },
-                  remainingFraction: switch (limit.remaining) {
-                    AcpQuotaPercentageView(:final value) => value / 100,
-                    AcpQuotaUnitsView() ||
-                    AcpQuotaUnknownView() ||
-                    AcpQuotaDisabledView() => null,
-                  },
-                  resetLabel: limit.nextResetAt == null
-                      ? null
-                      : strings.date(limit.nextResetAt),
-                  low: switch (limit.remaining) {
-                    AcpQuotaPercentageView(:final value) => value <= 10,
-                    _ => false,
-                  },
-                ),
-            ],
-          ),
-      ],
+      AcpUsageReadyView(:final groups) => _projectAcpQuotaGroups(
+        groups,
+        strings,
+      ),
       _ => const [],
     },
   );
 }
+
+List<AccountQuotaGroupPresentation> _projectAcpQuotaGroups(
+  List<AcpQuotaGroupView> groups,
+  AccountStrings strings,
+) => [
+  for (final group in groups)
+    AccountQuotaGroupPresentation(
+      name: group.name,
+      emptyLabel: group.limits.isEmpty
+          ? strings['acpUsage.noActiveLimits']
+          : null,
+      quotas: [
+        for (final limit in group.limits)
+          AccountQuotaPresentation(
+            label: limit.label,
+            remaining: switch (limit.remaining) {
+              AcpQuotaPercentageView(:final value) => '$value%',
+              AcpQuotaUnitsView(:final value) => '$value',
+              AcpQuotaUnknownView() => strings['acpUsage.unknown'],
+              AcpQuotaDisabledView() => strings['acpUsage.disabled'],
+            },
+            remainingFraction: switch (limit.remaining) {
+              AcpQuotaPercentageView(:final value) => value / 100,
+              AcpQuotaUnitsView() ||
+              AcpQuotaUnknownView() ||
+              AcpQuotaDisabledView() => null,
+            },
+            resetLabel: limit.nextResetAt == null
+                ? null
+                : strings.date(limit.nextResetAt),
+            low: switch (limit.remaining) {
+              AcpQuotaPercentageView(:final value) => value <= 10,
+              _ => false,
+            },
+          ),
+      ],
+    ),
+];
 
 String formatInstallBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';

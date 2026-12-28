@@ -59,13 +59,98 @@ impl AcpAccountRuntime {
 
     pub(crate) fn new(
         paths: StudioPaths,
+        settings: pl_studio_storage::settings::SettingsStore,
         config: ConfigRuntime,
         source: Executor,
         mcp_source: crate::host_mcp_assets::HostMcpSource,
     ) -> Self {
         Self {
-            inner: Arc::new(AcpAccountInner::new(paths, config, source, mcp_source)),
+            inner: Arc::new(AcpAccountInner::new(
+                paths, settings, config, source, mcp_source,
+            )),
         }
+    }
+
+    /// 从产品 `SettingsStore` 恢复与当前连接身份匹配的 ACP 额度限制；
+    /// 未知格式或损坏数据返回错误且保留原值不覆盖。
+    pub(crate) fn load_quota_state(&self) -> Result<()> {
+        let raw = self.inner.settings.get(super::quota::STORAGE_KEY);
+        let payload = match raw.as_deref() {
+            Some(raw) => Some(super::quota::parse_persisted(raw)?),
+            None => None,
+        };
+        let mut notify = false;
+        if let Some(payload) = payload {
+            self.inner.config.with_acp_snapshot(|_, config| {
+                let mut registry = self.inner.lock();
+                if registry.quota_load_ok {
+                    return;
+                }
+                let mut evicted = false;
+                let mut changed = false;
+                for entry in payload.accounts {
+                    let Some(definition) = config.definitions.get(&entry.account_id) else {
+                        evicted = true;
+                        continue;
+                    };
+                    let expected_identity =
+                        super::quota::connection_identity(&definition.definition);
+                    let Some(slot) = registry
+                        .slots
+                        .get_mut(&entry.account_id)
+                        .filter(|slot| !slot.retired)
+                    else {
+                        evicted = true;
+                        continue;
+                    };
+                    if slot.quota_identity != entry.connection_identity
+                        || expected_identity != entry.connection_identity
+                        || entry.restrictions.is_empty()
+                    {
+                        evicted = true;
+                        continue;
+                    }
+                    slot.quota_restrictions = entry.restrictions;
+                    slot.quota_recovery = super::quota::QuotaRecoveryState {
+                        observed_at: Some(entry.observed_at),
+                        next_attempt_at: entry.next_attempt_at,
+                        backoff_attempts: entry.backoff_attempts,
+                        paused: entry.paused,
+                    };
+                    if super::quota::sync_next_check_at(
+                        &mut slot.quota_restrictions,
+                        &slot.quota_recovery,
+                    ) {
+                        evicted = true;
+                    }
+                    changed = true;
+                }
+                registry.quota_load_ok = true;
+                if evicted {
+                    registry.quota_persist_seq = registry.quota_persist_seq.saturating_add(1);
+                }
+                if changed {
+                    registry.bump();
+                    notify = true;
+                }
+            })?;
+        } else {
+            let mut registry = self.inner.lock();
+            registry.quota_load_ok = true;
+        }
+        if notify {
+            self.inner.notify();
+        }
+        Ok(())
+    }
+
+    /// 纯内存读取：真实 ACP 内部账号 ID（无 `acp:` 前缀）在指定模型上是否受额度限制。
+    pub(crate) fn quota_blocked(&self, account_id: &str, model_id: &str) -> bool {
+        let registry = self.inner.lock();
+        let Some(slot) = registry.slots.get(account_id).filter(|slot| !slot.retired) else {
+            return false;
+        };
+        super::quota::is_blocked(&slot.quota_restrictions, model_id)
     }
 
     /// 安装 Settings 提交观察者，并立即取得当前 canonical 快照的接入身份。
@@ -75,6 +160,7 @@ impl AcpAccountRuntime {
         config.install_settings_observer(Arc::new(AcpSettingsObserver {
             inner: Arc::downgrade(&self.inner),
         }))?;
+        self.load_quota_state()?;
         self.start_lifecycle_driver();
         Ok(())
     }
@@ -110,6 +196,7 @@ impl AcpAccountRuntime {
                 config,
                 request,
                 true,
+                false,
                 Some(ConfigurationRefresh::Settings {
                     force: force_refresh,
                 }),
@@ -200,6 +287,7 @@ impl AcpAccountRuntime {
                             config,
                             request,
                             true,
+                            false,
                             Some(ConfigurationRefresh::Models { previous }),
                         )
                     })??;
@@ -691,7 +779,15 @@ impl AcpAccountInner {
         config: &AcpDefinitionsSnapshot,
         request: StartAcpAuthRequest,
     ) -> Result<AcpAccountAcceptance> {
-        Self::admit_operation(inner, settings_revision, config, request, false, None)
+        Self::admit_operation(
+            inner,
+            settings_revision,
+            config,
+            request,
+            false,
+            false,
+            None,
+        )
     }
 
     pub(super) fn admit_background(
@@ -700,7 +796,16 @@ impl AcpAccountInner {
         config: &AcpDefinitionsSnapshot,
         request: StartAcpAuthRequest,
     ) -> Result<AcpAccountAcceptance> {
-        Self::admit_operation(inner, settings_revision, config, request, true, None)
+        Self::admit_operation(inner, settings_revision, config, request, true, false, None)
+    }
+
+    pub(super) fn admit_quota_recheck(
+        inner: Arc<Self>,
+        settings_revision: u64,
+        config: &AcpDefinitionsSnapshot,
+        request: StartAcpAuthRequest,
+    ) -> Result<AcpAccountAcceptance> {
+        Self::admit_operation(inner, settings_revision, config, request, true, true, None)
     }
 
     fn admit_operation(
@@ -709,6 +814,7 @@ impl AcpAccountInner {
         config: &AcpDefinitionsSnapshot,
         request: StartAcpAuthRequest,
         background: bool,
+        quota_recheck: bool,
         configuration_refresh: Option<ConfigurationRefresh>,
     ) -> Result<AcpAccountAcceptance> {
         let Some(account) = config.definitions.get(&request.account_id).cloned() else {
@@ -835,6 +941,9 @@ impl AcpAccountInner {
             generation,
             // 冻结准入意图：后续快照投影与收尾裁决都以此为准，不回读 state。
             action: request.action.clone(),
+            is_quota_recheck: quota_recheck,
+            cancel_on_auth_required: quota_recheck,
+            auth_required_aborted: AtomicBool::new(false),
             cancel: tokio_util::sync::CancellationToken::new(),
             cancel_requested: AtomicBool::new(false),
             authentication,
@@ -853,13 +962,17 @@ impl AcpAccountInner {
                 && matches!(slot.state, AcpAuthState::Verified { .. })
                 && matches!(slot.lifecycle.state, crate::AcpConnectionState::Ready);
             slot.operation = Some(Arc::clone(&operation));
-            slot.connection_requested = true;
+            if !quota_recheck {
+                slot.connection_requested = true;
+            }
             if !preserve_verified {
                 slot.state = initial;
             }
             // An explicit check/login supersedes a scheduled initial check, without a second
             // command identity or a second process. Background work has no public dedup entry.
-            slot.background_scheduled = true;
+            if !quota_recheck {
+                slot.background_scheduled = true;
+            }
             if !background {
                 slot.lifecycle.retry_at = None;
                 if !matches!(slot.lifecycle.state, crate::AcpConnectionState::Ready) {
@@ -940,6 +1053,9 @@ mod tests {
             connection_revision: frozen_revision,
             generation,
             action,
+            is_quota_recheck: false,
+            cancel_on_auth_required: false,
+            auth_required_aborted: AtomicBool::new(false),
             cancel: CancellationToken::new(),
             cancel_requested: AtomicBool::new(false),
             authentication: sender,
@@ -1008,12 +1124,10 @@ mod tests {
                 "account",
                 generation,
                 revision,
-                AcpAuthState::Verified {
+                super::super::registry::OperationOutcome::terminal(AcpAuthState::Verified {
                     checked_at: 1,
                     server: None,
-                },
-                None,
-                None,
+                }),
             );
             runtime.shutdown_runtime().await?;
             drop(home);
@@ -1060,12 +1174,10 @@ mod tests {
             "account",
             generation,
             frozen_revision,
-            AcpAuthState::Verified {
+            super::super::registry::OperationOutcome::terminal(AcpAuthState::Verified {
                 checked_at: 1,
                 server: None,
-            },
-            None,
-            None,
+            }),
         );
         runtime.shutdown_runtime().await?;
         Ok(())
@@ -1082,12 +1194,10 @@ mod tests {
             "account",
             generation,
             revision,
-            AcpAuthState::Verified {
+            super::super::registry::OperationOutcome::terminal(AcpAuthState::Verified {
                 checked_at: 20,
                 server: None,
-            },
-            None,
-            None,
+            }),
         );
         let advanced = runtime.accounts.acp_accounts.inner.lock().revision;
         assert!(advanced > snapshot_revision);

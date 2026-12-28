@@ -3369,6 +3369,7 @@
   "accountsChatGptWaitingBrowser": "Complete sign-in in your browser.",
   "accountsChatGptChecking": "Verifying the ChatGPT connection…",
   "accountsChatGptConnected": "ChatGPT plan authorized",
+  "accountsAuthorizedBadge": "Authorized",
   "accountsChatGptPermissionMissing": "Connected without plan access",
   "accountsChatGptCancelled": "Sign-in was cancelled.",
   "accountsChatGptAuthorizationDenied": "ChatGPT did not grant authorization.",
@@ -5249,5 +5250,40 @@
   "sessionReferenceLimit": "Reference up to 16 sessions per message",
   "sessionReferenceUnknownProject": "Project unavailable",
   "sessionReferenceCurrentProject": "This project",
-  "sessionReferenceOtherProjects": "Other projects"
+  "sessionReferenceOtherProjects": "Other projects",
+  "accountsNameColumn": "Account",
+  "accountsBillingColumn": "Billing",
+  "accountsStateColumn": "Status",
+  "accountsUsageColumn": "Balance / Remaining",
+  "accountsDisabledGroup": "Disabled",
+  "accountsInspectorTitle": "Account details",
+  "accountsInspectorPrev": "Previous account",
+  "accountsInspectorNext": "Next account",
+  "accountsInspectorClose": "Collapse details",
+  "accountsInspectorOpen": "Show selected details",
+  "accountsInspectorOpenDetails": "Full details",
+  "accountsInspectorRemainingQuota": "Remaining quota",
+  "accountsUsageRetainedShort": "Last reading kept",
+  "accountsQuotaExhausted": "Quota exhausted",
+  "accountsQuotaExpired": "Plan expired",
+  "accountsQuotaInsufficientBalance": "Insufficient balance",
+  "accountsQuotaPendingVerification": "Pending verification",
+  "accountsQuotaPendingVerificationHint": "Check time reached; awaiting the next request to confirm.",
+  "accountsQuotaScopeAccount": "Entire account",
+  "accountsQuotaScopeModel": "Model {modelId}",
+  "@accountsQuotaScopeModel": {
+    "placeholders": {
+      "modelId": {
+        "type": "String"
+      }
+    }
+  },
+  "accountsQuotaNextCheck": "Next check {time}",
+  "@accountsQuotaNextCheck": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  }
 }

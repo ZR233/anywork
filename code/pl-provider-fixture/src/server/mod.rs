@@ -22,6 +22,7 @@ pub(crate) struct AppState {
     pub(crate) stress: Arc<Mutex<StressProgress>>,
     pub(crate) web_search: Arc<Mutex<web_search::WebSearchState>>,
     pub(crate) provider_usage: provider_usage::ProviderUsageGates,
+    pub(crate) provider_usage_enabled: bool,
     pub(crate) model_catalog: Option<model_catalog::ModelCatalogRuntime>,
     pub(crate) model_catalog_hits: model_catalog::ModelCatalogHits,
     pub(crate) agent_definitions: Option<agent_definitions::AgentDefinitionControl>,
@@ -92,6 +93,13 @@ impl FixtureServer {
     }
     pub fn ws_url(&self) -> String {
         format!("ws://{}/v1", self.listener.address())
+    }
+
+    /// In-process control and observation handle when `FixtureOptions::provider_usage` is enabled.
+    pub fn provider_usage(&self) -> Option<crate::ProviderUsageControl> {
+        self.state
+            .provider_usage_enabled
+            .then(|| self.state.provider_usage.control())
     }
 
     /// Catalog GET evidence, independent of the strict conversation script.
@@ -218,6 +226,7 @@ impl AppState {
                 options.web_search.unwrap_or_default(),
             ))),
             provider_usage: provider_usage::ProviderUsageGates::new(),
+            provider_usage_enabled: options.provider_usage,
             model_catalog: options
                 .model_catalog
                 .map(|control| model_catalog::ModelCatalogRuntime::new(control, stopping.clone())),

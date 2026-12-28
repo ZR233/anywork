@@ -128,4 +128,8 @@ AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings({
   'acp.managed': l10n.acpManagedBadge,
   'acp.local': l10n.acpLocalBadge,
   'acp.upgrade.checkFailed': l10n.acpUpgradeCheckFailed,
+  'quotaRestriction.exhausted': l10n.accountsQuotaExhausted,
+  'quotaRestriction.expired': l10n.accountsQuotaExpired,
+  'quotaRestriction.insufficientBalance': l10n.accountsQuotaInsufficientBalance,
+  'quotaRestriction.pending': l10n.accountsQuotaPendingVerification,
 }, retryCount: l10n.acpInstallRetryValue);

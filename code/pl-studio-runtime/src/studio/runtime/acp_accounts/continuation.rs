@@ -327,6 +327,9 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 connection_revision: slot.revision,
                 generation: 1,
                 action: crate::AcpAuthAction::Check,
+                is_quota_recheck: false,
+                cancel_on_auth_required: false,
+                auth_required_aborted: false.into(),
                 cancel: CancellationToken::new(),
                 cancel_requested: false.into(),
                 authentication: sender,
@@ -425,12 +428,10 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             "account",
             1,
             operation.connection_revision,
-            AcpAuthState::Verified {
+            super::super::registry::OperationOutcome::terminal(AcpAuthState::Verified {
                 checked_at: 1,
                 server: None,
-            },
-            None,
-            None,
+            }),
         );
         assert!(matches!(
             runtime.accounts.acp_accounts.inner.lock().slots["account"].state,
@@ -488,6 +489,9 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 connection_revision: slot.revision,
                 generation: 1,
                 action: crate::AcpAuthAction::Check,
+                is_quota_recheck: false,
+                cancel_on_auth_required: false,
+                auth_required_aborted: false.into(),
                 cancel: CancellationToken::new(),
                 cancel_requested: false.into(),
                 authentication: sender,
@@ -524,12 +528,10 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             "account",
             1,
             operation.connection_revision,
-            AcpAuthState::Verified {
+            super::super::registry::OperationOutcome::terminal(AcpAuthState::Verified {
                 checked_at: 1,
                 server: None,
-            },
-            None,
-            None,
+            }),
         );
         assert!(matches!(
             runtime.accounts.acp_accounts.read_state().accounts[0].state,

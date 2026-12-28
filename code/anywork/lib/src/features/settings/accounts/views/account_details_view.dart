@@ -6,6 +6,7 @@ import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import '../widgets/account_details_header.dart';
 import '../widgets/account_models_view.dart';
+import '../widgets/account_quota_restrictions.dart';
 import '../widgets/account_sections.dart';
 import '../widgets/chatgpt_connection_labels.dart';
 import '../widgets/account_usage_metrics.dart';
@@ -129,12 +130,18 @@ class _AcpDetails extends StatelessWidget {
         value.supportsUsage ||
         canQueryUsage ||
         value.usage.queried ||
-        value.usage.busy;
+        value.usage.busy ||
+        value.usage.failed ||
+        value.usage.lastSuccessfulUsage != null ||
+        value.usage.quotaRestrictions.isNotEmpty;
     final hasUsageDataOrAction =
         canQueryUsage ||
         value.usage.queried ||
         value.usage.busy ||
-        value.usage.groups.isNotEmpty;
+        value.usage.failed ||
+        value.usage.groups.isNotEmpty ||
+        value.usage.lastSuccessfulUsage != null ||
+        value.usage.quotaRestrictions.isNotEmpty;
     final usageSection = Card(
       elevation: 0,
       color: theme.colorScheme.surfaceContainerLow,
@@ -196,7 +203,12 @@ class _AcpDetails extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 16),
-              AcpUsageMetrics(value: value.usage),
+              AcpUsageMetrics(
+                value: value.usage,
+                onRetry: canQueryUsage && !value.usage.busy
+                    ? () => onAcpAction(AcpAccountAction.queryUsage)
+                    : null,
+              ),
             ],
           ),
         ),
@@ -287,11 +299,20 @@ class _NativeDetails extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final connection = value.chatGptConnection;
+    final showUsageCard =
+        connection == null &&
+        value.usage.phase != AccountQueryPhase.unsupported;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (connection == null &&
-            value.usage.phase != AccountQueryPhase.unsupported)
+        if (!showUsageCard && value.usage.quotaRestrictions.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 24),
+            child: AccountQuotaRestrictionsCallout(
+              restrictions: value.usage.quotaRestrictions,
+            ),
+          ),
+        if (showUsageCard)
           Padding(
             padding: const EdgeInsets.only(bottom: 24),
             child: Card(

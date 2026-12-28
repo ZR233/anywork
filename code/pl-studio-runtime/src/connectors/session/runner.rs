@@ -211,6 +211,7 @@ mod tests {
                                 crate::config::test_instructions(),
                                 None,
                                 Default::default(),
+                                None,
                             )?,
                             tools: StudioThreadTools::selected(
                                 store.clone(),

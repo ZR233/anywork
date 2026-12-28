@@ -14,6 +14,7 @@ use anyhow::{Result, anyhow, bail};
 use pl_model::config::{AccountConfig, AccountId};
 use sha2::{Digest, Sha256};
 
+use super::restrictions::{self, RestrictionRecord};
 use super::{UsageState, unchecked};
 use crate::studio::store::settings::payload::{
     AccountUsageSettingBinding, AccountUsageSettingPayload, parse_current,
@@ -51,6 +52,17 @@ pub(super) fn query_identity(id: &AccountId, account: &AccountConfig) -> String 
     if account.uses_chatgpt_subscription() {
         // A capability transition invalidates all previous subscription quota snapshots.
         hash.update(b"chatgpt-usage-unsupported");
+        if let Some(info) = &account.chatgpt_account {
+            // Only appended inside the ChatGPT branch so existing API-key cache hashes stay intact.
+            for input in [
+                info.issuer.as_str(),
+                info.subject.as_str(),
+                info.issued_client_id.as_str(),
+            ] {
+                hash.update((input.len() as u64).to_le_bytes());
+                hash.update(input.as_bytes());
+            }
+        }
     }
     hex::encode(hash.finalize())
 }
@@ -65,6 +77,7 @@ pub(super) fn load(
     raw: &str,
     accounts: &BTreeMap<AccountId, AccountConfig>,
     query_revision: impl Fn(&AccountId) -> Option<u64>,
+    now: i64,
 ) -> Result<UsageState> {
     let payload = parse(raw)?;
     let mut state = UsageState {
@@ -72,6 +85,10 @@ pub(super) fn load(
         updated_at: payload.updated_at,
         accounts: BTreeMap::new(),
         query_identities: BTreeMap::new(),
+        restrictions: BTreeMap::new(),
+        last_committed_query_order: BTreeMap::new(),
+        quota_seq: 0,
+        query_order: 0,
         legacy_unbound: payload.legacy_unbound,
     };
     for binding in payload.accounts {
@@ -83,16 +100,20 @@ pub(super) fn load(
             continue;
         };
         let identity = query_identity(&id, account);
-        let mut observation = if identity == binding.query_identity {
-            binding.observation
+        let (mut observation, records) = if identity == binding.query_identity {
+            let mut obs = binding.observation;
+            let mut records = restrictions::rehydrate_records(&obs, &binding.quota_recovery, now);
+            restrictions::sync_observation(&mut obs, &mut records);
+            (obs, records)
         } else {
-            unchecked(&id, revision)
+            (unchecked(&id, revision), Vec::new())
         };
         observation.query_revision = revision;
         if account.uses_chatgpt_subscription() {
             observation.phase = AccountUsagePhase::Unsupported;
             observation.last_good = None;
             observation.failure = None;
+            // Retain identity-matched quota restrictions even though usage queries are unsupported.
         }
         if observation.phase == AccountUsagePhase::Querying {
             observation.phase = AccountUsagePhase::Failed;
@@ -104,6 +125,9 @@ pub(super) fn load(
         }
         if state.accounts.insert(id.clone(), observation).is_some() {
             bail!("duplicate account usage cache identity");
+        }
+        if !records.is_empty() {
+            state.restrictions.insert(id.clone(), records);
         }
         state.query_identities.insert(id, identity);
     }
@@ -117,9 +141,24 @@ pub(super) fn encode(state: &UsageState) -> Result<String> {
             .query_identities
             .get(id)
             .ok_or_else(|| anyhow!("account usage query binding is missing"))?;
+        let mut observation = observation.clone();
+        let quota_recovery = if let Some(records) = state.restrictions.get(id)
+            && !records.is_empty()
+        {
+            let mut ordered = records.clone();
+            restrictions::sync_observation(&mut observation, &mut ordered);
+            ordered
+                .iter()
+                .map(RestrictionRecord::to_recovery_state)
+                .collect()
+        } else {
+            observation.quota_restrictions.clear();
+            Vec::new()
+        };
         accounts.push(AccountUsageSettingBinding {
             query_identity: identity.clone(),
-            observation: observation.clone(),
+            observation,
+            quota_recovery,
         });
     }
     Ok(serde_json::to_string(&AccountUsageSettingPayload {
@@ -138,7 +177,13 @@ fn parse(raw: &str) -> Result<AccountUsageSettingPayload> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AccountUsageObservation;
+    use crate::{
+        AccountQuotaRestriction, AccountQuotaRestrictionReason, AccountUsageObservation,
+        ChatGptAccountInfo,
+    };
+    use pl_studio_storage::settings::payload::{
+        AccountQuotaRecoveryState, AccountQuotaRestrictionSource,
+    };
 
     #[test]
     fn switching_to_chatgpt_cannot_restore_a_previous_quota_snapshot() {
@@ -146,6 +191,7 @@ mod tests {
         let binding = AccountUsageSettingBinding {
             query_identity: query_identity(&id, &account),
             observation: observation(id.as_str(), AccountUsagePhase::Succeeded),
+            quota_recovery: Vec::new(),
         };
         account.authentication = crate::AccountAuthenticationMethod::ChatGpt;
         let payload = AccountUsageSettingPayload {
@@ -156,9 +202,58 @@ mod tests {
         };
         let accounts = BTreeMap::from([(id.clone(), account)]);
         let raw = serde_json::to_string(&payload).unwrap();
-        let state = load(&raw, &accounts, |_| Some(revision)).unwrap();
+        let state = load(&raw, &accounts, |_| Some(revision), 1_000).unwrap();
         assert_eq!(state.accounts[&id].phase, AccountUsagePhase::Unsupported);
         assert!(state.accounts[&id].last_good.is_none());
+    }
+
+    #[test]
+    fn chatgpt_preserves_same_account_restrictions_and_isolates_different_subjects() {
+        let (id, mut account, revision) = environment();
+        account.authentication = crate::AccountAuthenticationMethod::ChatGpt;
+        account.chatgpt_account = Some(ChatGptAccountInfo {
+            issuer: "https://issuer.example".into(),
+            subject: "subject-a".into(),
+            issued_client_id: "client-1".into(),
+            email: None,
+            granted_scopes: Vec::new(),
+        });
+        let mut obs = observation(id.as_str(), AccountUsagePhase::Unsupported);
+        obs.quota_restrictions = vec![AccountQuotaRestriction {
+            reason: AccountQuotaRestrictionReason::Expired,
+            model_id: None,
+            next_check_at: Some(2_000),
+            pending_verification: false,
+        }];
+        let payload = AccountUsageSettingPayload {
+            revision: 3,
+            updated_at: 100,
+            accounts: vec![AccountUsageSettingBinding {
+                query_identity: query_identity(&id, &account),
+                observation: obs,
+                quota_recovery: vec![AccountQuotaRecoveryState {
+                    scope_key: "call:account:expired".into(),
+                    source: AccountQuotaRestrictionSource::ModelCall,
+                    observed_at: 99,
+                    reset_at: Some(2_000),
+                    backoff_attempts: 2,
+                }],
+            }],
+            legacy_unbound: None,
+        };
+        let raw = serde_json::to_string(&payload).unwrap();
+        let same = BTreeMap::from([(id.clone(), account.clone())]);
+        let restored = load(&raw, &same, |_| Some(revision), 1_000).unwrap();
+        assert_eq!(restored.accounts[&id].phase, AccountUsagePhase::Unsupported);
+        assert!(restored.accounts[&id].last_good.is_none());
+        assert_eq!(restored.accounts[&id].quota_restrictions.len(), 1);
+        assert_eq!(restored.restrictions[&id][0].backoff_attempts, 2);
+
+        account.chatgpt_account.as_mut().unwrap().subject = "subject-b".into();
+        let other = BTreeMap::from([(id.clone(), account)]);
+        let isolated = load(&raw, &other, |_| Some(revision), 1_000).unwrap();
+        assert!(isolated.accounts[&id].quota_restrictions.is_empty());
+        assert!(!isolated.restrictions.contains_key(&id));
     }
 
     fn environment() -> (AccountId, AccountConfig, u64) {
@@ -179,6 +274,7 @@ mod tests {
             checked_at: Some(76),
             failure: None,
             last_good: None,
+            quota_restrictions: Vec::new(),
         }
     }
 
@@ -193,12 +289,18 @@ mod tests {
             accounts: vec![AccountUsageSettingBinding {
                 query_identity: query_identity(&id, &accounts[&id]),
                 observation: observation("acct-1", AccountUsagePhase::Succeeded),
+                quota_recovery: Vec::new(),
             }],
             legacy_unbound: Some("legacy bytes".to_owned()),
         };
         let raw = serde_json::to_string(&payload).expect("payload encodes");
-        let state = load(&raw, &accounts, |probe| revisions.get(probe).copied())
-            .expect("current payload loads");
+        let state = load(
+            &raw,
+            &accounts,
+            |probe| revisions.get(probe).copied(),
+            1_000,
+        )
+        .expect("current payload loads");
         assert_eq!(state.revision, 11);
         assert_eq!(state.updated_at, 77);
         assert_eq!(state.legacy_unbound.as_deref(), Some("legacy bytes"));
@@ -223,12 +325,18 @@ mod tests {
             accounts: vec![AccountUsageSettingBinding {
                 query_identity: "stale-identity".to_owned(),
                 observation: observation("acct-1", AccountUsagePhase::Succeeded),
+                quota_recovery: Vec::new(),
             }],
             legacy_unbound: None,
         };
         let raw = serde_json::to_string(&payload).expect("payload encodes");
-        let state = load(&raw, &accounts, |probe| revisions.get(probe).copied())
-            .expect("current payload loads");
+        let state = load(
+            &raw,
+            &accounts,
+            |probe| revisions.get(probe).copied(),
+            1_000,
+        )
+        .expect("current payload loads");
         let restored = state.accounts.get(&id).expect("account stays tracked");
         assert_eq!(restored.phase, AccountUsagePhase::Unchecked);
         assert_eq!(restored.query_revision, revision);
@@ -247,12 +355,18 @@ mod tests {
             accounts: vec![AccountUsageSettingBinding {
                 query_identity: query_identity(&id, &accounts[&id]),
                 observation: observation("acct-1", AccountUsagePhase::Querying),
+                quota_recovery: Vec::new(),
             }],
             legacy_unbound: None,
         };
         let raw = serde_json::to_string(&payload).expect("payload encodes");
-        let state = load(&raw, &accounts, |probe| revisions.get(probe).copied())
-            .expect("current payload loads");
+        let state = load(
+            &raw,
+            &accounts,
+            |probe| revisions.get(probe).copied(),
+            1_000,
+        )
+        .expect("current payload loads");
         let restored = state.accounts.get(&id).expect("bound account survives");
         assert_eq!(restored.phase, AccountUsagePhase::Failed);
         let failure = restored
@@ -276,24 +390,32 @@ mod tests {
                 AccountUsageSettingBinding {
                     query_identity: query_identity(&id, &accounts[&id]),
                     observation: observation("acct-1", AccountUsagePhase::Succeeded),
+                    quota_recovery: Vec::new(),
                 },
                 AccountUsageSettingBinding {
                     query_identity: "identity-gone".to_owned(),
                     observation: observation("acct-gone", AccountUsagePhase::Succeeded),
+                    quota_recovery: Vec::new(),
                 },
                 AccountUsageSettingBinding {
                     query_identity: "identity-stale".to_owned(),
                     observation: observation("acct-stale", AccountUsagePhase::Succeeded),
+                    quota_recovery: Vec::new(),
                 },
             ],
             legacy_unbound: None,
         };
         let raw = serde_json::to_string(&payload).expect("payload encodes");
-        let state = load(&raw, &accounts, |probe| {
-            (probe.as_str() != "acct-stale")
-                .then(|| revisions.get(probe).copied())
-                .flatten()
-        })
+        let state = load(
+            &raw,
+            &accounts,
+            |probe| {
+                (probe.as_str() != "acct-stale")
+                    .then(|| revisions.get(probe).copied())
+                    .flatten()
+            },
+            1_000,
+        )
         .expect("current payload loads");
         assert_eq!(state.accounts.len(), 1);
         assert!(state.accounts.contains_key(&id));
@@ -308,7 +430,7 @@ mod tests {
             r#"{"formatVersion":999}"#,
             "invalid json",
         ] {
-            let error = match load(raw, &accounts, |_| None) {
+            let error = match load(raw, &accounts, |_| None, 1_000) {
                 Ok(_) => panic!("only the current payload is accepted"),
                 Err(error) => error,
             };
@@ -328,10 +450,12 @@ mod tests {
                 AccountUsageSettingBinding {
                     query_identity: query_identity(&id, &account),
                     observation: observation(id.as_str(), AccountUsagePhase::Succeeded),
+                    quota_recovery: Vec::new(),
                 },
                 AccountUsageSettingBinding {
                     query_identity: query_identity(&id, &account),
                     observation: observation(id.as_str(), AccountUsagePhase::Succeeded),
+                    quota_recovery: Vec::new(),
                 },
             ],
             legacy_unbound: None,
@@ -340,6 +464,7 @@ mod tests {
             &serde_json::to_string(&duplicate).unwrap(),
             &accounts,
             |probe| (probe.as_str() == id.as_str()).then_some(revision),
+            1_000,
         ) {
             Ok(_) => panic!("duplicate account identity must be rejected"),
             Err(error) => error,
@@ -356,14 +481,30 @@ mod tests {
     fn encode_round_trips_the_current_payload() {
         let (id, account, _) = environment();
         let identity = query_identity(&id, &account);
+        let record = RestrictionRecord {
+            scope_key: "zhipu:fiveHour".into(),
+            source: AccountQuotaRestrictionSource::Query,
+            reason: AccountQuotaRestrictionReason::Exhausted,
+            model_id: None,
+            reset_at: Some(1_800),
+            next_check_at: Some(1_800),
+            pending_verification: false,
+            observed_at: 1_200,
+            backoff_attempts: 1,
+            updated_seq: 9,
+        };
+        let mut obs = observation("acct-1", AccountUsagePhase::Succeeded);
+        let mut records = vec![record.clone()];
+        restrictions::sync_observation(&mut obs, &mut records);
         let mut state = UsageState {
             revision: 12,
             updated_at: 78,
-            accounts: BTreeMap::from([(
-                id.clone(),
-                observation("acct-1", AccountUsagePhase::Succeeded),
-            )]),
+            accounts: BTreeMap::from([(id.clone(), obs)]),
             query_identities: BTreeMap::from([(id.clone(), identity.clone())]),
+            restrictions: BTreeMap::from([(id.clone(), records)]),
+            last_committed_query_order: BTreeMap::new(),
+            quota_seq: 9,
+            query_order: 0,
             legacy_unbound: None,
         };
         let raw = encode(&state).expect("state encodes");
@@ -372,11 +513,49 @@ mod tests {
         assert_eq!(reparsed.updated_at, 78);
         assert_eq!(reparsed.accounts.len(), 1);
         assert_eq!(reparsed.accounts[0].query_identity, identity);
+        assert_eq!(
+            reparsed.accounts[0].observation.quota_restrictions,
+            vec![record.to_wire()]
+        );
+        assert_eq!(
+            reparsed.accounts[0].quota_recovery,
+            vec![record.to_recovery_state()]
+        );
 
         state.query_identities.clear();
         assert!(
             encode(&state).is_err(),
             "unbound accounts cannot be persisted"
         );
+    }
+
+    #[test]
+    fn legacy_cache_without_quota_fields_rehydrates_and_mismatch_drops_restrictions() {
+        let (id, mut account, revision) = environment();
+        let old_identity = query_identity(&id, &account);
+        let raw = format!(
+            r#"{{"revision":4,"updatedAt":50,"accounts":[{{"queryIdentity":"{old_identity}","observation":{{"accountId":"acct-1","queryRevision":2,"revision":3,"phase":"succeeded","operationId":null,"checkedAt":49,"failure":null,"lastGood":null}}}}]}}"#
+        );
+        let accounts = BTreeMap::from([(id.clone(), account.clone())]);
+        let loaded = load(&raw, &accounts, |_| Some(revision), 100).unwrap();
+        assert!(loaded.accounts[&id].quota_restrictions.is_empty());
+        assert!(loaded.restrictions.is_empty());
+
+        let with_restriction_only = format!(
+            r#"{{"revision":4,"updatedAt":50,"accounts":[{{"queryIdentity":"{old_identity}","observation":{{"accountId":"acct-1","queryRevision":2,"revision":3,"phase":"succeeded","operationId":null,"checkedAt":49,"failure":null,"lastGood":null,"quotaRestrictions":[{{"reason":"insufficientBalance","modelId":null,"nextCheckAt":200,"pendingVerification":false}}]}}}}]}}"#
+        );
+        let restored = load(&with_restriction_only, &accounts, |_| Some(revision), 100).unwrap();
+        assert_eq!(restored.accounts[&id].quota_restrictions.len(), 1);
+        assert_eq!(restored.restrictions[&id][0].observed_at, 49);
+        assert_eq!(
+            restored.restrictions[&id][0].source,
+            AccountQuotaRestrictionSource::ModelCall
+        );
+
+        account.bearer_token = Some("rotated-token".into());
+        let rotated = BTreeMap::from([(id.clone(), account)]);
+        let dropped = load(&with_restriction_only, &rotated, |_| Some(revision), 100).unwrap();
+        assert!(dropped.accounts[&id].quota_restrictions.is_empty());
+        assert!(!dropped.restrictions.contains_key(&id));
     }
 }

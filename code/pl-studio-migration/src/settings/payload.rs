@@ -56,6 +56,7 @@ mod tests {
             checked_at: Some(76),
             failure: None,
             last_good: None,
+            quota_restrictions: Vec::new(),
         }
     }
 
@@ -131,6 +132,7 @@ mod tests {
         let binding = AccountUsageSettingBinding {
             query_identity: "identity-a".to_owned(),
             observation: observation("acct-1"),
+            quota_recovery: Vec::new(),
         };
         let duplicated = AccountUsageSettingPayload {
             revision: 4,
@@ -147,10 +149,27 @@ mod tests {
             accounts: vec![AccountUsageSettingBinding {
                 query_identity: "identity-a".to_owned(),
                 observation: observation("   "),
+                quota_recovery: Vec::new(),
             }],
             legacy_unbound: None,
         };
         let raw = serde_json::to_string(&blank).expect("payload encodes");
         assert!(parse_current(&raw).is_err(), "blank account id must fail");
+    }
+
+    #[test]
+    fn current_parse_accepts_missing_quota_fields_and_rejects_invalid_recovery_metadata() {
+        let without_quota = r#"{"revision":2,"updatedAt":10,"accounts":[{"queryIdentity":"id-a","observation":{"accountId":"acct-1","queryRevision":1,"revision":2,"phase":"succeeded","operationId":null,"checkedAt":10,"failure":null,"lastGood":null}}]}"#;
+        let parsed = parse_current(without_quota).expect("old v2 payload stays compatible");
+        assert!(parsed.accounts[0].observation.quota_restrictions.is_empty());
+        assert!(parsed.accounts[0].quota_recovery.is_empty());
+
+        for invalid in [
+            r#"{"revision":2,"updatedAt":10,"accounts":[{"queryIdentity":"id-a","observation":{"accountId":"acct-1","queryRevision":1,"revision":2,"phase":"succeeded","operationId":null,"checkedAt":10,"failure":null,"lastGood":null,"quotaRestrictions":[{"reason":"exhausted","modelId":"   ","nextCheckAt":null,"pendingVerification":false}]}}]}"#,
+            r#"{"revision":2,"updatedAt":10,"accounts":[{"queryIdentity":"id-a","observation":{"accountId":"acct-1","queryRevision":1,"revision":2,"phase":"succeeded","operationId":null,"checkedAt":10,"failure":null,"lastGood":null,"quotaRestrictions":[]},"quotaRecovery":[{"scopeKey":"balance","source":"query","observedAt":10}]}]}"#,
+            r#"{"revision":2,"updatedAt":10,"accounts":[{"queryIdentity":"id-a","observation":{"accountId":"acct-1","queryRevision":1,"revision":2,"phase":"succeeded","operationId":null,"checkedAt":10,"failure":null,"lastGood":null,"quotaRestrictions":[{"reason":"exhausted","modelId":null,"nextCheckAt":null,"pendingVerification":false},{"reason":"expired","modelId":null,"nextCheckAt":null,"pendingVerification":false}]},"quotaRecovery":[{"scopeKey":"dup","source":"query","observedAt":10},{"scopeKey":"dup","source":"modelCall","observedAt":10}]}]}"#,
+        ] {
+            assert!(parse_current(invalid).is_err(), "must reject: {invalid}");
+        }
     }
 }

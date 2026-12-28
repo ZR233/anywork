@@ -43,6 +43,7 @@ import 'api/studio/statistics/types/agent.dart';
 import 'api/studio/subscription.dart';
 import 'api/studio/subscription/shutdown.dart';
 import 'api/studio/subscription/startup.dart';
+import 'api/studio/types/account_quota.dart';
 import 'api/studio/types/acp.dart';
 import 'api/studio/types/acp_business.dart';
 import 'api/studio/types/acp_business/content.dart';
@@ -14071,6 +14072,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAccountQuotaRestriction dco_decode_bridge_account_quota_restriction(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return BridgeAccountQuotaRestriction(
+      reason: dco_decode_bridge_account_quota_restriction_reason(arr[0]),
+      modelId: dco_decode_opt_String(arr[1]),
+      nextCheckAt: dco_decode_opt_box_autoadd_i_64(arr[2]),
+      pendingVerification: dco_decode_bool(arr[3]),
+    );
+  }
+
+  @protected
+  BridgeAccountQuotaRestrictionReason
+  dco_decode_bridge_account_quota_restriction_reason(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeAccountQuotaRestrictionReason.values[raw as int];
+  }
+
+  @protected
   BridgeAccountQuotaWindow dco_decode_bridge_account_quota_window(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     switch (raw[0]) {
@@ -14271,8 +14295,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return BridgeAccountUsageObservation(
       accountId: dco_decode_String(arr[0]),
       queryRevision: dco_decode_u_64(arr[1]),
@@ -14282,6 +14306,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       checkedAt: dco_decode_opt_box_autoadd_i_64(arr[5]),
       failure: dco_decode_opt_box_autoadd_bridge_account_usage_failure(arr[6]),
       lastGood: dco_decode_opt_box_autoadd_bridge_account_usage_success(arr[7]),
+      quotaRestrictions: dco_decode_list_bridge_account_quota_restriction(
+        arr[8],
+      ),
     );
   }
 
@@ -14502,16 +14529,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeAcpAuthAccount dco_decode_bridge_acp_auth_account(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return BridgeAcpAuthAccount(
       accountId: dco_decode_String(arr[0]),
       connectionRevision: dco_decode_u_64(arr[1]),
       connection: dco_decode_bridge_acp_connection_state(arr[2]),
       state: dco_decode_bridge_acp_auth_state(arr[3]),
       usage: dco_decode_opt_box_autoadd_bridge_acp_usage_observation(arr[4]),
+      lastSuccessfulUsage:
+          dco_decode_opt_box_autoadd_bridge_acp_usage_observation(arr[5]),
       activeOperation:
-          dco_decode_opt_box_autoadd_bridge_acp_auth_active_operation(arr[5]),
+          dco_decode_opt_box_autoadd_bridge_acp_auth_active_operation(arr[6]),
+      quotaRestrictions: dco_decode_list_bridge_account_quota_restriction(
+        arr[7],
+      ),
     );
   }
 
@@ -25650,6 +25682,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeAccountQuotaRestriction>
+  dco_decode_list_bridge_account_quota_restriction(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_account_quota_restriction)
+        .toList();
+  }
+
+  @protected
   List<BridgeAccountSettingsDto> dco_decode_list_bridge_account_settings_dto(
     dynamic raw,
   ) {
@@ -32877,6 +32918,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAccountQuotaRestriction sse_decode_bridge_account_quota_restriction(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_reason = sse_decode_bridge_account_quota_restriction_reason(
+      deserializer,
+    );
+    var var_modelId = sse_decode_opt_String(deserializer);
+    var var_nextCheckAt = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_pendingVerification = sse_decode_bool(deserializer);
+    return BridgeAccountQuotaRestriction(
+      reason: var_reason,
+      modelId: var_modelId,
+      nextCheckAt: var_nextCheckAt,
+      pendingVerification: var_pendingVerification,
+    );
+  }
+
+  @protected
+  BridgeAccountQuotaRestrictionReason
+  sse_decode_bridge_account_quota_restriction_reason(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeAccountQuotaRestrictionReason.values[inner];
+  }
+
+  @protected
   BridgeAccountQuotaWindow sse_decode_bridge_account_quota_window(
     SseDeserializer deserializer,
   ) {
@@ -33175,6 +33245,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_lastGood = sse_decode_opt_box_autoadd_bridge_account_usage_success(
       deserializer,
     );
+    var var_quotaRestrictions =
+        sse_decode_list_bridge_account_quota_restriction(deserializer);
     return BridgeAccountUsageObservation(
       accountId: var_accountId,
       queryRevision: var_queryRevision,
@@ -33184,6 +33256,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       checkedAt: var_checkedAt,
       failure: var_failure,
       lastGood: var_lastGood,
+      quotaRestrictions: var_quotaRestrictions,
     );
   }
 
@@ -33516,17 +33589,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_usage = sse_decode_opt_box_autoadd_bridge_acp_usage_observation(
       deserializer,
     );
+    var var_lastSuccessfulUsage =
+        sse_decode_opt_box_autoadd_bridge_acp_usage_observation(deserializer);
     var var_activeOperation =
         sse_decode_opt_box_autoadd_bridge_acp_auth_active_operation(
           deserializer,
         );
+    var var_quotaRestrictions =
+        sse_decode_list_bridge_account_quota_restriction(deserializer);
     return BridgeAcpAuthAccount(
       accountId: var_accountId,
       connectionRevision: var_connectionRevision,
       connection: var_connection,
       state: var_state,
       usage: var_usage,
+      lastSuccessfulUsage: var_lastSuccessfulUsage,
       activeOperation: var_activeOperation,
+      quotaRestrictions: var_quotaRestrictions,
     );
   }
 
@@ -47952,6 +48031,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeAccountQuotaRestriction>
+  sse_decode_list_bridge_account_quota_restriction(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeAccountQuotaRestriction>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_account_quota_restriction(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<BridgeAccountSettingsDto> sse_decode_list_bridge_account_settings_dto(
     SseDeserializer deserializer,
   ) {
@@ -57044,6 +57138,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_account_quota_restriction(
+    BridgeAccountQuotaRestriction self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_account_quota_restriction_reason(self.reason, serializer);
+    sse_encode_opt_String(self.modelId, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.nextCheckAt, serializer);
+    sse_encode_bool(self.pendingVerification, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_account_quota_restriction_reason(
+    BridgeAccountQuotaRestrictionReason self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_account_quota_window(
     BridgeAccountQuotaWindow self,
     SseSerializer serializer,
@@ -57274,6 +57389,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     sse_encode_opt_box_autoadd_bridge_account_usage_success(
       self.lastGood,
+      serializer,
+    );
+    sse_encode_list_bridge_account_quota_restriction(
+      self.quotaRestrictions,
       serializer,
     );
   }
@@ -57521,8 +57640,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.usage,
       serializer,
     );
+    sse_encode_opt_box_autoadd_bridge_acp_usage_observation(
+      self.lastSuccessfulUsage,
+      serializer,
+    );
     sse_encode_opt_box_autoadd_bridge_acp_auth_active_operation(
       self.activeOperation,
+      serializer,
+    );
+    sse_encode_list_bridge_account_quota_restriction(
+      self.quotaRestrictions,
       serializer,
     );
   }
@@ -68767,6 +68894,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_account_quota_detail(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_bridge_account_quota_restriction(
+    List<BridgeAccountQuotaRestriction> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_account_quota_restriction(item, serializer);
     }
   }
 
