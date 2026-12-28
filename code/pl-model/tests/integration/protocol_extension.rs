@@ -107,15 +107,20 @@ impl ProviderErrorPolicy for FixtureErrorPolicy {
 
 #[tokio::test]
 async fn registered_error_policy_controls_http_and_stream_failures_without_runtime_branches() {
-    for (reason, stream, should_retry) in [
-        ("busy", false, true),
-        ("quota", false, false),
-        ("busy", true, true),
-        ("quota", true, false),
+    let ticket = json!("fixture-only-7001");
+    let malformed_ticket = json!({"invalid": "type"});
+    for (reason, ticket, stream, should_retry) in [
+        ("busy", &ticket, false, true),
+        ("quota", &ticket, false, false),
+        ("busy", &ticket, true, true),
+        ("quota", &ticket, true, false),
+        // An undecodable extension error cannot override HTTP 429, even for quota.
+        ("busy", &malformed_ticket, false, true),
+        ("quota", &malformed_ticket, false, true),
     ] {
         let body = json!({"fixtureProblem": {
             "reason": reason,
-            "ticket": "fixture-only-7001",
+            "ticket": ticket,
             "retryAfterMs": if should_retry { 0 } else { 45_000 }
         }});
         let reply = if stream {
@@ -200,12 +205,12 @@ async fn extension_policy_keeps_unknown_and_malformed_failures_distinct() {
         ),
         (
             Reply::JsonStatus {
-                status: 429,
+                status: 400,
                 body: json!({"fixtureProblem": {
                     "reason": "busy", "ticket": {"invalid": "type"}
                 }}),
             },
-            ProviderFailureKind::Protocol,
+            ProviderFailureKind::InvalidRequest,
         ),
         (
             Reply::Sse(vec![json!({"fixtureProblem": {
