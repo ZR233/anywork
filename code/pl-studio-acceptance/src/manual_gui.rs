@@ -2572,6 +2572,107 @@ fn copy_closed_home(source: &Path, target: &Path) -> Result<()> {
     copy_startup_evidence(source, target)
 }
 
+#[cfg(test)]
+mod copied_account_tests {
+    use super::*;
+
+    #[test]
+    fn copied_minimax_account_uses_valid_local_responses_media() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut config = StudioConfig::default_config()?;
+        let account_id = AccountId::new("copied-minimax")?;
+        let account = pl_model::config::builtin_account_catalog()?
+            .templates
+            .into_iter()
+            .find(|template| template.id.as_str() == "minimax-cn-m-plan")
+            .expect("MiniMax fixture template")
+            .account;
+        let minimax_name = account.name.clone();
+        config.models.accounts.insert(account_id.clone(), account);
+        let subscription_id = AccountId::new("copied-subscription")?;
+        let mut subscription = pl_model::config::builtin_account_catalog()?
+            .templates
+            .into_iter()
+            .find(|template| template.id.as_str() == "openai")
+            .expect("OpenAI fixture template")
+            .account;
+        subscription.authentication = pl_model::config::AccountAuthenticationMethod::ChatGpt;
+        subscription.bearer_token_env = None;
+        config
+            .models
+            .accounts
+            .insert(subscription_id.clone(), subscription);
+        config
+            .models
+            .accounts
+            .get_mut(&AccountId::new("deepseek")?)
+            .unwrap()
+            .enabled = false;
+        fs::write(
+            home.path().join("config.toml"),
+            toml::to_string_pretty(&config)?,
+        )?;
+        let ready = FixtureReady {
+            base_url: "http://127.0.0.1:12345/v1".into(),
+            ws_url: "ws://127.0.0.1:12345/v1".into(),
+            scenario: "gui".into(),
+        };
+        write_copy_fixture_config(home.path(), &ready)?;
+        let copied: StudioConfig =
+            toml::from_str(&fs::read_to_string(home.path().join("config.toml"))?)?;
+        assert!(!copied.models.accounts.contains_key(&account_id));
+        let auto_route = &copied.mode_model_routes[&pl_studio_runtime::mode::ThreadModeId::auto()];
+        assert!(!copied.models.accounts[&auto_route.account_id].enabled);
+        let account = copied
+            .models
+            .accounts
+            .values()
+            .find(|a| a.name == minimax_name)
+            .unwrap();
+        let models = account.effective_models(None)?;
+        let flash = models
+            .iter()
+            .find(|model| model.spec.metadata.model_id == "MiniMax-M3.1-Flash")
+            .expect("copied Flash model");
+        flash.validate_media_contract()?;
+        assert_eq!(
+            flash
+                .spec
+                .binding
+                .request
+                .media_profile(ModelModality::Image)
+                .unwrap()
+                .wire,
+            MediaWireFormat::ResponsesInputImage
+        );
+        assert_eq!(account.to_endpoint()?.base_url, ready.base_url);
+        assert!(!copied.models.accounts.contains_key(&subscription_id));
+        let subscription = copied
+            .models
+            .accounts
+            .values()
+            .find(|a| a.catalog.models.contains_key("fixture-no-available-models"))
+            .unwrap();
+        assert!(!subscription.enabled);
+        let models = subscription.effective_models(None)?;
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            models[0].spec.metadata.model_id,
+            "fixture-no-available-models"
+        );
+        let lease =
+            pl_studio_runtime::StudioInstance::prepare(pl_studio_runtime::StudioRuntimeOptions {
+                studio_home: Some(home.path().to_owned()),
+                host: pl_studio_runtime::StudioHostKind::Test,
+                ..pl_studio_runtime::StudioRuntimeOptions::desktop()
+            })?
+            .try_acquire()?;
+        let runtime = lease.prepare_fixture_configuration()?;
+        assert_eq!(runtime.read()?.config.models.accounts.len(), 3);
+        Ok(())
+    }
+}
+
 fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
     // The copy has its own instance lock and in-memory credentials. Do not start
     // any services from the copied configuration before disabling its definitions.
@@ -2601,11 +2702,40 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
         )),
     )
     .load()?;
-    for account in config.models.accounts.values_mut() {
-        let models = account
+    let instance = home
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str)
+        .context("isolated home has no parent directory name")?
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect::<String>();
+    let mut account_ids = BTreeMap::new();
+    let accounts = std::mem::take(&mut config.models.accounts);
+    for (index, (old_id, mut account)) in accounts.into_iter().enumerate() {
+        let mut models: Vec<_> = account
             .effective_models(None)?
             .into_iter()
             .map(|mut model| {
+                // Responses has no video input. Keep the remaining advertised
+                // modalities consistent with the local Responses fixture.
+                model
+                    .spec
+                    .capabilities
+                    .input
+                    .retain(|capability| capability.modality != ModelModality::Video);
+                model.spec.binding.request.media.retain_mut(|media| {
+                    media.wire = match media.modality {
+                        ModelModality::Image => MediaWireFormat::ResponsesInputImage,
+                        ModelModality::File => MediaWireFormat::ResponsesInputFile,
+                        ModelModality::Audio => MediaWireFormat::ResponsesInputAudio,
+                        ModelModality::Text | ModelModality::Video => return false,
+                    };
+                    // The fixture does not provide a provider file service.
+                    media.first_send = vec![MediaRepresentation::DataUrl];
+                    media.replay = vec![MediaRepresentation::DataUrl];
+                    true
+                });
                 model
                     .spec
                     .binding
@@ -2614,13 +2744,41 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
                 model
             })
             .collect();
-        *account = AccountConfig::from_explicit_models(
-            pl_model::protocol::providers::openai::compatible_endpoint(
-                "Local migration fixture",
-                &ready.base_url,
-            ),
-            models,
+        let enabled = account.enabled && !models.is_empty();
+        if models.is_empty() {
+            // Subscription catalogs may be unavailable in a closed copy. Keep
+            // the account visible without inventing an available source model.
+            let mut placeholder = CatalogModel::compatible("fixture-no-available-models");
+            placeholder.spec.metadata.display_name = "No available models (fixture)".into();
+            placeholder
+                .spec
+                .binding
+                .set_transport(ModelTransportProfile::responses_http());
+            models.push(placeholder);
+        }
+        let endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
+            &account.name,
+            &ready.base_url,
         );
+        account = AccountConfig::from_explicit_models(endpoint, models);
+        account.enabled = enabled;
+        let isolated_id = AccountId::new(format!(
+            "gui-copy-{}-{instance}-{index}",
+            std::process::id()
+        ))?;
+        account_ids.insert(old_id, isolated_id.clone());
+        config.models.accounts.insert(isolated_id, account);
+    }
+    for route in config
+        .models
+        .routes
+        .values_mut()
+        .chain(config.mode_model_routes.values_mut())
+    {
+        route.account_id = account_ids
+            .get(&route.account_id)
+            .context("copied route references a missing account")?
+            .clone();
     }
     let mcp_dir = home.join("mcp");
     if mcp_dir.is_dir() {
@@ -2643,7 +2801,15 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
             }
         }
     }
-    persist_config(home, &config)
+    // A copied desired config can intentionally reference disabled accounts or
+    // currently unavailable models. Preserve those routes just as normal
+    // configuration loading does; strict route resolution is for execution.
+    config.validate_declarations(|| {
+        pl_studio_runtime::config::system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)
+    })?;
+    let file = home.join("config.toml");
+    fs::write(&file, toml::to_string_pretty(&config)?)
+        .with_context(|| format!("failed to create isolated config: {}", file.display()))
 }
 
 /// This is the single writer every scenario (including the descendant
