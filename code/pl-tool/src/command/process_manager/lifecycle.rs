@@ -131,9 +131,6 @@ pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
             }
             Err(error) => {
                 entry.drain_stopped.cancel();
-                if separate_capture {
-                    entry.state.lock().await.capture_completion_observed = true;
-                }
                 apply_transition(
                     &entry,
                     CommandProcessTransition::ProcessWaitFailed {
