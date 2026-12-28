@@ -293,8 +293,7 @@ impl pl_agent_tool::Tool for AcpWorkflowBindingTool {
     ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
         use crate::tool_json::{JsonToolInput, json_output};
         use crate::workflow_tool::{
-            WorkflowOperationKind,
-            machine::{EmptyInput, RestartInput, TransitionInput, WorkflowOperation},
+            DecodedWorkflowInput, WorkflowOperationKind, machine::WorkflowOperation,
         };
         use any_agent::tool::opaque::ToolError;
 
@@ -302,34 +301,26 @@ impl pl_agent_tool::Tool for AcpWorkflowBindingTool {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let input = JsonToolInput::new(&input)?;
+        let decoded = self.kind.decode(&input)?;
         let arg_hash = input.argument_hash();
         let op = WorkflowOperation {
             turn_id: context.call_id.clone(),
             call_id: context.call_id,
         };
-        let value = match self.kind {
-            WorkflowOperationKind::Current => {
-                let _: EmptyInput = input.decode()?;
-                self.owner.workflow_current_json()
-            }
-            WorkflowOperationKind::Next => {
-                let _: EmptyInput = input.decode()?;
-                self.owner.workflow_next_json()
-            }
-            WorkflowOperationKind::Graph => {
-                let _: EmptyInput = input.decode()?;
-                self.owner.workflow_graph_json()
-            }
-            WorkflowOperationKind::History => {
-                let _: EmptyInput = input.decode()?;
-                self.owner.workflow_history_json()
-            }
-            WorkflowOperationKind::Transition => {
-                let args = TransitionInput::decode(&input)?;
+        let value = match decoded {
+            DecodedWorkflowInput::Empty(kind) => match kind {
+                WorkflowOperationKind::Current => self.owner.workflow_current_json(),
+                WorkflowOperationKind::Next => self.owner.workflow_next_json(),
+                WorkflowOperationKind::Graph => self.owner.workflow_graph_json(),
+                WorkflowOperationKind::History => self.owner.workflow_history_json(),
+                WorkflowOperationKind::Transition | WorkflowOperationKind::Restart => {
+                    unreachable!("mutation operation cannot decode empty input")
+                }
+            },
+            DecodedWorkflowInput::Transition(args) => {
                 self.owner.workflow_transition(args, op, arg_hash).await
             }
-            WorkflowOperationKind::Restart => {
-                let args = RestartInput::decode(&input)?;
+            DecodedWorkflowInput::Restart(args) => {
                 self.owner.workflow_restart(args, op, arg_hash).await
             }
         }
@@ -476,4 +467,142 @@ pub(super) fn attach_workflow_and_plan_tools(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod workflow_binding_tests {
+    use std::sync::Arc;
+
+    use any_agent::context::OpaquePayload;
+    use anyhow::{Context, Result};
+    use pl_tool::collaboration::control::AgentCallContext;
+    use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
+
+    use super::AcpWorkflowBindingTool;
+    use crate::mode::ThreadModeManager;
+    use crate::studio::runtime::acp_business::AcpWorkflowPlanOwner;
+    use crate::studio::thread::register_builtins;
+    use crate::workflow_tool::{WorkflowOperationKind, workflow_tool_definitions};
+
+    async fn call(
+        owner: Arc<AcpWorkflowPlanOwner>,
+        kind: WorkflowOperationKind,
+        input: Value,
+        call_id: &str,
+    ) -> Result<Value> {
+        let tool = AcpWorkflowBindingTool {
+            definition: kind.definition()?,
+            kind,
+            owner,
+        };
+        let payload = OpaquePayload::new("application/json", 1, input.to_string())?;
+        let output = <AcpWorkflowBindingTool as pl_agent_tool::Tool>::execute(
+            &tool,
+            payload,
+            AgentCallContext {
+                caller: crate::AgentId::new("workflow-test-agent")?,
+                call_id: call_id.into(),
+                cancellation: CancellationToken::new(),
+            },
+        )
+        .await?;
+        output
+            .data()
+            .cloned()
+            .context("workflow adapter returned no data")
+    }
+
+    #[tokio::test]
+    async fn acp_workflow_bindings_list_query_mutate_and_reject_unknown_input() -> Result<()> {
+        let definitions = workflow_tool_definitions()?;
+        assert_eq!(
+            definitions
+                .iter()
+                .map(|(_, definition)| definition.name())
+                .collect::<Vec<_>>(),
+            vec![
+                "workflow_current",
+                "workflow_next",
+                "workflow_graph",
+                "workflow_history",
+                "workflow_transition",
+                "workflow_restart",
+            ]
+        );
+
+        let dir = tempfile::tempdir()?;
+        let modes = ThreadModeManager::default();
+        register_builtins(&modes, &crate::config::test_instructions())?;
+        let owner = AcpWorkflowPlanOwner::load_or_init(
+            "workflow-binding-test".into(),
+            true,
+            dir.path().into(),
+            modes,
+            None,
+        )
+        .await?;
+        owner.reconcile_run_for_turn().await?;
+
+        let current = call(
+            owner.clone(),
+            WorkflowOperationKind::Current,
+            json!({}),
+            "query-current",
+        )
+        .await?;
+        let next = call(
+            owner.clone(),
+            WorkflowOperationKind::Next,
+            json!({}),
+            "query-next",
+        )
+        .await?;
+        let target = next["transitions"][0]["targetStateId"]
+            .as_str()
+            .context("workflow next target")?;
+        let transition = json!({
+            "revision": current["revision"],
+            "targetStateId": target,
+            "completion": {"reason": "guard satisfied", "summary": "stage complete"}
+        });
+        let updated = call(
+            owner.clone(),
+            WorkflowOperationKind::Transition,
+            transition.clone(),
+            "transition-valid",
+        )
+        .await?;
+        assert_eq!(updated["accepted"], true);
+
+        let before_rejection = call(
+            owner.clone(),
+            WorkflowOperationKind::Current,
+            json!({}),
+            "query-before-rejection",
+        )
+        .await?;
+        let mut invalid = transition;
+        invalid["revision"] = before_rejection["revision"].clone();
+        invalid["unexpected"] = json!(true);
+        assert!(
+            call(
+                owner.clone(),
+                WorkflowOperationKind::Transition,
+                invalid,
+                "transition-unknown-field",
+            )
+            .await
+            .is_err()
+        );
+        let after_rejection = call(
+            owner,
+            WorkflowOperationKind::Current,
+            json!({}),
+            "query-after-rejection",
+        )
+        .await?;
+        assert_eq!(after_rejection, before_rejection);
+        Ok(())
+    }
 }
