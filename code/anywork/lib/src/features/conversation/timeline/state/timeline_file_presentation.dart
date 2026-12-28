@@ -3,6 +3,40 @@ import 'package:path/path.dart' as p;
 
 import 'chat_payload_reading.dart';
 
+/// Mirrors `can_launch` in `code/pl-studio-runtime/src/studio/runtime/file_display/desktop.rs`.
+/// Used strictly as a conservative UI display hint, never as authorization;
+/// final access checks still belong to the original receipt and backend.
+const _deferredQuickLaunchExtensions = <String>{
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
+  'odt',
+  'ods',
+  'odp',
+  'pdf',
+  'csv',
+  'txt',
+  'md',
+  'markdown',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'bmp',
+  'tiff',
+  'mp3',
+  'mp4',
+  'wav',
+  'mov',
+  'mkv',
+  'psd',
+  'blend',
+};
+
 enum TimelineFileOrigin { local, remote, archive }
 
 /// Immutable presentation facts. Bytes belong to the original attachment owner,
@@ -17,6 +51,7 @@ final class TimelineFileEntry {
     this.remoteDocument,
     this.error,
     this.deferredSize,
+    this.deferredPath,
     this.networkImageUrl,
   });
 
@@ -34,10 +69,24 @@ final class TimelineFileEntry {
   final String? remoteDocument;
   final String? error;
   final int? deferredSize;
+
+  /// Display/copy-only source path extracted from `target.canonicalPath`.
+  /// Never pass this back to the backend as an authorization token.
+  final String? deferredPath;
   final String? networkImageUrl;
 
   bool get isMarkdown =>
       const {'.md', '.markdown'}.contains(p.extension(filename).toLowerCase());
+
+  bool get supportsDeferredQuickLaunch {
+    final source = deferredPath;
+    // Accept both remote path separators regardless of the UI host.
+    final ext = p.windows.extension(
+      source == null || source.isEmpty ? filename : source,
+    );
+    return ext.isNotEmpty &&
+        _deferredQuickLaunchExtensions.contains(ext.substring(1).toLowerCase());
+  }
 }
 
 final class TimelineFilesPresentation {
@@ -70,7 +119,12 @@ final class TimelineFilesPresentation {
       final target = chatObject(item['target'], 'file.target');
       final size = chatInteger(target['size'], 'file.target.size');
       if (size < 0) throw const FormatException('file.target.size 不能为负数');
-      return TimelineFileEntry(filename: filename, deferredSize: size);
+      return TimelineFileEntry(
+        filename: filename,
+        origin: TimelineFileOrigin.remote,
+        deferredSize: size,
+        deferredPath: chatText(target['canonicalPath']),
+      );
     }
     if (item['status'] == 'networkImage') {
       return TimelineFileEntry(

@@ -267,11 +267,20 @@ pub fn gui_script() -> Vec<Step> {
                     item_id: "file-display-item",
                     call_id: "file-display-call",
                     name: "run_code",
-                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("local result = tools.show_files(args); assert(#result.files == 3); assert(result.files[1].status == 'ready' and result.files[2].status == 'ready'); local config = result.files[3]; assert(config.filename == 'Cargo.toml' and (config.status == 'ready' or config.status == 'deferred')); return result", &json!({"caption": "设计说明、界面素材与项目配置",
+                    // Exercise the desktop-openable text file as well as the save-only SSH config.
+                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args(
+                        "local result = tools.show_files(args); assert(#result.files == 4); \
+                         assert(result.files[1].status == 'ready' and result.files[2].status == 'ready'); \
+                         for i, name in ipairs({'Cargo.toml', 'CMakeLists.txt'}) do \
+                           local file = result.files[i + 2]; \
+                           assert(file.filename == name and (file.status == 'ready' or file.status == 'deferred')); \
+                         end; return result",
+                        &json!({"caption": "设计说明、界面素材与项目配置",
                         "files": [
                             {"kind": "workspace", "path": "design/09-tool-runtime.md"},
                             {"kind": "workspace", "path": "code/anywork/assets/branding/anywork-startup-cat.png"},
-                            {"kind": "workspace", "path": "Cargo.toml"}
+                            {"kind": "workspace", "path": "Cargo.toml"},
+                            {"kind": "workspace", "path": "code/anywork/windows/CMakeLists.txt"}
                         ]})))}).to_string(),
                 }],
             )),

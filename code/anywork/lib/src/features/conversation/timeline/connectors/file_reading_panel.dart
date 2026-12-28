@@ -231,7 +231,7 @@ class _FileReadingPanelState extends ConsumerState<FileReadingPanel> {
             onPressed: () => links.external(
               context,
               DesktopAction.open,
-              path: links.base!.document,
+              path: _documentFilename(links.base!.document),
             ),
           ),
         ),
@@ -334,6 +334,14 @@ String? workspaceLinkPath(String value) {
   return path;
 }
 
+String _documentFilename(String document) {
+  final parts = document.split(RegExp(r'[/\\]'));
+  for (var i = parts.length - 1; i >= 0; i--) {
+    if (parts[i].isNotEmpty) return parts[i];
+  }
+  return document;
+}
+
 class WorkspaceLinks {
   const WorkspaceLinks(this.files, this.threadId, this.active, {this.base});
   final DesktopFiles files;
@@ -407,6 +415,24 @@ class WorkspaceLinks {
     await external(context, DesktopAction.open, path: path);
   }
 
+  /// Obtains a controlled local copy path via [DesktopAction.copy] without
+  /// launching an external application.
+  Future<String?> fetchCopyFilePath({
+    String path = '',
+    FileReceipt? receipt,
+  }) async {
+    if (!active()) return null;
+    final file = await files.access(
+      threadId,
+      DesktopAction.copy,
+      path: path,
+      base: base,
+      receipt: receipt,
+    );
+    if (!active()) return null;
+    return file.path;
+  }
+
   Future<void> external(
     BuildContext context,
     DesktopAction action, {
@@ -424,7 +450,8 @@ class WorkspaceLinks {
         receipt: receipt,
       );
       if (!current()) return;
-      final local = file.path!;
+      final local = file.path;
+      if (local == null) throw StateError('未返回可用本机文件路径');
       if (action == DesktopAction.reveal) {
         await revealLocalFile(local, isActive: current);
       } else {

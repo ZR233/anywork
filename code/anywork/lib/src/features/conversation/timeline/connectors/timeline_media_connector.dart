@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:anywork_client/desktop_files.dart';
 import 'package:anywork_client/models.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -179,14 +180,71 @@ class TimelineAttachmentsConnector extends StatefulWidget {
       _TimelineAttachmentsConnectorState();
 }
 
-enum TimelineFileAction { save, reveal, openExternal }
+enum TimelineFileAction {
+  save,
+  reveal,
+  openExternal,
+  openSaved,
+  revealSaved,
+  copyFile,
+}
+
+({String path, String feedback})? _resolveSourcePathFeedback(
+  BuildContext context,
+  TimelineFileEntry file,
+) {
+  final l10n = context.l10n;
+  if (file.origin == TimelineFileOrigin.local && file.localPath != null) {
+    return (path: file.localPath!, feedback: l10n.timelineFilePathCopied);
+  }
+  final deferredPath = file.deferredPath;
+  if (file.origin == TimelineFileOrigin.remote &&
+      file.deferredSize != null &&
+      deferredPath != null) {
+    return (path: deferredPath, feedback: l10n.timelineFileRemotePathCopied);
+  }
+  if (file.origin == TimelineFileOrigin.remote && file.remoteDocument != null) {
+    return (
+      path: file.remoteDocument!,
+      feedback: l10n.timelineFileRelativePathCopied,
+    );
+  }
+  return null;
+}
+
+/// Copies only the verified source path text to the clipboard without mounting,
+/// downloading, or substituting a saved/cache path.
+Future<void> copyTimelineFileSourcePath(
+  BuildContext context,
+  TimelineFileEntry file, {
+  required bool Function() isActive,
+}) async {
+  if (!isActive() || !context.mounted) return;
+  final resolved = _resolveSourcePathFeedback(context, file);
+  if (resolved == null) return;
+  try {
+    await Clipboard.setData(ClipboardData(text: resolved.path));
+    if (!isActive() || !context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(resolved.feedback)));
+  } catch (error) {
+    if (!isActive() || !context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text('${context.l10n.timelineFileCopyPathFailed}\n$error'),
+      ),
+    );
+  }
+}
 
 class TimelineFileActionCoordinator {
   final Set<String> busyIds = {};
   final Map<String, String> errors = {};
   final Map<String, String> savedPaths = {};
+  int _generation = 0;
 
   void clear() {
+    ++_generation;
     busyIds.clear();
     errors.clear();
     savedPaths.clear();
@@ -198,46 +256,113 @@ class TimelineFileActionCoordinator {
     required Future<Uint8List> Function(String attachmentId)? readAttachment,
     required bool Function() isActive,
     required VoidCallback notifyChanged,
+    BuildContext? context,
+    WorkspaceLinks? links,
   }) async {
     final id = file.attachment?.id;
     if (id == null || busyIds.contains(id) || !isActive()) return;
+    final generation = _generation;
+    bool current() => generation == _generation && isActive();
     busyIds.add(id);
     errors.remove(id);
     notifyChanged();
     try {
       switch (action) {
         case TimelineFileAction.reveal:
-          final path = file.origin == TimelineFileOrigin.local
-              ? file.localPath
-              : savedPaths[id];
-          if (path == null) {
+          if (file.origin == TimelineFileOrigin.local &&
+              file.localPath != null) {
+            await revealLocalFile(file.localPath!, isActive: current);
+          } else if (file.origin == TimelineFileOrigin.remote &&
+              file.remoteDocument != null &&
+              file.isMarkdown &&
+              links != null &&
+              context != null &&
+              context.mounted) {
+            await links.external(
+              context,
+              DesktopAction.reveal,
+              path: file.remoteDocument!,
+            );
+          } else {
             throw StateError('文件没有有效的本地来源');
           }
-          await revealLocalFile(path, isActive: isActive);
         case TimelineFileAction.openExternal:
-          final path = file.origin == TimelineFileOrigin.local
-              ? file.localPath
-              : savedPaths[id];
-          if (path == null) {
+          if (file.origin == TimelineFileOrigin.local &&
+              file.localPath != null) {
+            await openLocalFile(file.localPath!, isActive: current);
+          } else if (file.origin == TimelineFileOrigin.remote &&
+              file.remoteDocument != null &&
+              file.isMarkdown &&
+              links != null &&
+              context != null &&
+              context.mounted) {
+            await links.external(
+              context,
+              DesktopAction.open,
+              path: file.remoteDocument!,
+            );
+          } else {
             throw StateError('文件没有有效的本地来源');
           }
-          await openLocalFile(path, isActive: isActive);
+        case TimelineFileAction.openSaved:
+          final path = savedPaths[id];
+          if (path == null) throw StateError('尚无已保存副本');
+          await openLocalFile(path, isActive: current);
+        case TimelineFileAction.revealSaved:
+          final path = savedPaths[id];
+          if (path == null) throw StateError('尚无已保存副本');
+          await revealLocalFile(path, isActive: current);
+        case TimelineFileAction.copyFile:
+          String? localPath;
+          if (file.origin == TimelineFileOrigin.local &&
+              file.localPath != null) {
+            localPath = file.localPath;
+          } else if (file.origin == TimelineFileOrigin.remote &&
+              file.remoteDocument != null &&
+              file.isMarkdown &&
+              links != null) {
+            localPath = await links.fetchCopyFilePath(
+              path: file.remoteDocument!,
+            );
+          }
+          if (!current()) return;
+          if (localPath == null) throw StateError('文件没有可复制的来源');
+          final copied = await copyLocalFileToClipboard(
+            localPath,
+            isActive: current,
+          );
+          if (copied && context != null && context.mounted && current()) {
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              SnackBar(content: Text(context.l10n.timelineFileCopied)),
+            );
+          }
         case TimelineFileAction.save:
+          final read = readAttachment;
+          if (read == null) throw StateError('附件读取尚未就绪');
           final saved = await saveArchivedFile(
             filename: suggestedTimelineSaveFilename(file),
-            readBytes: () => readAttachment!(id),
-            isActive: isActive,
+            readBytes: () => read(id),
+            isActive: current,
           );
-          if (saved != null && isActive()) {
+          if (saved != null && current()) {
             savedPaths[id] = saved;
           }
       }
     } catch (error) {
-      if (isActive()) {
+      if (current()) {
         errors[id] = error.toString();
+        if (action == TimelineFileAction.copyFile &&
+            context != null &&
+            context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text('${context.l10n.timelineFileCopyFailed}\n$error'),
+            ),
+          );
+        }
       }
     } finally {
-      if (isActive()) {
+      if (current()) {
         busyIds.remove(id);
         notifyChanged();
       }
@@ -519,11 +644,21 @@ class _TimelineAttachmentsConnectorState
               );
             },
       onOpenExternal: (file) =>
-          _operate(file, TimelineFileAction.openExternal, current),
+          _operate(file, TimelineFileAction.openExternal, current, workspace),
       onSave: widget.readAttachment == null
           ? null
           : (file) => _operate(file, TimelineFileAction.save, current),
-      onReveal: (file) => _operate(file, TimelineFileAction.reveal, current),
+      onReveal: (file) =>
+          _operate(file, TimelineFileAction.reveal, current, workspace),
+      onOpenSaved: (file) =>
+          _operate(file, TimelineFileAction.openSaved, current),
+      onRevealSaved: (file) =>
+          _operate(file, TimelineFileAction.revealSaved, current),
+      onCopyFile: (file) =>
+          _operate(file, TimelineFileAction.copyFile, current, workspace),
+      onCopyPath: (file) => unawaited(
+        copyTimelineFileSourcePath(context, file, isActive: current),
+      ),
       attachmentImageBuilder:
           (_files == null || (widget.readAttachment == null && reader == null))
           ? null
@@ -539,6 +674,10 @@ class _TimelineAttachmentsConnectorState
                   _operate(file, TimelineFileAction.openExternal, current),
               onReveal: () =>
                   _operate(file, TimelineFileAction.reveal, current),
+              onOpenSaved: () =>
+                  _operate(file, TimelineFileAction.openSaved, current),
+              onRevealSaved: () =>
+                  _operate(file, TimelineFileAction.revealSaved, current),
               onSave: () => _operate(file, TimelineFileAction.save, current),
             ),
       imageBuilder: (attachment) {
@@ -710,12 +849,15 @@ class _TimelineAttachmentsConnectorState
   Future<void> _operate(
     TimelineFileEntry file,
     TimelineFileAction action,
-    bool Function() current,
-  ) => _actions.run(
+    bool Function() current, [
+    WorkspaceLinks? links,
+  ]) => _actions.run(
     file: file,
     action: action,
     readAttachment: widget.readAttachment,
     isActive: current,
+    context: mounted ? context : null,
+    links: links,
     notifyChanged: () {
       if (mounted) setState(() {});
     },
@@ -749,26 +891,39 @@ List<Widget> buildTimelineAttachmentImageActions({
   String? Function()? savedPath,
   VoidCallback? onOpenExternal,
   VoidCallback? onReveal,
+  VoidCallback? onOpenSaved,
+  VoidCallback? onRevealSaved,
   VoidCallback? onSave,
 }) {
-  final hasLocal =
-      (file.origin == TimelineFileOrigin.local && file.localPath != null) ||
-      savedPath?.call() != null;
+  final isLocal =
+      file.origin == TimelineFileOrigin.local && file.localPath != null;
+  final saved = savedPath?.call();
+  final effectiveOpen = isLocal
+      ? onOpenExternal
+      : (saved != null ? onOpenSaved : null);
+  final effectiveReveal = isLocal
+      ? onReveal
+      : (saved != null ? onRevealSaved : null);
+  final hasLocal = isLocal || saved != null;
   final l10n = context.l10n;
   return [
-    if (hasLocal && onOpenExternal != null)
+    if (effectiveOpen != null)
       IconButton(
-        tooltip: l10n.timelineFileOpenExternal,
+        tooltip: isLocal
+            ? l10n.timelineFileOpenExternal
+            : l10n.timelineFileOpenSavedCopy,
         visualDensity: VisualDensity.compact,
         icon: const Icon(Icons.open_in_new_rounded, size: 18),
-        onPressed: onOpenExternal,
+        onPressed: effectiveOpen,
       ),
-    if (hasLocal && onReveal != null)
+    if (effectiveReveal != null)
       IconButton(
-        tooltip: l10n.timelineFileOpenFolder,
+        tooltip: isLocal
+            ? l10n.timelineFileOpenFolder
+            : l10n.timelineFileRevealSavedCopy,
         visualDensity: VisualDensity.compact,
         icon: const Icon(Icons.folder_open_outlined, size: 18),
-        onPressed: onReveal,
+        onPressed: effectiveReveal,
       ),
     if (onSave != null)
       IconButton(
@@ -790,6 +945,8 @@ AttachmentImage buildTimelineAttachmentImage({
   String? Function()? savedPath,
   VoidCallback? onOpenExternal,
   VoidCallback? onReveal,
+  VoidCallback? onOpenSaved,
+  VoidCallback? onRevealSaved,
   VoidCallback? onSave,
 }) {
   final attachment = file.attachment!;
@@ -818,6 +975,8 @@ AttachmentImage buildTimelineAttachmentImage({
       savedPath: savedPath,
       onOpenExternal: onOpenExternal,
       onReveal: onReveal,
+      onOpenSaved: onOpenSaved,
+      onRevealSaved: onRevealSaved,
       onSave: onSave,
     ),
     onRetry: () {

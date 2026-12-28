@@ -361,6 +361,10 @@ Widget timelineFilesPreview() => _timelinePreviewHost(
       onOpen: (_) {},
       onOpenExternal: (_) {},
       onReveal: (_) {},
+      onOpenSaved: (_) {},
+      onRevealSaved: (_) {},
+      onCopyFile: (_) {},
+      onCopyPath: (_) {},
     ),
   ),
 );
@@ -383,7 +387,9 @@ Widget timelineGalleryAndDownloadPreview() {
       ),
     const TimelineFileEntry(
       filename: 'release-linux-x64.tar.gz',
+      origin: TimelineFileOrigin.remote,
       deferredSize: 130547712,
+      deferredPath: '/srv/workspace/release-linux-x64.tar.gz',
     ),
   ];
   return _timelinePreviewHost(
@@ -407,6 +413,10 @@ Widget timelineGalleryAndDownloadPreview() {
           onSave: (_) {},
           onOpenExternal: (_) {},
           onReveal: (_) {},
+          onOpenSaved: (_) {},
+          onRevealSaved: (_) {},
+          onCopyFile: (_) {},
+          onCopyPath: (_) {},
         ),
       ),
     ),

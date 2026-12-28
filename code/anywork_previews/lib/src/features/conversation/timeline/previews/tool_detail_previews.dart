@@ -291,7 +291,10 @@ class _ShowFilesDownloadSceneState extends State<_ShowFilesDownloadScene> {
         ),
         const TimelineFileEntry(
           filename: 'anywork-linux-aarch64-release-symbols.tar.gz',
+          origin: TimelineFileOrigin.remote,
           deferredSize: _size,
+          deferredPath:
+              '/srv/builds/anywork-linux-aarch64-release-symbols.tar.gz',
         ),
         const TimelineFileEntry(
           filename: 'anywork-startup-cat.png',
@@ -309,6 +312,19 @@ class _ShowFilesDownloadSceneState extends State<_ShowFilesDownloadScene> {
       onReveal: (_) =>
           ScaffoldMessenger.of(context)
               .showSnackBar(const SnackBar(content: Text('预览：在文件管理器中显示'))),
+      onOpenExternal: (_) =>
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('预览：用默认程序打开'))),
+      onCopyFile: (_) =>
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('预览：复制文件到剪贴板'))),
+      onCopyPath: (file) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '预览：复制路径 ${file.localPath ?? file.remoteDocument ?? file.deferredPath}',
+          ),
+        ),
+      ),
       networkImageBuilder: (file) => TimelineRemoteImageConnector(
         url: file.networkImageUrl!,
         filename: file.filename,

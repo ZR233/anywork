@@ -4649,6 +4649,90 @@ abstract class AppLocalizations {
   /// **'Save as'**
   String get timelineFileSaveAs;
 
+  /// No description provided for @timelineFileMoreActions.
+  ///
+  /// In en, this message translates to:
+  /// **'More actions'**
+  String get timelineFileMoreActions;
+
+  /// No description provided for @timelineFileReadInPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Read in panel'**
+  String get timelineFileReadInPanel;
+
+  /// No description provided for @timelineFileCopyFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy file'**
+  String get timelineFileCopyFile;
+
+  /// No description provided for @timelineFileCopyLocalPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy local path'**
+  String get timelineFileCopyLocalPath;
+
+  /// No description provided for @timelineFileCopyRemotePath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy remote path'**
+  String get timelineFileCopyRemotePath;
+
+  /// No description provided for @timelineFileCopyRelativePath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy relative path'**
+  String get timelineFileCopyRelativePath;
+
+  /// No description provided for @timelineFileOpenSavedCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Open saved copy'**
+  String get timelineFileOpenSavedCopy;
+
+  /// No description provided for @timelineFileRevealSavedCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Show saved copy in folder'**
+  String get timelineFileRevealSavedCopy;
+
+  /// No description provided for @timelineFileCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'File copied to clipboard'**
+  String get timelineFileCopied;
+
+  /// No description provided for @timelineFileCopyFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not copy file to clipboard'**
+  String get timelineFileCopyFailed;
+
+  /// No description provided for @timelineFilePathCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Local path copied'**
+  String get timelineFilePathCopied;
+
+  /// No description provided for @timelineFileRemotePathCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote path copied'**
+  String get timelineFileRemotePathCopied;
+
+  /// No description provided for @timelineFileRelativePathCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Relative path copied'**
+  String get timelineFileRelativePathCopied;
+
+  /// No description provided for @timelineFileCopyPathFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not copy path'**
+  String get timelineFileCopyPathFailed;
+
   /// No description provided for @timelineJumpToLatest.
   ///
   /// In en, this message translates to:

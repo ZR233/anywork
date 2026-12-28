@@ -2531,6 +2531,48 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineFileSaveAs => 'Save as';
 
   @override
+  String get timelineFileMoreActions => 'More actions';
+
+  @override
+  String get timelineFileReadInPanel => 'Read in panel';
+
+  @override
+  String get timelineFileCopyFile => 'Copy file';
+
+  @override
+  String get timelineFileCopyLocalPath => 'Copy local path';
+
+  @override
+  String get timelineFileCopyRemotePath => 'Copy remote path';
+
+  @override
+  String get timelineFileCopyRelativePath => 'Copy relative path';
+
+  @override
+  String get timelineFileOpenSavedCopy => 'Open saved copy';
+
+  @override
+  String get timelineFileRevealSavedCopy => 'Show saved copy in folder';
+
+  @override
+  String get timelineFileCopied => 'File copied to clipboard';
+
+  @override
+  String get timelineFileCopyFailed => 'Could not copy file to clipboard';
+
+  @override
+  String get timelineFilePathCopied => 'Local path copied';
+
+  @override
+  String get timelineFileRemotePathCopied => 'Remote path copied';
+
+  @override
+  String get timelineFileRelativePathCopied => 'Relative path copied';
+
+  @override
+  String get timelineFileCopyPathFailed => 'Could not copy path';
+
+  @override
   String get timelineJumpToLatest => 'Back to latest';
 
   @override
