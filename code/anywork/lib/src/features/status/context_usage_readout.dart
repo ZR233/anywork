@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
+import '../../shared/context_usage_hero.dart';
 import '../../shared/status_detail_panel.dart';
 import '../../shared/studio_context_usage_ring.dart';
 import '../../shared/studio_driver_keys.dart';
@@ -88,11 +89,16 @@ class _ContextDetail extends StatelessWidget {
     return StatusDetailPanel(
       title: context.l10n.statusContextLabel,
       children: [
-        _ContextHero(
-          used: projection.contextTokens,
-          limit: limit,
+        ContextUsageHero(
+          amountLabel:
+              '${formatTokenCount(projection.contextTokens)} / ${formatTokenCount(limit)}',
+          percentColor: limit == null
+              ? context.colors.onSurfaceVariant
+              : (projection.contextTokens ?? -1) >= limit
+              ? context.colors.error
+              : context.colors.onSurface,
           percentLabel: _percentLabel(projection),
-          emphasize: limit != null && (projection.contextTokens ?? -1) >= limit,
+          overflowSpacing: 2,
         ),
         const SizedBox(height: 8),
         _ContextProgressBar(
@@ -159,52 +165,6 @@ class _ContextDetail extends StatelessWidget {
             label: context.l10n.statusModelMaxContextLabel,
             value: formatTokenCount(maxWindow),
           ),
-      ],
-    );
-  }
-}
-
-/// 首区读数：已用量 / 压缩阈值与百分比，是详情里唯一放大的一行。
-class _ContextHero extends StatelessWidget {
-  const _ContextHero({
-    required this.used,
-    required this.limit,
-    required this.percentLabel,
-    required this.emphasize,
-  });
-
-  final int? used;
-  final int? limit;
-  final String percentLabel;
-  final bool emphasize;
-
-  @override
-  Widget build(BuildContext context) {
-    final amountStyle = context.text.titleLarge?.copyWith(
-      fontWeight: FontWeight.w600,
-      color: context.colors.onSurface,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    );
-    final percentStyle = context.text.titleMedium?.copyWith(
-      fontWeight: FontWeight.w700,
-      color: limit == null
-          ? context.colors.onSurfaceVariant
-          : emphasize
-          ? context.colors.error
-          : context.colors.onSurface,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    );
-    return OverflowBar(
-      spacing: 12,
-      overflowSpacing: 2,
-      alignment: MainAxisAlignment.spaceBetween,
-      overflowAlignment: OverflowBarAlignment.end,
-      children: [
-        Text(
-          '${formatTokenCount(used)} / ${formatTokenCount(limit)}',
-          style: amountStyle,
-        ),
-        Text(percentLabel, style: percentStyle),
       ],
     );
   }

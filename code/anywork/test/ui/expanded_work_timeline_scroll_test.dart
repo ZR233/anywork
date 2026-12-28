@@ -127,6 +127,58 @@ Finder _groupVerticalScrolls() => find.descendant(
 );
 
 void main() {
+  testWidgets(
+    'queued latest request is discarded after controller change or unmount',
+    (tester) async {
+      final first = ScrollController();
+      final second = ScrollController();
+      final key = GlobalKey<LatestScrollViewportState>();
+      var controller = first;
+      var resumeRequests = 0;
+      late StateSetter update;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return LatestScrollViewport(
+                  key: key,
+                  controller: controller,
+                  onResume: () async {
+                    resumeRequests++;
+                    return true;
+                  },
+                  child: ListView.builder(
+                    controller: controller,
+                    itemCount: 30,
+                    itemExtent: 50,
+                    itemBuilder: (_, index) => Text('row $index'),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        first.dispose();
+        second.dispose();
+      });
+
+      key.currentState!.requestLatestNextFrame(force: true);
+      update(() => controller = second);
+      await tester.pump();
+      expect(resumeRequests, 0, reason: '旧 controller 的回调不得作用于新 controller');
+
+      key.currentState!.requestLatestNextFrame(force: true);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(resumeRequests, 0, reason: '卸载后的回调不得恢复滚动');
+    },
+  );
+
   testWidgets('native history stays frozen until explicit or manual return', (
     tester,
   ) async {

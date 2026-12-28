@@ -609,20 +609,26 @@ void main() {
       ...history,
       _assistant('tail', '新回复'),
     ]);
+    final replaying = ValueNotifier(false);
     addTearDown(rows.dispose);
+    addTearDown(replaying.dispose);
     await tester.pumpWidget(
       _zhApp(
         ValueListenableBuilder(
           valueListenable: rows,
-          builder: (context, value, _) => AcpConversationContentView(
-            threadId: 'stream-thread',
-            header: const AcpTimelineHeaderViewState(
-              ready: true,
-              loading: false,
-              hasConversationalContent: true,
+          builder: (context, value, _) => ValueListenableBuilder<bool>(
+            valueListenable: replaying,
+            builder: (context, isReplaying, _) => AcpConversationContentView(
+              threadId: 'stream-thread',
+              header: const AcpTimelineHeaderViewState(
+                ready: true,
+                loading: false,
+                hasConversationalContent: true,
+              ),
+              rows: value,
+              replaying: isReplaying,
+              itemBuilder: _messageView,
             ),
-            rows: value,
-            itemBuilder: _messageView,
           ),
         ),
       ),
@@ -641,6 +647,24 @@ void main() {
     await tester.drag(_messages, const Offset(0, 400));
     await tester.pumpAndSettle();
     expect(growingText.hitTestable(), findsNothing);
+
+    final position = tester.state<ScrollableState>(_messages).position;
+    expect(position.extentBefore, greaterThan(0));
+    replaying.value = true;
+    rows.value = [
+      ...rows.value,
+      const AcpTimelineMessageRow(
+        AcpTimelineUserMessage(
+          id: 'replayed-user',
+          blocks: [AcpTextBlockPresentation(text: '回放中的用户消息')],
+        ),
+      ),
+    ];
+    await tester.pumpAndSettle();
+    expect(position.extentBefore, greaterThan(0), reason: '回放追加不得强制跟随');
+
+    replaying.value = false;
+    await tester.pump();
     rows.value = [
       ...rows.value,
       const AcpTimelineMessageRow(
@@ -652,10 +676,7 @@ void main() {
     ];
     await tester.pumpAndSettle();
     expect(find.text('发送后的回显').hitTestable(), findsOneWidget);
-    expect(
-      tester.state<ScrollableState>(_messages).position.extentBefore,
-      lessThan(1),
-    );
+    expect(position.extentBefore, lessThan(1), reason: '暂停时的真实提交回显应跟随最新');
   });
 
   testWidgets('权限审批栏展示本地化类别标签与保留原按钮顺序', (tester) async {

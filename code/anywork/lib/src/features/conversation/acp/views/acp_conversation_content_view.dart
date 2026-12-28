@@ -126,11 +126,7 @@ class _AcpConversationContentViewState
       _syncMessages(_updateRows());
       if (appendedUserMessage) {
         _hasNewOutput = false;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            unawaited(_latestScroll.currentState?.requestLatest(force: true));
-          }
-        });
+        _latestScroll.currentState?.requestLatestNextFrame(force: true);
       } else if (_paused &&
           widget.rows.length >= oldWidget.rows.length &&
           newLast != null) {

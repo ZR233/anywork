@@ -312,6 +312,24 @@ class LatestScrollViewportState extends State<LatestScrollViewport> {
     }
   }
 
+  /// Requests the latest edge after the next layout, unless this viewport's
+  /// controller or scroll intent changes before that frame.
+  void requestLatestNextFrame({bool force = false}) {
+    if (!_active) return;
+    final controller = widget.controller;
+    final intent = _intent;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_active ||
+          !identical(widget.controller, controller) ||
+          intent != _intent) {
+        return;
+      }
+      unawaited(requestLatest(force: force));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   void _scheduleFollow({bool explicit = false}) {
     // The reversed list stays at its stable minimum as new rows arrive.
     if (!_active ||

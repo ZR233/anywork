@@ -148,11 +148,7 @@ class _TimelineViewState extends State<TimelineView> {
     if (widget.submissions.any(
       (submission) => !oldSubmissionIds.contains(submission.inputId),
     )) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_displayActive) {
-          unawaited(_latestScroll.currentState?.requestLatest(force: true));
-        }
-      });
+      _latestScroll.currentState?.requestLatestNextFrame(force: true);
     }
     _scheduleFill(recheckAfterPage: oldWidget.view != widget.view);
   }

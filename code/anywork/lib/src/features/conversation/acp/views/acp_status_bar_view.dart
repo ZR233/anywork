@@ -6,6 +6,7 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/billing/cost_overview.dart';
+import '../../../../shared/context_usage_hero.dart';
 import '../../../../shared/status_detail_panel.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_context_usage_ring.dart';
@@ -300,13 +301,16 @@ class AcpContextDetailView extends StatelessWidget {
     return StatusDetailPanel(
       title: l10n.acpContextWindowTitle,
       children: [
-        _HeroUsageNumbers(
-          usedLabel: _formatCompactBigInt(used),
-          sizeLabel: _formatCompactBigInt(capacity),
+        ContextUsageHero(
+          amountLabel:
+              '${_formatCompactBigInt(used)} / ${_formatCompactBigInt(capacity)}',
           percentLabel: hasReading
               ? _contextPercentageLabel(used, capacity)
               : tokenCountUnknown,
           percentColor: progressColor,
+          amountFontSize: 22,
+          percentFontSize: 19,
+          lineHeight: 1.1,
         ),
         const SizedBox(height: 8),
         ClipRRect(
@@ -519,47 +523,6 @@ class _DetailHeaderRow extends StatelessWidget {
           const SizedBox(width: 8),
           StudioPill(label: label, tone: badgeTone),
         ],
-      ],
-    );
-  }
-}
-
-class _HeroUsageNumbers extends StatelessWidget {
-  const _HeroUsageNumbers({
-    required this.usedLabel,
-    required this.sizeLabel,
-    required this.percentLabel,
-    required this.percentColor,
-  });
-
-  final String usedLabel;
-  final String sizeLabel;
-  final String percentLabel;
-  final Color percentColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final amountStyle = context.text.titleLarge?.copyWith(
-      fontSize: 22,
-      height: 1.1,
-      fontWeight: FontWeight.w600,
-      color: context.colors.onSurface,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    );
-    final percentStyle = context.text.titleMedium?.copyWith(
-      fontSize: 19,
-      height: 1.1,
-      fontWeight: FontWeight.w700,
-      color: percentColor,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    );
-    return OverflowBar(
-      spacing: 12,
-      alignment: MainAxisAlignment.spaceBetween,
-      overflowAlignment: OverflowBarAlignment.end,
-      children: [
-        Text('$usedLabel / $sizeLabel', style: amountStyle),
-        Text(percentLabel, style: percentStyle),
       ],
     );
   }
