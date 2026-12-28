@@ -28,6 +28,7 @@ use pl_studio_protocol::prelude::{DelegationCompositeQuotes, DelegationComposite
 #[derive(Clone)]
 pub(crate) struct DelegationModels {
     pub(crate) config: crate::config::ConfigRuntime,
+    pub(crate) account_usage: Option<crate::studio::runtime::AccountUsageRuntime>,
     pub(crate) store: crate::studio::StudioStore,
     pub(crate) statistics: crate::studio::runtime::StatisticsService,
     pub(crate) selection: Option<SelectionScope>,
@@ -227,6 +228,14 @@ impl DelegationModels {
                     continue;
                 }
                 let model_id = &entry.model.spec.metadata.model_id;
+                if self.selection.is_some()
+                    && self
+                        .account_usage
+                        .as_ref()
+                        .is_some_and(|usage| usage.quota_blocked(account_id.as_str(), model_id))
+                {
+                    continue;
+                }
                 let guide = account.model_selection_guide(model_id)?;
                 let (official, reference) = selection_prices(&entry, at);
                 models.push(DelegationModelListItem {
@@ -310,7 +319,15 @@ impl DelegationModels {
                         let definition = &entry.definition;
                         let result = acp_choices(&config, &acp, &entry, filter.refresh).await;
                         match result {
-                            Ok(choices) => Ok(acp_candidates(tool_id, definition, &profiles, choices, &filter, at)),
+                            Ok(choices) => Ok(acp_candidates(
+                                tool_id,
+                                definition,
+                                &profiles,
+                                choices,
+                                &filter,
+                                at,
+                                Some(&acp),
+                            )),
                             // Inventory tolerates an unavailable peer; explicit refresh
                             // names one account, so preserve its diagnosis instead.
                             Err(error) => {
@@ -443,6 +460,15 @@ impl DelegationModels {
                 false,
             )
             .into());
+        }
+        if self.selection.is_some()
+            && selection_tool
+            && self
+                .account_usage
+                .as_ref()
+                .is_some_and(|usage| usage.quota_blocked(account_id.as_str(), &request.model_id))
+        {
+            return Err(quota_unavailable_error("Native").into());
         }
         let key = AccountModelKey {
             account_id: account_id.to_string(),
@@ -618,6 +644,7 @@ fn acp_candidates(
     choices: Vec<AcpModelChoice>,
     filter: &ListDelegationModelsRequest,
     at: i64,
+    acp: Option<&AcpAccountRuntime>,
 ) -> Option<crate::DelegationAccountCandidates> {
     if !acp_may_match_filters(definition, filter) {
         return None;
@@ -625,6 +652,9 @@ fn acp_candidates(
     let mut models = choices
         .into_iter()
         .filter_map(|choice| {
+            if acp.is_some_and(|runtime| runtime.quota_blocked(&definition.id, &choice.model_id)) {
+                return None;
+            }
             let capabilities = acp_capabilities(&choice);
             if !filter
                 .capabilities
@@ -683,6 +713,9 @@ async fn acp_detail(
     at: i64,
 ) -> Result<DelegationModelDetail> {
     let definition = &entry.definition;
+    if runtime.quota_blocked(&definition.id, &request.model_id) {
+        return Err(quota_unavailable_error("ACP").into());
+    }
     let choice = acp_choices(config, runtime, entry, false)
         .await
         .map_err(|_| {
@@ -695,6 +728,9 @@ async fn acp_detail(
         .into_iter()
         .find(|choice| choice.model_id == request.model_id)
         .ok_or_else(|| crate::StudioError::not_found("Current account model"))?;
+    if runtime.quota_blocked(&definition.id, &choice.model_id) {
+        return Err(quota_unavailable_error("ACP").into());
+    }
     let reference = acp_reference(definition, &choice.model_id, at);
     let capabilities = acp_capabilities(&choice);
     let reasoning = choice
@@ -827,6 +863,14 @@ fn selection_prices(
     }
 }
 
+fn quota_unavailable_error(backend: &str) -> crate::StudioError {
+    crate::StudioError::new(
+        crate::StudioErrorCode::Unavailable,
+        format!("{backend} model is temporarily unavailable due to quota restrictions"),
+        false,
+    )
+}
+
 fn performance_summary(
     updated_at: i64,
     summary: &pl_studio_statistics::StudioModelPerformanceSummary,
@@ -838,4 +882,202 @@ fn performance_summary(
         ttft_sample_count: summary.ttft_sample_count,
         updated_at: Some(updated_at),
     })
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
+    use crate::studio::runtime::{AccountUsageRuntime, statistics};
+    use crate::studio::{StudioDirectoryState, StudioStore};
+    use crate::{AccountQuotaRestriction, AccountQuotaRestrictionReason, StudioErrorCode};
+    use pl_model::{
+        config::{AccountConfig, AccountId, ModelRouteConfig},
+        model::CatalogModel,
+    };
+    use pl_studio_statistics::ledger::calls::CallsStore;
+    use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
+
+    #[tokio::test]
+    async fn selection_filters_and_errors_on_quota_restrictions_while_management_stays_complete()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut config = StudioConfig::default_config()?;
+        config.models.accounts.clear();
+        let inventory_id = AccountId::new("inventory")?;
+        let second_id = AccountId::new("second")?;
+        config.models.accounts.insert(
+            inventory_id.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint(
+                    "Inventory",
+                    "http://127.0.0.1:1",
+                ),
+                vec![
+                    CatalogModel::compatible("model-00"),
+                    CatalogModel::compatible("model-01"),
+                ],
+            ),
+        );
+        config.models.accounts.insert(
+            second_id.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint(
+                    "Second",
+                    "http://127.0.0.1:1",
+                ),
+                vec![CatalogModel::compatible("model-00")],
+            ),
+        );
+        for route in config
+            .models
+            .routes
+            .values_mut()
+            .chain(config.mode_model_routes.values_mut())
+        {
+            *route = ModelRouteConfig {
+                account_id: inventory_id.clone(),
+                model_id: "model-00".into(),
+                effort: None,
+            };
+        }
+        let config_runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::transient(
+                ConfigPaths::from_config_dir(home.path()),
+                config,
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )?;
+        let store = StudioStore::open_memory().await?;
+        let bus = pl_bus::Bus::new();
+        let events = StudioDirectoryState::new(
+            store.clone(),
+            ThreadWriteBehindWriter::new(store.product().clone()),
+            bus.clone(),
+        );
+        let calls =
+            CallsStore::open_with_bus(&store.product().paths().calls_database(), bus.clone())
+                .await?;
+        let statistics =
+            statistics::new_statistics_service(calls, events, "quota-projection-test".into(), bus);
+        let account_usage =
+            AccountUsageRuntime::new(store.product().clone(), config_runtime.clone());
+        account_usage.load_cache().await?;
+        let snapshot = config_runtime.read()?;
+
+        for (account_id, model_id) in [(&inventory_id, "model-00"), (&second_id, "model-00")] {
+            let query_revision = snapshot
+                .usage_query_revision(account_id)
+                .expect("query revision");
+            let observed = account_usage
+                .quota_observation_revision(account_id.as_str(), query_revision)
+                .expect("observed revision");
+            account_usage
+                .record_model_outcome(
+                    account_id.as_str(),
+                    query_revision,
+                    observed,
+                    model_id,
+                    Some(AccountQuotaRestriction {
+                        reason: AccountQuotaRestrictionReason::Exhausted,
+                        model_id: Some(model_id.into()),
+                        next_check_at: None,
+                        pending_verification: false,
+                    }),
+                )
+                .await?;
+        }
+
+        let profiles = config_runtime.agent_profiles_snapshot()?.catalog;
+        let automatic_acp = BTreeMap::new();
+        let selection_models = DelegationModels {
+            config: config_runtime.clone(),
+            account_usage: Some(account_usage.clone()),
+            store: store.clone(),
+            statistics: statistics.clone(),
+            selection: Some(SelectionScope::new(
+                &config_runtime,
+                &profiles,
+                &automatic_acp,
+                None,
+            )?),
+        };
+        let selected = selection_models
+            .list_delegation_models(ListDelegationModelsRequest::default())
+            .await?;
+        assert_eq!(selected.accounts.len(), 1);
+        assert_eq!(selected.accounts[0].account_id, "inventory");
+        assert_eq!(
+            selected.accounts[0]
+                .models
+                .iter()
+                .map(|m| m.model_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["model-01"]
+        );
+
+        let details = selection_models
+            .get_delegation_models(GetDelegationModelsRequest {
+                models: vec![
+                    GetDelegationModelRequest {
+                        account_id: "inventory".into(),
+                        model_id: "model-00".into(),
+                    },
+                    GetDelegationModelRequest {
+                        account_id: "inventory".into(),
+                        model_id: "model-01".into(),
+                    },
+                    GetDelegationModelRequest {
+                        account_id: "second".into(),
+                        model_id: "model-00".into(),
+                    },
+                ],
+                evaluation_page: None,
+            })
+            .await?;
+        assert_eq!(details.results.len(), 3);
+        for index in [0, 2] {
+            let DelegationModelResult::Error { error, .. } = &details.results[index] else {
+                panic!("expected quota error at {index}");
+            };
+            assert_eq!(error.code, StudioErrorCode::Unavailable);
+            assert!(!error.retryable);
+        }
+        assert!(matches!(
+            &details.results[1],
+            DelegationModelResult::Found { .. }
+        ));
+
+        let management_models = DelegationModels {
+            config: config_runtime,
+            account_usage: None,
+            store,
+            statistics,
+            selection: None,
+        };
+        let managed = management_models
+            .list_delegation_models(ListDelegationModelsRequest::default())
+            .await?;
+        assert_eq!(managed.accounts.len(), 2);
+        assert_eq!(
+            managed
+                .accounts
+                .iter()
+                .find(|a| a.account_id == "inventory")
+                .unwrap()
+                .models
+                .len(),
+            2
+        );
+        let detail = management_models
+            .get_delegation_model(GetDelegationModelRequest {
+                account_id: "inventory".into(),
+                model_id: "model-00".into(),
+            })
+            .await?;
+        assert_eq!(detail.account_id, "inventory");
+        assert_eq!(detail.descriptor.model_id, "model-00");
+        Ok(())
+    }
 }

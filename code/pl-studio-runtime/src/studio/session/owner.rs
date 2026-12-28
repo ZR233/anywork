@@ -36,6 +36,7 @@ pub(crate) struct StudioSessionOwner {
     pub(crate) product: pl_studio_session::generation_storage::GenerationProduct,
     pub(crate) factory: crate::studio::StudioThreadFactory,
     pub(crate) config: crate::config::ConfigRuntime,
+    pub(crate) account_usage: crate::studio::runtime::AccountUsageRuntime,
     pub(crate) store: crate::studio::StudioStore,
     pub(crate) events: crate::studio::StudioDirectoryState,
     /// 唯一的统计服务：Native 成员执行装配在此绑定写端与 Live 转发。
@@ -269,6 +270,7 @@ impl StudioSessionOwner {
         use super::delegation_models::{DelegationModels, SelectionScope};
         Ok(DelegationModels {
             config: self.config.clone(),
+            account_usage: Some(self.account_usage.clone()),
             store: self.store.clone(),
             statistics: self.statistics.clone(),
             selection: Some(SelectionScope::new(
@@ -393,12 +395,14 @@ impl SessionRuntime {
         recovery: crate::studio::StudioRecoveryRegistry,
     ) -> Result<(), ThreadAssemblyError> {
         let product = generation_product(&store, &events, &statistics, &factory);
+        let factory_account_usage = factory.account_usage().clone();
         self.0.install_product_for_test(
             crate::session::RuntimeAssembly {
                 agent_services: Some(Arc::new(StudioSessionOwner {
                     product: product.clone(),
                     factory,
                     config,
+                    account_usage: factory_account_usage,
                     store,
                     events,
                     statistics,

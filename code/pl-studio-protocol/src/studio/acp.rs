@@ -336,7 +336,7 @@ pub enum AcpConnectionState {
 #[serde(
     rename_all = "camelCase",
     deny_unknown_fields,
-    from = "AcpAuthAccountWire"
+    try_from = "AcpAuthAccountWire"
 )]
 pub struct AcpAuthAccount {
     pub account_id: String,
@@ -347,15 +347,26 @@ pub struct AcpAuthAccount {
     /// 本连接代次最近一次显式额度查询；未查询时为空。
     #[serde(default)]
     pub usage: Option<AcpUsageObservation>,
+    /// 仅在当前 `usage` 为 `Failed` 或 `Unavailable` 时携带同一连接前一次 `Ready` 观察。
+    ///
+    /// 保留原始 `checked_at` 与分组；其余状态或无先前成功时为 `None`。
+    #[serde(default)]
+    pub last_successful_usage: Option<AcpUsageObservation>,
     /// 当前操作槽位上的进行中操作；无在途操作时为空。
     ///
     /// 序列化总是显式出现（无操作为 `null`）；解码要求字段必须出现，缺失即是错误——
     /// 不能把缺失伪装成"没有在途操作"，也不吞掉未知动作类型。
     pub active_operation: Option<AcpAuthActiveOperation>,
+    /// 当前生效的额度限制；空数组表示无已确认的额度限制。
+    ///
+    /// 序列化总是显式出现；旧载荷缺失字段时解码为空数组，显式 `null`、非数组、
+    /// 未知枚举值或未知嵌套字段均为错误。
+    pub quota_restrictions: Vec<super::AccountQuotaRestriction>,
 }
 
 /// [`AcpAuthAccount`] 的严格解码中间层：`activeOperation` 由非 `Option` 包装承接，
-/// 字段缺失时 serde 直接报 `missing field`，绕开 `Option` 字段隐式取 `None` 的行为。
+/// 字段缺失时 serde 直接报 `missing field`，绕开 `Option` 字段隐式取 `None` 的行为；
+/// `quotaRestrictions` 与 `lastSuccessfulUsage` 缺失时取默认值以兼容旧载荷，但仍校验形状与语义。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AcpAuthAccountWire {
@@ -365,19 +376,40 @@ struct AcpAuthAccountWire {
     state: AcpAuthState,
     #[serde(default)]
     usage: Option<AcpUsageObservation>,
+    #[serde(default)]
+    last_successful_usage: Option<AcpUsageObservation>,
     active_operation: ExplicitNull<AcpAuthActiveOperation>,
+    #[serde(default)]
+    quota_restrictions: Vec<super::AccountQuotaRestriction>,
 }
 
-impl From<AcpAuthAccountWire> for AcpAuthAccount {
-    fn from(wire: AcpAuthAccountWire) -> Self {
-        Self {
+impl TryFrom<AcpAuthAccountWire> for AcpAuthAccount {
+    type Error = &'static str;
+
+    fn try_from(wire: AcpAuthAccountWire) -> Result<Self, Self::Error> {
+        if let Some(previous) = wire.last_successful_usage.as_ref() {
+            if !matches!(previous.state, AcpUsageState::Ready { .. }) {
+                return Err("lastSuccessfulUsage must carry a ready observation");
+            }
+            if !matches!(
+                wire.usage.as_ref().map(|usage| &usage.state),
+                Some(AcpUsageState::Failed { .. } | AcpUsageState::Unavailable)
+            ) {
+                return Err(
+                    "lastSuccessfulUsage is only valid when usage is failed or unavailable",
+                );
+            }
+        }
+        Ok(Self {
             account_id: wire.account_id,
             connection_revision: wire.connection_revision,
             connection: wire.connection,
             state: wire.state,
             usage: wire.usage,
+            last_successful_usage: wire.last_successful_usage,
             active_operation: wire.active_operation.0,
-        }
+            quota_restrictions: wire.quota_restrictions,
+        })
     }
 }
 
@@ -574,11 +606,13 @@ mod tests {
                 operation_id: "op-1".to_string(),
             },
             usage: None,
+            last_successful_usage: None,
             active_operation: Some(AcpAuthActiveOperation {
                 operation_id: "op-1".to_string(),
                 connection_revision: 7,
                 action: AcpAuthAction::Check,
             }),
+            quota_restrictions: Vec::new(),
         };
         // serde 对 Option 字段缺失会隐式取 None；严格解码必须让缺失直接失败，
         // 否则忙碌切面被伪装成"没有在途操作"。
@@ -599,6 +633,177 @@ mod tests {
         let mut unknown_field = serde_json::to_value(&busy).expect("serialize busy account");
         unknown_field["activeOperation"]["unexpected"] = serde_json::json!(1);
         assert!(serde_json::from_value::<AcpAuthAccount>(unknown_field).is_err());
+
+        let mut missing_restrictions = serde_json::to_value(&busy).expect("serialize busy account");
+        missing_restrictions
+            .as_object_mut()
+            .unwrap()
+            .remove("quotaRestrictions");
+        let decoded_legacy: AcpAuthAccount =
+            serde_json::from_value(missing_restrictions).expect("legacy payload defaults to empty");
+        assert_eq!(decoded_legacy, busy);
+        assert!(decoded_legacy.quota_restrictions.is_empty());
+
+        let mut null_restrictions = serde_json::to_value(&busy).expect("serialize busy account");
+        null_restrictions["quotaRestrictions"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<AcpAuthAccount>(null_restrictions).is_err());
+
+        let mut bad_shape_restrictions =
+            serde_json::to_value(&busy).expect("serialize busy account");
+        bad_shape_restrictions["quotaRestrictions"] = serde_json::json!("invalid");
+        assert!(serde_json::from_value::<AcpAuthAccount>(bad_shape_restrictions).is_err());
+    }
+
+    #[test]
+    fn quota_restrictions_roundtrip_and_reject_invalid_wire_shapes() {
+        use crate::{AccountQuotaRestriction, AccountQuotaRestrictionReason};
+
+        let restrictions = vec![
+            AccountQuotaRestriction {
+                reason: AccountQuotaRestrictionReason::Exhausted,
+                model_id: None,
+                next_check_at: Some(1_797_121_336),
+                pending_verification: false,
+            },
+            AccountQuotaRestriction {
+                reason: AccountQuotaRestrictionReason::Expired,
+                model_id: Some("model-a".to_string()),
+                next_check_at: None,
+                pending_verification: true,
+            },
+            AccountQuotaRestriction {
+                reason: AccountQuotaRestrictionReason::InsufficientBalance,
+                model_id: Some("model-b".to_string()),
+                next_check_at: Some(1_800_000_000),
+                pending_verification: false,
+            },
+        ];
+        let account = AcpAuthAccount {
+            account_id: "account".to_string(),
+            connection_revision: 9,
+            connection: AcpConnectionState::Ready,
+            state: AcpAuthState::Verified {
+                checked_at: 1_797_000_000,
+                server: None,
+            },
+            usage: None,
+            last_successful_usage: None,
+            active_operation: None,
+            quota_restrictions: restrictions.clone(),
+        };
+        let encoded = serde_json::to_value(&account).expect("serialize account");
+        assert_eq!(
+            encoded["quotaRestrictions"],
+            serde_json::json!([
+                {
+                    "reason": "exhausted",
+                    "modelId": null,
+                    "nextCheckAt": 1_797_121_336,
+                    "pendingVerification": false
+                },
+                {
+                    "reason": "expired",
+                    "modelId": "model-a",
+                    "nextCheckAt": null,
+                    "pendingVerification": true
+                },
+                {
+                    "reason": "insufficientBalance",
+                    "modelId": "model-b",
+                    "nextCheckAt": 1_800_000_000,
+                    "pendingVerification": false
+                }
+            ])
+        );
+        let decoded: AcpAuthAccount = serde_json::from_value(encoded.clone()).expect("decode");
+        assert_eq!(decoded, account);
+        assert_eq!(decoded.quota_restrictions, restrictions);
+
+        let mut bad_reason = encoded.clone();
+        bad_reason["quotaRestrictions"][0]["reason"] = serde_json::json!("rateLimited");
+        assert!(serde_json::from_value::<AcpAuthAccount>(bad_reason).is_err());
+
+        let mut unknown_restriction_field = encoded;
+        unknown_restriction_field["quotaRestrictions"][0]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<AcpAuthAccount>(unknown_restriction_field).is_err());
+    }
+
+    #[test]
+    fn last_successful_usage_defaults_for_legacy_and_rejects_invalid_states() {
+        let ready = AcpUsageObservation {
+            checked_at: 1_797_000_000,
+            state: AcpUsageState::Ready {
+                groups: vec![AcpQuotaGroup {
+                    name: "Gemini".to_string(),
+                    limits: vec![AcpQuotaLimit {
+                        label: "Weekly".to_string(),
+                        remaining: AcpQuotaRemaining::Percentage { value: 12 },
+                        next_reset_at: Some(1_797_121_336),
+                    }],
+                }],
+            },
+        };
+        let failed = AcpUsageObservation {
+            checked_at: 1_797_000_300,
+            state: AcpUsageState::Failed {
+                code: AcpUsageFailureCode::Timeout,
+            },
+        };
+        let unavailable = AcpUsageObservation {
+            checked_at: 1_797_000_400,
+            state: AcpUsageState::Unavailable,
+        };
+        let not_applicable = AcpUsageObservation {
+            checked_at: 1_797_000_500,
+            state: AcpUsageState::NotApplicable,
+        };
+        let base =
+            |usage: Option<AcpUsageObservation>,
+             last_successful_usage: Option<AcpUsageObservation>| AcpAuthAccount {
+                account_id: "account".to_string(),
+                connection_revision: 9,
+                connection: AcpConnectionState::Ready,
+                state: AcpAuthState::Verified {
+                    checked_at: 1_797_000_000,
+                    server: None,
+                },
+                usage,
+                last_successful_usage,
+                active_operation: None,
+                quota_restrictions: Vec::new(),
+            };
+
+        // Valid on Failed and Unavailable with original Ready observation preserved.
+        for current in [failed.clone(), unavailable.clone()] {
+            let account = base(Some(current), Some(ready.clone()));
+            let value = serde_json::to_value(&account).expect("serialize");
+            assert_eq!(
+                serde_json::from_value::<AcpAuthAccount>(value).expect("roundtrip"),
+                account
+            );
+        }
+
+        // Legacy payload missing lastSuccessfulUsage decodes to None.
+        let mut legacy = serde_json::to_value(base(Some(failed.clone()), None)).expect("serialize");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("lastSuccessfulUsage");
+        let decoded_legacy: AcpAuthAccount = serde_json::from_value(legacy).expect("legacy");
+        assert_eq!(decoded_legacy.last_successful_usage, None);
+
+        // Reject non-Ready lastSuccessfulUsage (must not treat old failure as success).
+        for bad_prev in [failed.clone(), unavailable, not_applicable.clone()] {
+            let value =
+                serde_json::to_value(base(Some(failed.clone()), Some(bad_prev))).expect("json");
+            assert!(serde_json::from_value::<AcpAuthAccount>(value).is_err());
+        }
+
+        // Reject lastSuccessfulUsage when current usage is None, Ready, or NotApplicable.
+        for bad_current in [None, Some(ready.clone()), Some(not_applicable)] {
+            let value = serde_json::to_value(base(bad_current, Some(ready.clone()))).expect("json");
+            assert!(serde_json::from_value::<AcpAuthAccount>(value).is_err());
+        }
     }
 }
 

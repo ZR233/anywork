@@ -55,6 +55,7 @@ pub(in crate::studio) struct StudioThreadServices {
     pub recovery: crate::studio::StudioRecoveryRegistry,
     pub directory_state: StudioDirectoryState,
     pub config_runtime: crate::config::ConfigRuntime,
+    pub account_usage: crate::studio::runtime::AccountUsageRuntime,
     /// 本进程已安装的指令资源；Thread 指令装配与工具审查只从它读取正文。
     pub instructions: Arc<crate::instruction::InstructionCatalog>,
     /// 由同一份指令资源构建的内置 Agent 声明目录。
@@ -176,6 +177,7 @@ impl StudioThreadFactory {
                 product,
                 factory: self.clone(),
                 config: services.config_runtime.clone(),
+                account_usage: services.account_usage.clone(),
                 store: services.store.clone(),
                 events: services.directory_state.clone(),
                 statistics,
@@ -189,6 +191,10 @@ impl StudioThreadFactory {
 
     pub(in crate::studio) fn local_executor(&self) -> pl_remote_helper::Executor {
         self.services.local_executor.clone()
+    }
+
+    pub(crate) fn account_usage(&self) -> &crate::studio::runtime::AccountUsageRuntime {
+        &self.services.account_usage
     }
 
     pub(crate) fn mark_run_export_spawn_aborted(&self, thread_id: &str, reason: &str) {

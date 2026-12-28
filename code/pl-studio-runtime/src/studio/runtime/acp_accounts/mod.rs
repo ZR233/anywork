@@ -29,6 +29,7 @@ mod mapping;
 mod model_choices;
 mod operation;
 mod projection;
+mod quota;
 mod registry;
 pub(in crate::studio::runtime) mod strategy;
 #[cfg(test)]

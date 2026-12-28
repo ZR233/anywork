@@ -184,6 +184,27 @@ pub struct AccountUsageObservation {
     pub failure: Option<AccountUsageFailure>,
     /// Only from this exact query identity, including while querying or after failure.
     pub last_good: Option<AccountUsageSuccess>,
+    #[serde(default)]
+    pub quota_restrictions: Vec<AccountQuotaRestriction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountQuotaRestrictionReason {
+    Exhausted,
+    Expired,
+    InsufficientBalance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountQuotaRestriction {
+    pub reason: AccountQuotaRestrictionReason,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub next_check_at: Option<i64>,
+    pub pending_verification: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -418,5 +439,79 @@ mod response_idle_timeout_patch_tests {
             let encoded: Value = serde_json::to_value(patch).unwrap();
             assert_eq!(encoded.get("responseIdleTimeoutSecs"), wire.as_ref());
         }
+    }
+}
+
+#[cfg(test)]
+mod quota_restriction_wire_tests {
+    use super::{
+        AccountQuotaRestriction, AccountQuotaRestrictionReason, AccountUsageObservation,
+        AccountUsagePhase,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn quota_restriction_uses_camel_case_and_rejects_unknown_fields() {
+        for (reason, wire) in [
+            (AccountQuotaRestrictionReason::Exhausted, "exhausted"),
+            (AccountQuotaRestrictionReason::Expired, "expired"),
+            (
+                AccountQuotaRestrictionReason::InsufficientBalance,
+                "insufficientBalance",
+            ),
+        ] {
+            let restriction = AccountQuotaRestriction {
+                reason,
+                model_id: Some("MiniMax-M4".into()),
+                next_check_at: Some(1_800_000_000),
+                pending_verification: true,
+            };
+            let encoded = serde_json::to_value(&restriction).unwrap();
+            assert_eq!(
+                encoded,
+                json!({
+                    "reason": wire,
+                    "modelId": "MiniMax-M4",
+                    "nextCheckAt": 1_800_000_000,
+                    "pendingVerification": true,
+                })
+            );
+            let decoded: AccountQuotaRestriction = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, restriction);
+        }
+        let omitted: AccountQuotaRestriction = serde_json::from_value(json!({
+            "reason": "exhausted",
+            "pendingVerification": false,
+        }))
+        .unwrap();
+        assert_eq!(omitted.model_id, None);
+        assert_eq!(omitted.next_check_at, None);
+        assert!(
+            serde_json::from_value::<AccountQuotaRestriction>(json!({
+                "reason": "exhausted",
+                "pendingVerification": false,
+                "extraField": 1,
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn usage_observation_defaults_missing_quota_restrictions_for_existing_caches() {
+        let observation: AccountUsageObservation = serde_json::from_value(json!({
+            "accountId": "acct-1",
+            "queryRevision": 2,
+            "revision": 3,
+            "phase": "succeeded",
+            "operationId": null,
+            "checkedAt": 76,
+            "failure": null,
+            "lastGood": null,
+        }))
+        .unwrap();
+        assert_eq!(observation.phase, AccountUsagePhase::Succeeded);
+        assert!(observation.quota_restrictions.is_empty());
+        let encoded = serde_json::to_value(&observation).unwrap();
+        assert_eq!(encoded.get("quotaRestrictions"), Some(&json!([])));
     }
 }

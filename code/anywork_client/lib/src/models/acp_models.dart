@@ -9,11 +9,14 @@ import '../statistics/agent/domain/agent_statistics_models.dart';
 
 import '../commands/mutation_board.dart';
 
+import 'account_quota_restriction.dart';
 import 'command_receipts.dart';
 import 'collection_equality.dart';
 import 'collection_extensions.dart';
 import 'failure_models.dart';
 import 'acp_install_models.dart';
+
+export 'account_quota_restriction.dart';
 
 /// 受管安装模板；普通程序定义不需要供应商身份。
 ///
@@ -727,7 +730,9 @@ class AcpAuthAccountView {
     required this.connection,
     required this.state,
     this.usage,
+    this.lastSuccessfulUsage,
     this.activeOperation,
+    this.quotaRestrictions = const [],
   });
 
   final String accountId;
@@ -739,8 +744,12 @@ class AcpAuthAccountView {
   final AcpConnectionStateView connection;
   final AcpUsageObservationView? usage;
 
+  /// 当前 [usage] 为 `Failed` / `Unavailable` 时保留的同连接前一次 `Ready` 观察。
+  final AcpUsageObservationView? lastSuccessfulUsage;
+
   /// 当前操作槽位上的进行中操作；无在途操作时为 null，不按 state 猜测。
   final AcpAuthActiveOperationView? activeOperation;
+  final List<AccountQuotaRestriction> quotaRestrictions;
 
   /// 只有账号身份 **和** 连接身份同时匹配时才可用。
   ///
@@ -759,7 +768,9 @@ class AcpAuthAccountView {
           connection == other.connection &&
           state == other.state &&
           usage == other.usage &&
-          activeOperation == other.activeOperation;
+          lastSuccessfulUsage == other.lastSuccessfulUsage &&
+          activeOperation == other.activeOperation &&
+          listEquals(quotaRestrictions, other.quotaRestrictions);
 
   @override
   int get hashCode => Object.hash(
@@ -768,7 +779,9 @@ class AcpAuthAccountView {
     connection,
     state,
     usage,
+    lastSuccessfulUsage,
     activeOperation,
+    Object.hashAll(quotaRestrictions),
   );
 }
 

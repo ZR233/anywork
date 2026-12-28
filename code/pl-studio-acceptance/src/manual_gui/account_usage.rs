@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 const SLOW_ENV: &str = "ANYWORK_FIXTURE_USAGE_SLOW";
 const FAST_ENV: &str = "ANYWORK_FIXTURE_USAGE_FAST";
 const PLAN_ENV: &str = "ANYWORK_FIXTURE_USAGE_PLAN";
+const PLAN_QUOTA_ENV: &str = "ANYWORK_FIXTURE_USAGE_PLAN_QUOTA";
 
 pub(super) struct Scenario<'a> {
     pub workspace: &'a Path,
@@ -33,6 +34,7 @@ pub(super) fn write_config(home: &Path, ready: &FixtureReady) -> Result<()> {
         ("slow", "deepseek", SLOW_ENV),
         ("fast", "deepseek", FAST_ENV),
         ("denied", "zhipu-coding-plan", PLAN_ENV),
+        ("plan", "zhipu-coding-plan", PLAN_QUOTA_ENV),
     ] {
         let mut account = catalog
             .templates
@@ -231,8 +233,14 @@ fn credential_contract() -> Result<Value> {
 pub(super) fn run(
     context: &Scenario<'_>,
     mut fixture: OwnedProcess,
-    _ready: &FixtureReady,
+    ready: &FixtureReady,
 ) -> Result<()> {
+    let host = ready
+        .base_url
+        .strip_suffix("/v1")
+        .context("fixture URL has no /v1")?;
+    let control_url = format!("{host}{}", pl_provider_fixture::PROVIDER_USAGE_CONTROL_PATH);
+    let state_url = format!("{host}{}", pl_provider_fixture::PROVIDER_USAGE_STATE_PATH);
     fs::write(
         context.output.join("mcp-credential-contract.json"),
         serde_json::to_vec_pretty(&credential_contract()?)?,
@@ -314,7 +322,8 @@ cargo xtask run-gui --capture
                 command
                     .env(SLOW_ENV, "fixture-usage-slow")
                     .env(FAST_ENV, "fixture-usage-fast")
-                    .env(PLAN_ENV, "fixture-usage-denied");
+                    .env(PLAN_ENV, "fixture-usage-denied")
+                    .env(PLAN_QUOTA_ENV, pl_provider_fixture::PLAN_QUOTA_KEY);
                 let mut gui = OwnedProcess::start(&mut command, false)?;
                 let vm_url = wait_for_vm(&gui_log, &mut gui, &mut fixture, context.interrupt)?;
                 let gui_pid = gui.child.id();
@@ -326,7 +335,7 @@ cargo xtask run-gui --capture
                     &mut gui,
                     Some(&mut fixture),
                     &format!(
-                        "account-usage {phase}: open {}, observe usage/MCP for the isolated accounts, then type done.",
+                        "account-usage {phase}: open {}, observe usage/MCP/quota recovery (control: {control_url}, state: {state_url}), then type done.",
                         project.display()
                     ),
                 )?;
@@ -378,6 +387,7 @@ cargo xtask run-gui --capture
             "scenario":"provider-usage","journey":if journey.is_ok(){"complete"}else{"failed"},
             "error":journey.as_ref().err().map(ToString::to_string),"guiErrors":gui_errors,
             "unexpectedRejections":unexpected,"fixtureExitedSuccessfully":fixture_status.as_ref().is_ok_and(std::process::ExitStatus::success),
+            "controlUrl":control_url,"stateUrl":state_url,
             "humanVerdict":"pending","realProviderCompatibility":"not-exercised"
         }))?,
     )?;

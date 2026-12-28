@@ -78,11 +78,8 @@ impl StudioThreadFactory {
             crate::studio::workspace_receipt::from_payload(&saved.payload)
                 .map_err(|error| resource_error("decode saved workspace binding", error))?;
 
-        let config = self
-            .services
-            .config_runtime
-            .read()
-            .map(|snapshot| snapshot.config)?;
+        let snapshot = self.services.config_runtime.read()?;
+        let config = &snapshot.config;
         let role = AgentRoleId::new(thread.role.clone())?;
         let profile = crate::studio::model_route::required_saved_profile(&restored, id)
             .map_err(|error| resource_error("load saved child Agent Profile", error))?;
@@ -119,13 +116,13 @@ impl StudioThreadFactory {
         let route_selector = crate::studio::model_route::profile_route(&profile)
             .map_err(|error| resource_error("read saved child model route", error))?;
         let resolved =
-            crate::studio::model_binding::resolve_saved_child(&restored, &config, &profile);
+            crate::studio::model_binding::resolve_saved_child(&restored, config, &profile);
         let (route, model_available) = match resolved {
             Ok(route) => (route, true),
             Err(error) => {
                 tracing::warn!(thread_id = id, %error, "saved child model route is unavailable");
                 let fallback = crate::studio::model_route::unavailable_placeholder(
-                    &config,
+                    config,
                     role,
                     &route_selector,
                 )
@@ -236,7 +233,7 @@ impl StudioThreadFactory {
                 workspace_usage: workspace_usage.clone(),
                 thread_id: id,
                 cancellation: &request.cancellation,
-                config: &config,
+                config,
                 route: &route,
                 project: &project,
                 root_thread_id: &thread.root_thread_id,
@@ -265,6 +262,7 @@ impl StudioThreadFactory {
         let model = self.bind_native_model(
             id,
             &route,
+            snapshot.usage_query_revision(&route.account_id),
             if model_available {
                 super::native_assembly::NativeModelAvailability::Bind
             } else {

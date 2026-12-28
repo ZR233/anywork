@@ -336,7 +336,6 @@ abstract final class AccountPreviewFixtures {
     ],
   );
   static const acpSubscriptionUsage = AcpUsagePresentation(
-    status: '已连接',
     updatedLabel: '10/26 12:34',
     queried: true,
     groups: [
@@ -843,6 +842,633 @@ abstract final class AccountPreviewFixtures {
         AcpAccountAction.openTerms,
       ],
       facts: [AccountDisplayFact(label: '阶段', value: '下载并校验官方服务器')],
+    ),
+  );
+
+  // Entirely synthetic Siamese three-column, stale, restricted and recovered fixtures.
+  static const siameseDeepSeekKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-deepseek-siamese',
+  );
+  static const siameseMiMoKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-mimo-siamese',
+  );
+  static const siameseChatGptKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-chatgpt-siamese',
+  );
+  static const siameseAgyKey = AccountDisplayKey(
+    kind: AccountKind.acp,
+    id: 'synthetic-agy-siamese',
+  );
+  static const siameseDisabledOpenAiKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-openai-disabled',
+  );
+  static const siameseDisabledZhipuStaleKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-zhipu-stale',
+  );
+  static const siameseDisabledLocalKey = AccountDisplayKey(
+    kind: AccountKind.acp,
+    id: 'synthetic-local-disabled',
+  );
+  static const siameseRestrictedExhaustedKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-restricted-exhausted',
+  );
+  static const siameseRestrictedExpiredKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-restricted-expired',
+  );
+  static const siameseRestrictedInsufficientKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-restricted-insufficient',
+  );
+  static const siameseRestrictedModelKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-restricted-model',
+  );
+  static const siameseRestrictedPendingKey = AccountDisplayKey(
+    kind: AccountKind.native,
+    id: 'synthetic-restricted-pending',
+  );
+  static const siameseRestrictedAcpDetailsKey = AccountDisplayKey(
+    kind: AccountKind.acp,
+    id: 'synthetic-restricted-acp-details',
+  );
+
+  static const _restrictedZhipuName = '智谱 Coding Plan';
+  static const _restrictedZhipuBackupName = '智谱 Coding Plan（备用）';
+  static const _restrictedDeepSeekName = 'DeepSeek';
+  static const _restrictedMiniMaxName = 'MiniMax M Plan';
+  static const _restrictedChatGptName = 'ChatGPT';
+  static const _restrictedZhipuEndpoint = 'https://api.example.invalid/zhipu';
+  static const _restrictedZhipuBackupEndpoint =
+      'https://api.example.invalid/zhipu-backup';
+  static const _restrictedDeepSeekEndpoint =
+      'https://api.example.invalid/deepseek';
+  static const _restrictedMiniMaxEndpoint =
+      'https://api.example.invalid/minimax';
+  static const _restrictedChatGptAccountLabel = 'workspace@example.invalid';
+  static const _restrictedRecoveredUpdatedLabel = '10/26 14:32';
+  static const _restrictedRefreshActions = [
+    AccountRowAction.refresh,
+    AccountRowAction.edit,
+    AccountRowAction.delete,
+  ];
+  static const _restrictedStaticActions = [
+    AccountRowAction.edit,
+    AccountRowAction.delete,
+  ];
+  static const _restrictedChatGptActions = [
+    AccountRowAction.manageChatGptUsage,
+    AccountRowAction.edit,
+    AccountRowAction.delete,
+  ];
+
+  static const _siameseStaleZhipuUsage = AccountUsagePresentation(
+    phase: AccountQueryPhase.failed,
+    hasLastGood: true,
+    canRefresh: true,
+    canRetry: true,
+    updatedLabel: '10/25 18:10',
+    error: '刷新失败：上游暂时超时（504），保留上次成功用量。',
+    quotas: [
+      AccountQuotaPresentation(
+        label: '5 小时额度',
+        remaining: '72%',
+        remainingFraction: .72,
+        resetLabel: '今天 22:00',
+      ),
+      AccountQuotaPresentation(
+        label: '每周额度',
+        remaining: '41%',
+        remainingFraction: .41,
+        resetLabel: '周五 12:00',
+      ),
+    ],
+  );
+
+  static final siamesePopulatedRows = <AccountRowPresentation>[
+    const AccountRowPresentation(
+      key: siameseDeepSeekKey,
+      name: 'DeepSeek',
+      iconKey: 'deepseek',
+      enabled: true,
+      content: AccountRowContent.native(
+        billing: AccountBilling.metered,
+        usage: normalBalance,
+        displayEndpoint: 'https://api.example.invalid/deepseek',
+      ),
+      actions: [
+        AccountRowAction.refresh,
+        AccountRowAction.setDefault,
+        AccountRowAction.edit,
+        AccountRowAction.delete,
+      ],
+    ),
+    const AccountRowPresentation(
+      key: siameseMiMoKey,
+      name: 'MiMo Token Plan',
+      iconKey: 'mimo',
+      isDefault: true,
+      enabled: true,
+      content: AccountRowContent.native(
+        billing: AccountBilling.subscription,
+        usage: subscription,
+        displayEndpoint: 'https://api.example.invalid/mimo',
+      ),
+      actions: [
+        AccountRowAction.refresh,
+        AccountRowAction.edit,
+        AccountRowAction.delete,
+      ],
+    ),
+    const AccountRowPresentation(
+      key: siameseChatGptKey,
+      name: 'ChatGPT',
+      iconKey: 'openai',
+      enabled: true,
+      content: AccountRowContent.native(
+        billing: AccountBilling.subscription,
+        usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
+        accountLabel: 'workspace@example.invalid',
+        chatGptConnection: ChatGptConnectionState.connectedWithSubscription,
+      ),
+      actions: [
+        AccountRowAction.manageChatGptUsage,
+        AccountRowAction.setDefault,
+        AccountRowAction.edit,
+        AccountRowAction.delete,
+      ],
+    ),
+    const AccountRowPresentation(
+      key: siameseAgyKey,
+      name: 'Antigravity',
+      iconKey: 'antigravity',
+      enabled: true,
+      content: AccountRowContent.acp(
+        status: '已连接',
+        billing: AccountBilling.subscription,
+        phase: AcpPresentationPhase.connected,
+        sourceLabel: '官方受管 · Antigravity',
+        versionLabel: 'v1.4.5',
+        upgrade: AcpCardUpgradePresentation(
+          phase: AcpUpgradePhase.updateAvailable,
+          installedVersion: '1.4.5',
+          runningVersion: '1.4.5',
+          latestVersion: '1.5.2',
+          canUpgrade: true,
+          canCheck: true,
+        ),
+        usage: acpSubscriptionUsage,
+      ),
+      actions: [
+        AccountRowAction.refresh,
+        AccountRowAction.upgrade,
+        AccountRowAction.checkUpdate,
+        AccountRowAction.edit,
+        AccountRowAction.delete,
+      ],
+    ),
+    const AccountRowPresentation(
+      key: siameseDisabledOpenAiKey,
+      name: 'OpenAI API',
+      iconKey: 'openai',
+      enabled: false,
+      content: AccountRowContent.native(
+        billing: AccountBilling.metered,
+        usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
+        displayEndpoint: 'https://api.example.invalid/openai',
+      ),
+      actions: [AccountRowAction.edit, AccountRowAction.delete],
+    ),
+    const AccountRowPresentation(
+      key: siameseDisabledZhipuStaleKey,
+      name: '智谱 Coding Plan',
+      iconKey: 'zhipu',
+      enabled: false,
+      content: AccountRowContent.native(
+        billing: AccountBilling.subscription,
+        usage: _siameseStaleZhipuUsage,
+        displayEndpoint: 'https://api.example.invalid/zhipu',
+      ),
+      actions: [
+        AccountRowAction.refresh,
+        AccountRowAction.edit,
+        AccountRowAction.delete,
+      ],
+    ),
+    const AccountRowPresentation(
+      key: siameseDisabledLocalKey,
+      name: '本机 agy CLI',
+      iconKey: 'antigravity',
+      enabled: false,
+      content: AccountRowContent.acp(
+        status: '需要登录',
+        billing: AccountBilling.unknown,
+        phase: AcpPresentationPhase.needsLogin,
+        sourceLabel: '本机命令 · agy',
+        versionLabel: 'v1.4.2',
+      ),
+      actions: [AccountRowAction.edit, AccountRowAction.delete],
+    ),
+  ];
+
+  static final siamesePopulatedList = AccountListPreviewData(
+    canRefresh: true,
+    rows: siamesePopulatedRows,
+    selected: siameseAgyKey,
+    disabledExpanded: true,
+  );
+
+  static final siameseStaleList = siamesePopulatedList.copyWith(
+    selected: siameseDisabledZhipuStaleKey,
+    disabledExpanded: true,
+  );
+
+  static const siameseRestrictedList = AccountListPreviewData(
+    canRefresh: true,
+    selected: siameseRestrictedExhaustedKey,
+    rows: [
+      AccountRowPresentation(
+        key: siameseRestrictedExhaustedKey,
+        name: _restrictedZhipuName,
+        iconKey: 'zhipu',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          displayEndpoint: _restrictedZhipuEndpoint,
+          usage: AccountUsagePresentation(
+            phase: AccountQueryPhase.ready,
+            hasLastGood: true,
+            canRefresh: true,
+            updatedLabel: '10/26 12:34',
+            quotas: [
+              AccountQuotaPresentation(
+                label: '5 小时额度',
+                remaining: '0%',
+                remainingFraction: 0,
+                resetLabel: '14:30',
+                low: true,
+              ),
+              AccountQuotaPresentation(
+                label: '每周额度',
+                remaining: '25%',
+                remainingFraction: .25,
+                resetLabel: '明天 12:00',
+                low: true,
+              ),
+              AccountQuotaPresentation(
+                label: 'MCP 额度',
+                remaining: '98.9%',
+                remainingFraction: .989,
+                resetLabel: '11/15 09:16',
+              ),
+            ],
+            quotaRestrictions: [
+              AccountQuotaRestrictionPresentation(
+                reason: AccountQuotaRestrictionReasonPresentation.exhausted,
+                nextCheckAt: 1793000400,
+                nextCheckLabel: '14:30',
+              ),
+            ],
+          ),
+        ),
+        actions: _restrictedRefreshActions,
+      ),
+      AccountRowPresentation(
+        key: siameseRestrictedExpiredKey,
+        name: _restrictedZhipuBackupName,
+        iconKey: 'zhipu',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          displayEndpoint: _restrictedZhipuBackupEndpoint,
+          usage: AccountUsagePresentation(
+            phase: AccountQueryPhase.unsupported,
+            quotaRestrictions: [
+              AccountQuotaRestrictionPresentation(
+                reason: AccountQuotaRestrictionReasonPresentation.expired,
+                nextCheckAt: 1793062800,
+                nextCheckLabel: '明天 09:00',
+              ),
+            ],
+          ),
+        ),
+        actions: _restrictedStaticActions,
+      ),
+      AccountRowPresentation(
+        key: siameseRestrictedInsufficientKey,
+        name: _restrictedDeepSeekName,
+        iconKey: 'deepseek',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.metered,
+          displayEndpoint: _restrictedDeepSeekEndpoint,
+          usage: AccountUsagePresentation(
+            phase: AccountQueryPhase.ready,
+            hasLastGood: true,
+            canRefresh: true,
+            balanceHealth: AccountBalanceHealth.insufficient,
+            updatedLabel: '10/26 12:30',
+            balances: [AccountCurrencyBalance(currency: 'CNY', total: '0.00')],
+            quotaRestrictions: [
+              AccountQuotaRestrictionPresentation(
+                reason: AccountQuotaRestrictionReasonPresentation
+                    .insufficientBalance,
+                nextCheckAt: 1793059200,
+                nextCheckLabel: '10/27 08:00',
+              ),
+            ],
+          ),
+        ),
+        actions: _restrictedRefreshActions,
+      ),
+      AccountRowPresentation(
+        key: siameseRestrictedModelKey,
+        name: _restrictedMiniMaxName,
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          displayEndpoint: _restrictedMiniMaxEndpoint,
+          usage: AccountUsagePresentation(
+            phase: AccountQueryPhase.ready,
+            hasLastGood: true,
+            canRefresh: true,
+            updatedLabel: '10/26 12:34',
+            quotas: [
+              AccountQuotaPresentation(
+                label: '5 小时 · MiniMax-M4',
+                remaining: '0%',
+                remainingFraction: 0,
+                resetLabel: '16:00',
+                low: true,
+              ),
+              AccountQuotaPresentation(
+                label: '5 小时 · MiniMax-M3.1-Flash',
+                remaining: '76%',
+                remainingFraction: .76,
+                resetLabel: '16:00',
+              ),
+            ],
+            quotaRestrictions: [
+              AccountQuotaRestrictionPresentation(
+                reason: AccountQuotaRestrictionReasonPresentation.exhausted,
+                modelId: 'MiniMax-M4',
+                nextCheckAt: 1793005200,
+                nextCheckLabel: '16:00',
+              ),
+            ],
+          ),
+        ),
+        actions: _restrictedRefreshActions,
+      ),
+      AccountRowPresentation(
+        key: siameseRestrictedPendingKey,
+        name: _restrictedChatGptName,
+        iconKey: 'openai',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          accountLabel: _restrictedChatGptAccountLabel,
+          chatGptConnection: ChatGptConnectionState.connectedWithSubscription,
+          // Native ChatGPT subscription without in-app quota query.
+          usage: AccountUsagePresentation(
+            phase: AccountQueryPhase.unsupported,
+            quotaRestrictions: [
+              AccountQuotaRestrictionPresentation(
+                reason: AccountQuotaRestrictionReasonPresentation.exhausted,
+                modelId: 'gpt-5',
+                pendingVerification: true,
+              ),
+            ],
+          ),
+        ),
+        actions: _restrictedChatGptActions,
+      ),
+    ],
+  );
+
+  static final siameseRecoveredList = AccountListPreviewData(
+    canRefresh: true,
+    selected: siameseRestrictedExhaustedKey,
+    rows: [
+      const AccountRowPresentation(
+        key: siameseRestrictedExhaustedKey,
+        name: _restrictedZhipuName,
+        iconKey: 'zhipu',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          displayEndpoint: _restrictedZhipuEndpoint,
+          usage: AccountUsagePresentation(
+            phase: AccountQueryPhase.ready,
+            hasLastGood: true,
+            canRefresh: true,
+            updatedLabel: _restrictedRecoveredUpdatedLabel,
+            quotas: [
+              AccountQuotaPresentation(
+                label: '5 小时额度',
+                remaining: '100%',
+                remainingFraction: 1,
+                resetLabel: '19:30',
+              ),
+              AccountQuotaPresentation(
+                label: '每周额度',
+                remaining: '64%',
+                remainingFraction: .64,
+                resetLabel: '下周一 12:00',
+              ),
+              AccountQuotaPresentation(
+                label: 'MCP 额度',
+                remaining: '99.2%',
+                remainingFraction: .992,
+                resetLabel: '11/15 09:16',
+              ),
+            ],
+          ),
+        ),
+        actions: _restrictedRefreshActions,
+      ),
+      const AccountRowPresentation(
+        key: siameseRestrictedExpiredKey,
+        name: _restrictedZhipuBackupName,
+        iconKey: 'zhipu',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          displayEndpoint: _restrictedZhipuBackupEndpoint,
+          usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
+        ),
+        actions: _restrictedStaticActions,
+      ),
+      AccountRowPresentation(
+        key: siameseRestrictedInsufficientKey,
+        name: _restrictedDeepSeekName,
+        iconKey: 'deepseek',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.metered,
+          displayEndpoint: _restrictedDeepSeekEndpoint,
+          usage: normalBalance.copyWith(
+            updatedLabel: _restrictedRecoveredUpdatedLabel,
+          ),
+        ),
+        actions: _restrictedRefreshActions,
+      ),
+      const AccountRowPresentation(
+        key: siameseRestrictedModelKey,
+        name: _restrictedMiniMaxName,
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          displayEndpoint: _restrictedMiniMaxEndpoint,
+          usage: AccountUsagePresentation(
+            phase: AccountQueryPhase.ready,
+            hasLastGood: true,
+            canRefresh: true,
+            updatedLabel: _restrictedRecoveredUpdatedLabel,
+            quotas: [
+              AccountQuotaPresentation(
+                label: '5 小时 · MiniMax-M4',
+                remaining: '92%',
+                remainingFraction: .92,
+                resetLabel: '21:00',
+              ),
+              AccountQuotaPresentation(
+                label: '5 小时 · MiniMax-M3.1-Flash',
+                remaining: '88%',
+                remainingFraction: .88,
+                resetLabel: '21:00',
+              ),
+            ],
+          ),
+        ),
+        actions: _restrictedRefreshActions,
+      ),
+      const AccountRowPresentation(
+        key: siameseRestrictedPendingKey,
+        name: _restrictedChatGptName,
+        iconKey: 'openai',
+        enabled: true,
+        content: AccountRowContent.native(
+          billing: AccountBilling.subscription,
+          accountLabel: _restrictedChatGptAccountLabel,
+          chatGptConnection: ChatGptConnectionState.connectedWithSubscription,
+          usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
+        ),
+        actions: _restrictedChatGptActions,
+      ),
+    ],
+  );
+
+  static final siameseRestrictedAcpDetails = AccountDetailsPresentation(
+    enabled: true,
+    key: siameseRestrictedAcpDetailsKey,
+    name: 'Antigravity（备用）',
+    iconKey: 'antigravity',
+    canEdit: true,
+    canDelete: true,
+    content: AccountDetailsContent.acp(
+      acp.copyWith(
+        phase: AcpPresentationPhase.connected,
+        status: '已连接',
+        subtitle: '该账号不支持主动用量查询，但仍需呈现运行时额度受限状态。',
+        message: '恢复前需要等待下一次核验结果。',
+        primaryAction: AcpAccountAction.check,
+        supportsUsage: false,
+        usage: const AcpUsagePresentation(
+          queried: false,
+          quotaRestrictions: [
+            AccountQuotaRestrictionPresentation(
+              reason: AccountQuotaRestrictionReasonPresentation.exhausted,
+              pendingVerification: true,
+              nextCheckAt: 1793001300,
+              nextCheckLabel: '14:45',
+            ),
+          ],
+        ),
+        availableActions: const [
+          AcpAccountAction.check,
+          AcpAccountAction.openGuide,
+          AcpAccountAction.openTerms,
+        ],
+        facts: const [
+          AccountDisplayFact(label: '模板', value: 'Antigravity (受管 1.x)'),
+          AccountDisplayFact(label: '安装版本', value: 'v1.4.5'),
+        ],
+      ),
+    ),
+  );
+
+  static const siameseAcpFailedLastGoodKey = AccountDisplayKey(
+    kind: AccountKind.acp,
+    id: 'synthetic-agy-failed-last-good',
+  );
+
+  static final siameseAcpFailedLastGoodUsage = AcpUsagePresentation(
+    status: '额度查询失败，请重试。',
+    updatedLabel: '10/26 12:40',
+    queried: true,
+    failed: true,
+    lastSuccessfulUsage: AcpLastSuccessfulUsagePresentation(
+      groups: acpSubscriptionUsage.groups,
+      updatedLabel: '10/25 18:10',
+    ),
+  );
+
+  static final siameseAcpFailedLastGoodRow = AccountRowPresentation(
+    key: siameseAcpFailedLastGoodKey,
+    name: 'Antigravity · 查询失败',
+    iconKey: 'antigravity',
+    enabled: true,
+    content: AccountRowContent.acp(
+      status: '已连接',
+      billing: AccountBilling.subscription,
+      phase: AcpPresentationPhase.connected,
+      sourceLabel: '官方受管 · Antigravity',
+      versionLabel: 'v1.4.5',
+      usage: siameseAcpFailedLastGoodUsage,
+    ),
+    actions: const [
+      AccountRowAction.refresh,
+      AccountRowAction.edit,
+      AccountRowAction.delete,
+    ],
+  );
+
+  static final siameseAcpFailedLastGoodList = AccountListPreviewData(
+    canRefresh: true,
+    selected: siameseAcpFailedLastGoodKey,
+    rows: [siameseAcpFailedLastGoodRow, ...siamesePopulatedRows],
+  );
+
+  static final siameseAcpFailedLastGoodDetails = AccountDetailsPresentation(
+    enabled: true,
+    key: siameseAcpFailedLastGoodKey,
+    name: 'Antigravity · 查询失败',
+    iconKey: 'antigravity',
+    canEdit: true,
+    canDelete: true,
+    content: AccountDetailsContent.acp(
+      acp.copyWith(
+        phase: AcpPresentationPhase.connected,
+        status: '已连接',
+        subtitle: '本次额度查询失败，继续展示上一份成功报告及其原始时间。',
+        message: '可手动重试刷新当前额度。',
+        primaryAction: AcpAccountAction.check,
+        supportsUsage: true,
+        usage: siameseAcpFailedLastGoodUsage,
+        availableActions: const [
+          AcpAccountAction.check,
+          AcpAccountAction.queryUsage,
+          AcpAccountAction.openGuide,
+          AcpAccountAction.openTerms,
+        ],
+      ),
     ),
   );
 }

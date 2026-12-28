@@ -284,6 +284,8 @@ pub struct ResolvedAgentProfile {
     pub definition: crate::AgentDefinitionSnapshot,
     pub binding: crate::AgentBinding,
     pub route: pl_model::config::ResolvedModelRoute,
+    /// Same snapshot's usage query revision for `route.account_id`, frozen at resolution time.
+    pub usage_query_revision: Option<u64>,
 }
 
 impl std::fmt::Debug for ResolvedAgentProfile {
@@ -565,6 +567,13 @@ impl ConfigRuntime {
     pub fn native_configuration(&self) -> ConfigRuntimeResult<(StudioConfig, u64)> {
         let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
         Ok((state.snapshot.config.clone(), state.native_revision))
+    }
+
+    /// Snapshot and Native runtime revision read from one lock cut so callers can
+    /// freeze `usage_query_revision` alongside the resolved route credentials.
+    pub fn native_snapshot(&self) -> ConfigRuntimeResult<(ConfigRuntimeSnapshot, u64)> {
+        let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
+        Ok((state.snapshot.clone(), state.native_revision))
     }
 
     pub fn native_runtime_revision(&self) -> ConfigRuntimeResult<u64> {

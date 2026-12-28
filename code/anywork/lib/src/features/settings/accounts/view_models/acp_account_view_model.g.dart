@@ -57,7 +57,7 @@ final class AcpAccountViewModelProvider
 }
 
 String _$acpAccountViewModelHash() =>
-    r'15cfaa6f8e53d73771df7eacb931ede643900c7b';
+    r'4dc7edf42a5a00bdf852b04ddb4ce1b94d31f89e';
 
 /// ACP display/intent ownership. It does not own configuration or synthesize
 /// authentication/install success. Start and cancel have independent lanes.

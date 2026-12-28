@@ -1,8 +1,11 @@
 import '../../accounts/domain/account_identity.dart';
 import '../../accounts/domain/account_values.dart';
 import '../../accounts/domain/accounts_repository.dart';
+import '../../models/account_quota_restriction.dart';
 import '../../observation/latest_value.dart';
 import '../../models/failure_models.dart';
+
+export '../../models/account_quota_restriction.dart';
 
 enum AccountUsagePhase {
   unchecked,
@@ -31,6 +34,7 @@ final class AccountUsageObservation {
     this.checkedAt,
     this.failure,
     this.lastGood,
+    this.quotaRestrictions = const [],
   });
   final NativeAccountIdentity identity;
   final int queryRevision;
@@ -40,6 +44,7 @@ final class AccountUsageObservation {
   final int? checkedAt;
   final AccountUsageFailure? failure;
   final AccountUsageSuccess? lastGood;
+  final List<AccountQuotaRestriction> quotaRestrictions;
 }
 
 final class AccountUsageSuccess {

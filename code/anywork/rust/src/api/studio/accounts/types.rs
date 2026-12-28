@@ -1,9 +1,10 @@
 use crate::api::studio::types::billing::BridgeBillingPolicy;
 use crate::api::studio::types::{
     AccountModelInput, AccountSecretInput, BridgeAccountAuthenticationIntent,
-    BridgeAccountSettingsDto, BridgeAcpAccountSettings, BridgeAcpAuthSnapshot,
-    BridgeAcpInstallSnapshot, BridgeAcpLocalDetectionSnapshot, BridgeBillingKind,
-    BridgeChatGptLoginSnapshot, BridgeModelCatalogAccountDto, BridgeResourceStamp,
+    BridgeAccountQuotaRestriction, BridgeAccountSettingsDto, BridgeAcpAccountSettings,
+    BridgeAcpAuthSnapshot, BridgeAcpInstallSnapshot, BridgeAcpLocalDetectionSnapshot,
+    BridgeBillingKind, BridgeChatGptLoginSnapshot, BridgeModelCatalogAccountDto,
+    BridgeResourceStamp,
 };
 
 #[derive(Debug, Clone)]
@@ -143,6 +144,7 @@ pub struct BridgeAccountUsageObservation {
     pub checked_at: Option<i64>,
     pub failure: Option<BridgeAccountUsageFailure>,
     pub last_good: Option<BridgeAccountUsageSuccess>,
+    pub quota_restrictions: Vec<BridgeAccountQuotaRestriction>,
 }
 
 #[derive(Debug, Clone)]

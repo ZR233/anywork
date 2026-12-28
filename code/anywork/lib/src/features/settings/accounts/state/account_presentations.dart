@@ -20,6 +20,49 @@ enum AccountQueryPhase {
 
 enum AccountBalanceHealth { unknown, sufficient, insufficient }
 
+enum AccountQuotaRestrictionReasonPresentation {
+  exhausted,
+  expired,
+  insufficientBalance,
+}
+
+/// Pure presentation value projected verbatim from SDK quota restrictions.
+/// Never inferred from percentages, balance strings, low-quota flags or clock.
+final class AccountQuotaRestrictionPresentation {
+  const AccountQuotaRestrictionPresentation({
+    required this.reason,
+    this.modelId,
+    this.nextCheckAt,
+    this.nextCheckLabel,
+    this.pendingVerification = false,
+  });
+
+  final AccountQuotaRestrictionReasonPresentation reason;
+  final String? modelId;
+  final int? nextCheckAt;
+  final String? nextCheckLabel;
+  final bool pendingVerification;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AccountQuotaRestrictionPresentation &&
+          reason == other.reason &&
+          modelId == other.modelId &&
+          nextCheckAt == other.nextCheckAt &&
+          nextCheckLabel == other.nextCheckLabel &&
+          pendingVerification == other.pendingVerification;
+
+  @override
+  int get hashCode => Object.hash(
+    reason,
+    modelId,
+    nextCheckAt,
+    nextCheckLabel,
+    pendingVerification,
+  );
+}
+
 enum AccountListPhase { loading, ready, failed }
 
 enum AccountRowAction {
@@ -292,6 +335,35 @@ abstract class AccountQuotaGroupPresentation
   }) = _AccountQuotaGroupPresentation;
 }
 
+/// Previous successful ACP quota report preserved alongside a current
+/// Failed/Unavailable observation, always bound to its own original timestamp.
+final class AcpLastSuccessfulUsagePresentation {
+  const AcpLastSuccessfulUsagePresentation({
+    required this.groups,
+    required this.updatedLabel,
+  });
+
+  final List<AccountQuotaGroupPresentation> groups;
+  final String updatedLabel;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! AcpLastSuccessfulUsagePresentation ||
+        other.updatedLabel != updatedLabel ||
+        other.groups.length != groups.length) {
+      return false;
+    }
+    for (var i = 0; i < groups.length; i++) {
+      if (other.groups[i] != groups[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(updatedLabel, Object.hashAll(groups));
+}
+
 /// Formatted values; connection identity stays in the owning projection.
 @freezed
 abstract class AcpUsagePresentation with _$AcpUsagePresentation {
@@ -302,6 +374,10 @@ abstract class AcpUsagePresentation with _$AcpUsagePresentation {
     String? updatedLabel,
     @Default(false) bool busy,
     @Default(false) bool queried,
+    @Default(false) bool failed,
+    AcpLastSuccessfulUsagePresentation? lastSuccessfulUsage,
+    @Default(<AccountQuotaRestrictionPresentation>[])
+    List<AccountQuotaRestrictionPresentation> quotaRestrictions,
   }) = _AcpUsagePresentation;
 }
 
@@ -323,6 +399,8 @@ abstract class AccountUsagePresentation with _$AccountUsagePresentation {
     @Default(false) bool hasLastGood,
     @Default(false) bool canRefresh,
     @Default(false) bool canRetry,
+    @Default(<AccountQuotaRestrictionPresentation>[])
+    List<AccountQuotaRestrictionPresentation> quotaRestrictions,
   }) = _AccountUsagePresentation;
 }
 
@@ -382,10 +460,16 @@ abstract class AccountsListPresentation with _$AccountsListPresentation {
   const factory AccountsListPresentation({
     @Default(AccountListPhase.ready) AccountListPhase phase,
     @Default(<AccountDisplayKey>[]) List<AccountDisplayKey> members,
+    @Default(<AccountDisplayKey>[]) List<AccountDisplayKey> disabledMembers,
     @Default('') String search,
     @Default(false) bool searchHasNoResults,
     @Default(AccountListCategory.all) AccountListCategory category,
     @Default(0) int totalCount,
+    @Default(0) int subscriptionCount,
+    @Default(0) int meteredCount,
+    @Default(0) int noChargeCount,
+    @Default(0) int unknownBillingCount,
+    @Default(0) int disabledCount,
     @Default(0) int acpCount,
     @Default(0) int nativeCount,
     @Default(0) int upgradableCount,

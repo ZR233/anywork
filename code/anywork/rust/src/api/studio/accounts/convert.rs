@@ -1,5 +1,6 @@
 use super::types::*;
 use crate::api::studio::convert::{
+    account_quota::bridge_quota_restrictions,
     acp::{bridge_acp_account_settings, bridge_acp_auth_snapshot},
     acp_detection::bridge_acp_local_detection_snapshot,
     acp_install::bridge_acp_install_snapshot,
@@ -250,6 +251,7 @@ fn usage(value: p::AccountUsageObservation) -> BridgeAccountUsageObservation {
                 }
             },
         }),
+        quota_restrictions: bridge_quota_restrictions(value.quota_restrictions),
     }
 }
 
@@ -293,6 +295,62 @@ mod tests {
                 program: "/a path/agent".into(),
                 version: "1.2.3".into(),
             }
+        );
+    }
+
+    #[test]
+    fn usage_account_observation_preserves_quota_restrictions() {
+        let value = frame(p::AccountDomainFrame::Usage {
+            stamp: p::ResourceStamp {
+                resource_key: "account-usage".into(),
+                owner_epoch: "usage-owner".into(),
+                revision: 5,
+            },
+            accounts: vec![p::AccountUsageObservation {
+                account_id: "native-1".into(),
+                query_revision: 2,
+                revision: 5,
+                phase: p::AccountUsagePhase::Succeeded,
+                operation_id: None,
+                checked_at: Some(1_760_000_000),
+                failure: None,
+                last_good: None,
+                quota_restrictions: vec![
+                    p::AccountQuotaRestriction {
+                        reason: p::AccountQuotaRestrictionReason::InsufficientBalance,
+                        model_id: None,
+                        next_check_at: Some(1_760_000_300),
+                        pending_verification: false,
+                    },
+                    p::AccountQuotaRestriction {
+                        reason: p::AccountQuotaRestrictionReason::Exhausted,
+                        model_id: Some("glm-5".into()),
+                        next_check_at: None,
+                        pending_verification: true,
+                    },
+                ],
+            }],
+        });
+        let BridgeAccountDomainFrame::Usage { accounts, .. } = value else {
+            panic!("wrong account domain frame");
+        };
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(
+            accounts[0].quota_restrictions,
+            vec![
+                crate::api::studio::types::BridgeAccountQuotaRestriction {
+                    reason: crate::api::studio::types::BridgeAccountQuotaRestrictionReason::InsufficientBalance,
+                    model_id: None,
+                    next_check_at: Some(1_760_000_300),
+                    pending_verification: false,
+                },
+                crate::api::studio::types::BridgeAccountQuotaRestriction {
+                    reason: crate::api::studio::types::BridgeAccountQuotaRestrictionReason::Exhausted,
+                    model_id: Some("glm-5".into()),
+                    next_check_at: None,
+                    pending_verification: true,
+                },
+            ]
         );
     }
 }

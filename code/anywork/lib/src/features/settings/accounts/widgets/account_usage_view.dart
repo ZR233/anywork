@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_semantic_colors.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../state/account_presentations.dart';
+import 'account_quota_restrictions.dart';
 import 'account_sections.dart';
 import 'account_usage_metrics.dart';
 
@@ -26,36 +27,38 @@ class AccountBillingBadge extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final semantic = Theme.of(context).extension<StudioSemanticColors>()!;
     final label = accountBillingLabel(l10n, billing);
-    final (foreground, background) = switch ((billing, health)) {
-      (AccountBilling.metered, AccountBalanceHealth.sufficient) => (
-        semantic.success,
-        semantic.successContainer,
-      ),
-      (AccountBilling.metered, AccountBalanceHealth.insufficient) => (
-        scheme.onErrorContainer,
-        scheme.errorContainer,
-      ),
-      (AccountBilling.subscription, _) => (
+    // Billing category stays visually independent from query/balance health.
+    final (foreground, background, indicator) = switch (billing) {
+      AccountBilling.subscription => (
         scheme.onSurface,
         Color.alphaBlend(
-          semantic.eyeAccent.withValues(alpha: .12),
-          scheme.surfaceContainerLowest,
+          semantic.eyeAccent.withValues(alpha: 0.14),
+          scheme.surfaceContainerLow,
         ),
+        semantic.activeIndicator,
       ),
-      (AccountBilling.noCharge, _) => (
+      AccountBilling.metered => (
+        scheme.onSurface,
+        scheme.surfaceContainer,
+        scheme.onSurfaceVariant,
+      ),
+      AccountBilling.noCharge => (
         scheme.onTertiaryContainer,
         scheme.tertiaryContainer,
+        scheme.onSurfaceVariant,
       ),
-      _ => (scheme.onSurfaceVariant, scheme.surfaceContainerLow),
+      AccountBilling.unknown => (
+        scheme.onSurfaceVariant,
+        scheme.surfaceContainer,
+        scheme.onSurfaceVariant,
+      ),
     };
     return AccountStatusBadge(
       label: label,
       labelLayout: labelLayout,
       foreground: foreground,
       background: background,
-      indicator: billing == AccountBilling.subscription
-          ? semantic.activeIndicator
-          : foreground,
+      indicator: indicator,
     );
   }
 }
@@ -88,7 +91,7 @@ class AccountStatusBadge extends StatelessWidget {
         avatar:
             labelLayout == AccountStatusLabelLayout.wrap || indicator == null
             ? null
-            : Icon(Icons.circle, size: 8, color: indicator),
+            : Icon(Icons.circle, size: 6, color: indicator),
         labelPadding: labelLayout == AccountStatusLabelLayout.wrap
             ? EdgeInsets.zero
             : null,
@@ -101,8 +104,8 @@ class AccountStatusBadge extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (indicator != null) ...[
-                    Icon(Icons.circle, size: 8, color: indicator),
-                    const SizedBox(width: 8),
+                    Icon(Icons.circle, size: 6, color: indicator),
+                    const SizedBox(width: 6),
                   ],
                   Flexible(
                     fit: FlexFit.loose,
@@ -123,10 +126,15 @@ class AccountStatusBadge extends StatelessWidget {
           ),
         },
         side: BorderSide.none,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         visualDensity: VisualDensity.compact,
         padding: EdgeInsets.zero,
-        labelStyle: Theme.of(context).textTheme.labelSmall
-            ?.copyWith(color: textColor),
+        labelStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: textColor,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+        ),
         backgroundColor: background ?? scheme.surfaceContainerLow,
       ),
     );
@@ -160,7 +168,8 @@ class AccountUsageView extends StatelessWidget {
         value.hasLastGood ||
         value.updatedLabel != null ||
         value.error != null ||
-        value.canRetry) {
+        value.canRetry ||
+        value.quotaRestrictions.isNotEmpty) {
       return null;
     }
     return _missingCredentialLabel(l10n, value);
@@ -200,6 +209,15 @@ class AccountUsageView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (value.quotaRestrictions.isNotEmpty) ...[
+            AccountQuotaRestrictionsCallout(
+              restrictions: value.quotaRestrictions,
+            ),
+            if (hasContent ||
+                phaseLabel != null ||
+                value.phase == AccountQueryPhase.failed)
+              const SizedBox(height: 12),
+          ],
           if (showHealth && value.balanceHealth != AccountBalanceHealth.unknown)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),

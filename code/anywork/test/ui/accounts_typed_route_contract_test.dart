@@ -128,20 +128,50 @@ void main() {
       const settings = SettingsRoute(section: SettingsSection.accounts);
       h.router.go(settings.location);
       await _at(tester, h.router, settings.location);
-      expect(find.text('Disabled'), findsOneWidget);
+      final nativeRow = find.byKey(
+        ValueKey(AccountViewKeyValues.row('native', 'native')),
+      );
+      final inspector = find.byKey(
+        const ValueKey<String>(AccountViewKeyValues.inspector),
+      );
+      final disabledGroup = find.byKey(
+        const ValueKey<String>(AccountViewKeyValues.disabledGroupToggle),
+      );
+      void expectConfirmedDisabled() {
+        expect(
+          find.descendant(of: disabledGroup, matching: find.text('Disabled')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: nativeRow, matching: find.text('Disabled')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: inspector, matching: find.text('Disabled')),
+          findsOneWidget,
+        );
+      }
+
+      expectConfirmedDisabled();
       h.accounts.patchWrite = null;
       expect(toggle, findsNothing);
       await tester.tap(
         find.byKey(ValueKey(AccountViewKeyValues.rowMenu('native', 'native'))),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Disable account'), findsNothing);
-      await tester.tap(find.text('Enable account'));
+      final menuItems = find.byType(MenuItemButton);
+      expect(
+        find.descendant(of: menuItems, matching: find.text('Disable account')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.descendant(of: menuItems, matching: find.text('Enable account')),
+      );
       await tester.pumpAndSettle();
       expect(h.accounts.patches.last.identity, identity);
       expect(h.accounts.patches.last.enabled, isTrue);
       expect(find.byType(AccountDetailsView), findsNothing);
-      expect(find.text('Disabled'), findsOneWidget);
+      expectConfirmedDisabled();
     } catch (error, stack) {
       caseFailure = error;
       caseStack = stack;
@@ -182,13 +212,28 @@ void main() {
         );
         await tester.tap(menu);
         await tester.pumpAndSettle();
-        expect(find.text('Enable account'), findsNothing);
-        await tester.tap(find.text('Disable account'));
+        final menuItems = find.byType(MenuItemButton);
+        expect(
+          find.descendant(of: menuItems, matching: find.text('Enable account')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.descendant(
+            of: menuItems,
+            matching: find.text('Disable account'),
+          ),
+        );
         await tester.pumpAndSettle();
         expect(acp.saves.single.enabled, isFalse);
         await tester.tap(menu);
         await tester.pumpAndSettle();
-        expect(find.text('Disable account'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: menuItems,
+            matching: find.text('Disable account'),
+          ),
+          findsOneWidget,
+        );
         await tester.tap(menu);
         await tester.pumpAndSettle();
         expect(h.router.state.uri.toString(), settings.location);

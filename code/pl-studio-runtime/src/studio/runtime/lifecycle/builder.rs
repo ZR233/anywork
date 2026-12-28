@@ -84,6 +84,7 @@ impl StudioRuntime {
         // 连接身份登记为 `Unchecked`。
         let acp_accounts = super::super::acp_accounts::AcpAccountRuntime::new(
             store.product().paths().clone(),
+            store.product().settings_store().clone(),
             config_runtime.clone(),
             local_executor.clone(),
             host_mcp_source.clone(),
@@ -119,6 +120,7 @@ impl StudioRuntime {
                 recovery: recovery.clone(),
                 directory_state: directory_state.clone(),
                 config_runtime: config_runtime.clone(),
+                account_usage: account_usage.clone(),
                 mcp_connector,
                 lsp_runtime: lsp.clone(),
                 local_executor: local_executor.clone(),
@@ -248,6 +250,7 @@ impl StudioRuntime {
         let connector_turn_backend = std::sync::Arc::new(
             crate::connectors::turn_backend::StudioConnectorTurnBackend::new(
                 config_runtime.clone(),
+                account_usage.clone(),
                 store.product().paths().home().to_path_buf(),
                 connector_turn_resources.clone(),
                 builtin.instructions().clone(),

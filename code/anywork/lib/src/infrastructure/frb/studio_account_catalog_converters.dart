@@ -394,7 +394,29 @@ AccountUsageObservation _usageObservationFromFrb(
           checkedAt: value.lastGood!.checkedAt.toInt(),
           value: _usageValueFromFrb(value.lastGood!.value),
         ),
+  quotaRestrictions: _quotaRestrictionsFromFrb(value.quotaRestrictions),
 );
+
+List<AccountQuotaRestriction> _quotaRestrictionsFromFrb(
+  List<frb.BridgeAccountQuotaRestriction> values,
+) => values.isEmpty
+    ? const []
+    : List.unmodifiable([
+        for (final item in values)
+          AccountQuotaRestriction(
+            reason: switch (item.reason) {
+              frb.BridgeAccountQuotaRestrictionReason.exhausted =>
+                AccountQuotaRestrictionReason.exhausted,
+              frb.BridgeAccountQuotaRestrictionReason.expired =>
+                AccountQuotaRestrictionReason.expired,
+              frb.BridgeAccountQuotaRestrictionReason.insufficientBalance =>
+                AccountQuotaRestrictionReason.insufficientBalance,
+            },
+            modelId: item.modelId,
+            nextCheckAt: item.nextCheckAt?.toInt(),
+            pendingVerification: item.pendingVerification,
+          ),
+      ]);
 AccountUsageValue _usageValueFromFrb(
   frb_accounts.BridgeAccountUsageValue value,
 ) => switch (value) {

@@ -215,6 +215,7 @@ impl NativeModelConfiguration {
         thread_modes: &crate::mode::ThreadModeManager,
         instructions: Arc<crate::InstructionCatalog>,
         checkpoint_history: crate::context_preparation::CheckpointHistory,
+        account_usage: &crate::studio::runtime::AccountUsageRuntime,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
         if let Some(key) = model_dependency_key(snapshot)? {
@@ -227,8 +228,17 @@ impl NativeModelConfiguration {
                 (updates, revision)
             })
             .collect();
-        let (config, revision) = config_owner.native_configuration()?;
-        let route = resolve_saved(snapshot, &config)?;
+        let (config_snapshot, revision) = config_owner.native_snapshot()?;
+        let route = resolve_saved(snapshot, &config_snapshot.config)?;
+        let quota_observation =
+            config_snapshot
+                .usage_query_revision(&route.account_id)
+                .map(
+                    |query_revision| crate::agent_host::quota::NativeQuotaObservation {
+                        account_usage: account_usage.clone(),
+                        query_revision,
+                    },
+                );
         let model = crate::agent_host::configured_model(
             &route,
             Some(thread_modes.clone()),
@@ -236,11 +246,12 @@ impl NativeModelConfiguration {
             instructions,
             Some(config_owner),
             checkpoint_history,
+            quota_observation,
         )?;
         Ok(Self {
             route,
             model,
-            config,
+            config: config_snapshot.config,
             revision,
             inputs,
         })

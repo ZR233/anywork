@@ -748,6 +748,14 @@ fn acp_option_has_values(option: &crate::acp_schema::SessionConfigOption) -> boo
     }
 }
 
+fn acp_quota_error() -> crate::StudioError {
+    crate::StudioError::new(
+        crate::StudioErrorCode::Unavailable,
+        "ACP model is temporarily unavailable due to quota restrictions",
+        false,
+    )
+}
+
 fn acp_selection_error(message: &'static str) -> ControlError {
     ControlError::service(std::io::Error::other(message))
 }
@@ -758,11 +766,23 @@ async fn resolve_acp_selection(
     entry: &AcpDefinitionEntry,
     selection: &crate::NewThreadModelRoute,
 ) -> anyhow::Result<(Vec<AcpSessionConfig>, AcpSelectionObservation)> {
+    if business
+        .account_runtime()
+        .quota_blocked(&entry.definition.id, &selection.model_id)
+    {
+        return Err(acp_quota_error().into());
+    }
     let choice = acp_choices(config, business.account_runtime(), entry, false)
         .await?
         .into_iter()
         .find(|choice| choice.model_id == selection.model_id)
         .ok_or_else(|| anyhow::anyhow!("ACP account did not declare this modelId"))?;
+    if business
+        .account_runtime()
+        .quota_blocked(&entry.definition.id, &choice.model_id)
+    {
+        return Err(acp_quota_error().into());
+    }
     let mut options = vec![AcpSessionConfig {
         id: choice.model_config_id,
         value: AcpSessionConfigValue::Select(choice.model_id),
@@ -913,8 +933,19 @@ impl StudioAgentHost {
                 "ACP profile changed since this dispatch catalog was published",
             ));
         }
+        let business = services.acp_business.as_ref().ok_or(ControlError::Closed)?;
+        let quota_model_id = request
+            .model_selection
+            .as_ref()
+            .map_or("", |selection| selection.model_id.as_str());
+        if business
+            .account_runtime()
+            .quota_blocked(&profile.1.definition.id, quota_model_id)
+        {
+            return Err(ControlError::service(acp_quota_error()));
+        }
         Ok(SpawnAdmission::Acp {
-            business: services.acp_business.as_ref().ok_or(ControlError::Closed)?,
+            business,
             profile: Box::new(profile),
         })
     }

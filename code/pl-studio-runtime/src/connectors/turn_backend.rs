@@ -26,6 +26,7 @@ use crate::{
 /// Creates the host's resident state for each connector lane.
 pub(crate) struct StudioConnectorTurnBackend {
     config: crate::config::ConfigRuntime,
+    account_usage: crate::studio::runtime::AccountUsageRuntime,
     home: std::path::PathBuf,
     turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
     instructions: Arc<crate::instruction::InstructionCatalog>,
@@ -41,12 +42,14 @@ impl StudioConnectorTurnBackend {
 
     pub(crate) fn new(
         config: crate::config::ConfigRuntime,
+        account_usage: crate::studio::runtime::AccountUsageRuntime,
         home: std::path::PathBuf,
         turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
         instructions: Arc<crate::instruction::InstructionCatalog>,
     ) -> Self {
         Self {
             config,
+            account_usage,
             home,
             turn_resources,
             instructions,
@@ -58,6 +61,7 @@ impl ConnectorTurnBackend for StudioConnectorTurnBackend {
     fn open_lane(&self) -> Box<dyn ConnectorLaneHost> {
         Box::new(StudioConnectorLane {
             config: self.config.clone(),
+            account_usage: self.account_usage.clone(),
             home: self.home.clone(),
             turn_resources: self.turn_resources.clone(),
             instructions: self.instructions.clone(),
@@ -69,6 +73,7 @@ impl ConnectorTurnBackend for StudioConnectorTurnBackend {
 /// One connector lane's resident state and the turns it runs.
 struct StudioConnectorLane {
     config: crate::config::ConfigRuntime,
+    account_usage: crate::studio::runtime::AccountUsageRuntime,
     home: std::path::PathBuf,
     turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
     instructions: Arc<crate::instruction::InstructionCatalog>,
@@ -127,12 +132,22 @@ impl StudioConnectorLane {
         }
 
         let selector = manager.model_selector(&bot_config)?;
-        let (config, _) = self.config.native_configuration()?;
+        let (config_snapshot, _) = self.config.native_snapshot()?;
+        let config = &config_snapshot.config;
         let route = config
             .models
             .resolve_route(crate::config::root_agent_route_id(), &selector)?;
         validate_credential(&route)?;
-        let search = crate::agent_host::tools::web_search(&config, &route)?;
+        let search = crate::agent_host::tools::web_search(config, &route)?;
+        let quota_observation =
+            config_snapshot
+                .usage_query_revision(&route.account_id)
+                .map(
+                    |query_revision| crate::agent_host::quota::NativeQuotaObservation {
+                        account_usage: self.account_usage.clone(),
+                        query_revision,
+                    },
+                );
         let model = configured_model(
             &route,
             None,
@@ -140,6 +155,7 @@ impl StudioConnectorLane {
             self.instructions.clone(),
             None,
             Default::default(),
+            quota_observation,
         )?;
         let id = bot
             .store
@@ -265,7 +281,7 @@ impl StudioConnectorLane {
         .await?;
         tools = crate::agent_host::tools::image_generation(
             tools.with_tools(search),
-            &config,
+            config,
             &resources,
         )?;
         if capabilities.skills && config.skills.enabled {

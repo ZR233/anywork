@@ -43,4 +43,33 @@ abstract final class AccountViewKeyValues {
       'account-row-check-update:$kind/$id';
 
   static String categoryChip(String category) => 'accounts-category:$category';
+
+  static const refreshAll = 'accounts-refresh-all';
+
+  static const disabledGroupToggle = 'accounts-disabled-group-toggle';
+
+  static const inspector = 'accounts-inspector';
+
+  static const inspectorPrev = 'accounts-inspector-prev';
+
+  static const inspectorNext = 'accounts-inspector-next';
+
+  static const inspectorClose = 'accounts-inspector-close';
+
+  static const inspectorReopen = 'accounts-inspector-reopen';
+
+  static const inspectorEdit = 'accounts-inspector-edit';
+
+  static const inspectorRefresh = 'accounts-inspector-refresh';
+
+  static const inspectorOpenDetails = 'accounts-inspector-open-details';
+
+  static String inspectorUpgrade(String kind, String id) =>
+      'account-inspector-upgrade:$kind/$id';
+
+  static String inspectorCancelUpgrade(String kind, String id) =>
+      'account-inspector-cancel-upgrade:$kind/$id';
+
+  static String inspectorCheckUpdate(String kind, String id) =>
+      'account-inspector-check-update:$kind/$id';
 }

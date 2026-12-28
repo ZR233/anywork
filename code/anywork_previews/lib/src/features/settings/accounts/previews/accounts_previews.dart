@@ -819,3 +819,103 @@ Widget accountsListManagedStatesPreview() => accountListPreview(
 )
 Widget accountDetailsManagedAcpPreview() =>
     accountDetailsPreviewHost(AccountPreviewFixtures.acpDetailsManagedUpdate);
+
+@Preview(
+  name: 'Siamese / desktop 3-column / populated',
+  group: 'Accounts · Siamese',
+  size: Size(1440, 900),
+)
+Widget accountsSiameseDesktopPreview() =>
+    accountListPreview(AccountPreviewFixtures.siamesePopulatedList);
+
+@Preview(
+  name: 'Siamese / desktop 3-column / stale inspector',
+  group: 'Accounts · Siamese',
+  size: Size(1440, 900),
+)
+Widget accountsSiameseStaleInspectorPreview() =>
+    accountListPreview(AccountPreviewFixtures.siameseStaleList);
+
+@Preview(
+  name: 'Siamese / desktop 3-column / restricted & pending',
+  group: 'Accounts · Siamese',
+  size: Size(1440, 900),
+)
+Widget accountsSiameseRestrictedPreview() =>
+    accountListPreview(AccountPreviewFixtures.siameseRestrictedList);
+
+@Preview(
+  name: 'Siamese / desktop 3-column / recovered',
+  group: 'Accounts · Siamese',
+  size: Size(1440, 900),
+)
+Widget accountsSiameseRecoveredPreview() =>
+    accountListPreview(AccountPreviewFixtures.siameseRecoveredList);
+
+@Preview(
+  name: 'Siamese / 390 narrow / list',
+  group: 'Accounts · Siamese',
+  size: Size(390, 844),
+)
+Widget accountsSiameseNarrowPreview() => accountListPreview(
+  AccountPreviewFixtures.siamesePopulatedList.copyWith(
+    clearSelected: true,
+    drawerOpen: false,
+  ),
+);
+
+@Preview(
+  name: 'Siamese / 390 narrow / inspector drawer',
+  group: 'Accounts · Siamese',
+  size: Size(390, 844),
+)
+Widget accountsSiameseNarrowDrawerPreview() => accountListPreview(
+  AccountPreviewFixtures.siamesePopulatedList.copyWith(drawerOpen: true),
+);
+
+@Preview(
+  name: 'Siamese / restricted / text 1.3',
+  group: 'Accounts · Siamese',
+  size: Size(1280, 900),
+)
+Widget accountsSiameseLargeTextPreview() => accountListPreview(
+  AccountPreviewFixtures.siameseRestrictedList,
+  textScale: 1.3,
+);
+
+@Preview(
+  name: 'Siamese / details / ACP unsupported usage restricted',
+  group: 'Accounts · Siamese',
+  size: Size(960, 980),
+)
+Widget accountsSiameseRestrictedDetailsPreview() => accountDetailsPreviewHost(
+  AccountPreviewFixtures.siameseRestrictedAcpDetails,
+);
+
+@Preview(
+  name: 'Siamese / desktop 3-column / English',
+  group: 'Accounts · Siamese',
+  size: Size(1440, 900),
+)
+Widget accountsSiameseEnglishPreview() => accountListPreview(
+  AccountPreviewFixtures.siamesePopulatedList,
+  locale: const Locale('en'),
+);
+
+@Preview(
+  name: 'Siamese / desktop 3-column / ACP failed last-good',
+  group: 'Accounts · Siamese',
+  size: Size(1440, 900),
+)
+Widget accountsSiameseAcpFailedLastGoodPreview() =>
+    accountListPreview(AccountPreviewFixtures.siameseAcpFailedLastGoodList);
+
+@Preview(
+  name: 'Siamese / details / ACP failed last-good',
+  group: 'Accounts · Siamese',
+  size: Size(960, 980),
+)
+Widget accountsSiameseAcpFailedLastGoodDetailsPreview() =>
+    accountDetailsPreviewHost(
+      AccountPreviewFixtures.siameseAcpFailedLastGoodDetails,
+    );

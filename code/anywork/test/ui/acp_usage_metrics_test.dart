@@ -14,6 +14,7 @@ import 'package:anywork/src/features/settings/accounts/widgets/account_list_item
 import 'package:anywork/src/features/settings/accounts/views/accounts_list_view.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_metrics.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_view.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/accounts_inspector_panel.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 
 import '../support/fake_studio/statistics/demo_statistics_feed.dart';
@@ -121,23 +122,24 @@ void main() {
                 onOpen: (_) {},
                 onRowAction: (_, _) {},
                 onRetry: () {},
-                cardBuilder: (context, key, layout, onOpen, onAction) =>
-                    AccountListItem(
-                      key: ValueKey(key.id),
-                      value: AccountRowPresentation(
-                        key: key,
-                        name: key.id,
-                        content: key == first
-                            ? (cardLoading ? sample.loading : sample.ready)
-                            : const AccountRowContent.native(
-                                billing: AccountBilling.metered,
-                                usage: balance,
-                              ),
-                      ),
-                      layout: layout,
-                      onOpen: onOpen,
-                      onAction: onAction,
-                    ),
+                cardBuilder:
+                    (context, key, layout, selected, onOpen, onAction) =>
+                        AccountListItem(
+                          key: ValueKey(key.id),
+                          value: AccountRowPresentation(
+                            key: key,
+                            name: key.id,
+                            content: key == first
+                                ? (cardLoading ? sample.loading : sample.ready)
+                                : const AccountRowContent.native(
+                                    billing: AccountBilling.metered,
+                                    usage: balance,
+                                  ),
+                          ),
+                          layout: layout,
+                          onOpen: onOpen,
+                          onAction: onAction,
+                        ),
               ),
             ),
           ),
@@ -153,9 +155,8 @@ void main() {
         final strings = AppLocalizations.of(
           tester.element(find.byType(AccountsListView)),
         );
-        final refreshButton = find.widgetWithText(
-          FilledButton,
-          strings.settingsRefreshUsage,
+        final refreshButton = find.byKey(
+          const ValueKey<String>(AccountViewKeyValues.refreshAll),
         );
         final buttonSize = tester.getSize(refreshButton);
         expect(indeterminate, findsNothing);
@@ -987,4 +988,199 @@ void main() {
     expect(actions, isEmpty, reason: '详情热区不触发行内动作');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'ACP failed and unavailable states keep current status and original last-good timestamp separate across details, inspector, and summary row',
+    (tester) async {
+      const retainedGroups = [
+        AccountQuotaGroupPresentation(
+          name: 'Gemini',
+          quotas: [
+            AccountQuotaPresentation(
+              label: 'Pro',
+              remaining: '42%',
+              remainingFraction: .42,
+              resetLabel: '10/26 20:00',
+            ),
+          ],
+        ),
+      ];
+      final failedWithLastGood = AcpUsagePresentation(
+        status: 'Quota query failed',
+        updatedLabel: '10/26 12:40',
+        queried: true,
+        failed: true,
+        lastSuccessfulUsage: const AcpLastSuccessfulUsagePresentation(
+          groups: retainedGroups,
+          updatedLabel: '10/25 18:10',
+        ),
+      );
+      final unavailableWithLastGood = AcpUsagePresentation(
+        status: 'Quota unavailable',
+        updatedLabel: '10/26 12:45',
+        queried: true,
+        lastSuccessfulUsage: const AcpLastSuccessfulUsagePresentation(
+          groups: [],
+          updatedLabel: '10/25 16:00',
+        ),
+      );
+      Widget wrap(Widget child) => MaterialApp(
+        locale: const Locale('en'),
+        theme: pureStudioTheme(locale: const Locale('en')),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: child),
+      );
+
+      // 1. AccountDetailsView (full details) keeps retry enabled, failure time on
+      //    error callout, and original timestamp on retained report.
+      var detailRetries = 0;
+      await tester.pumpWidget(
+        wrap(
+          AccountDetailsView(
+            value: AccountDetailsPresentation(
+              key: first,
+              name: 'Alpha ACP',
+              enabled: true,
+              content: AccountDetailsContent.acp(
+                AcpAccountPresentation(
+                  phase: AcpPresentationPhase.connected,
+                  status: 'Connected',
+                  supportsUsage: true,
+                  usage: failedWithLastGood,
+                  availableActions: const [AcpAccountAction.queryUsage],
+                ),
+              ),
+            ),
+            onBack: () {},
+            onEdit: () {},
+            onDelete: () {},
+            onEnabledChanged: (_) {},
+            onSetDefault: () {},
+            onAddModel: () {},
+            onRefreshUsage: () {},
+            onBillingChanged: (_) {},
+            onResetBilling: () {},
+            onSyncModels: () {},
+            modelActions: AccountModelActions(
+              onCompactPreset: (_, _) {},
+              onEnabledChanged: (_, _) {},
+              onConnectionChanged: (_, _) {},
+              onCompactChanged: (_, _) {},
+              onAction: (_, _) {},
+            ),
+            onAcpAction: (action) {
+              if (action == AcpAccountAction.queryUsage) detailRetries++;
+            },
+            onLoginMethodChanged: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(AccountDetailsView)),
+      );
+      expect(find.textContaining('Quota query failed'), findsOneWidget);
+      expect(find.textContaining('10/26 12:40'), findsOneWidget);
+      expect(find.text(l10n.accountsUsageLastGood), findsOneWidget);
+      expect(
+        find.text(l10n.settingsUsageUpdated('10/25 18:10')),
+        findsOneWidget,
+      );
+      expect(find.text('${l10n.accountsRemaining} 42%'), findsOneWidget);
+      await tester.tap(find.text(l10n.accountsRetry));
+      expect(detailRetries, 1);
+
+      // 2. AccountsInspectorPanel separates current failure callout & timestamp
+      //    from retained card & original timestamp with no duplicated footer time.
+      final inspectorActions = <AccountRowAction>[];
+      await tester.pumpWidget(
+        wrap(
+          AccountsInspectorPanel(
+            value: AccountRowPresentation(
+              key: first,
+              name: 'Alpha ACP',
+              enabled: true,
+              content: AccountRowContent.acp(
+                status: 'Connected',
+                phase: AcpPresentationPhase.connected,
+                usage: failedWithLastGood,
+              ),
+              actions: const [AccountRowAction.refresh],
+            ),
+            canSelectPrev: false,
+            canSelectNext: false,
+            onPrev: () {},
+            onNext: () {},
+            onClose: () {},
+            onAction: inspectorActions.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Quota query failed'), findsOneWidget);
+      expect(find.textContaining('10/26 12:40'), findsOneWidget);
+      expect(find.text(l10n.accountsUsageLastGood), findsOneWidget);
+      expect(
+        find.text(l10n.settingsUsageUpdated('10/25 18:10')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(l10n.accountsRetry));
+      expect(inspectorActions, [AccountRowAction.refresh]);
+
+      // 3. Summary row shows failure first plus retained label and original time.
+      final rowActions = <AccountRowAction>[];
+      await tester.pumpWidget(
+        wrap(
+          SizedBox(
+            width: 820,
+            child: AccountListItem(
+              value: AccountRowPresentation(
+                key: first,
+                name: 'Alpha ACP',
+                enabled: true,
+                content: AccountRowContent.acp(
+                  status: 'Connected',
+                  phase: AcpPresentationPhase.connected,
+                  usage: failedWithLastGood,
+                ),
+                actions: const [AccountRowAction.refresh],
+              ),
+              layout: AccountItemLayout.columns,
+              onOpen: () {},
+              onAction: rowActions.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Quota query failed'), findsOneWidget);
+      expect(
+        find.text('${l10n.accountsUsageRetainedShort} · 10/25 18:10'),
+        findsOneWidget,
+      );
+      expect(find.text('42%'), findsOneWidget);
+
+      // 4. Unavailable + empty previous Ready keeps current unavailable status
+      //    and shows no-limits with the original timestamp (not disabled).
+      await tester.pumpWidget(
+        wrap(AcpUsageMetrics(value: unavailableWithLastGood)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Quota unavailable'), findsOneWidget);
+      expect(
+        find.text(l10n.settingsUsageUpdated('10/26 12:45')),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.accountsUsageLastGood), findsOneWidget);
+      expect(
+        find.text(l10n.settingsUsageUpdated('10/25 16:00')),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.acpUsageNoLimits), findsOneWidget);
+      expect(find.text(l10n.accountsDisabled), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

@@ -9981,4 +9981,71 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionReferenceOtherProjects => '其他项目';
+
+  @override
+  String get accountsNameColumn => '账号';
+
+  @override
+  String get accountsBillingColumn => '计费方式';
+
+  @override
+  String get accountsStateColumn => '状态';
+
+  @override
+  String get accountsUsageColumn => '余额 / 剩余额度';
+
+  @override
+  String get accountsDisabledGroup => '已停用';
+
+  @override
+  String get accountsInspectorTitle => '账号详情';
+
+  @override
+  String get accountsInspectorPrev => '上一个账号';
+
+  @override
+  String get accountsInspectorNext => '下一个账号';
+
+  @override
+  String get accountsInspectorClose => '收起详情';
+
+  @override
+  String get accountsInspectorOpen => '查看选中详情';
+
+  @override
+  String get accountsInspectorOpenDetails => '完整详情';
+
+  @override
+  String get accountsInspectorRemainingQuota => '剩余额度';
+
+  @override
+  String get accountsUsageRetainedShort => '保留上次用量';
+
+  @override
+  String get accountsQuotaExhausted => '额度耗尽';
+
+  @override
+  String get accountsQuotaExpired => '套餐已到期';
+
+  @override
+  String get accountsQuotaInsufficientBalance => '余额不足';
+
+  @override
+  String get accountsQuotaPendingVerification => '待验证';
+
+  @override
+  String get accountsQuotaPendingVerificationHint => '已到达复查时间，待下一次请求确认。';
+
+  @override
+  String get accountsQuotaScopeAccount => '整个账号';
+
+  @override
+  String accountsQuotaScopeModel(String modelId) {
+    return '模型 $modelId';
+  }
+
+  @override
+  String accountsQuotaNextCheck(String time) {
+    return '下次复查 $time';
+  }
 }

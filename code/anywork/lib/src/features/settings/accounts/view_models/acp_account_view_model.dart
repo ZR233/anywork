@@ -665,15 +665,30 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
             _service.auth.value.stale
         ? _strings['stale']
         : localError ?? canonicalError;
+    final authResource = _service.auth.value;
     final usage = supportsUsage
         ? projectAcpUsage(
-            snapshot: _service.auth.value.value,
-            stale: _service.auth.value.stale,
+            snapshot: authResource.value,
+            stale: authResource.stale,
             accountId: _key.target.id,
             connectionRevision: _key.connectionRevision,
             strings: _strings,
           )
-        : const AcpUsagePresentation();
+        : () {
+            final matched = authResource.stale
+                ? null
+                : authResource.value?.account(
+                    _key.target.id,
+                    connectionRevision: _key.connectionRevision,
+                  );
+            final restrictions = projectQuotaRestrictions(
+              matched?.quotaRestrictions ?? const [],
+              _strings,
+            );
+            return restrictions.isEmpty
+                ? const AcpUsagePresentation()
+                : AcpUsagePresentation(quotaRestrictions: restrictions);
+          }();
     return AccountAcpViewState(
       preparedForEditor: _preparedForEditor,
       claimedOperationId: _intent?.operationId,

@@ -499,6 +499,7 @@ impl RefreshWorker {
                     &self.modes,
                     self.factory.instructions().clone(),
                     self.factory.checkpoint_history(id),
+                    self.factory.account_usage(),
                 )?;
                 let attempt_id = uuid::Uuid::new_v4();
                 let identity = format!("{}:{attempt_id}", configuration.desired()).into();

@@ -5,6 +5,7 @@
 //!
 //! 通用接入保留独立的 command、args 与 env；受管接入通过可选 template 标识。
 
+use super::account_quota::BridgeAccountQuotaRestriction;
 use super::billing::{BridgeAcpBillingPolicyUpdate, BridgeBillingPolicy};
 use std::collections::HashMap;
 
@@ -202,8 +203,13 @@ pub struct BridgeAcpAuthAccount {
     pub connection: BridgeAcpConnectionState,
     pub state: BridgeAcpAuthState,
     pub usage: Option<BridgeAcpUsageObservation>,
+    /// 当前 `usage` 为 `Failed` / `Unavailable` 时保留的同连接前一次 `Ready` 观察。
+    #[serde(default)]
+    pub last_successful_usage: Option<BridgeAcpUsageObservation>,
     /// 当前操作槽位上的进行中操作；由 owner 与 state 同一提交边界投影。
     pub active_operation: Option<BridgeAcpAuthActiveOperation>,
+    #[serde(default)]
+    pub quota_restrictions: Vec<BridgeAccountQuotaRestriction>,
 }
 
 /// 进行中认证操作在 FRB 镜像中的身份：ID、启动时冻结的连接修订与真实动作。

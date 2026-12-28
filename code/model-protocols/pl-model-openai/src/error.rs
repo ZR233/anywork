@@ -86,12 +86,20 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                 ) => ProviderRecovery::FullContext,
                 _ => ProviderRecovery::None,
             };
+            let resets_at = error.resets_at;
+            let resets_in_seconds = error.resets_in_seconds;
             let fallback = official_http_fallback(status, http_bad_gateway);
             let mut classified = ClassifiedProviderError::from(OfficialError {
                 error,
                 fallback,
                 status,
             });
+            if subscription.is_some()
+                && classified.kind == Kind::Quota
+                && is_usage_limit_reached(&classified)
+            {
+                attach_usage_limit_reset(&mut classified, resets_at, resets_in_seconds);
+            }
             classified.recovery = recovery;
             return Ok(Some(classified));
         }
@@ -198,6 +206,32 @@ fn is_route_rate_limit(status: Option<u16>, error: &OpenAiError) -> bool {
     status == Some(429)
         && [error.code.as_deref(), error.error_type.as_deref()]
             .contains(&Some("route_rate_limit_exceeded"))
+}
+
+fn is_usage_limit_reached(classified: &ClassifiedProviderError) -> bool {
+    [classified.code.as_deref(), classified.error_type.as_deref()]
+        .contains(&Some("usage_limit_reached"))
+}
+
+fn attach_usage_limit_reset(
+    classified: &mut ClassifiedProviderError,
+    resets_at: Option<i64>,
+    resets_in_seconds: Option<u64>,
+) {
+    if resets_at.is_none() && resets_in_seconds.is_none() {
+        return;
+    }
+    let mut map = match classified.details.take().map(|details| *details) {
+        Some(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    if let Some(secs) = resets_at {
+        map.insert("resetsAt".into(), Value::from(secs));
+    }
+    if let Some(secs) = resets_in_seconds {
+        map.insert("resetsInSeconds".into(), Value::from(secs));
+    }
+    classified.details = Some(Box::new(Value::Object(map)));
 }
 
 fn official_http_fallback(status: Option<u16>, http_bad_gateway: bool) -> ClassifiedProviderError {
@@ -1026,6 +1060,120 @@ mod tests {
             let failure = failed.unwrap();
             assert_eq!(failure.kind, expected);
             assert!(!failure.retry.is_retryable());
+        }
+    }
+
+    #[test]
+    fn chatgpt_usage_limit_reached_preserves_reset_without_changing_retry_disposition() {
+        let observed_at = ErrorObservedAt::now();
+        let subscription = subscription_endpoint();
+        let sub_binding = Some(ErrorPolicyBinding {
+            policy: crate::adapter::ADAPTER.error_policy,
+            wire_api: WireApi::Responses,
+            endpoint: Some(&subscription),
+        });
+        let api_endpoint = crate::endpoint::endpoint(None);
+        let api_binding = Some(ErrorPolicyBinding {
+            policy: crate::adapter::ADAPTER.error_policy,
+            wire_api: WireApi::Responses,
+            endpoint: Some(&api_endpoint),
+        });
+        let http_context = ProviderErrorContext {
+            stage: ProviderFailureStage::Request,
+            request_id: Some("req-usage-limit"),
+            http_status: Some(429),
+            observed_at,
+            header_retry: ObservedRetry::Absent,
+            redact: &str::to_owned,
+        };
+
+        let body = json!({
+            "error": {
+                "type": "usage_limit_reached",
+                "message": "The usage limit has been reached",
+                "plan_type": "plus",
+                "resets_at": 1_778_839_243,
+                "resets_in_seconds": 756
+            }
+        });
+        let failure = response_failure(sub_binding, body.to_string().as_bytes(), &http_context);
+        assert_eq!(failure.kind, Kind::Quota);
+        assert_eq!(failure.retry, RetryDisposition::Permanent);
+        assert_eq!(failure.retry_deadline(), None);
+        assert_eq!(
+            failure.details.as_deref(),
+            Some(&json!({"resetsAt": 1_778_839_243, "resetsInSeconds": 756}))
+        );
+
+        let sse_body = json!({
+            "type": "response.failed",
+            "response": {
+                "error": {
+                    "code": "usage_limit_reached",
+                    "resets_at": 1_778_839_243
+                }
+            }
+        });
+        let stream = StreamFrameContext {
+            policy: crate::adapter::ADAPTER.error_policy,
+            entry: ProviderErrorEntry::Sse,
+            event_name: Some("response.failed"),
+            wire_api: WireApi::Responses,
+            endpoint: Some(&subscription),
+            failure: ProviderErrorContext {
+                stage: ProviderFailureStage::Stream,
+                request_id: Some("req-sse"),
+                http_status: None,
+                observed_at,
+                header_retry: ObservedRetry::Absent,
+                redact: &str::to_owned,
+            },
+        };
+        let streamed = stream
+            .decode_failure(&sse_body)
+            .expect("expected SSE quota failure");
+        assert_eq!(streamed.kind, Kind::Quota);
+        assert_eq!(streamed.retry, RetryDisposition::Permanent);
+        assert_eq!(streamed.retry_deadline(), None);
+        assert_eq!(
+            streamed.details.as_deref(),
+            Some(&json!({"resetsAt": 1_778_839_243}))
+        );
+
+        // Non-quota 429 and non-subscription API calls must not attach reset details.
+        let rate_limit = json!({
+            "error": {
+                "code": "rate_limit_exceeded",
+                "resets_at": 1_778_839_243,
+                "resets_in_seconds": 756
+            }
+        });
+        let rl_failure = response_failure(
+            sub_binding,
+            rate_limit.to_string().as_bytes(),
+            &http_context,
+        );
+        assert_eq!(rl_failure.kind, Kind::RateLimit);
+        assert!(rl_failure.retry.is_retryable());
+        assert_eq!(rl_failure.details, None);
+
+        let api_failure = response_failure(api_binding, body.to_string().as_bytes(), &http_context);
+        assert_eq!(api_failure.kind, Kind::Quota);
+        assert_eq!(api_failure.details, None);
+
+        // Invalid reset shapes are ignored without breaking error decoding.
+        for bad in [json!(0), json!(-5), json!(1778839243.5), json!("soon")] {
+            let invalid = json!({
+                "error": {
+                    "type": "usage_limit_reached",
+                    "resets_at": bad,
+                    "resets_in_seconds": bad
+                }
+            });
+            let decoded =
+                response_failure(sub_binding, invalid.to_string().as_bytes(), &http_context);
+            assert_eq!(decoded.kind, Kind::Quota);
+            assert_eq!(decoded.details, None);
         }
     }
 }

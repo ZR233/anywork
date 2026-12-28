@@ -415,7 +415,23 @@ class AccountCardViewModel extends _$AccountCardViewModel {
           connectionRevision: revision,
           strings: _strings,
         );
-        if (projection.queried || projection.busy) acpUsage = projection;
+        if (projection.queried ||
+            projection.busy ||
+            projection.quotaRestrictions.isNotEmpty) {
+          acpUsage = projection;
+        }
+      } else if (!stale) {
+        final matched = resource.value?.account(
+          _key.id,
+          connectionRevision: revision,
+        );
+        final restrictions = projectQuotaRestrictions(
+          matched?.quotaRestrictions ?? const [],
+          _strings,
+        );
+        if (restrictions.isNotEmpty) {
+          acpUsage = AcpUsagePresentation(quotaRestrictions: restrictions);
+        }
       }
     }
     final acpPhase = projectAcpPhase(acpConnection, acpAuth);

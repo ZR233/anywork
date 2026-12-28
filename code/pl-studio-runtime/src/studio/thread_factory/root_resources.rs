@@ -63,7 +63,8 @@ impl StudioThreadFactory {
         let workspace_usage = self
             .reserve_native_workspace(id, &project, &workspace_owner)
             .await?;
-        let config = self.services.config_runtime.read()?.config;
+        let snapshot = self.services.config_runtime.read()?;
+        let config = &snapshot.config;
         let agent =
             ResolvedAgentDefinition::root(AgentRootEntry::Studio, &self.services.builtin_agents)?;
         // 冻结的委派选择决定本次装配与迁移都能看到的委派能力；新建与恢复共用同一个判定。
@@ -138,7 +139,7 @@ impl StudioThreadFactory {
             None => config.mode_model_route(&selected_mode)?.clone().into(),
         };
         let route_selector = saved_route.map_or(default_route, |saved| saved.route);
-        let resolved_route = route_selector.resolve(&config).and_then(|route| {
+        let resolved_route = route_selector.resolve(config).and_then(|route| {
             crate::studio::delegation::validate_credential(&route)?;
             Ok(route)
         });
@@ -147,7 +148,7 @@ impl StudioThreadFactory {
             Err(error) if has_saved_route => {
                 tracing::warn!(thread_id = id, %error, "saved Thread model route is unavailable");
                 let fallback = crate::studio::model_route::unavailable_placeholder(
-                    &config,
+                    config,
                     crate::config::root_agent_route_id(),
                     &route_selector.model,
                 )
@@ -199,7 +200,7 @@ impl StudioThreadFactory {
                 workspace_usage: workspace_usage.clone(),
                 thread_id: id,
                 cancellation: &cancellation,
-                config: &config,
+                config,
                 route: &route,
                 project: &project,
                 root_thread_id: &thread.root_thread_id,
@@ -244,7 +245,7 @@ impl StudioThreadFactory {
             tracing::debug!(target: "thread_preparation", thread_id = id, stage = "instructions", "starting");
             let (context, sources) = thread_seed::capture(ThreadInstructionSeed {
                 thread_id: id,
-                config: &config,
+                config,
                 model: &route.model,
                 root: &root,
                 agent: &agent,
@@ -303,6 +304,7 @@ impl StudioThreadFactory {
         let model = self.bind_native_model(
             id,
             &route,
+            snapshot.usage_query_revision(&route.account_id),
             if model_available {
                 super::native_assembly::NativeModelAvailability::Bind
             } else {

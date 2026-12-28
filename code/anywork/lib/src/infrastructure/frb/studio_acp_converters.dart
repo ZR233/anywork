@@ -283,7 +283,11 @@ AcpAuthAccountView _acpAuthAccountFromFrb(frb.BridgeAcpAuthAccount value) =>
       connection: _acpConnectionFromFrb(value.connection),
       state: _acpAuthStateFromFrb(value.state),
       usage: value.usage == null ? null : _acpUsageFromFrb(value.usage!),
+      lastSuccessfulUsage: value.lastSuccessfulUsage == null
+          ? null
+          : _acpUsageFromFrb(value.lastSuccessfulUsage!),
       activeOperation: _acpAuthActiveOperationFromFrb(value.activeOperation),
+      quotaRestrictions: _quotaRestrictionsFromFrb(value.quotaRestrictions),
     );
 
 AcpConnectionStateView _acpConnectionFromFrb(
@@ -329,29 +333,37 @@ AcpUsageObservationView _acpUsageFromFrb(
   checkedAt: value.checkedAt.toInt(),
   state: switch (value.state) {
     frb.BridgeAcpUsageState_Ready(:final groups) => AcpUsageReadyView(
-      groups: [
-        for (final group in groups)
-          AcpQuotaGroupView(
-            name: group.name,
-            limits: [
-              for (final limit in group.limits)
-                AcpQuotaLimitView(
-                  label: limit.label,
-                  nextResetAt: limit.nextResetAt?.toInt(),
-                  remaining: switch (limit.remaining) {
-                    frb.BridgeAcpQuotaRemaining_Percentage(:final value) =>
-                      AcpQuotaPercentageView(value),
-                    frb.BridgeAcpQuotaRemaining_Units(:final value) =>
-                      AcpQuotaUnitsView(value.toInt()),
-                    frb.BridgeAcpQuotaRemaining_Unknown() =>
-                      const AcpQuotaUnknownView(),
-                    frb.BridgeAcpQuotaRemaining_Disabled() =>
-                      const AcpQuotaDisabledView(),
-                  },
+      groups: groups.isEmpty
+          ? const []
+          : List.unmodifiable([
+              for (final group in groups)
+                AcpQuotaGroupView(
+                  name: group.name,
+                  limits: group.limits.isEmpty
+                      ? const []
+                      : List.unmodifiable([
+                          for (final limit in group.limits)
+                            AcpQuotaLimitView(
+                              label: limit.label,
+                              nextResetAt: limit.nextResetAt?.toInt(),
+                              remaining: switch (limit.remaining) {
+                                frb.BridgeAcpQuotaRemaining_Percentage(
+                                  :final value,
+                                ) =>
+                                  AcpQuotaPercentageView(value),
+                                frb.BridgeAcpQuotaRemaining_Units(
+                                  :final value,
+                                ) =>
+                                  AcpQuotaUnitsView(value.toInt()),
+                                frb.BridgeAcpQuotaRemaining_Unknown() =>
+                                  const AcpQuotaUnknownView(),
+                                frb.BridgeAcpQuotaRemaining_Disabled() =>
+                                  const AcpQuotaDisabledView(),
+                              },
+                            ),
+                        ]),
                 ),
-            ],
-          ),
-      ],
+            ]),
     ),
     frb.BridgeAcpUsageState_NotApplicable() =>
       const AcpUsageNotApplicableView(),

@@ -121,9 +121,13 @@ pub(crate) fn bridge_acp_auth_snapshot(
                 connection: bridge_acp_connection(account.connection),
                 state: bridge_acp_auth_state(account.state),
                 usage: account.usage.map(bridge_acp_usage),
+                last_successful_usage: account.last_successful_usage.map(bridge_acp_usage),
                 active_operation: account
                     .active_operation
                     .map(bridge_acp_auth_active_operation),
+                quota_restrictions: super::account_quota::bridge_quota_restrictions(
+                    account.quota_restrictions,
+                ),
             })
             .collect(),
     }
@@ -359,5 +363,115 @@ fn bridge_acp_failure_stage(stage: pl_studio_runtime::AcpAuthStage) -> BridgeAcp
         pl_studio_runtime::AcpAuthStage::Probe => BridgeAcpAuthStage::Probe,
         pl_studio_runtime::AcpAuthStage::Close => BridgeAcpAuthStage::Close,
         pl_studio_runtime::AcpAuthStage::Cleanup => BridgeAcpAuthStage::Cleanup,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::studio::types::{
+        BridgeAccountQuotaRestriction, BridgeAccountQuotaRestrictionReason,
+    };
+
+    #[test]
+    fn acp_auth_snapshot_preserves_quota_restrictions() {
+        let snapshot = bridge_acp_auth_snapshot(pl_studio_runtime::AcpAuthSnapshot {
+            revision: 9,
+            updated_at: 1_760_000_010,
+            accounts: vec![pl_studio_runtime::AcpAuthAccount {
+                account_id: "acp-1".into(),
+                connection_revision: 3,
+                connection: pl_studio_runtime::AcpConnectionState::Ready,
+                state: pl_studio_runtime::AcpAuthState::Verified {
+                    checked_at: 1_760_000_000,
+                    server: None,
+                },
+                usage: None,
+                last_successful_usage: None,
+                active_operation: None,
+                quota_restrictions: vec![pl_studio_runtime::AccountQuotaRestriction {
+                    reason: pl_studio_runtime::AccountQuotaRestrictionReason::Expired,
+                    model_id: None,
+                    next_check_at: Some(1_760_000_600),
+                    pending_verification: true,
+                }],
+            }],
+        });
+        assert_eq!(snapshot.accounts.len(), 1);
+        assert_eq!(
+            snapshot.accounts[0].quota_restrictions,
+            vec![BridgeAccountQuotaRestriction {
+                reason: BridgeAccountQuotaRestrictionReason::Expired,
+                model_id: None,
+                next_check_at: Some(1_760_000_600),
+                pending_verification: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn acp_auth_snapshot_keeps_failed_usage_separate_from_last_successful_usage() {
+        let snapshot = bridge_acp_auth_snapshot(pl_studio_runtime::AcpAuthSnapshot {
+            revision: 12,
+            updated_at: 1_760_000_210,
+            accounts: vec![pl_studio_runtime::AcpAuthAccount {
+                account_id: "acp-1".into(),
+                connection_revision: 3,
+                connection: pl_studio_runtime::AcpConnectionState::Ready,
+                state: pl_studio_runtime::AcpAuthState::Verified {
+                    checked_at: 1_760_000_000,
+                    server: None,
+                },
+                usage: Some(pl_studio_runtime::AcpUsageObservation {
+                    checked_at: 1_760_000_200,
+                    state: pl_studio_runtime::AcpUsageState::Failed {
+                        code: pl_studio_runtime::AcpUsageFailureCode::Timeout,
+                    },
+                }),
+                last_successful_usage: Some(pl_studio_runtime::AcpUsageObservation {
+                    checked_at: 1_760_000_050,
+                    state: pl_studio_runtime::AcpUsageState::Ready {
+                        groups: vec![pl_studio_runtime::AcpQuotaGroup {
+                            name: "Gemini".into(),
+                            limits: vec![pl_studio_runtime::AcpQuotaLimit {
+                                label: "5h".into(),
+                                remaining: pl_studio_runtime::AcpQuotaRemaining::Percentage {
+                                    value: 40,
+                                },
+                                next_reset_at: Some(1_760_003_600),
+                            }],
+                        }],
+                    },
+                }),
+                active_operation: None,
+                quota_restrictions: Vec::new(),
+            }],
+        });
+        let account = &snapshot.accounts[0];
+        assert_eq!(
+            account.usage,
+            Some(BridgeAcpUsageObservation {
+                checked_at: 1_760_000_200,
+                state: BridgeAcpUsageState::Failed {
+                    code: BridgeAcpUsageFailureCode::Timeout,
+                },
+            })
+        );
+        assert_eq!(
+            account.last_successful_usage,
+            Some(BridgeAcpUsageObservation {
+                checked_at: 1_760_000_050,
+                state: BridgeAcpUsageState::Ready {
+                    groups: vec![BridgeAcpQuotaGroup {
+                        name: "Gemini".into(),
+                        limits: vec![BridgeAcpQuotaLimit {
+                            label: "5h".into(),
+                            remaining: BridgeAcpQuotaRemaining::Percentage { value: 40 },
+                            next_reset_at: Some(1_760_003_600),
+                        }],
+                    }],
+                },
+            })
+        );
     }
 }

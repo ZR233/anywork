@@ -171,6 +171,11 @@ class _ListScenario extends StatefulWidget {
 class _ListScenarioState extends State<_ListScenario> {
   late String _search = widget.initial.search;
   late AccountListCategory _category = widget.initial.category;
+  late AccountInspectorSelection _inspectorState = AccountInspectorSelection(
+    selected: widget.initial.selected,
+    drawerOpen: widget.initial.drawerOpen,
+  );
+  late bool _disabledExpanded = widget.initial.disabledExpanded;
 
   @override
   void didUpdateWidget(covariant _ListScenario oldWidget) {
@@ -178,11 +183,17 @@ class _ListScenarioState extends State<_ListScenario> {
     if (oldWidget.initial != widget.initial) {
       _search = widget.initial.search;
       _category = widget.initial.category;
+      _inspectorState = AccountInspectorSelection(
+        selected: widget.initial.selected,
+        drawerOpen: widget.initial.drawerOpen,
+      );
+      _disabledExpanded = widget.initial.disabledExpanded;
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final query = _search.trim().toLowerCase();
     final rows = widget.initial.rows.where((row) {
       final billing = switch (row.content) {
         NativeAccountRowContent(:final billing) => billing,
@@ -194,18 +205,49 @@ class _ListScenarioState extends State<_ListScenario> {
       if (!matchesCategory) {
         return false;
       }
-      return _search.isEmpty ||
-          row.name.toLowerCase().contains(_search.toLowerCase());
+      if (query.isEmpty) return true;
+      final subtitle = switch (row.content) {
+        NativeAccountRowContent(:final accountLabel, :final displayEndpoint) =>
+          '${accountLabel ?? ''} ${displayEndpoint ?? ''}',
+        AcpAccountRowContent(:final sourceLabel, :final versionLabel) =>
+          '${sourceLabel ?? ''} ${versionLabel ?? ''}',
+      };
+      return row.name.toLowerCase().contains(query) ||
+          subtitle.toLowerCase().contains(query);
     }).toList();
+    final enabledMembers = [
+      for (final row in rows)
+        if (row.enabled != false) row.key,
+    ];
+    final disabledMembers = [
+      for (final row in rows)
+        if (row.enabled == false) row.key,
+    ];
+    final members = [...enabledMembers, ...disabledMembers];
+    final presentation = widget.initial.presentation.copyWith(
+      search: _search,
+      category: _category,
+      members: members,
+      disabledMembers: disabledMembers,
+      searchHasNoResults:
+          (query.isNotEmpty || _category != AccountListCategory.all) &&
+          rows.isEmpty,
+    );
     return AccountsListView(
-      value: widget.initial.presentation.copyWith(
-        search: _search,
-        category: _category,
-        members: [for (final row in rows) row.key],
-        searchHasNoResults:
-            (_search.isNotEmpty || _category != AccountListCategory.all) &&
-            rows.isEmpty,
-      ),
+      value: presentation,
+      inspectorState: _inspectorState,
+      onInspectorStateChanged: (next) {
+        if (next == _inspectorState) return;
+        setState(() => _inspectorState = next);
+      },
+      disabledExpanded: _disabledExpanded,
+      onDisabledExpandedChanged: (expanded) => setState(() {
+        _disabledExpanded = expanded;
+        _inspectorState = pruneHiddenSelection(
+          _inspectorState,
+          visibleAccountMembers(presentation, disabledExpanded: expanded),
+        );
+      }),
       onSearchChanged: (raw) => setState(() => _search = raw),
       onCategoryChanged: (category) => setState(() => _category = category),
       onAdd: () => widget.record('add account'),
@@ -214,13 +256,33 @@ class _ListScenarioState extends State<_ListScenario> {
       onRowAction: (key, action) =>
           widget.record('${key.kind.name}/${key.id}: ${action.name}'),
       onRetry: () => widget.record('retry list'),
-      cardBuilder: (context, key, layout, onOpen, onAction) => AccountListItem(
-        onEnabledChanged: (enabled) => widget.record('${key.id}: $enabled'),
-        value: rows.singleWhere((row) => row.key == key),
-        layout: layout,
-        onOpen: onOpen,
-        onAction: onAction,
-      ),
+      cardBuilder: (context, key, layout, selected, onOpen, onAction) =>
+          AccountListItem(
+            onEnabledChanged: (enabled) => widget.record('${key.id}: $enabled'),
+            value: rows.singleWhere((row) => row.key == key),
+            layout: layout,
+            selected: selected,
+            inTable: true,
+            onOpen: onOpen,
+            onAction: onAction,
+          ),
+      inspectorBuilder:
+          (context, key, canPrev, canNext, onPrev, onNext, onClose) =>
+              AccountsInspectorPanel(
+                value: rows.singleWhere((row) => row.key == key),
+                canSelectPrev: canPrev,
+                canSelectNext: canNext,
+                onPrev: onPrev,
+                onNext: onNext,
+                onClose: onClose,
+                onAction: (action) => widget.record(
+                  'inspector ${key.kind.name}/${key.id}: ${action.name}',
+                ),
+                onEnabledChanged: (enabled) =>
+                    widget.record('inspector ${key.id}: $enabled'),
+                onOpenDetails: () =>
+                    widget.record('open details: ${key.kind.name}/${key.id}'),
+              ),
     );
   }
 }

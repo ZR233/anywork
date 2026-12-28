@@ -2239,7 +2239,7 @@ as String?,
 /// @nodoc
 mixin _$AcpUsagePresentation {
 
- List<AccountQuotaGroupPresentation> get groups; String? get status; String? get updatedLabel; bool get busy; bool get queried;
+ List<AccountQuotaGroupPresentation> get groups; String? get status; String? get updatedLabel; bool get busy; bool get queried; bool get failed; AcpLastSuccessfulUsagePresentation? get lastSuccessfulUsage; List<AccountQuotaRestrictionPresentation> get quotaRestrictions;
 /// Create a copy of AcpUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -2251,20 +2251,20 @@ $AcpUsagePresentationCopyWith<AcpUsagePresentation> get copyWith => _$AcpUsagePr
 @override
 bool operator ==(Object other) {
   final _this = this as AcpUsagePresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpUsagePresentation&&const DeepCollectionEquality().equals(other.groups, _this.groups)&&(identical(other.status, _this.status) || other.status == _this.status)&&(identical(other.updatedLabel, _this.updatedLabel) || other.updatedLabel == _this.updatedLabel)&&(identical(other.busy, _this.busy) || other.busy == _this.busy)&&(identical(other.queried, _this.queried) || other.queried == _this.queried));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpUsagePresentation&&const DeepCollectionEquality().equals(other.groups, _this.groups)&&(identical(other.status, _this.status) || other.status == _this.status)&&(identical(other.updatedLabel, _this.updatedLabel) || other.updatedLabel == _this.updatedLabel)&&(identical(other.busy, _this.busy) || other.busy == _this.busy)&&(identical(other.queried, _this.queried) || other.queried == _this.queried)&&(identical(other.failed, _this.failed) || other.failed == _this.failed)&&(identical(other.lastSuccessfulUsage, _this.lastSuccessfulUsage) || other.lastSuccessfulUsage == _this.lastSuccessfulUsage)&&const DeepCollectionEquality().equals(other.quotaRestrictions, _this.quotaRestrictions));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpUsagePresentation;
-  return Object.hash(runtimeType,const DeepCollectionEquality().hash(_this.groups),_this.status,_this.updatedLabel,_this.busy,_this.queried);
+  return Object.hash(runtimeType,const DeepCollectionEquality().hash(_this.groups),_this.status,_this.updatedLabel,_this.busy,_this.queried,_this.failed,_this.lastSuccessfulUsage,const DeepCollectionEquality().hash(_this.quotaRestrictions));
 }
 
 @override
 String toString() {
   final _this = this as AcpUsagePresentation;
-  return 'AcpUsagePresentation(groups: ${_this.groups}, status: ${_this.status}, updatedLabel: ${_this.updatedLabel}, busy: ${_this.busy}, queried: ${_this.queried})';
+  return 'AcpUsagePresentation(groups: ${_this.groups}, status: ${_this.status}, updatedLabel: ${_this.updatedLabel}, busy: ${_this.busy}, queried: ${_this.queried}, failed: ${_this.failed}, lastSuccessfulUsage: ${_this.lastSuccessfulUsage}, quotaRestrictions: ${_this.quotaRestrictions})';
 }
 
 
@@ -2275,7 +2275,7 @@ abstract mixin class $AcpUsagePresentationCopyWith<$Res>  {
   factory $AcpUsagePresentationCopyWith(AcpUsagePresentation value, $Res Function(AcpUsagePresentation) _then) = _$AcpUsagePresentationCopyWithImpl;
 @useResult
 $Res call({
- List<AccountQuotaGroupPresentation> groups, String? status, String? updatedLabel, bool busy, bool queried
+ List<AccountQuotaGroupPresentation> groups, String? status, String? updatedLabel, bool busy, bool queried, bool failed, AcpLastSuccessfulUsagePresentation? lastSuccessfulUsage, List<AccountQuotaRestrictionPresentation> quotaRestrictions
 });
 
 
@@ -2292,14 +2292,17 @@ class _$AcpUsagePresentationCopyWithImpl<$Res>
 
 /// Create a copy of AcpUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? groups = null,Object? status = freezed,Object? updatedLabel = freezed,Object? busy = null,Object? queried = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? groups = null,Object? status = freezed,Object? updatedLabel = freezed,Object? busy = null,Object? queried = null,Object? failed = null,Object? lastSuccessfulUsage = freezed,Object? quotaRestrictions = null,}) {
   return _then(AcpUsagePresentation(
 groups: null == groups ? _self.groups : groups // ignore: cast_nullable_to_non_nullable
 as List<AccountQuotaGroupPresentation>,status: freezed == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
 as String?,updatedLabel: freezed == updatedLabel ? _self.updatedLabel : updatedLabel // ignore: cast_nullable_to_non_nullable
 as String?,busy: null == busy ? _self.busy : busy // ignore: cast_nullable_to_non_nullable
 as bool,queried: null == queried ? _self.queried : queried // ignore: cast_nullable_to_non_nullable
-as bool,
+as bool,failed: null == failed ? _self.failed : failed // ignore: cast_nullable_to_non_nullable
+as bool,lastSuccessfulUsage: freezed == lastSuccessfulUsage ? _self.lastSuccessfulUsage : lastSuccessfulUsage // ignore: cast_nullable_to_non_nullable
+as AcpLastSuccessfulUsagePresentation?,quotaRestrictions: null == quotaRestrictions ? _self.quotaRestrictions : quotaRestrictions // ignore: cast_nullable_to_non_nullable
+as List<AccountQuotaRestrictionPresentation>,
   ));
 }
 
@@ -2384,10 +2387,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<AccountQuotaGroupPresentation> groups,  String? status,  String? updatedLabel,  bool busy,  bool queried)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<AccountQuotaGroupPresentation> groups,  String? status,  String? updatedLabel,  bool busy,  bool queried,  bool failed,  AcpLastSuccessfulUsagePresentation? lastSuccessfulUsage,  List<AccountQuotaRestrictionPresentation> quotaRestrictions)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpUsagePresentation() when $default != null:
-return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.queried);case _:
+return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.queried,_that.failed,_that.lastSuccessfulUsage,_that.quotaRestrictions);case _:
   return orElse();
 
 }
@@ -2405,10 +2408,10 @@ return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.qu
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<AccountQuotaGroupPresentation> groups,  String? status,  String? updatedLabel,  bool busy,  bool queried)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<AccountQuotaGroupPresentation> groups,  String? status,  String? updatedLabel,  bool busy,  bool queried,  bool failed,  AcpLastSuccessfulUsagePresentation? lastSuccessfulUsage,  List<AccountQuotaRestrictionPresentation> quotaRestrictions)  $default,) {final _that = this;
 switch (_that) {
 case _AcpUsagePresentation():
-return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.queried);case _:
+return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.queried,_that.failed,_that.lastSuccessfulUsage,_that.quotaRestrictions);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -2425,10 +2428,10 @@ return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.qu
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<AccountQuotaGroupPresentation> groups,  String? status,  String? updatedLabel,  bool busy,  bool queried)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<AccountQuotaGroupPresentation> groups,  String? status,  String? updatedLabel,  bool busy,  bool queried,  bool failed,  AcpLastSuccessfulUsagePresentation? lastSuccessfulUsage,  List<AccountQuotaRestrictionPresentation> quotaRestrictions)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpUsagePresentation() when $default != null:
-return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.queried);case _:
+return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.queried,_that.failed,_that.lastSuccessfulUsage,_that.quotaRestrictions);case _:
   return null;
 
 }
@@ -2440,7 +2443,7 @@ return $default(_that.groups,_that.status,_that.updatedLabel,_that.busy,_that.qu
 
 
 class _AcpUsagePresentation implements AcpUsagePresentation {
-  const _AcpUsagePresentation({ List<AccountQuotaGroupPresentation> groups = const <AccountQuotaGroupPresentation>[], this.status, this.updatedLabel, this.busy = false, this.queried = false}): _groups = groups;
+  const _AcpUsagePresentation({ List<AccountQuotaGroupPresentation> groups = const <AccountQuotaGroupPresentation>[], this.status, this.updatedLabel, this.busy = false, this.queried = false, this.failed = false, this.lastSuccessfulUsage,  List<AccountQuotaRestrictionPresentation> quotaRestrictions = const <AccountQuotaRestrictionPresentation>[]}): _groups = groups,_quotaRestrictions = quotaRestrictions;
 
 
  final  List<AccountQuotaGroupPresentation> _groups;
@@ -2454,6 +2457,15 @@ class _AcpUsagePresentation implements AcpUsagePresentation {
 @override final  String? updatedLabel;
 @override@JsonKey() final  bool busy;
 @override@JsonKey() final  bool queried;
+@override@JsonKey() final  bool failed;
+@override final  AcpLastSuccessfulUsagePresentation? lastSuccessfulUsage;
+ final  List<AccountQuotaRestrictionPresentation> _quotaRestrictions;
+@override@JsonKey() List<AccountQuotaRestrictionPresentation> get quotaRestrictions {
+  if (_quotaRestrictions is EqualUnmodifiableListView) return _quotaRestrictions;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_quotaRestrictions);
+}
+
 
 /// Create a copy of AcpUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
@@ -2465,18 +2477,18 @@ _$AcpUsagePresentationCopyWith<_AcpUsagePresentation> get copyWith => __$AcpUsag
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpUsagePresentation&&const DeepCollectionEquality().equals(other.groups, _groups)&&(identical(other.status, status) || other.status == status)&&(identical(other.updatedLabel, updatedLabel) || other.updatedLabel == updatedLabel)&&(identical(other.busy, busy) || other.busy == busy)&&(identical(other.queried, queried) || other.queried == queried));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpUsagePresentation&&const DeepCollectionEquality().equals(other.groups, _groups)&&(identical(other.status, status) || other.status == status)&&(identical(other.updatedLabel, updatedLabel) || other.updatedLabel == updatedLabel)&&(identical(other.busy, busy) || other.busy == busy)&&(identical(other.queried, queried) || other.queried == queried)&&(identical(other.failed, failed) || other.failed == failed)&&(identical(other.lastSuccessfulUsage, lastSuccessfulUsage) || other.lastSuccessfulUsage == lastSuccessfulUsage)&&const DeepCollectionEquality().equals(other.quotaRestrictions, _quotaRestrictions));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_groups),status,updatedLabel,busy,queried);
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_groups),status,updatedLabel,busy,queried,failed,lastSuccessfulUsage,const DeepCollectionEquality().hash(_quotaRestrictions));
 }
 
 @override
 String toString() {
-    return 'AcpUsagePresentation(groups: $groups, status: $status, updatedLabel: $updatedLabel, busy: $busy, queried: $queried)';
+    return 'AcpUsagePresentation(groups: $groups, status: $status, updatedLabel: $updatedLabel, busy: $busy, queried: $queried, failed: $failed, lastSuccessfulUsage: $lastSuccessfulUsage, quotaRestrictions: $quotaRestrictions)';
 }
 
 
@@ -2487,7 +2499,7 @@ abstract mixin class _$AcpUsagePresentationCopyWith<$Res> implements $AcpUsagePr
   factory _$AcpUsagePresentationCopyWith(_AcpUsagePresentation value, $Res Function(_AcpUsagePresentation) _then) = __$AcpUsagePresentationCopyWithImpl;
 @override @useResult
 $Res call({
- List<AccountQuotaGroupPresentation> groups, String? status, String? updatedLabel, bool busy, bool queried
+ List<AccountQuotaGroupPresentation> groups, String? status, String? updatedLabel, bool busy, bool queried, bool failed, AcpLastSuccessfulUsagePresentation? lastSuccessfulUsage, List<AccountQuotaRestrictionPresentation> quotaRestrictions
 });
 
 
@@ -2504,14 +2516,17 @@ class __$AcpUsagePresentationCopyWithImpl<$Res>
 
 /// Create a copy of AcpUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? groups = null,Object? status = freezed,Object? updatedLabel = freezed,Object? busy = null,Object? queried = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? groups = null,Object? status = freezed,Object? updatedLabel = freezed,Object? busy = null,Object? queried = null,Object? failed = null,Object? lastSuccessfulUsage = freezed,Object? quotaRestrictions = null,}) {
   return _then(_AcpUsagePresentation(
 groups: null == groups ? _self._groups : groups // ignore: cast_nullable_to_non_nullable
 as List<AccountQuotaGroupPresentation>,status: freezed == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
 as String?,updatedLabel: freezed == updatedLabel ? _self.updatedLabel : updatedLabel // ignore: cast_nullable_to_non_nullable
 as String?,busy: null == busy ? _self.busy : busy // ignore: cast_nullable_to_non_nullable
 as bool,queried: null == queried ? _self.queried : queried // ignore: cast_nullable_to_non_nullable
-as bool,
+as bool,failed: null == failed ? _self.failed : failed // ignore: cast_nullable_to_non_nullable
+as bool,lastSuccessfulUsage: freezed == lastSuccessfulUsage ? _self.lastSuccessfulUsage : lastSuccessfulUsage // ignore: cast_nullable_to_non_nullable
+as AcpLastSuccessfulUsagePresentation?,quotaRestrictions: null == quotaRestrictions ? _self._quotaRestrictions : quotaRestrictions // ignore: cast_nullable_to_non_nullable
+as List<AccountQuotaRestrictionPresentation>,
   ));
 }
 
@@ -2522,7 +2537,7 @@ as bool,
 mixin _$AccountUsagePresentation {
 
  AccountQueryPhase get phase; AccountBalanceHealth get balanceHealth; List<AccountCurrencyBalance> get balances; List<AccountQuotaPresentation> get quotas; String? get levelLabel; String? get emptyLabel; String? get missingCredentialLabel; String? get updatedLabel; String? get error;/// The owner confirms that retained values belong to a successful query.
- bool get hasLastGood; bool get canRefresh; bool get canRetry;
+ bool get hasLastGood; bool get canRefresh; bool get canRetry; List<AccountQuotaRestrictionPresentation> get quotaRestrictions;
 /// Create a copy of AccountUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -2534,20 +2549,20 @@ $AccountUsagePresentationCopyWith<AccountUsagePresentation> get copyWith => _$Ac
 @override
 bool operator ==(Object other) {
   final _this = this as AccountUsagePresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountUsagePresentation&&(identical(other.phase, _this.phase) || other.phase == _this.phase)&&(identical(other.balanceHealth, _this.balanceHealth) || other.balanceHealth == _this.balanceHealth)&&const DeepCollectionEquality().equals(other.balances, _this.balances)&&const DeepCollectionEquality().equals(other.quotas, _this.quotas)&&(identical(other.levelLabel, _this.levelLabel) || other.levelLabel == _this.levelLabel)&&(identical(other.emptyLabel, _this.emptyLabel) || other.emptyLabel == _this.emptyLabel)&&(identical(other.missingCredentialLabel, _this.missingCredentialLabel) || other.missingCredentialLabel == _this.missingCredentialLabel)&&(identical(other.updatedLabel, _this.updatedLabel) || other.updatedLabel == _this.updatedLabel)&&(identical(other.error, _this.error) || other.error == _this.error)&&(identical(other.hasLastGood, _this.hasLastGood) || other.hasLastGood == _this.hasLastGood)&&(identical(other.canRefresh, _this.canRefresh) || other.canRefresh == _this.canRefresh)&&(identical(other.canRetry, _this.canRetry) || other.canRetry == _this.canRetry));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountUsagePresentation&&(identical(other.phase, _this.phase) || other.phase == _this.phase)&&(identical(other.balanceHealth, _this.balanceHealth) || other.balanceHealth == _this.balanceHealth)&&const DeepCollectionEquality().equals(other.balances, _this.balances)&&const DeepCollectionEquality().equals(other.quotas, _this.quotas)&&(identical(other.levelLabel, _this.levelLabel) || other.levelLabel == _this.levelLabel)&&(identical(other.emptyLabel, _this.emptyLabel) || other.emptyLabel == _this.emptyLabel)&&(identical(other.missingCredentialLabel, _this.missingCredentialLabel) || other.missingCredentialLabel == _this.missingCredentialLabel)&&(identical(other.updatedLabel, _this.updatedLabel) || other.updatedLabel == _this.updatedLabel)&&(identical(other.error, _this.error) || other.error == _this.error)&&(identical(other.hasLastGood, _this.hasLastGood) || other.hasLastGood == _this.hasLastGood)&&(identical(other.canRefresh, _this.canRefresh) || other.canRefresh == _this.canRefresh)&&(identical(other.canRetry, _this.canRetry) || other.canRetry == _this.canRetry)&&const DeepCollectionEquality().equals(other.quotaRestrictions, _this.quotaRestrictions));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AccountUsagePresentation;
-  return Object.hash(runtimeType,_this.phase,_this.balanceHealth,const DeepCollectionEquality().hash(_this.balances),const DeepCollectionEquality().hash(_this.quotas),_this.levelLabel,_this.emptyLabel,_this.missingCredentialLabel,_this.updatedLabel,_this.error,_this.hasLastGood,_this.canRefresh,_this.canRetry);
+  return Object.hash(runtimeType,_this.phase,_this.balanceHealth,const DeepCollectionEquality().hash(_this.balances),const DeepCollectionEquality().hash(_this.quotas),_this.levelLabel,_this.emptyLabel,_this.missingCredentialLabel,_this.updatedLabel,_this.error,_this.hasLastGood,_this.canRefresh,_this.canRetry,const DeepCollectionEquality().hash(_this.quotaRestrictions));
 }
 
 @override
 String toString() {
   final _this = this as AccountUsagePresentation;
-  return 'AccountUsagePresentation(phase: ${_this.phase}, balanceHealth: ${_this.balanceHealth}, balances: ${_this.balances}, quotas: ${_this.quotas}, levelLabel: ${_this.levelLabel}, emptyLabel: ${_this.emptyLabel}, missingCredentialLabel: ${_this.missingCredentialLabel}, updatedLabel: ${_this.updatedLabel}, error: ${_this.error}, hasLastGood: ${_this.hasLastGood}, canRefresh: ${_this.canRefresh}, canRetry: ${_this.canRetry})';
+  return 'AccountUsagePresentation(phase: ${_this.phase}, balanceHealth: ${_this.balanceHealth}, balances: ${_this.balances}, quotas: ${_this.quotas}, levelLabel: ${_this.levelLabel}, emptyLabel: ${_this.emptyLabel}, missingCredentialLabel: ${_this.missingCredentialLabel}, updatedLabel: ${_this.updatedLabel}, error: ${_this.error}, hasLastGood: ${_this.hasLastGood}, canRefresh: ${_this.canRefresh}, canRetry: ${_this.canRetry}, quotaRestrictions: ${_this.quotaRestrictions})';
 }
 
 
@@ -2558,7 +2573,7 @@ abstract mixin class $AccountUsagePresentationCopyWith<$Res>  {
   factory $AccountUsagePresentationCopyWith(AccountUsagePresentation value, $Res Function(AccountUsagePresentation) _then) = _$AccountUsagePresentationCopyWithImpl;
 @useResult
 $Res call({
- AccountQueryPhase phase, AccountBalanceHealth balanceHealth, List<AccountCurrencyBalance> balances, List<AccountQuotaPresentation> quotas, String? levelLabel, String? emptyLabel, String? missingCredentialLabel, String? updatedLabel, String? error, bool hasLastGood, bool canRefresh, bool canRetry
+ AccountQueryPhase phase, AccountBalanceHealth balanceHealth, List<AccountCurrencyBalance> balances, List<AccountQuotaPresentation> quotas, String? levelLabel, String? emptyLabel, String? missingCredentialLabel, String? updatedLabel, String? error, bool hasLastGood, bool canRefresh, bool canRetry, List<AccountQuotaRestrictionPresentation> quotaRestrictions
 });
 
 
@@ -2575,7 +2590,7 @@ class _$AccountUsagePresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? phase = null,Object? balanceHealth = null,Object? balances = null,Object? quotas = null,Object? levelLabel = freezed,Object? emptyLabel = freezed,Object? missingCredentialLabel = freezed,Object? updatedLabel = freezed,Object? error = freezed,Object? hasLastGood = null,Object? canRefresh = null,Object? canRetry = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? phase = null,Object? balanceHealth = null,Object? balances = null,Object? quotas = null,Object? levelLabel = freezed,Object? emptyLabel = freezed,Object? missingCredentialLabel = freezed,Object? updatedLabel = freezed,Object? error = freezed,Object? hasLastGood = null,Object? canRefresh = null,Object? canRetry = null,Object? quotaRestrictions = null,}) {
   return _then(AccountUsagePresentation(
 phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
 as AccountQueryPhase,balanceHealth: null == balanceHealth ? _self.balanceHealth : balanceHealth // ignore: cast_nullable_to_non_nullable
@@ -2589,7 +2604,8 @@ as String?,error: freezed == error ? _self.error : error // ignore: cast_nullabl
 as String?,hasLastGood: null == hasLastGood ? _self.hasLastGood : hasLastGood // ignore: cast_nullable_to_non_nullable
 as bool,canRefresh: null == canRefresh ? _self.canRefresh : canRefresh // ignore: cast_nullable_to_non_nullable
 as bool,canRetry: null == canRetry ? _self.canRetry : canRetry // ignore: cast_nullable_to_non_nullable
-as bool,
+as bool,quotaRestrictions: null == quotaRestrictions ? _self.quotaRestrictions : quotaRestrictions // ignore: cast_nullable_to_non_nullable
+as List<AccountQuotaRestrictionPresentation>,
   ));
 }
 
@@ -2674,10 +2690,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountQueryPhase phase,  AccountBalanceHealth balanceHealth,  List<AccountCurrencyBalance> balances,  List<AccountQuotaPresentation> quotas,  String? levelLabel,  String? emptyLabel,  String? missingCredentialLabel,  String? updatedLabel,  String? error,  bool hasLastGood,  bool canRefresh,  bool canRetry)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountQueryPhase phase,  AccountBalanceHealth balanceHealth,  List<AccountCurrencyBalance> balances,  List<AccountQuotaPresentation> quotas,  String? levelLabel,  String? emptyLabel,  String? missingCredentialLabel,  String? updatedLabel,  String? error,  bool hasLastGood,  bool canRefresh,  bool canRetry,  List<AccountQuotaRestrictionPresentation> quotaRestrictions)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AccountUsagePresentation() when $default != null:
-return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_that.levelLabel,_that.emptyLabel,_that.missingCredentialLabel,_that.updatedLabel,_that.error,_that.hasLastGood,_that.canRefresh,_that.canRetry);case _:
+return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_that.levelLabel,_that.emptyLabel,_that.missingCredentialLabel,_that.updatedLabel,_that.error,_that.hasLastGood,_that.canRefresh,_that.canRetry,_that.quotaRestrictions);case _:
   return orElse();
 
 }
@@ -2695,10 +2711,10 @@ return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_tha
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountQueryPhase phase,  AccountBalanceHealth balanceHealth,  List<AccountCurrencyBalance> balances,  List<AccountQuotaPresentation> quotas,  String? levelLabel,  String? emptyLabel,  String? missingCredentialLabel,  String? updatedLabel,  String? error,  bool hasLastGood,  bool canRefresh,  bool canRetry)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountQueryPhase phase,  AccountBalanceHealth balanceHealth,  List<AccountCurrencyBalance> balances,  List<AccountQuotaPresentation> quotas,  String? levelLabel,  String? emptyLabel,  String? missingCredentialLabel,  String? updatedLabel,  String? error,  bool hasLastGood,  bool canRefresh,  bool canRetry,  List<AccountQuotaRestrictionPresentation> quotaRestrictions)  $default,) {final _that = this;
 switch (_that) {
 case _AccountUsagePresentation():
-return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_that.levelLabel,_that.emptyLabel,_that.missingCredentialLabel,_that.updatedLabel,_that.error,_that.hasLastGood,_that.canRefresh,_that.canRetry);case _:
+return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_that.levelLabel,_that.emptyLabel,_that.missingCredentialLabel,_that.updatedLabel,_that.error,_that.hasLastGood,_that.canRefresh,_that.canRetry,_that.quotaRestrictions);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -2715,10 +2731,10 @@ return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_tha
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountQueryPhase phase,  AccountBalanceHealth balanceHealth,  List<AccountCurrencyBalance> balances,  List<AccountQuotaPresentation> quotas,  String? levelLabel,  String? emptyLabel,  String? missingCredentialLabel,  String? updatedLabel,  String? error,  bool hasLastGood,  bool canRefresh,  bool canRetry)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountQueryPhase phase,  AccountBalanceHealth balanceHealth,  List<AccountCurrencyBalance> balances,  List<AccountQuotaPresentation> quotas,  String? levelLabel,  String? emptyLabel,  String? missingCredentialLabel,  String? updatedLabel,  String? error,  bool hasLastGood,  bool canRefresh,  bool canRetry,  List<AccountQuotaRestrictionPresentation> quotaRestrictions)?  $default,) {final _that = this;
 switch (_that) {
 case _AccountUsagePresentation() when $default != null:
-return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_that.levelLabel,_that.emptyLabel,_that.missingCredentialLabel,_that.updatedLabel,_that.error,_that.hasLastGood,_that.canRefresh,_that.canRetry);case _:
+return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_that.levelLabel,_that.emptyLabel,_that.missingCredentialLabel,_that.updatedLabel,_that.error,_that.hasLastGood,_that.canRefresh,_that.canRetry,_that.quotaRestrictions);case _:
   return null;
 
 }
@@ -2730,7 +2746,7 @@ return $default(_that.phase,_that.balanceHealth,_that.balances,_that.quotas,_tha
 
 
 class _AccountUsagePresentation implements AccountUsagePresentation {
-  const _AccountUsagePresentation({this.phase = AccountQueryPhase.idle, this.balanceHealth = AccountBalanceHealth.unknown,  List<AccountCurrencyBalance> balances = const <AccountCurrencyBalance>[],  List<AccountQuotaPresentation> quotas = const <AccountQuotaPresentation>[], this.levelLabel, this.emptyLabel, this.missingCredentialLabel, this.updatedLabel, this.error, this.hasLastGood = false, this.canRefresh = false, this.canRetry = false}): _balances = balances,_quotas = quotas;
+  const _AccountUsagePresentation({this.phase = AccountQueryPhase.idle, this.balanceHealth = AccountBalanceHealth.unknown,  List<AccountCurrencyBalance> balances = const <AccountCurrencyBalance>[],  List<AccountQuotaPresentation> quotas = const <AccountQuotaPresentation>[], this.levelLabel, this.emptyLabel, this.missingCredentialLabel, this.updatedLabel, this.error, this.hasLastGood = false, this.canRefresh = false, this.canRetry = false,  List<AccountQuotaRestrictionPresentation> quotaRestrictions = const <AccountQuotaRestrictionPresentation>[]}): _balances = balances,_quotas = quotas,_quotaRestrictions = quotaRestrictions;
 
 
 @override@JsonKey() final  AccountQueryPhase phase;
@@ -2758,6 +2774,13 @@ class _AccountUsagePresentation implements AccountUsagePresentation {
 @override@JsonKey() final  bool hasLastGood;
 @override@JsonKey() final  bool canRefresh;
 @override@JsonKey() final  bool canRetry;
+ final  List<AccountQuotaRestrictionPresentation> _quotaRestrictions;
+@override@JsonKey() List<AccountQuotaRestrictionPresentation> get quotaRestrictions {
+  if (_quotaRestrictions is EqualUnmodifiableListView) return _quotaRestrictions;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_quotaRestrictions);
+}
+
 
 /// Create a copy of AccountUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
@@ -2769,18 +2792,18 @@ _$AccountUsagePresentationCopyWith<_AccountUsagePresentation> get copyWith => __
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountUsagePresentation&&(identical(other.phase, phase) || other.phase == phase)&&(identical(other.balanceHealth, balanceHealth) || other.balanceHealth == balanceHealth)&&const DeepCollectionEquality().equals(other.balances, _balances)&&const DeepCollectionEquality().equals(other.quotas, _quotas)&&(identical(other.levelLabel, levelLabel) || other.levelLabel == levelLabel)&&(identical(other.emptyLabel, emptyLabel) || other.emptyLabel == emptyLabel)&&(identical(other.missingCredentialLabel, missingCredentialLabel) || other.missingCredentialLabel == missingCredentialLabel)&&(identical(other.updatedLabel, updatedLabel) || other.updatedLabel == updatedLabel)&&(identical(other.error, error) || other.error == error)&&(identical(other.hasLastGood, hasLastGood) || other.hasLastGood == hasLastGood)&&(identical(other.canRefresh, canRefresh) || other.canRefresh == canRefresh)&&(identical(other.canRetry, canRetry) || other.canRetry == canRetry));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountUsagePresentation&&(identical(other.phase, phase) || other.phase == phase)&&(identical(other.balanceHealth, balanceHealth) || other.balanceHealth == balanceHealth)&&const DeepCollectionEquality().equals(other.balances, _balances)&&const DeepCollectionEquality().equals(other.quotas, _quotas)&&(identical(other.levelLabel, levelLabel) || other.levelLabel == levelLabel)&&(identical(other.emptyLabel, emptyLabel) || other.emptyLabel == emptyLabel)&&(identical(other.missingCredentialLabel, missingCredentialLabel) || other.missingCredentialLabel == missingCredentialLabel)&&(identical(other.updatedLabel, updatedLabel) || other.updatedLabel == updatedLabel)&&(identical(other.error, error) || other.error == error)&&(identical(other.hasLastGood, hasLastGood) || other.hasLastGood == hasLastGood)&&(identical(other.canRefresh, canRefresh) || other.canRefresh == canRefresh)&&(identical(other.canRetry, canRetry) || other.canRetry == canRetry)&&const DeepCollectionEquality().equals(other.quotaRestrictions, _quotaRestrictions));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,phase,balanceHealth,const DeepCollectionEquality().hash(_balances),const DeepCollectionEquality().hash(_quotas),levelLabel,emptyLabel,missingCredentialLabel,updatedLabel,error,hasLastGood,canRefresh,canRetry);
+    return Object.hash(runtimeType,phase,balanceHealth,const DeepCollectionEquality().hash(_balances),const DeepCollectionEquality().hash(_quotas),levelLabel,emptyLabel,missingCredentialLabel,updatedLabel,error,hasLastGood,canRefresh,canRetry,const DeepCollectionEquality().hash(_quotaRestrictions));
 }
 
 @override
 String toString() {
-    return 'AccountUsagePresentation(phase: $phase, balanceHealth: $balanceHealth, balances: $balances, quotas: $quotas, levelLabel: $levelLabel, emptyLabel: $emptyLabel, missingCredentialLabel: $missingCredentialLabel, updatedLabel: $updatedLabel, error: $error, hasLastGood: $hasLastGood, canRefresh: $canRefresh, canRetry: $canRetry)';
+    return 'AccountUsagePresentation(phase: $phase, balanceHealth: $balanceHealth, balances: $balances, quotas: $quotas, levelLabel: $levelLabel, emptyLabel: $emptyLabel, missingCredentialLabel: $missingCredentialLabel, updatedLabel: $updatedLabel, error: $error, hasLastGood: $hasLastGood, canRefresh: $canRefresh, canRetry: $canRetry, quotaRestrictions: $quotaRestrictions)';
 }
 
 
@@ -2791,7 +2814,7 @@ abstract mixin class _$AccountUsagePresentationCopyWith<$Res> implements $Accoun
   factory _$AccountUsagePresentationCopyWith(_AccountUsagePresentation value, $Res Function(_AccountUsagePresentation) _then) = __$AccountUsagePresentationCopyWithImpl;
 @override @useResult
 $Res call({
- AccountQueryPhase phase, AccountBalanceHealth balanceHealth, List<AccountCurrencyBalance> balances, List<AccountQuotaPresentation> quotas, String? levelLabel, String? emptyLabel, String? missingCredentialLabel, String? updatedLabel, String? error, bool hasLastGood, bool canRefresh, bool canRetry
+ AccountQueryPhase phase, AccountBalanceHealth balanceHealth, List<AccountCurrencyBalance> balances, List<AccountQuotaPresentation> quotas, String? levelLabel, String? emptyLabel, String? missingCredentialLabel, String? updatedLabel, String? error, bool hasLastGood, bool canRefresh, bool canRetry, List<AccountQuotaRestrictionPresentation> quotaRestrictions
 });
 
 
@@ -2808,7 +2831,7 @@ class __$AccountUsagePresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountUsagePresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? phase = null,Object? balanceHealth = null,Object? balances = null,Object? quotas = null,Object? levelLabel = freezed,Object? emptyLabel = freezed,Object? missingCredentialLabel = freezed,Object? updatedLabel = freezed,Object? error = freezed,Object? hasLastGood = null,Object? canRefresh = null,Object? canRetry = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? phase = null,Object? balanceHealth = null,Object? balances = null,Object? quotas = null,Object? levelLabel = freezed,Object? emptyLabel = freezed,Object? missingCredentialLabel = freezed,Object? updatedLabel = freezed,Object? error = freezed,Object? hasLastGood = null,Object? canRefresh = null,Object? canRetry = null,Object? quotaRestrictions = null,}) {
   return _then(_AccountUsagePresentation(
 phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
 as AccountQueryPhase,balanceHealth: null == balanceHealth ? _self.balanceHealth : balanceHealth // ignore: cast_nullable_to_non_nullable
@@ -2822,7 +2845,8 @@ as String?,error: freezed == error ? _self.error : error // ignore: cast_nullabl
 as String?,hasLastGood: null == hasLastGood ? _self.hasLastGood : hasLastGood // ignore: cast_nullable_to_non_nullable
 as bool,canRefresh: null == canRefresh ? _self.canRefresh : canRefresh // ignore: cast_nullable_to_non_nullable
 as bool,canRetry: null == canRetry ? _self.canRetry : canRetry // ignore: cast_nullable_to_non_nullable
-as bool,
+as bool,quotaRestrictions: null == quotaRestrictions ? _self._quotaRestrictions : quotaRestrictions // ignore: cast_nullable_to_non_nullable
+as List<AccountQuotaRestrictionPresentation>,
   ));
 }
 
@@ -3838,7 +3862,7 @@ $AccountRowContentCopyWith<$Res> get content {
 /// @nodoc
 mixin _$AccountsListPresentation {
 
- AccountListPhase get phase; List<AccountDisplayKey> get members; String get search; bool get searchHasNoResults; AccountListCategory get category; int get totalCount; int get acpCount; int get nativeCount; int get upgradableCount; bool get refreshing; bool get canAdd; bool get canRefresh; String? get error;
+ AccountListPhase get phase; List<AccountDisplayKey> get members; List<AccountDisplayKey> get disabledMembers; String get search; bool get searchHasNoResults; AccountListCategory get category; int get totalCount; int get subscriptionCount; int get meteredCount; int get noChargeCount; int get unknownBillingCount; int get disabledCount; int get acpCount; int get nativeCount; int get upgradableCount; bool get refreshing; bool get canAdd; bool get canRefresh; String? get error;
 /// Create a copy of AccountsListPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -3850,20 +3874,20 @@ $AccountsListPresentationCopyWith<AccountsListPresentation> get copyWith => _$Ac
 @override
 bool operator ==(Object other) {
   final _this = this as AccountsListPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountsListPresentation&&(identical(other.phase, _this.phase) || other.phase == _this.phase)&&const DeepCollectionEquality().equals(other.members, _this.members)&&(identical(other.search, _this.search) || other.search == _this.search)&&(identical(other.searchHasNoResults, _this.searchHasNoResults) || other.searchHasNoResults == _this.searchHasNoResults)&&(identical(other.category, _this.category) || other.category == _this.category)&&(identical(other.totalCount, _this.totalCount) || other.totalCount == _this.totalCount)&&(identical(other.acpCount, _this.acpCount) || other.acpCount == _this.acpCount)&&(identical(other.nativeCount, _this.nativeCount) || other.nativeCount == _this.nativeCount)&&(identical(other.upgradableCount, _this.upgradableCount) || other.upgradableCount == _this.upgradableCount)&&(identical(other.refreshing, _this.refreshing) || other.refreshing == _this.refreshing)&&(identical(other.canAdd, _this.canAdd) || other.canAdd == _this.canAdd)&&(identical(other.canRefresh, _this.canRefresh) || other.canRefresh == _this.canRefresh)&&(identical(other.error, _this.error) || other.error == _this.error));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountsListPresentation&&(identical(other.phase, _this.phase) || other.phase == _this.phase)&&const DeepCollectionEquality().equals(other.members, _this.members)&&const DeepCollectionEquality().equals(other.disabledMembers, _this.disabledMembers)&&(identical(other.search, _this.search) || other.search == _this.search)&&(identical(other.searchHasNoResults, _this.searchHasNoResults) || other.searchHasNoResults == _this.searchHasNoResults)&&(identical(other.category, _this.category) || other.category == _this.category)&&(identical(other.totalCount, _this.totalCount) || other.totalCount == _this.totalCount)&&(identical(other.subscriptionCount, _this.subscriptionCount) || other.subscriptionCount == _this.subscriptionCount)&&(identical(other.meteredCount, _this.meteredCount) || other.meteredCount == _this.meteredCount)&&(identical(other.noChargeCount, _this.noChargeCount) || other.noChargeCount == _this.noChargeCount)&&(identical(other.unknownBillingCount, _this.unknownBillingCount) || other.unknownBillingCount == _this.unknownBillingCount)&&(identical(other.disabledCount, _this.disabledCount) || other.disabledCount == _this.disabledCount)&&(identical(other.acpCount, _this.acpCount) || other.acpCount == _this.acpCount)&&(identical(other.nativeCount, _this.nativeCount) || other.nativeCount == _this.nativeCount)&&(identical(other.upgradableCount, _this.upgradableCount) || other.upgradableCount == _this.upgradableCount)&&(identical(other.refreshing, _this.refreshing) || other.refreshing == _this.refreshing)&&(identical(other.canAdd, _this.canAdd) || other.canAdd == _this.canAdd)&&(identical(other.canRefresh, _this.canRefresh) || other.canRefresh == _this.canRefresh)&&(identical(other.error, _this.error) || other.error == _this.error));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AccountsListPresentation;
-  return Object.hash(runtimeType,_this.phase,const DeepCollectionEquality().hash(_this.members),_this.search,_this.searchHasNoResults,_this.category,_this.totalCount,_this.acpCount,_this.nativeCount,_this.upgradableCount,_this.refreshing,_this.canAdd,_this.canRefresh,_this.error);
+  return Object.hashAll([runtimeType,_this.phase,const DeepCollectionEquality().hash(_this.members),const DeepCollectionEquality().hash(_this.disabledMembers),_this.search,_this.searchHasNoResults,_this.category,_this.totalCount,_this.subscriptionCount,_this.meteredCount,_this.noChargeCount,_this.unknownBillingCount,_this.disabledCount,_this.acpCount,_this.nativeCount,_this.upgradableCount,_this.refreshing,_this.canAdd,_this.canRefresh,_this.error]);
 }
 
 @override
 String toString() {
   final _this = this as AccountsListPresentation;
-  return 'AccountsListPresentation(phase: ${_this.phase}, members: ${_this.members}, search: ${_this.search}, searchHasNoResults: ${_this.searchHasNoResults}, category: ${_this.category}, totalCount: ${_this.totalCount}, acpCount: ${_this.acpCount}, nativeCount: ${_this.nativeCount}, upgradableCount: ${_this.upgradableCount}, refreshing: ${_this.refreshing}, canAdd: ${_this.canAdd}, canRefresh: ${_this.canRefresh}, error: ${_this.error})';
+  return 'AccountsListPresentation(phase: ${_this.phase}, members: ${_this.members}, disabledMembers: ${_this.disabledMembers}, search: ${_this.search}, searchHasNoResults: ${_this.searchHasNoResults}, category: ${_this.category}, totalCount: ${_this.totalCount}, subscriptionCount: ${_this.subscriptionCount}, meteredCount: ${_this.meteredCount}, noChargeCount: ${_this.noChargeCount}, unknownBillingCount: ${_this.unknownBillingCount}, disabledCount: ${_this.disabledCount}, acpCount: ${_this.acpCount}, nativeCount: ${_this.nativeCount}, upgradableCount: ${_this.upgradableCount}, refreshing: ${_this.refreshing}, canAdd: ${_this.canAdd}, canRefresh: ${_this.canRefresh}, error: ${_this.error})';
 }
 
 
@@ -3874,7 +3898,7 @@ abstract mixin class $AccountsListPresentationCopyWith<$Res>  {
   factory $AccountsListPresentationCopyWith(AccountsListPresentation value, $Res Function(AccountsListPresentation) _then) = _$AccountsListPresentationCopyWithImpl;
 @useResult
 $Res call({
- AccountListPhase phase, List<AccountDisplayKey> members, String search, bool searchHasNoResults, AccountListCategory category, int totalCount, int acpCount, int nativeCount, int upgradableCount, bool refreshing, bool canAdd, bool canRefresh, String? error
+ AccountListPhase phase, List<AccountDisplayKey> members, List<AccountDisplayKey> disabledMembers, String search, bool searchHasNoResults, AccountListCategory category, int totalCount, int subscriptionCount, int meteredCount, int noChargeCount, int unknownBillingCount, int disabledCount, int acpCount, int nativeCount, int upgradableCount, bool refreshing, bool canAdd, bool canRefresh, String? error
 });
 
 
@@ -3891,14 +3915,20 @@ class _$AccountsListPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountsListPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? phase = null,Object? members = null,Object? search = null,Object? searchHasNoResults = null,Object? category = null,Object? totalCount = null,Object? acpCount = null,Object? nativeCount = null,Object? upgradableCount = null,Object? refreshing = null,Object? canAdd = null,Object? canRefresh = null,Object? error = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? phase = null,Object? members = null,Object? disabledMembers = null,Object? search = null,Object? searchHasNoResults = null,Object? category = null,Object? totalCount = null,Object? subscriptionCount = null,Object? meteredCount = null,Object? noChargeCount = null,Object? unknownBillingCount = null,Object? disabledCount = null,Object? acpCount = null,Object? nativeCount = null,Object? upgradableCount = null,Object? refreshing = null,Object? canAdd = null,Object? canRefresh = null,Object? error = freezed,}) {
   return _then(AccountsListPresentation(
 phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
 as AccountListPhase,members: null == members ? _self.members : members // ignore: cast_nullable_to_non_nullable
+as List<AccountDisplayKey>,disabledMembers: null == disabledMembers ? _self.disabledMembers : disabledMembers // ignore: cast_nullable_to_non_nullable
 as List<AccountDisplayKey>,search: null == search ? _self.search : search // ignore: cast_nullable_to_non_nullable
 as String,searchHasNoResults: null == searchHasNoResults ? _self.searchHasNoResults : searchHasNoResults // ignore: cast_nullable_to_non_nullable
 as bool,category: null == category ? _self.category : category // ignore: cast_nullable_to_non_nullable
 as AccountListCategory,totalCount: null == totalCount ? _self.totalCount : totalCount // ignore: cast_nullable_to_non_nullable
+as int,subscriptionCount: null == subscriptionCount ? _self.subscriptionCount : subscriptionCount // ignore: cast_nullable_to_non_nullable
+as int,meteredCount: null == meteredCount ? _self.meteredCount : meteredCount // ignore: cast_nullable_to_non_nullable
+as int,noChargeCount: null == noChargeCount ? _self.noChargeCount : noChargeCount // ignore: cast_nullable_to_non_nullable
+as int,unknownBillingCount: null == unknownBillingCount ? _self.unknownBillingCount : unknownBillingCount // ignore: cast_nullable_to_non_nullable
+as int,disabledCount: null == disabledCount ? _self.disabledCount : disabledCount // ignore: cast_nullable_to_non_nullable
 as int,acpCount: null == acpCount ? _self.acpCount : acpCount // ignore: cast_nullable_to_non_nullable
 as int,nativeCount: null == nativeCount ? _self.nativeCount : nativeCount // ignore: cast_nullable_to_non_nullable
 as int,upgradableCount: null == upgradableCount ? _self.upgradableCount : upgradableCount // ignore: cast_nullable_to_non_nullable
@@ -3991,10 +4021,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountListPhase phase,  List<AccountDisplayKey> members,  String search,  bool searchHasNoResults,  AccountListCategory category,  int totalCount,  int acpCount,  int nativeCount,  int upgradableCount,  bool refreshing,  bool canAdd,  bool canRefresh,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountListPhase phase,  List<AccountDisplayKey> members,  List<AccountDisplayKey> disabledMembers,  String search,  bool searchHasNoResults,  AccountListCategory category,  int totalCount,  int subscriptionCount,  int meteredCount,  int noChargeCount,  int unknownBillingCount,  int disabledCount,  int acpCount,  int nativeCount,  int upgradableCount,  bool refreshing,  bool canAdd,  bool canRefresh,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AccountsListPresentation() when $default != null:
-return $default(_that.phase,_that.members,_that.search,_that.searchHasNoResults,_that.category,_that.totalCount,_that.acpCount,_that.nativeCount,_that.upgradableCount,_that.refreshing,_that.canAdd,_that.canRefresh,_that.error);case _:
+return $default(_that.phase,_that.members,_that.disabledMembers,_that.search,_that.searchHasNoResults,_that.category,_that.totalCount,_that.subscriptionCount,_that.meteredCount,_that.noChargeCount,_that.unknownBillingCount,_that.disabledCount,_that.acpCount,_that.nativeCount,_that.upgradableCount,_that.refreshing,_that.canAdd,_that.canRefresh,_that.error);case _:
   return orElse();
 
 }
@@ -4012,10 +4042,10 @@ return $default(_that.phase,_that.members,_that.search,_that.searchHasNoResults,
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountListPhase phase,  List<AccountDisplayKey> members,  String search,  bool searchHasNoResults,  AccountListCategory category,  int totalCount,  int acpCount,  int nativeCount,  int upgradableCount,  bool refreshing,  bool canAdd,  bool canRefresh,  String? error)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountListPhase phase,  List<AccountDisplayKey> members,  List<AccountDisplayKey> disabledMembers,  String search,  bool searchHasNoResults,  AccountListCategory category,  int totalCount,  int subscriptionCount,  int meteredCount,  int noChargeCount,  int unknownBillingCount,  int disabledCount,  int acpCount,  int nativeCount,  int upgradableCount,  bool refreshing,  bool canAdd,  bool canRefresh,  String? error)  $default,) {final _that = this;
 switch (_that) {
 case _AccountsListPresentation():
-return $default(_that.phase,_that.members,_that.search,_that.searchHasNoResults,_that.category,_that.totalCount,_that.acpCount,_that.nativeCount,_that.upgradableCount,_that.refreshing,_that.canAdd,_that.canRefresh,_that.error);case _:
+return $default(_that.phase,_that.members,_that.disabledMembers,_that.search,_that.searchHasNoResults,_that.category,_that.totalCount,_that.subscriptionCount,_that.meteredCount,_that.noChargeCount,_that.unknownBillingCount,_that.disabledCount,_that.acpCount,_that.nativeCount,_that.upgradableCount,_that.refreshing,_that.canAdd,_that.canRefresh,_that.error);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -4032,10 +4062,10 @@ return $default(_that.phase,_that.members,_that.search,_that.searchHasNoResults,
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountListPhase phase,  List<AccountDisplayKey> members,  String search,  bool searchHasNoResults,  AccountListCategory category,  int totalCount,  int acpCount,  int nativeCount,  int upgradableCount,  bool refreshing,  bool canAdd,  bool canRefresh,  String? error)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountListPhase phase,  List<AccountDisplayKey> members,  List<AccountDisplayKey> disabledMembers,  String search,  bool searchHasNoResults,  AccountListCategory category,  int totalCount,  int subscriptionCount,  int meteredCount,  int noChargeCount,  int unknownBillingCount,  int disabledCount,  int acpCount,  int nativeCount,  int upgradableCount,  bool refreshing,  bool canAdd,  bool canRefresh,  String? error)?  $default,) {final _that = this;
 switch (_that) {
 case _AccountsListPresentation() when $default != null:
-return $default(_that.phase,_that.members,_that.search,_that.searchHasNoResults,_that.category,_that.totalCount,_that.acpCount,_that.nativeCount,_that.upgradableCount,_that.refreshing,_that.canAdd,_that.canRefresh,_that.error);case _:
+return $default(_that.phase,_that.members,_that.disabledMembers,_that.search,_that.searchHasNoResults,_that.category,_that.totalCount,_that.subscriptionCount,_that.meteredCount,_that.noChargeCount,_that.unknownBillingCount,_that.disabledCount,_that.acpCount,_that.nativeCount,_that.upgradableCount,_that.refreshing,_that.canAdd,_that.canRefresh,_that.error);case _:
   return null;
 
 }
@@ -4047,7 +4077,7 @@ return $default(_that.phase,_that.members,_that.search,_that.searchHasNoResults,
 
 
 class _AccountsListPresentation implements AccountsListPresentation {
-  const _AccountsListPresentation({this.phase = AccountListPhase.ready,  List<AccountDisplayKey> members = const <AccountDisplayKey>[], this.search = '', this.searchHasNoResults = false, this.category = AccountListCategory.all, this.totalCount = 0, this.acpCount = 0, this.nativeCount = 0, this.upgradableCount = 0, this.refreshing = false, this.canAdd = true, this.canRefresh = false, this.error}): _members = members;
+  const _AccountsListPresentation({this.phase = AccountListPhase.ready,  List<AccountDisplayKey> members = const <AccountDisplayKey>[],  List<AccountDisplayKey> disabledMembers = const <AccountDisplayKey>[], this.search = '', this.searchHasNoResults = false, this.category = AccountListCategory.all, this.totalCount = 0, this.subscriptionCount = 0, this.meteredCount = 0, this.noChargeCount = 0, this.unknownBillingCount = 0, this.disabledCount = 0, this.acpCount = 0, this.nativeCount = 0, this.upgradableCount = 0, this.refreshing = false, this.canAdd = true, this.canRefresh = false, this.error}): _members = members,_disabledMembers = disabledMembers;
 
 
 @override@JsonKey() final  AccountListPhase phase;
@@ -4058,10 +4088,22 @@ class _AccountsListPresentation implements AccountsListPresentation {
   return EqualUnmodifiableListView(_members);
 }
 
+ final  List<AccountDisplayKey> _disabledMembers;
+@override@JsonKey() List<AccountDisplayKey> get disabledMembers {
+  if (_disabledMembers is EqualUnmodifiableListView) return _disabledMembers;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_disabledMembers);
+}
+
 @override@JsonKey() final  String search;
 @override@JsonKey() final  bool searchHasNoResults;
 @override@JsonKey() final  AccountListCategory category;
 @override@JsonKey() final  int totalCount;
+@override@JsonKey() final  int subscriptionCount;
+@override@JsonKey() final  int meteredCount;
+@override@JsonKey() final  int noChargeCount;
+@override@JsonKey() final  int unknownBillingCount;
+@override@JsonKey() final  int disabledCount;
 @override@JsonKey() final  int acpCount;
 @override@JsonKey() final  int nativeCount;
 @override@JsonKey() final  int upgradableCount;
@@ -4080,18 +4122,18 @@ _$AccountsListPresentationCopyWith<_AccountsListPresentation> get copyWith => __
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountsListPresentation&&(identical(other.phase, phase) || other.phase == phase)&&const DeepCollectionEquality().equals(other.members, _members)&&(identical(other.search, search) || other.search == search)&&(identical(other.searchHasNoResults, searchHasNoResults) || other.searchHasNoResults == searchHasNoResults)&&(identical(other.category, category) || other.category == category)&&(identical(other.totalCount, totalCount) || other.totalCount == totalCount)&&(identical(other.acpCount, acpCount) || other.acpCount == acpCount)&&(identical(other.nativeCount, nativeCount) || other.nativeCount == nativeCount)&&(identical(other.upgradableCount, upgradableCount) || other.upgradableCount == upgradableCount)&&(identical(other.refreshing, refreshing) || other.refreshing == refreshing)&&(identical(other.canAdd, canAdd) || other.canAdd == canAdd)&&(identical(other.canRefresh, canRefresh) || other.canRefresh == canRefresh)&&(identical(other.error, error) || other.error == error));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountsListPresentation&&(identical(other.phase, phase) || other.phase == phase)&&const DeepCollectionEquality().equals(other.members, _members)&&const DeepCollectionEquality().equals(other.disabledMembers, _disabledMembers)&&(identical(other.search, search) || other.search == search)&&(identical(other.searchHasNoResults, searchHasNoResults) || other.searchHasNoResults == searchHasNoResults)&&(identical(other.category, category) || other.category == category)&&(identical(other.totalCount, totalCount) || other.totalCount == totalCount)&&(identical(other.subscriptionCount, subscriptionCount) || other.subscriptionCount == subscriptionCount)&&(identical(other.meteredCount, meteredCount) || other.meteredCount == meteredCount)&&(identical(other.noChargeCount, noChargeCount) || other.noChargeCount == noChargeCount)&&(identical(other.unknownBillingCount, unknownBillingCount) || other.unknownBillingCount == unknownBillingCount)&&(identical(other.disabledCount, disabledCount) || other.disabledCount == disabledCount)&&(identical(other.acpCount, acpCount) || other.acpCount == acpCount)&&(identical(other.nativeCount, nativeCount) || other.nativeCount == nativeCount)&&(identical(other.upgradableCount, upgradableCount) || other.upgradableCount == upgradableCount)&&(identical(other.refreshing, refreshing) || other.refreshing == refreshing)&&(identical(other.canAdd, canAdd) || other.canAdd == canAdd)&&(identical(other.canRefresh, canRefresh) || other.canRefresh == canRefresh)&&(identical(other.error, error) || other.error == error));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,phase,const DeepCollectionEquality().hash(_members),search,searchHasNoResults,category,totalCount,acpCount,nativeCount,upgradableCount,refreshing,canAdd,canRefresh,error);
+    return Object.hashAll([runtimeType,phase,const DeepCollectionEquality().hash(_members),const DeepCollectionEquality().hash(_disabledMembers),search,searchHasNoResults,category,totalCount,subscriptionCount,meteredCount,noChargeCount,unknownBillingCount,disabledCount,acpCount,nativeCount,upgradableCount,refreshing,canAdd,canRefresh,error]);
 }
 
 @override
 String toString() {
-    return 'AccountsListPresentation(phase: $phase, members: $members, search: $search, searchHasNoResults: $searchHasNoResults, category: $category, totalCount: $totalCount, acpCount: $acpCount, nativeCount: $nativeCount, upgradableCount: $upgradableCount, refreshing: $refreshing, canAdd: $canAdd, canRefresh: $canRefresh, error: $error)';
+    return 'AccountsListPresentation(phase: $phase, members: $members, disabledMembers: $disabledMembers, search: $search, searchHasNoResults: $searchHasNoResults, category: $category, totalCount: $totalCount, subscriptionCount: $subscriptionCount, meteredCount: $meteredCount, noChargeCount: $noChargeCount, unknownBillingCount: $unknownBillingCount, disabledCount: $disabledCount, acpCount: $acpCount, nativeCount: $nativeCount, upgradableCount: $upgradableCount, refreshing: $refreshing, canAdd: $canAdd, canRefresh: $canRefresh, error: $error)';
 }
 
 
@@ -4102,7 +4144,7 @@ abstract mixin class _$AccountsListPresentationCopyWith<$Res> implements $Accoun
   factory _$AccountsListPresentationCopyWith(_AccountsListPresentation value, $Res Function(_AccountsListPresentation) _then) = __$AccountsListPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- AccountListPhase phase, List<AccountDisplayKey> members, String search, bool searchHasNoResults, AccountListCategory category, int totalCount, int acpCount, int nativeCount, int upgradableCount, bool refreshing, bool canAdd, bool canRefresh, String? error
+ AccountListPhase phase, List<AccountDisplayKey> members, List<AccountDisplayKey> disabledMembers, String search, bool searchHasNoResults, AccountListCategory category, int totalCount, int subscriptionCount, int meteredCount, int noChargeCount, int unknownBillingCount, int disabledCount, int acpCount, int nativeCount, int upgradableCount, bool refreshing, bool canAdd, bool canRefresh, String? error
 });
 
 
@@ -4119,14 +4161,20 @@ class __$AccountsListPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountsListPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? phase = null,Object? members = null,Object? search = null,Object? searchHasNoResults = null,Object? category = null,Object? totalCount = null,Object? acpCount = null,Object? nativeCount = null,Object? upgradableCount = null,Object? refreshing = null,Object? canAdd = null,Object? canRefresh = null,Object? error = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? phase = null,Object? members = null,Object? disabledMembers = null,Object? search = null,Object? searchHasNoResults = null,Object? category = null,Object? totalCount = null,Object? subscriptionCount = null,Object? meteredCount = null,Object? noChargeCount = null,Object? unknownBillingCount = null,Object? disabledCount = null,Object? acpCount = null,Object? nativeCount = null,Object? upgradableCount = null,Object? refreshing = null,Object? canAdd = null,Object? canRefresh = null,Object? error = freezed,}) {
   return _then(_AccountsListPresentation(
 phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
 as AccountListPhase,members: null == members ? _self._members : members // ignore: cast_nullable_to_non_nullable
+as List<AccountDisplayKey>,disabledMembers: null == disabledMembers ? _self._disabledMembers : disabledMembers // ignore: cast_nullable_to_non_nullable
 as List<AccountDisplayKey>,search: null == search ? _self.search : search // ignore: cast_nullable_to_non_nullable
 as String,searchHasNoResults: null == searchHasNoResults ? _self.searchHasNoResults : searchHasNoResults // ignore: cast_nullable_to_non_nullable
 as bool,category: null == category ? _self.category : category // ignore: cast_nullable_to_non_nullable
 as AccountListCategory,totalCount: null == totalCount ? _self.totalCount : totalCount // ignore: cast_nullable_to_non_nullable
+as int,subscriptionCount: null == subscriptionCount ? _self.subscriptionCount : subscriptionCount // ignore: cast_nullable_to_non_nullable
+as int,meteredCount: null == meteredCount ? _self.meteredCount : meteredCount // ignore: cast_nullable_to_non_nullable
+as int,noChargeCount: null == noChargeCount ? _self.noChargeCount : noChargeCount // ignore: cast_nullable_to_non_nullable
+as int,unknownBillingCount: null == unknownBillingCount ? _self.unknownBillingCount : unknownBillingCount // ignore: cast_nullable_to_non_nullable
+as int,disabledCount: null == disabledCount ? _self.disabledCount : disabledCount // ignore: cast_nullable_to_non_nullable
 as int,acpCount: null == acpCount ? _self.acpCount : acpCount // ignore: cast_nullable_to_non_nullable
 as int,nativeCount: null == nativeCount ? _self.nativeCount : nativeCount // ignore: cast_nullable_to_non_nullable
 as int,upgradableCount: null == upgradableCount ? _self.upgradableCount : upgradableCount // ignore: cast_nullable_to_non_nullable

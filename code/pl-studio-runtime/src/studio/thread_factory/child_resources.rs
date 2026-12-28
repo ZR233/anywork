@@ -412,6 +412,7 @@ impl StudioThreadFactory {
         let model = self.bind_native_model(
             &request.id,
             &profile.route,
+            profile.usage_query_revision,
             super::native_assembly::NativeModelAvailability::Bind,
         )?;
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {
@@ -454,6 +455,18 @@ impl StudioChildFactory<crate::session::NativeResources> for StudioThreadFactory
             return Err(ThreadAssemblyError::UnsupportedBackend {
                 backend: crate::AgentBackendKind::Acp,
             });
+        }
+        if self.services.account_usage.quota_blocked(
+            profile.route.account_id.as_str(),
+            &profile.route.model.spec.metadata.model_id,
+        ) {
+            return Err(ThreadAssemblyError::Configuration(
+                crate::config::ConfigRuntimeError::NativeModelRejected(crate::StudioError::new(
+                    crate::StudioErrorCode::Unavailable,
+                    "Native model is temporarily unavailable due to quota restrictions",
+                    false,
+                )),
+            ));
         }
         Ok(profile)
     }
@@ -764,6 +777,195 @@ fn check_cancelled(request: &ChildThreadRequest) -> Result<(), ThreadAssemblyErr
     if request.cancellation.is_cancelled() {
         Err(any_agent::thread::ThreadError::Cancelled.into())
     } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
+    use crate::studio::thread_factory::StudioThreadServices;
+    use crate::studio::{StudioDirectoryState, StudioStore};
+    use crate::{
+        AccountQuotaRestriction, AccountQuotaRestrictionReason, DelegationMode, DelegationSettings,
+        NewThreadModelRoute, StudioErrorCode,
+    };
+    use pl_model::{
+        config::{AccountConfig, AccountId, ModelRouteConfig},
+        model::CatalogModel,
+    };
+    use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
+
+    #[tokio::test]
+    async fn admit_rejects_quota_blocked_native_route_even_with_explicit_selection()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut config = StudioConfig::default_config()?;
+        config.models.accounts.clear();
+        let account_id = AccountId::new("acct")?;
+        config.models.accounts.insert(
+            account_id.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint(
+                    "Test",
+                    "http://127.0.0.1:1",
+                ),
+                vec![
+                    CatalogModel::compatible("model-a"),
+                    CatalogModel::compatible("model-b"),
+                ],
+            ),
+        );
+        for route in config
+            .models
+            .routes
+            .values_mut()
+            .chain(config.mode_model_routes.values_mut())
+        {
+            *route = ModelRouteConfig {
+                account_id: account_id.clone(),
+                model_id: "model-a".into(),
+                effort: None,
+            };
+        }
+        let thread_modes = crate::mode::ThreadModeManager::default();
+        let config_runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::transient(
+                ConfigPaths::from_config_dir(home.path()),
+                config,
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(thread_modes.clone()),
+        )?;
+        let store = StudioStore::open_memory().await?;
+        let bus = pl_bus::Bus::new();
+        let writer = ThreadWriteBehindWriter::new(store.product().clone());
+        let events = StudioDirectoryState::new(store.clone(), writer.clone(), bus.clone());
+        let worktrees = crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer);
+        let account_usage = crate::studio::runtime::AccountUsageRuntime::new(
+            store.product().clone(),
+            config_runtime.clone(),
+        );
+        account_usage.load_cache().await?;
+        let source = crate::worker_assets::RemoteHelperSource::External;
+        let factory = StudioThreadFactory::new(StudioThreadServices {
+            store: store.clone(),
+            worktrees,
+            recovery: crate::studio::StudioRecoveryRegistry::new(),
+            directory_state: events,
+            config_runtime: config_runtime.clone(),
+            account_usage: account_usage.clone(),
+            instructions: crate::config::test_instructions(),
+            builtin_agents: crate::config::test_builtin_agents(),
+            mcp_connector: pl_tool::mcp::McpConnector::default(),
+            lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry::new(),
+            local_executor: pl_remote_helper::Executor::local()?,
+            skills: crate::studio::runtime::SkillCatalogRuntime::new(
+                store.product().paths().home().join("isolated-test-skills"),
+                pl_remote_helper::Executor::local()?,
+                Default::default(),
+                bus.clone(),
+            ),
+            thread_modes,
+            ssh_manager: Arc::new(crate::worker_assets::ssh_manager(&source)),
+            bot_tools: None,
+            run_export: None,
+            non_interactive: false,
+            bus,
+        });
+        let delegation = DelegationSettings {
+            mode: DelegationMode::Automatic,
+            preference: Default::default(),
+        };
+        let fixed_delegation = DelegationSettings {
+            mode: DelegationMode::Profile,
+            preference: Default::default(),
+        };
+        let route_a = NewThreadModelRoute {
+            account_id: "acct".into(),
+            model_id: "model-a".into(),
+            effort: None,
+        };
+        let route_b = NewThreadModelRoute {
+            account_id: "acct".into(),
+            model_id: "model-b".into(),
+            effort: None,
+        };
+
+        assert!(
+            factory
+                .admit("explorer", delegation, Some(route_a.clone()))
+                .await
+                .is_ok()
+        );
+        assert!(
+            factory
+                .admit("explorer", fixed_delegation, None)
+                .await
+                .is_ok()
+        );
+
+        let query_revision = config_runtime
+            .read()?
+            .usage_query_revision(&account_id)
+            .expect("query revision");
+        let observed = account_usage
+            .quota_observation_revision("acct", query_revision)
+            .expect("observed revision");
+        account_usage
+            .record_model_outcome(
+                "acct",
+                query_revision,
+                observed,
+                "model-a",
+                Some(AccountQuotaRestriction {
+                    reason: AccountQuotaRestrictionReason::Exhausted,
+                    model_id: Some("model-a".into()),
+                    next_check_at: None,
+                    pending_verification: false,
+                }),
+            )
+            .await?;
+
+        const NATIVE_QUOTA_ERROR: &str =
+            "Native model is temporarily unavailable due to quota restrictions";
+        let assert_quota_rejection = |error: ThreadAssemblyError| {
+            let display = error.to_string();
+            assert!(
+                display.contains(NATIVE_QUOTA_ERROR),
+                "display missing quota reason: {display}"
+            );
+            match error {
+                ThreadAssemblyError::Configuration(
+                    crate::config::ConfigRuntimeError::NativeModelRejected(studio_error),
+                ) => {
+                    assert_eq!(studio_error.code, StudioErrorCode::Unavailable);
+                    assert!(!studio_error.retryable);
+                    assert_eq!(studio_error.message, NATIVE_QUOTA_ERROR);
+                }
+                other => panic!("unexpected error: {other}"),
+            }
+        };
+
+        let rejected = factory
+            .admit("explorer", delegation, Some(route_a))
+            .await
+            .expect_err("quota-blocked model must fail dispatch admission");
+        assert_quota_rejection(rejected);
+
+        let fixed_rejected = factory
+            .admit("explorer", fixed_delegation, None)
+            .await
+            .expect_err("quota-blocked fixed profile route must fail dispatch admission");
+        assert_quota_rejection(fixed_rejected);
+
+        assert!(
+            factory
+                .admit("explorer", delegation, Some(route_b))
+                .await
+                .is_ok()
+        );
         Ok(())
     }
 }

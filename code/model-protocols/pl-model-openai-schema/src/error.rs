@@ -35,6 +35,10 @@ pub struct ErrorFields {
     pub status_code: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<StringOrNumber>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_in_seconds: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize)]

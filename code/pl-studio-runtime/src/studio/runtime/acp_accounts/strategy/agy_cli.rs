@@ -11,6 +11,8 @@ use crate::studio::runtime::acp_worker::{
 };
 use crate::{AcpQuotaGroup, AcpQuotaLimit, AcpQuotaRemaining, AcpUsageFailureCode, AcpUsageState};
 
+use super::{BucketQuotaStatus, ParsedUsageReport};
+
 const MAX_REPORT_BYTES: u64 = 256 * 1024;
 
 /// Studio 启动 agy CLI 时禁用它自己的后台自动更新。
@@ -54,10 +56,10 @@ pub(in crate::studio::runtime::acp_accounts) async fn query(
     request: AcpSpawnRequest,
     executor: &pl_remote_helper::Executor,
     cancellation: &CancellationToken,
-) -> AcpUsageState {
+) -> ParsedUsageReport {
     match read_report(request, executor, cancellation).await {
-        Ok(state) => state,
-        Err(code) => AcpUsageState::Failed { code },
+        Ok(report) => report,
+        Err(code) => ParsedUsageReport::without_evidence(AcpUsageState::Failed { code }),
     }
 }
 
@@ -65,7 +67,7 @@ async fn read_report(
     request: AcpSpawnRequest,
     executor: &pl_remote_helper::Executor,
     cancellation: &CancellationToken,
-) -> Result<AcpUsageState, AcpUsageFailureCode> {
+) -> Result<ParsedUsageReport, AcpUsageFailureCode> {
     use AcpUsageFailureCode::{Query, ResourceLimit, Timeout, Transport};
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -134,7 +136,7 @@ struct Bucket {
     reset_time: Option<String>,
 }
 
-fn parse(bytes: &[u8]) -> Result<AcpUsageState, AcpUsageFailureCode> {
+fn parse(bytes: &[u8]) -> Result<ParsedUsageReport, AcpUsageFailureCode> {
     use AcpUsageFailureCode::InvalidResponse;
 
     let report: Report = serde_json::from_slice(bytes).map_err(|_| InvalidResponse)?;
@@ -145,57 +147,81 @@ fn parse(bytes: &[u8]) -> Result<AcpUsageState, AcpUsageFailureCode> {
         .command
         .filter(|command| command.name == "usage")
         .ok_or(InvalidResponse)?;
-    let groups = command
-        .data
-        .groups
-        .into_iter()
-        .map(|group| {
-            if group.name.trim().is_empty() {
+    let mut groups = Vec::with_capacity(command.data.groups.len());
+    let mut groups_status = Vec::with_capacity(command.data.groups.len());
+    for group in command.data.groups {
+        if group.name.trim().is_empty() {
+            return Err(InvalidResponse);
+        }
+        let mut limits = Vec::with_capacity(group.buckets.len());
+        let mut bucket_statuses = Vec::with_capacity(group.buckets.len());
+        for bucket in group.buckets {
+            if bucket.name.trim().is_empty() {
                 return Err(InvalidResponse);
             }
-            let limits = group
-                .buckets
-                .into_iter()
-                .map(|bucket| {
-                    if bucket.name.trim().is_empty() {
-                        return Err(InvalidResponse);
-                    }
-                    let remaining = match (
-                        bucket.disabled,
-                        bucket.remaining_fraction,
-                        bucket.remaining_amount,
-                    ) {
-                        (true, _, _) => AcpQuotaRemaining::Disabled,
-                        (false, Some(fraction), _) if (0.0..=1.0).contains(&fraction) => {
-                            AcpQuotaRemaining::Percentage {
-                                value: (fraction * 100.0).round() as u8,
-                            }
-                        }
-                        (false, None, Some(value)) => AcpQuotaRemaining::Units { value },
-                        (false, None, None) => AcpQuotaRemaining::Unknown,
-                        _ => return Err(InvalidResponse),
-                    };
-                    Ok(AcpQuotaLimit {
-                        label: bucket.name,
-                        remaining,
-                        next_reset_at: bucket
-                            .reset_time
-                            .map(|time| {
-                                time.parse::<jiff::Timestamp>()
-                                    .map(|timestamp| timestamp.as_second())
-                            })
-                            .transpose()
-                            .map_err(|_| InvalidResponse)?,
-                    })
+            let next_reset_at = bucket
+                .reset_time
+                .map(|time| {
+                    time.parse::<jiff::Timestamp>()
+                        .map(|timestamp| timestamp.as_second())
                 })
-                .collect::<Result<_, _>>()?;
-            Ok(AcpQuotaGroup {
-                name: group.name,
-                limits,
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(AcpUsageState::Ready { groups })
+                .transpose()
+                .map_err(|_| InvalidResponse)?;
+            let (remaining, status) = match (
+                bucket.disabled,
+                bucket.remaining_fraction,
+                bucket.remaining_amount,
+            ) {
+                (true, _, _) => (AcpQuotaRemaining::Disabled, BucketQuotaStatus::Disabled),
+                (false, Some(fraction), amount)
+                    if fraction.is_finite() && (0.0..=1.0).contains(&fraction) =>
+                {
+                    // Retain exact zero vs tiny positive fractions before display rounding.
+                    // Contradictory zero/non-zero sibling fields stay indeterminate.
+                    let status = match amount {
+                        None if fraction == 0.0 => BucketQuotaStatus::Exhausted { next_reset_at },
+                        None => BucketQuotaStatus::Remaining,
+                        Some(0) if fraction == 0.0 => {
+                            BucketQuotaStatus::Exhausted { next_reset_at }
+                        }
+                        Some(value) if fraction > 0.0 && value > 0 => BucketQuotaStatus::Remaining,
+                        Some(_) => BucketQuotaStatus::Unknown,
+                    };
+                    (
+                        AcpQuotaRemaining::Percentage {
+                            value: (fraction * 100.0).round() as u8,
+                        },
+                        status,
+                    )
+                }
+                (false, None, Some(value)) => (
+                    AcpQuotaRemaining::Units { value },
+                    if value == 0 {
+                        BucketQuotaStatus::Exhausted { next_reset_at }
+                    } else {
+                        BucketQuotaStatus::Remaining
+                    },
+                ),
+                (false, None, None) => (AcpQuotaRemaining::Unknown, BucketQuotaStatus::Unknown),
+                _ => return Err(InvalidResponse),
+            };
+            limits.push(AcpQuotaLimit {
+                label: bucket.name,
+                remaining,
+                next_reset_at,
+            });
+            bucket_statuses.push(status);
+        }
+        groups.push(AcpQuotaGroup {
+            name: group.name,
+            limits,
+        });
+        groups_status.push(bucket_statuses);
+    }
+    Ok(ParsedUsageReport::with_evidence(
+        AcpUsageState::Ready { groups },
+        groups_status,
+    ))
 }
 
 #[cfg(test)]
@@ -257,9 +283,14 @@ mod tests {
             ]}
           ]}}}
         "#;
-        let AcpUsageState::Ready { groups } = parse(output).unwrap() else {
+        let parsed = parse(output).unwrap();
+        let AcpUsageState::Ready { groups } = &parsed.state else {
             panic!("expected quota groups");
         };
+        assert_eq!(
+            parsed.verdict_at(1_797_000_000),
+            Some(super::super::QuotaReportVerdict::HasRemaining)
+        );
         assert_eq!(
             groups
                 .iter()
@@ -301,9 +332,70 @@ mod tests {
         for invalid in [
             br#"{"status":"SUCCESS","response":"text only"}"#.as_slice(),
             br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Group","buckets":[{"name":"Weekly","remaining_fraction":1.2}]}]}}}"#,
+            br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Group","buckets":[{"name":"Weekly","remaining_fraction":-0.01}]}]}}}"#,
             br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Group","buckets":[{"name":"Weekly","reset_time":"tomorrow"}]}]}}}"#,
         ] {
             assert_eq!(parse(invalid), Err(AcpUsageFailureCode::InvalidResponse));
         }
+    }
+
+    #[test]
+    fn distinguishes_true_zero_from_display_rounding_contradictions_and_disabled() {
+        use super::super::QuotaReportVerdict;
+
+        // 0.004 rounds to 0% for display but must not trigger exhaustion.
+        let rounded_zero = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Weekly","remaining_fraction":0.004,"reset_time":"2026-12-13T00:22:16Z"}]}]}}}"#;
+        let parsed = parse(rounded_zero).unwrap();
+        assert_eq!(
+            parsed.state,
+            AcpUsageState::Ready {
+                groups: vec![AcpQuotaGroup {
+                    name: "Gemini Models".into(),
+                    limits: vec![AcpQuotaLimit {
+                        label: "Weekly".into(),
+                        remaining: AcpQuotaRemaining::Percentage { value: 0 },
+                        next_reset_at: Some(1_797_121_336),
+                    }],
+                }],
+            }
+        );
+        assert_eq!(
+            parsed.verdict_at(1_797_000_000),
+            Some(QuotaReportVerdict::HasRemaining)
+        );
+
+        let exact_zero = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Weekly","remaining_fraction":0.0,"reset_time":"2026-12-13T00:22:16Z"}]},{"name":"Legacy","buckets":[{"name":"Old","disabled":true,"remaining_fraction":0.0}]}]}}}"#;
+        assert_eq!(
+            parse(exact_zero).unwrap().verdict_at(1_797_000_000),
+            Some(QuotaReportVerdict::AllExhausted {
+                next_reset_at: Some(1_797_121_336)
+            })
+        );
+
+        let zero_units = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Credits","remaining_amount":0}]}]}}}"#;
+        assert_eq!(
+            parse(zero_units).unwrap().verdict_at(1_797_000_000),
+            Some(QuotaReportVerdict::AllExhausted {
+                next_reset_at: None
+            })
+        );
+
+        let contradictory = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Credits","remaining_fraction":0.0,"remaining_amount":5}]}]}}}"#;
+        assert_eq!(
+            parse(contradictory).unwrap().verdict_at(1_797_000_000),
+            Some(QuotaReportVerdict::Indeterminate)
+        );
+
+        let null_unknown = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Weekly","remaining_fraction":null,"remaining_amount":null}]}]}}}"#;
+        assert_eq!(
+            parse(null_unknown).unwrap().verdict_at(1_797_000_000),
+            Some(QuotaReportVerdict::Indeterminate)
+        );
+
+        let disabled_only = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Weekly","disabled":true,"remaining_fraction":0.0}]}]}}}"#;
+        assert_eq!(
+            parse(disabled_only).unwrap().verdict_at(1_797_000_000),
+            Some(QuotaReportVerdict::Indeterminate)
+        );
     }
 }

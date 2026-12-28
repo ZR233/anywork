@@ -18716,6 +18716,132 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Other projects'**
   String get sessionReferenceOtherProjects;
+
+  /// No description provided for @accountsNameColumn.
+  ///
+  /// In en, this message translates to:
+  /// **'Account'**
+  String get accountsNameColumn;
+
+  /// No description provided for @accountsBillingColumn.
+  ///
+  /// In en, this message translates to:
+  /// **'Billing'**
+  String get accountsBillingColumn;
+
+  /// No description provided for @accountsStateColumn.
+  ///
+  /// In en, this message translates to:
+  /// **'Status'**
+  String get accountsStateColumn;
+
+  /// No description provided for @accountsUsageColumn.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance / Remaining'**
+  String get accountsUsageColumn;
+
+  /// No description provided for @accountsDisabledGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled'**
+  String get accountsDisabledGroup;
+
+  /// No description provided for @accountsInspectorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Account details'**
+  String get accountsInspectorTitle;
+
+  /// No description provided for @accountsInspectorPrev.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous account'**
+  String get accountsInspectorPrev;
+
+  /// No description provided for @accountsInspectorNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next account'**
+  String get accountsInspectorNext;
+
+  /// No description provided for @accountsInspectorClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse details'**
+  String get accountsInspectorClose;
+
+  /// No description provided for @accountsInspectorOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Show selected details'**
+  String get accountsInspectorOpen;
+
+  /// No description provided for @accountsInspectorOpenDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Full details'**
+  String get accountsInspectorOpenDetails;
+
+  /// No description provided for @accountsInspectorRemainingQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Remaining quota'**
+  String get accountsInspectorRemainingQuota;
+
+  /// No description provided for @accountsUsageRetainedShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Last reading kept'**
+  String get accountsUsageRetainedShort;
+
+  /// No description provided for @accountsQuotaExhausted.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota exhausted'**
+  String get accountsQuotaExhausted;
+
+  /// No description provided for @accountsQuotaExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan expired'**
+  String get accountsQuotaExpired;
+
+  /// No description provided for @accountsQuotaInsufficientBalance.
+  ///
+  /// In en, this message translates to:
+  /// **'Insufficient balance'**
+  String get accountsQuotaInsufficientBalance;
+
+  /// No description provided for @accountsQuotaPendingVerification.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending verification'**
+  String get accountsQuotaPendingVerification;
+
+  /// No description provided for @accountsQuotaPendingVerificationHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Check time reached; awaiting the next request to confirm.'**
+  String get accountsQuotaPendingVerificationHint;
+
+  /// No description provided for @accountsQuotaScopeAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Entire account'**
+  String get accountsQuotaScopeAccount;
+
+  /// No description provided for @accountsQuotaScopeModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model {modelId}'**
+  String accountsQuotaScopeModel(String modelId);
+
+  /// No description provided for @accountsQuotaNextCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Next check {time}'**
+  String accountsQuotaNextCheck(String time);
 }
 
 class _AppLocalizationsDelegate

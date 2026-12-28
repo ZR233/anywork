@@ -64,6 +64,8 @@ struct Invocation<'a> {
     attachment_repair: Option<CompletionFailure>,
     incident_seq: u32,
     pending_reconnect: Option<PendingReconnect>,
+    observation_started: bool,
+    observation_guard: Option<Box<dyn crate::runtime::ModelInvocationGuard>>,
 }
 
 impl ModelRuntime {
@@ -185,6 +187,8 @@ impl<'a> Invocation<'a> {
             attachment_repair: None,
             incident_seq: 0,
             pending_reconnect: None,
+            observation_started: false,
+            observation_guard: None,
         })
     }
 
@@ -305,6 +309,14 @@ impl<'a> Invocation<'a> {
             }
         };
         let inference_timer = InferenceTimer::start();
+        if !self.observation_started {
+            self.observation_started = true;
+            self.observation_guard = self
+                .runtime
+                .request_observer
+                .as_ref()
+                .and_then(|observer| observer.begin());
+        }
         let generation = self.sent;
         let mut reconnected_emitted = false;
         let reconnect_arg = self.pending_reconnect.as_ref().map(|pending| {
@@ -364,6 +376,7 @@ impl<'a> Invocation<'a> {
         }
         self.attachment_repair = None;
         self.sent += 1;
+        self.observe_attempt_outcome(&result).await;
 
         self.settle(
             result,
@@ -372,6 +385,27 @@ impl<'a> Invocation<'a> {
             inference_timer.finish(),
         )
         .map(|result| (result, replay_safe))
+    }
+
+    async fn observe_attempt_outcome(&mut self, result: &Outcome) {
+        match result {
+            Ok(_) => {
+                if let Some(guard) = self.observation_guard.take() {
+                    guard.record_success().await;
+                }
+            }
+            Err(error) if !error.is_cancelled() => {
+                if let Some(failure) = error
+                    .source
+                    .provider_failure_ref()
+                    .filter(|failure| failure.kind == ProviderFailureKind::Quota)
+                    && let Some(guard) = self.observation_guard.take()
+                {
+                    guard.record_failure(failure).await;
+                }
+            }
+            Err(_) => {}
+        }
     }
 
     async fn recover(

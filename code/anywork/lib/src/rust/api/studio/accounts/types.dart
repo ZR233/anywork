@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
+import '../types/account_quota.dart';
 import '../types/acp.dart';
 import '../types/acp_detection.dart';
 import '../types/acp_install.dart';
@@ -411,6 +412,7 @@ class BridgeAccountUsageObservation {
   final PlatformInt64? checkedAt;
   final BridgeAccountUsageFailure? failure;
   final BridgeAccountUsageSuccess? lastGood;
+  final List<BridgeAccountQuotaRestriction> quotaRestrictions;
 
   const BridgeAccountUsageObservation({
     required this.accountId,
@@ -421,6 +423,7 @@ class BridgeAccountUsageObservation {
     this.checkedAt,
     this.failure,
     this.lastGood,
+    required this.quotaRestrictions,
   });
 
   @override
@@ -432,7 +435,8 @@ class BridgeAccountUsageObservation {
       operationId.hashCode ^
       checkedAt.hashCode ^
       failure.hashCode ^
-      lastGood.hashCode;
+      lastGood.hashCode ^
+      quotaRestrictions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -446,7 +450,8 @@ class BridgeAccountUsageObservation {
           operationId == other.operationId &&
           checkedAt == other.checkedAt &&
           failure == other.failure &&
-          lastGood == other.lastGood;
+          lastGood == other.lastGood &&
+          quotaRestrictions == other.quotaRestrictions;
 }
 
 enum BridgeAccountUsagePhase {

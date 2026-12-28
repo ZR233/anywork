@@ -32,9 +32,7 @@ pub(super) async fn run(
             &operation.account_id,
             operation.generation,
             operation.connection_revision,
-            AcpAuthState::Cancelled,
-            None,
-            None,
+            super::registry::OperationOutcome::terminal(AcpAuthState::Cancelled),
         );
         return;
     }
@@ -80,13 +78,11 @@ pub(super) async fn run(
                 &operation.account_id,
                 operation.generation,
                 operation.connection_revision,
-                if operation.cancel.is_cancelled() {
+                super::registry::OperationOutcome::terminal(if operation.cancel.is_cancelled() {
                     AcpAuthState::Cancelled
                 } else {
                     failure.into_state()
-                },
-                None,
-                None,
+                }),
             );
             return;
         }
@@ -138,9 +134,14 @@ pub(super) async fn run(
                 let state = map_progress(&receiver.borrow_and_update(), &operation.operation_id, &plan.action);
                 if let Some(state) = state {
                     let revoke = matches!(state, AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. });
-                    match state {
-                        AcpAuthState::Closing { .. } => inner.publish_closing(&operation.account_id, operation.generation, operation.connection_revision, None),
-                        state => inner.publish_progress(&operation.account_id, operation.generation, operation.connection_revision, state),
+                    if revoke && operation.cancel_on_auth_required {
+                        operation.auth_required_aborted.store(true, Ordering::Release);
+                        operation.cancel.cancel();
+                    } else {
+                        match state {
+                            AcpAuthState::Closing { .. } => inner.publish_closing(&operation.account_id, operation.generation, operation.connection_revision, None),
+                            state => inner.publish_progress(&operation.account_id, operation.generation, operation.connection_revision, state),
+                        }
                     }
                     if !configuration_invalidated && revoke {
                         let account = operation.clone();
@@ -182,7 +183,7 @@ pub(super) async fn run(
         }) => Some(initial_configuration.session_id.to_string()),
         Err(error) => error.probe_session_id().map(ToString::to_string),
     };
-    let (mut state, mut usage, mut configuration) =
+    let (mut state, mut usage, mut configuration, mut quota_outcome) =
         terminal_result(protocol, &operation, &plan.action, strategy, capabilities);
     if matches!(plan.action, AcpAuthAction::QueryUsage)
         && matches!(strategy, AcpAgentStrategy::AgyCli)
@@ -191,27 +192,39 @@ pub(super) async fn run(
             .is_ok_and(|connection| !connection.is_closing())
         && let AcpAuthState::Verified { server, .. } = &state
     {
-        let quota_state = if let Some(command) = usage_command {
+        let (quota_state, checked_at, outcome) = if let Some(command) = usage_command {
             let version = server
                 .as_ref()
                 .and_then(|server| semver::Version::parse(&server.version).ok());
             if version.is_some_and(|version| version < semver::Version::new(1, 5, 22)) {
-                crate::AcpUsageState::Unavailable
+                (
+                    crate::AcpUsageState::Unavailable,
+                    crate::studio::unix_seconds(),
+                    super::quota::QuotaOutcome::PauseRecovery,
+                )
             } else {
-                super::strategy::agy_cli::query(
+                let parsed = super::strategy::agy_cli::query(
                     (*command).clone(),
                     &inner.workers,
                     &operation.cancel,
                 )
-                .await
+                .await;
+                let checked_at = crate::studio::unix_seconds();
+                let outcome = quota_outcome_from_parsed(&parsed, checked_at);
+                (parsed.state, checked_at, outcome)
             }
         } else {
-            crate::AcpUsageState::Unavailable
+            (
+                crate::AcpUsageState::Unavailable,
+                crate::studio::unix_seconds(),
+                super::quota::QuotaOutcome::PauseRecovery,
+            )
         };
         usage = Some(crate::AcpUsageObservation {
-            checked_at: crate::studio::unix_seconds(),
+            checked_at,
             state: quota_state,
         });
+        quota_outcome = Some(outcome);
     }
     if connection
         .as_ref()
@@ -226,6 +239,7 @@ pub(super) async fn run(
         .into_state();
         usage = None;
         configuration = None;
+        quota_outcome = None;
     }
     let authentication_failed = matches!(&state, AcpAuthState::Failed { failure }
         if failure.code == AcpAuthFailureCode::Authentication);
@@ -262,8 +276,15 @@ pub(super) async fn run(
                 // a formal contradiction must see either the old or the new
                 // observation consistently, never a split disk/memory update.
                 owner.complete_operation(
-                    &account.account_id, account.generation, account.connection_revision,
-                    terminal, usage_update, observation,
+                    &account.account_id,
+                    account.generation,
+                    account.connection_revision,
+                    super::registry::OperationOutcome {
+                        terminal,
+                        usage_update,
+                        configuration: observation,
+                        quota_outcome,
+                    },
                 );
             })
         })
@@ -277,9 +298,12 @@ pub(super) async fn run(
         &operation.account_id,
         operation.generation,
         operation.connection_revision,
-        state,
-        usage,
-        None,
+        super::registry::OperationOutcome {
+            terminal: state,
+            usage_update: usage,
+            configuration: None,
+            quota_outcome,
+        },
     );
 }
 
@@ -313,6 +337,7 @@ fn terminal_result(
     AcpAuthState,
     Option<crate::AcpUsageObservation>,
     Option<ConfigurationObservation>,
+    Option<super::quota::QuotaOutcome>,
 ) {
     match protocol {
         Ok(pl_acp::auth::AuthOutcome::Verified {
@@ -346,27 +371,78 @@ fn terminal_result(
                 checked_at,
                 server: map_auth_server(server),
             };
-            let usage_update = (matches!(action, AcpAuthAction::QueryUsage)
-                && matches!(strategy, AcpAgentStrategy::Antigravity))
-            .then(|| crate::AcpUsageObservation {
-                checked_at,
-                state: report.and_then(|report| strategy.report(report)).unwrap_or(
-                    crate::AcpUsageState::Failed {
-                        code: crate::AcpUsageFailureCode::InvalidResponse,
-                    },
-                ),
-            });
-            (state, usage_update, configuration)
+            let (usage_update, quota_outcome) = if matches!(action, AcpAuthAction::QueryUsage)
+                && matches!(strategy, AcpAgentStrategy::Antigravity)
+            {
+                match report.and_then(|report| strategy.report(report)) {
+                    Some(parsed) => {
+                        let outcome = quota_outcome_from_parsed(&parsed, checked_at);
+                        (
+                            Some(crate::AcpUsageObservation {
+                                checked_at,
+                                state: parsed.state,
+                            }),
+                            Some(outcome),
+                        )
+                    }
+                    None => (
+                        Some(crate::AcpUsageObservation {
+                            checked_at,
+                            state: crate::AcpUsageState::Failed {
+                                code: crate::AcpUsageFailureCode::InvalidResponse,
+                            },
+                        }),
+                        Some(super::quota::QuotaOutcome::TransientFailure),
+                    ),
+                }
+            } else {
+                (None, None)
+            };
+            (state, usage_update, configuration, quota_outcome)
         }
         Err(error) => {
-            let state = if operation.cancel.is_cancelled()
+            let mapped = map_auth_error(&error);
+            if operation.auth_required_aborted.load(Ordering::Acquire) {
+                let state = if matches!(mapped.stage, AcpAuthStage::Close | AcpAuthStage::Cleanup) {
+                    mapped.into_state()
+                } else {
+                    AcpFailure {
+                        code: AcpAuthFailureCode::Authentication,
+                        stage: AcpAuthStage::Authenticate,
+                        retryable: true,
+                    }
+                    .into_state()
+                };
+                (
+                    state,
+                    None,
+                    None,
+                    Some(super::quota::QuotaOutcome::AuthInvalidated),
+                )
+            } else if operation.cancel.is_cancelled()
                 && matches!(error.kind(), pl_acp::auth::AuthFailureKind::Cancelled)
             {
-                AcpAuthState::Cancelled
+                (AcpAuthState::Cancelled, None, None, None)
             } else {
-                map_auth_error(&error).into_state()
-            };
-            (state, None, None)
+                (mapped.into_state(), None, None, None)
+            }
+        }
+    }
+}
+
+fn quota_outcome_from_parsed(
+    parsed: &super::strategy::ParsedUsageReport,
+    checked_at: i64,
+) -> super::quota::QuotaOutcome {
+    match &parsed.state {
+        crate::AcpUsageState::Ready { .. } => super::quota::QuotaOutcome::Report(
+            parsed
+                .verdict_at(checked_at)
+                .expect("Ready usage report always has a quota verdict"),
+        ),
+        crate::AcpUsageState::NotApplicable => super::quota::QuotaOutcome::PauseRecovery,
+        crate::AcpUsageState::Unavailable | crate::AcpUsageState::Failed { .. } => {
+            super::quota::QuotaOutcome::TransientFailure
         }
     }
 }

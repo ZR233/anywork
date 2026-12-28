@@ -577,6 +577,7 @@ impl From<ObservationV3> for AccountUsageObservation {
             checked_at: observation.checked_at,
             failure: observation.failure.map(Into::into),
             last_good: observation.last_good.map(Into::into),
+            quota_restrictions: Vec::new(),
         }
     }
 }
@@ -589,6 +590,7 @@ impl TryFrom<BindingV3> for AccountUsageSettingBinding {
         Ok(Self {
             query_identity: binding.query_identity,
             observation: binding.observation.into(),
+            quota_recovery: Vec::new(),
         })
     }
 }

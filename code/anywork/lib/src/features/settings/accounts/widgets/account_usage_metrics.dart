@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_semantic_colors.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../state/account_presentations.dart';
+import 'account_quota_restrictions.dart';
 import 'account_sections.dart';
 
 class AccountBalanceMetrics extends StatelessWidget {
@@ -289,67 +290,132 @@ class AcpUsageMetrics extends StatelessWidget {
   const AcpUsageMetrics({
     required this.value,
     this.density = AccountMetricDensity.detailed,
+    this.onRetry,
     super.key,
   });
 
   final AcpUsagePresentation value;
   final AccountMetricDensity density;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
-    final hasContent = value.groups.isNotEmpty;
+    final lastGood = value.lastSuccessfulUsage;
+    final hasCurrentContent = value.groups.isNotEmpty;
+    final hasAnyContent = hasCurrentContent || lastGood != null;
+    final theme = Theme.of(context);
+    final showCurrentStatus =
+        value.status != null && (!value.busy || hasAnyContent);
+    Widget groupList(List<AccountQuotaGroupPresentation> groups) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final group in groups) ...[
+          if (group.name.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 4),
+              child: Text(group.name, style: theme.textTheme.titleSmall),
+            ),
+          if (group.emptyLabel != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(group.emptyLabel!, style: theme.textTheme.bodyMedium),
+            )
+          else
+            AccountQuotaMetrics(density: density, values: group.quotas),
+        ],
+      ],
+    );
     return AnimatedOpacity(
-      opacity: value.busy && hasContent ? .62 : 1,
+      opacity: value.busy && hasAnyContent ? .62 : 1,
       duration: const Duration(milliseconds: 180),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (value.busy && !hasContent)
+          if (value.quotaRestrictions.isNotEmpty) ...[
+            AccountQuotaRestrictionsCallout(
+              restrictions: value.quotaRestrictions,
+            ),
+            if (hasAnyContent || value.busy || value.status != null)
+              const SizedBox(height: 12),
+          ],
+          if (value.busy && !hasAnyContent)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Text(
                 AppLocalizations.of(context).settingsUsageRefreshing,
-                style: Theme.of(context).textTheme.bodyMedium,
+                style: theme.textTheme.bodyMedium,
               ),
             ),
-          if (value.status != null && (!value.busy || hasContent))
+          if (showCurrentStatus && value.failed)
+            AccountInlineError(
+              callout: true,
+              message: [
+                value.status!,
+                if (lastGood != null && value.updatedLabel != null)
+                  AppLocalizations.of(context)
+                      .settingsUsageUpdated(value.updatedLabel!),
+              ].join('\n'),
+              onRetry: value.busy ? null : onRetry,
+            )
+          else if (showCurrentStatus)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text(
-                value.status!,
-                style: Theme.of(context).textTheme.bodyMedium,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(value.status!, style: theme.textTheme.bodyMedium),
+                  if (lastGood != null && value.updatedLabel != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      AppLocalizations.of(context)
+                          .settingsUsageUpdated(value.updatedLabel!),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-          for (final group in value.groups) ...[
-            if (group.name.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 4),
-                child: Text(
-                  group.name,
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-              ),
-            if (group.emptyLabel != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  group.emptyLabel!,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-              )
-            else
-              AccountQuotaMetrics(density: density, values: group.quotas),
-          ],
-          if (value.updatedLabel != null)
+          if (hasCurrentContent) groupList(value.groups),
+          if (lastGood == null && value.updatedLabel != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
                 AppLocalizations.of(context)
                     .settingsUsageUpdated(value.updatedLabel!),
-                style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(fontSize: 14),
+                style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
               ),
             ),
+          if (lastGood != null) ...[
+            const SizedBox(height: 12),
+            Divider(height: 1, color: theme.colorScheme.outlineVariant),
+            const SizedBox(height: 10),
+            Text(
+              AppLocalizations.of(context).accountsUsageLastGood,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              AppLocalizations.of(context)
+                  .settingsUsageUpdated(lastGood.updatedLabel),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            const SizedBox(height: 6),
+            if (lastGood.groups.isEmpty)
+              Text(
+                AppLocalizations.of(context).acpUsageNoLimits,
+                style: theme.textTheme.bodyMedium,
+              )
+            else
+              groupList(lastGood.groups),
+          ],
         ],
       ),
     );
