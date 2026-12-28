@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
@@ -141,6 +143,70 @@ AcpTimelineProcessRow sampleAcpProcessRow({
           ],
         ],
       ),
+    ],
+  );
+}
+
+AcpTimelineProcessRow _agyLoadReplayRow() {
+  const json = JsonEncoder.withIndent('  ');
+  const source = 'return 42';
+  const command = r'printf "preview\n"';
+
+  // Fixtures represent the already projected rows, not a second ACP parser.
+  AcpTimelineToolCallItem entry(
+    String name,
+    Map<String, String> arguments,
+    String result, {
+    bool wrapped = true,
+    String? programSource,
+  }) {
+    final id = 'agy-replay:$name';
+    return AcpTimelineToolCallItem(
+      id: id,
+      toolCallId: id,
+      status: AcpToolStatusKind.completed,
+      kindLabel: 'execute',
+      rawName: wrapped ? 'call_mcp_tool' : 'exec_command',
+      contentBlocks: [AcpTextBlockPresentation(text: result)],
+      tool: TimelineToolPresentation(
+        id: id,
+        toolCallId: id,
+        name: name,
+        acpHostToolName: wrapped ? name : null,
+        acpProgram: programSource == null
+            ? null
+            : (ownerObservation: false, source: programSource),
+        presentationContract: 'acp.tool.execute',
+        statusString: 'succeeded',
+        arguments: json.convert(
+          wrapped
+              ? {
+                  'ServerName': 'anywork',
+                  'ToolName': name,
+                  'Arguments': arguments,
+                }
+              : arguments,
+        ),
+        displayArguments: wrapped ? json.convert(arguments) : null,
+        output: result,
+        payload: const {'acpInputIsObject': true},
+      ),
+    );
+  }
+
+  return AcpTimelineProcessRow(
+    id: 'agy-load-replay',
+    items: [
+      entry('anywork_api', {'group': 'workspace'}, 'workspace 工具目录读取完成。'),
+      entry(
+        'anywork_run_code',
+        {'input': source},
+        '程序返回值：42。',
+        programSource: source,
+      ),
+      entry('anywork_task', {'op': 'list'}, '任务列表读取完成。'),
+      entry('anywork_wait', {}, '等待检查结束：当前没有待处理任务。'),
+      entry(command, {'command': command}, 'preview', wrapped: false),
     ],
   );
 }
@@ -376,6 +442,19 @@ Widget acpProcessGroupExpandedMatrixPreview() => _shell(
       padding: const EdgeInsets.all(20),
       child: AcpTimelineProcessGroupView(
         row: sampleAcpRichExpandedRow(),
+        initiallyExpanded: true,
+      ),
+    ),
+  ),
+);
+
+@Preview(name: 'ACP · agy / Load 回放工作组', group: 'ACP 过程', size: Size(820, 540))
+Widget acpAgyLoadReplayWorkGroupPreview() => _shell(
+  LiveStatusMotionHost(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: AcpTimelineProcessGroupView(
+        row: _agyLoadReplayRow(),
         initiallyExpanded: true,
       ),
     ),

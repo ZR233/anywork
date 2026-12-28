@@ -104,6 +104,7 @@ AcpToolEntryChangeView _reportedTool(
   String? name,
   AcpToolCallStatusView status = AcpToolCallStatusView.completed,
   String? output,
+  AcpJsonValue? input,
 }) => AcpToolEntryChangeView(
   index: index,
   call: AcpToolCallView(
@@ -112,6 +113,7 @@ AcpToolEntryChangeView _reportedTool(
     status: status,
     title: title ?? name ?? id,
     name: name,
+    rawInput: input,
     rawOutput: output == null ? null : AcpJsonString(output),
   ),
 );
@@ -134,6 +136,31 @@ void main() {
         _reportedTool(5, 'command', name: 'anywork__anywork_exec_command'),
         _reportedTool(6, 'task', name: 'mcp_anywork_anywork_task'),
         _reportedTool(7, 'wait', name: 'mcp_anywork_anywork_wait'),
+        _reportedTool(
+          8,
+          'wrapped-command',
+          name: 'call_mcp_tool',
+          title: 'MCP Tool anywork_exec_command',
+          input: AcpJsonObject({
+            'ServerName': const AcpJsonString('anywork'),
+            'ToolName': const AcpJsonString('anywork_exec_command'),
+            'Arguments': AcpJsonObject({
+              'purpose': const AcpJsonString('包装内目的'),
+              'command': const AcpJsonString('echo wrapped'),
+            }),
+          }),
+        ),
+        _reportedTool(
+          9,
+          'wrapped-wait',
+          name: 'call_mcp_tool',
+          title: 'MCP Tool anywork_wait',
+          input: AcpJsonObject({
+            'ServerName': const AcpJsonString('anywork'),
+            'ToolName': const AcpJsonString('anywork_wait'),
+            'Arguments': AcpJsonObject({}),
+          }),
+        ),
       ],
     );
     addTearDown(() => harness.close(tester));
@@ -141,16 +168,17 @@ void main() {
       harness.scope(const AcpTimelineConnector(threadId: 'thread')),
     );
     await tester.pumpAndSettle();
-    const summary = '运行 1 条命令 · 运行代码 1 次 · 1 项任务操作 · 等待 1 次 · 3 个工具';
+    const summary = '运行 2 条命令 · 运行代码 1 次 · 1 项任务操作 · 等待 2 次 · 3 个工具';
     expect(find.text(summary), findsOneWidget);
     expect(find.text('1 项失败'), findsOneWidget);
     await tester.tap(find.text(summary));
     await tester.pumpAndSettle();
     expect(find.byType(TimelineReasoningView), findsNothing);
     expect(find.text('运行代码'), findsNWidgets(3));
-    expect(find.text('等待任务'), findsNWidgets(2));
+    expect(find.text('等待任务'), findsNWidgets(3));
     expect(find.text('管理任务'), findsOneWidget);
     expect(find.text('执行命令'), findsOneWidget);
+    expect(find.textContaining('包装内目的'), findsOneWidget);
     expect(find.text('失败'), findsNothing);
     expect(find.byIcon(Icons.error_outline), findsNothing);
     final semantics = tester.ensureSemantics();
@@ -174,6 +202,8 @@ void main() {
       'command',
       'task',
       'wait',
+      'wrapped-command',
+      'wrapped-wait',
     ]);
     for (final title in children.where(
       (view) => view.item.toolCallId.startsWith('title-'),

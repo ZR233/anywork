@@ -75,7 +75,7 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
 
   @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
-    final arguments = decodeJsonObject(item.arguments);
+    final arguments = decodeJsonObject(item.displayArguments ?? item.arguments);
     final nested = jsonObject(arguments['args']);
     final purpose =
         toolFirstLine(jsonStringValue(item.payload['purpose'])) ??

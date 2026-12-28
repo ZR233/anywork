@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 
@@ -21,6 +23,7 @@ import '../support/pump_client_future.dart';
 import 'acp_components_support.dart';
 
 AcpTimelineToolCallItem _card({
+  String callId = 'host-call',
   String? name,
   AcpJsonValue? input,
   bool isHostExecution = false,
@@ -30,7 +33,7 @@ AcpTimelineToolCallItem _card({
   AcpJsonObject? meta,
   AcpToolCallStatusView status = AcpToolCallStatusView.completed,
 }) {
-  const id = AcpToolCallId('host-call');
+  final id = AcpToolCallId(callId);
   final tool = mapAcpToolPresentation(
     id,
     AcpToolCallUpdateFieldsView(
@@ -71,6 +74,8 @@ void main() {
       bool error = false,
       List<AcpToolCallContentView> content = const [],
       AcpJsonObject? meta,
+      bool wrapped = false,
+      bool extraWrapperField = false,
     }) {
       final payload = AcpJsonObject({
         'id': AcpJsonString(program),
@@ -84,10 +89,18 @@ void main() {
         call: AcpToolCallView(
           toolCallId: AcpToolCallId(id),
           title: 'Run program',
-          name: 'mcp_anywork_anywork_run_code',
+          name: wrapped ? 'call_mcp_tool' : 'mcp_anywork_anywork_run_code',
           kind: AcpToolKindView.execute,
           status: AcpToolCallStatusView.completed,
-          rawInput: AcpJsonObject({'input': input, ...extraInput}),
+          rawInput: wrapped
+              ? AcpJsonObject({
+                  'ServerName': const AcpJsonString('anywork'),
+                  'ToolName': const AcpJsonString('anywork_run_code'),
+                  'Arguments': AcpJsonObject({'input': input, ...extraInput}),
+                  if (extraWrapperField)
+                    'trace': const AcpJsonString('keep separate'),
+                })
+              : AcpJsonObject({'input': input, ...extraInput}),
           rawOutput: structured
               ? AcpJsonObject({
                   'structuredContent': payload,
@@ -110,7 +123,7 @@ void main() {
     );
     final harness = await AcpComponentHarness.create(
       entries: [
-        receipt(0, 'provider-echo', 'owner-program'),
+        receipt(0, 'flat-pure-receipt', 'third-owner'),
         receipt(1, 'independent-call', 'other-program'),
         receipt(
           2,
@@ -165,8 +178,16 @@ void main() {
             }),
           }),
         ),
-        receipt(9, 'same-target-1', 'second-owner'),
-        receipt(10, 'same-target-2', 'second-owner'),
+        receipt(9, 'wrapped-pure-receipt', 'owner-program', wrapped: true),
+        receipt(
+          10,
+          'wrapped-extra',
+          'owner-program',
+          wrapped: true,
+          extraWrapperField: true,
+        ),
+        receipt(11, 'same-target-1', 'second-owner'),
+        receipt(12, 'same-target-2', 'second-owner'),
       ],
     );
     addTearDown(() => harness.close(tester));
@@ -174,11 +195,12 @@ void main() {
       AcpHostToolsUpdatedEventView([
         owner('owner-program'),
         owner('second-owner'),
+        owner('third-owner'),
       ]),
     );
     await pumpClientUntil(
       tester,
-      () => harness.owner.state.content.length == 13,
+      () => harness.owner.state.content.length == 16,
       'owner observations and all peer calls',
     );
     final row =
@@ -201,10 +223,12 @@ void main() {
       'error-envelope',
       'rich-content',
       'identity-conflict',
+      'wrapped-extra',
       'same-target-1',
       'same-target-2',
       'owner-program',
       'second-owner',
+      'third-owner',
     ]);
     for (final id in ['plain-diagnostic', 'structured-diagnostic']) {
       expect(tools[id]!.tool.output, contains(diagnostic.value));
@@ -456,6 +480,267 @@ void main() {
     );
     expect(
       _card(name: 'mcp_other_0127d502_anywork_run_code').tool.acpHostToolName,
+      isNull,
+    );
+  });
+
+  testWidgets('call_mcp_tool uses only its checked top-level target', (
+    tester,
+  ) async {
+    AcpJsonObject wrapped(
+      String tool, [
+      Map<String, AcpJsonValue> arguments = const {},
+    ]) => AcpJsonObject({
+      'ServerName': const AcpJsonString('anywork'),
+      'ToolName': AcpJsonString(tool),
+      'Arguments': AcpJsonObject(arguments),
+    });
+
+    for (final (tool, icon) in [
+      ('anywork_run_code', Icons.code),
+      ('anywork_task', Icons.task_alt),
+      ('anywork_wait', Icons.hourglass_empty),
+      ('anywork_api', Icons.manage_search),
+    ]) {
+      final card = _card(
+        callId: 'wrapped-$tool',
+        name: 'call_mcp_tool',
+        title: 'MCP Tool $tool',
+        kind: AcpToolKindView.execute,
+        input: wrapped(tool),
+      );
+      expect(card.tool.acpHostToolName, tool);
+      await tester.pumpWidget(acpTestApp(AcpWorkGroupMemberView(item: card)));
+      expect(
+        tester
+            .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+            .icon,
+        icon,
+      );
+    }
+    final sampledApi = _card(
+      callId: 'sampled-api',
+      name: 'call_mcp_tool',
+      title: 'MCP Tool anywork_api',
+      kind: AcpToolKindView.execute,
+      input: wrapped('anywork_api', {'group': AcpJsonString('workspace')}),
+    );
+    expect(sampledApi.tool.acpHostToolName, 'anywork_api');
+    expect(sampledApi.tool.arguments, contains('"group"'));
+
+    for (final (arguments, expected) in [
+      (
+        {
+          'purpose': AcpJsonString('wrapped purpose'),
+          'command': AcpJsonString('echo purpose'),
+        },
+        'wrapped purpose',
+      ),
+      ({'command': AcpJsonString('echo command-only')}, 'echo command-only'),
+    ]) {
+      final commandRow = _card(
+        callId: 'exec-${expected.replaceAll(' ', '-')}',
+        name: 'call_mcp_tool',
+        title: 'MCP Tool anywork_exec_command',
+        kind: AcpToolKindView.execute,
+        input: wrapped('anywork_exec_command', arguments),
+      );
+      await tester.pumpWidget(
+        acpTestApp(AcpWorkGroupMemberView(item: commandRow)),
+      );
+      expect(find.textContaining(expected), findsOneWidget);
+    }
+
+    const source = 'return 42';
+    final command = _card(
+      callId: 'wrapped-run-code-detail',
+      name: 'call_mcp_tool',
+      title: 'MCP Tool anywork_run_code',
+      kind: AcpToolKindView.execute,
+      input: wrapped('anywork_run_code', {
+        'input': const AcpJsonString(source),
+        'toolSummary': const AcpJsonString('kept in raw details'),
+      }),
+      output: const AcpJsonString('42'),
+    );
+    await tester.pumpWidget(
+      acpTestApp(
+        AcpWorkGroupMemberView(item: command, initiallyExpanded: true),
+      ),
+    );
+    final codeTexts = tester
+        .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+        .map((block) => block.text)
+        .toList();
+    expect(codeTexts, contains(source));
+    expect(command.tool.arguments, contains('kept in raw details'));
+    expect(jsonDecode(command.tool.displayArguments!), {
+      'input': source,
+      'toolSummary': 'kept in raw details',
+    });
+    final rawArguments =
+        jsonDecode(command.tool.arguments) as Map<String, dynamic>;
+    expect(rawArguments['ServerName'], 'anywork');
+    expect(rawArguments['ToolName'], 'anywork_run_code');
+    expect(
+      rawArguments['Arguments'],
+      containsPair('toolSummary', 'kept in raw details'),
+    );
+    expect(codeTexts, contains(command.tool.arguments));
+  });
+
+  testWidgets('unknown wrapped tool does not show the wrapper title', (
+    tester,
+  ) async {
+    final unknown = _card(
+      callId: 'unknown-wrapped-tool',
+      name: 'call_mcp_tool',
+      title: 'MCP Tool anywork_api',
+      kind: AcpToolKindView.execute,
+      input: AcpJsonObject({
+        'ServerName': AcpJsonString('anywork'),
+        'ToolName': AcpJsonString('anywork_unknown'),
+        'Arguments': AcpJsonObject({'path': AcpJsonString('/x')}),
+      }),
+    );
+    await tester.pumpWidget(acpTestApp(AcpWorkGroupMemberView(item: unknown)));
+    expect(
+      tester
+          .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+          .label,
+      'anywork_unknown',
+    );
+  });
+
+  test('wrapped target aliases and malformed metadata stay conservative', () {
+    AcpJsonObject wrapped(
+      String tool, [
+      Map<String, AcpJsonValue> arguments = const {},
+    ]) => AcpJsonObject({
+      'ServerName': const AcpJsonString('anywork'),
+      'ToolName': AcpJsonString(tool),
+      'Arguments': AcpJsonObject(arguments),
+    });
+    final malformed = _card(
+      name: 'call_mcp_tool',
+      input: AcpJsonObject({
+        'ServerName': const AcpJsonString('anywork'),
+        'server_name': const AcpJsonString('other'),
+        'ToolName': const AcpJsonString('anywork_run_code'),
+        'Arguments': AcpJsonObject({}),
+      }),
+    );
+    expect(malformed.tool.acpHostToolName, isNull);
+    final conflicting = _card(
+      name: 'call_mcp_tool',
+      input: wrapped('anywork_run_code'),
+      meta: AcpJsonObject({
+        'mcp': AcpJsonObject({
+          'server': const AcpJsonString('anywork'),
+          'tool': const AcpJsonString('anywork_task'),
+        }),
+      }),
+    );
+    expect(conflicting.tool.acpHostToolName, isNull);
+    final aliases = _card(
+      name: 'call_mcp_tool',
+      input: AcpJsonObject({
+        'serverName': AcpJsonString('anywork'),
+        'tool_name': AcpJsonString('anywork_task'),
+        'arguments': AcpJsonObject({}),
+      }),
+    );
+    expect(aliases.tool.acpHostToolName, 'anywork_task');
+    final equalArgumentAliases = _card(
+      name: 'call_mcp_tool',
+      input: AcpJsonObject({
+        'ServerName': AcpJsonString('anywork'),
+        'ToolName': AcpJsonString('anywork_task'),
+        'Arguments': AcpJsonObject({
+          'nested': AcpJsonObject({'value': AcpJsonString('same')}),
+        }),
+        'arguments': AcpJsonObject({
+          'nested': AcpJsonObject({'value': AcpJsonString('same')}),
+        }),
+      }),
+    );
+    expect(equalArgumentAliases.tool.acpHostToolName, 'anywork_task');
+    final unequalArgumentAliases = _card(
+      name: 'call_mcp_tool',
+      input: AcpJsonObject({
+        'ServerName': AcpJsonString('anywork'),
+        'ToolName': AcpJsonString('anywork_task'),
+        'Arguments': AcpJsonObject({'input': AcpJsonString('one')}),
+        'arguments': AcpJsonObject({'input': AcpJsonString('two')}),
+      }),
+    );
+    expect(unequalArgumentAliases.tool.acpHostToolName, isNull);
+    final missingArguments = _card(
+      name: 'call_mcp_tool',
+      input: AcpJsonObject({
+        'ServerName': AcpJsonString('anywork'),
+        'ToolName': AcpJsonString('anywork_task'),
+      }),
+    );
+    expect(missingArguments.tool.acpHostToolName, isNull);
+    final externalServer = _card(
+      name: 'call_mcp_tool',
+      input: AcpJsonObject({
+        'ServerName': AcpJsonString('external'),
+        'ToolName': AcpJsonString('anywork_run_code'),
+        'Arguments': AcpJsonObject({}),
+      }),
+    );
+    expect(externalServer.tool.acpHostToolName, isNull);
+    final unknown = _card(
+      name: 'call_mcp_tool',
+      title: 'MCP Tool anywork_api',
+      kind: AcpToolKindView.execute,
+      input: wrapped('anywork_unknown', {'path': AcpJsonString('/x')}),
+    );
+    expect(unknown.tool.name, 'anywork_unknown');
+    expect(unknown.tool.payload['acpTitle'], isNull);
+    expect(
+      _card(
+        name: 'call_mcp_tool',
+        input: wrapped('anywork_run_code'),
+        meta: AcpJsonObject({'is_mcp_tool_call': AcpJsonBool(false)}),
+      ).tool.acpHostToolName,
+      isNull,
+    );
+    expect(
+      _card(
+        name: 'external_call_mcp_tool',
+        input: wrapped('anywork_run_code'),
+      ).tool.acpHostToolName,
+      isNull,
+    );
+    expect(
+      extractAcpFileDisplayId(
+        AcpToolCallUpdateFieldsView(
+          name: 'call_mcp_tool',
+          status: AcpToolCallStatusView.completed,
+          rawInput: wrapped('anywork_show_files'),
+          rawOutput: AcpJsonObject({'displayId': AcpJsonString('delivery-1')}),
+        ),
+      ),
+      'delivery-1',
+    );
+    expect(
+      extractAcpFileDisplayId(
+        AcpToolCallUpdateFieldsView(
+          name: 'call_mcp_tool',
+          status: AcpToolCallStatusView.completed,
+          rawInput: wrapped('anywork_show_files'),
+          rawOutput: AcpJsonObject({
+            'result': AcpJsonObject({
+              'businessPayload': AcpJsonObject({
+                'displayId': const AcpJsonString('not-file-delivery'),
+              }),
+            }),
+          }),
+        ),
+      ),
       isNull,
     );
   });
