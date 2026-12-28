@@ -122,7 +122,17 @@ void main() {
       await render('a');
       expect(top('任务 b'), lessThan(top('任务 c')));
       expect(top('任务 c'), lessThan(top('任务 a')));
-      expect(find.byKey(const ValueKey('agent-open-thread-b')), findsNothing);
+      // 当前成员行不重复加载，但仍可单独打开详情。
+      expect(
+        tester
+            .widget<InkWell>(find.byKey(const ValueKey('agent-enter-thread-b')))
+            .onTap,
+        isNull,
+      );
+      expect(
+        find.byKey(const ValueKey('agent-details-thread-b')),
+        findsOneWidget,
+      );
     },
   );
 
@@ -343,7 +353,7 @@ void main() {
       final closed = _agent('closed', state: const ClosedStudioAgent());
       await tester.pumpWidget(_view(_list([active, idle, closed])));
       expect(find.text('任务 closed'), findsNothing);
-      await tester.tap(find.text('任务 work'));
+      await tester.tap(find.byKey(const ValueKey('agent-details-thread-work')));
       await tester.pump();
       expect(find.text('摘要 work'), findsOneWidget);
       await tester.pumpWidget(_view(_list([idle, active, closed])));
@@ -352,7 +362,7 @@ void main() {
       expect(find.text('当前智能体'), findsNothing);
       await tester.tap(find.text('返回列表'));
       await tester.pump();
-      await tester.tap(find.text('任务 idle'));
+      await tester.tap(find.byKey(const ValueKey('agent-details-thread-idle')));
       await tester.pump();
       expect(find.text('摘要 work'), findsNothing);
       expect(find.text('摘要 idle'), findsOneWidget);
@@ -362,13 +372,15 @@ void main() {
       await tester.tap(find.text('已关闭'));
       await tester.pump();
       expect(find.text('任务 closed'), findsOneWidget);
-      await tester.tap(find.text('任务 closed'));
+      await tester.tap(
+        find.byKey(const ValueKey('agent-details-thread-closed')),
+      );
       await tester.pump();
       expect(find.text('任务 work'), findsNothing);
       await tester.tap(find.text('返回列表'));
       await tester.pump();
       expect(find.text('任务 closed'), findsOneWidget);
-      await tester.tap(find.text('任务 idle'));
+      await tester.tap(find.byKey(const ValueKey('agent-details-thread-idle')));
       await tester.pump();
       await tester.pumpWidget(_view(_list([closed])));
       expect(find.text('任务 closed'), findsOneWidget);
@@ -389,7 +401,7 @@ void main() {
       matching: find.byType(SubagentCat),
     );
     expect(tester.widget<SubagentCat>(avatar).appearance, root.appearance);
-    await tester.tap(find.text('主智能体'));
+    await tester.tap(find.byKey(ValueKey('agent-details-${root.threadId}')));
     await tester.pump();
     expect(
       tester.widget<SubagentCat>(find.byType(SubagentCat)).appearance,
@@ -397,7 +409,7 @@ void main() {
     );
   });
 
-  testWidgets('a sibling opens only from its own navigation action', (
+  testWidgets('a row enters its session while the info button opens details', (
     tester,
   ) async {
     final data = subagentListData(
@@ -406,14 +418,21 @@ void main() {
     );
     final opened = <String>[];
     await tester.pumpWidget(_view(data, onOpen: opened.add));
-    expect(find.byKey(const ValueKey('agent-open-thread-first')), findsNothing);
-    await tester.tap(find.text('任务 second'));
+    // 当前成员不重复加载。
+    await tester.tap(find.byKey(const ValueKey('agent-enter-thread-first')));
     await tester.pump();
-    expect(find.text('摘要 second'), findsOneWidget);
+    expect(opened, isEmpty);
+    // 行尾信息按钮单独打开成员详情，不切换会话。
+    await tester.tap(find.byKey(const ValueKey('agent-details-thread-first')));
+    await tester.pump();
+    // 当前成员直接展示当前会话详情，不重建成子成员详情。
+    expect(find.text('当前会话详情'), findsOneWidget);
+    expect(find.text('摘要 first'), findsNothing);
     expect(opened, isEmpty);
     await tester.tap(find.text('返回列表'));
     await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('agent-open-thread-second')));
+    // 点击成员行直接进入对应会话。
+    await tester.tap(find.byKey(const ValueKey('agent-enter-thread-second')));
     await tester.pump();
     expect(opened, ['thread-second']);
     expect(find.text('摘要 second'), findsNothing);
@@ -426,7 +445,7 @@ void main() {
       for (var index = 0; index < 25; index++) _agent('item-$index'),
     ]);
     await tester.pumpWidget(_view(data));
-    await tester.tap(find.text('主智能体'));
+    await tester.tap(find.byKey(const ValueKey('agent-details-thread-root')));
     await tester.pump();
     expect(find.text('当前会话详情'), findsOneWidget);
     expect(find.text('打开子会话'), findsNothing);
@@ -436,7 +455,9 @@ void main() {
     await tester.scrollUntilVisible(task, 240);
     await tester.pumpAndSettle();
     final before = tester.getTopLeft(task);
-    await tester.tap(task);
+    await tester.tap(
+      find.byKey(const ValueKey('agent-details-thread-item-15')),
+    );
     await tester.pump();
     expect(find.text('摘要 item-15'), findsOneWidget);
     await tester.tap(find.text('返回列表'));
@@ -457,7 +478,7 @@ void main() {
       final cats = tester.widgetList<SubagentCat>(find.byType(SubagentCat));
       expect(cats, hasLength(2));
       expect(cats.map((cat) => cat.clock), everyElement(isNull));
-      await tester.tap(find.text(title));
+      await tester.tap(find.byKey(const ValueKey('agent-details-thread-a')));
       await tester.pump();
       expect(tester.widget<Text>(find.text(title)).maxLines, isNull);
       expect(find.text('运行中'), findsOneWidget);

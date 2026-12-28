@@ -232,10 +232,13 @@ void main() {
         reason: '${impact.name} 的具体诊断仍可查看',
       );
       final diagnosticIcon = tester.widget<Icon>(
-        find.byIcon(
-          impact == RecoveryIssueImpact.advisory
-              ? Icons.info_outline
-              : Icons.error_outline,
+        find.descendant(
+          of: find.byKey(ValueKey('agent-status-slot-$_runningChild')),
+          matching: find.byIcon(
+            impact == RecoveryIssueImpact.advisory
+                ? Icons.info_outline
+                : Icons.error_outline,
+          ),
         ),
       );
       expect(
@@ -249,13 +252,24 @@ void main() {
                   .error,
         reason: '${impact.name} 使用相应诊断等级颜色',
       );
-      final row = tester.widget<IconButton>(
-        find.byKey(const ValueKey('agent-open-$_runningChild')),
+      // 访问受阻同时禁止进入会话与打开成员详情；恢复入口不受影响。
+      final enter = tester.widget<InkWell>(
+        find.byKey(const ValueKey('agent-enter-$_runningChild')),
       );
       expect(
-        row.onPressed == null,
+        enter.onTap == null,
         impact == RecoveryIssueImpact.accessBlocked,
-        reason: '仅 accessBlocked 禁止历史导航',
+        reason: '仅 accessBlocked 禁止进入会话',
+      );
+      expect(
+        tester
+                .widget<IconButton>(
+                  find.byKey(const ValueKey('agent-details-$_runningChild')),
+                )
+                .onPressed ==
+            null,
+        impact == RecoveryIssueImpact.accessBlocked,
+        reason: '仅 accessBlocked 禁止打开成员详情',
       );
       await _close(tester, graph);
     }

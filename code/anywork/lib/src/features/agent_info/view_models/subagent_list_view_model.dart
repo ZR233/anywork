@@ -1,3 +1,4 @@
+import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,50 @@ typedef AgentDirectorySnapshot = ({
   List<StudioAgentView> agents,
   String? workspaceId,
 });
+
+/// ACP 成员在目录里的角色是成员定义 ID。
+///
+/// 宿主派生的 ACP 入口带内部命名空间，不能出现在界面上；这里只保留可读的
+/// Profile ID，其余按角色未知处理，界面省略角色而不是用协议名、账号或占位
+/// 文字补齐。
+/// 用户 Profile ID 只含小写字母、数字、'-' 与 '_'，因此带冒号的都是内部标识。
+String acpRoleKey(String role) {
+  final value = role.trim();
+  if (value.isEmpty) return '';
+  return value.contains(':') ? '' : value;
+}
+
+/// ACP 成员身份：只用于只读查询的目录事实三元组。
+typedef AcpMemberTarget = ({String sessionId, String agentId, String threadId});
+
+/// 对端上报的当前模型；未报告时为空。
+String? acpReportedModel(AcpAgentInfoSnapshot snapshot) {
+  final label = snapshot.reportedModel?.valueLabel.trim() ?? '';
+  return label.isEmpty ? null : label;
+}
+
+/// 单个 ACP 成员的对端上报模型。
+///
+/// 只读宿主已发布成员信息（实例为零），不打开连接、不请求对端；目标为空表示
+/// 这一行不取值。读取失败按“模型未知”处理，失败原因由成员详情按需呈现。
+final acpMemberModelProvider = FutureProvider.autoDispose
+    .family<String?, AcpMemberTarget?>((ref, target) async {
+      if (target == null) return null;
+      final client = ref.watch(anyworkClientProvider);
+      try {
+        final snapshot = await client.acpSessions.readAgentInfo(
+          AcpSessionTargetView(
+            sessionId: target.sessionId,
+            agentId: target.agentId,
+            threadId: target.threadId,
+            instance: BigInt.zero,
+          ),
+        );
+        return acpReportedModel(snapshot);
+      } catch (_) {
+        return null;
+      }
+    });
 
 /// The visible conversation owns the observations. Never open a child or
 /// request its timeline just to display a row in the sidebar.
@@ -99,9 +144,8 @@ SubagentListData subagentListData({
     final row = directoryRow?.call(agent.threadId);
     final title = row?.title.trim() ?? '';
     final task = title.isEmpty ? agent.task.trim() : title;
-    final route = agent.activity is AcpStudioAgentActivity
-        ? null
-        : agent.frozenModel ?? row?.frozenModel;
+    final isAcp = agent.activity is AcpStudioAgentActivity;
+    final route = isAcp ? null : agent.frozenModel ?? row?.frozenModel;
     final summary = agent.summary?.trim();
     rows.add(
       SubagentRowData(
@@ -121,9 +165,9 @@ SubagentListData subagentListData({
             : null,
         appearance: catAppearance(agent.sessionId, agent.agentId),
         task: task,
-        role: agent.role.trim(),
+        role: isAcp ? acpRoleKey(agent.role) : agent.role.trim(),
         retired: isRetiredAgentRow(agent),
-        model: _modelName(route, models),
+        model: isAcp ? null : _modelName(route, models),
         parentTask: parent?.isRootAgent == true ? null : parent?.task.trim(),
         summary: summary == task || summary == '' ? null : summary,
         updatedAt: agent.updatedAt,

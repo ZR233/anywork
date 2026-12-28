@@ -184,12 +184,25 @@ class AgentWorkspacePane extends ConsumerWidget {
     const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
     final showPlanEntry = pendingPlan == null && planHead != null;
 
+    final handoff = ref.watch(agentListHandoffProvider);
+    // 回调只使用构建期捕获的 notifier：帧后可能已卸载，不再读 ref。
+    final handoffNotifier = ref.read(agentListHandoffProvider.notifier);
+    // 目标线程已离开可见选择：未消费的意图不再可能被消费，帧后只清它自己。
+    if (handoff != null && handoff != threadId) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => handoffNotifier.clearIfMatches(handoff),
+      );
+    }
+
     return ConversationWorkspace(
       key: workspaceKey,
-      agentListPanel: (_) => AgentListPanelConnector(
+      agentListPanel: (_, onShowingDetails) => AgentListPanelConnector(
         threadId: threadId,
         currentDetails: NativeAgentInfoPanelConnector(threadId: threadId),
+        onShowingDetails: onShowingDetails,
       ),
+      agentListHandoff: handoff,
+      onAgentListHandoffApplied: () => handoffNotifier.clearIfMatches(threadId),
       threadId: threadId,
       agentInfoPanel: (_) => NativeAgentInfoPanelConnector(
         key: ValueKey(threadId),

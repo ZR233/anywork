@@ -24,6 +24,7 @@ import '../agent_info_views.dart';
 import '../view_models/agent_info_view_model.dart';
 import '../widgets/agent_statistics_history_dialog.dart';
 import '../../../presentation/providers/recovery_store.dart';
+import '../view_models/agent_list_handoff.dart';
 import '../view_models/subagent_list_view_model.dart';
 import 'agent_directory.dart';
 
@@ -58,11 +59,15 @@ class AgentListPanelConnector extends ConsumerWidget {
   const AgentListPanelConnector({
     required this.threadId,
     required this.currentDetails,
+    this.onShowingDetails,
     super.key,
   });
 
   final String threadId;
   final Widget currentDetails;
+
+  /// 列表在目录与成员详情之间切换时通知工作区（顶栏开关据此区分两者）。
+  final ValueChanged<bool>? onShowingDetails;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -78,9 +83,19 @@ class AgentListPanelConnector extends ConsumerWidget {
           ref.watch(recoveryStoreProvider).value?.values ?? const [],
       currentDetails: currentDetails,
       childDetails: _memberDetails,
+      onShowingDetails: onShowingDetails,
       onOpen: (id) async {
+        // 命令返回时本连接器可能已随线程切换卸载：
+        // 先取稳定 owner，之后不再读 ref。
+        final client = ref.read(anyworkClientProvider);
+        final handoff = ref.read(agentListHandoffProvider.notifier);
         try {
           await ref.read(provider.notifier).open(id);
+          // 导航意图被取代或成员已不在目录时命令会静默返回：
+          // 只有选中事实确实改变才算成功进入。
+          if (client.selection.state.selectedThreadId == id) {
+            handoff.record(id);
+          }
         } catch (error) {
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(

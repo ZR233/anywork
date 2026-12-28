@@ -10,6 +10,7 @@ import '../../../../shared/latest_scroll.dart';
 import '../../../../shared/studio_child_readonly_panel.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../agent_info/connectors/agent_info_panel_connector.dart';
+import '../../../agent_info/view_models/agent_list_handoff.dart';
 import '../../../agent_info/view_models/agent_info_view_model.dart';
 import '../../../status/connectors/workflow_graph_connectors.dart';
 import '../../composer/views/composer_dock_view.dart';
@@ -77,6 +78,16 @@ class AcpWorkspaceConnector extends ConsumerWidget {
     const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
     final showPlanEntry = hasHostPlan && !pending;
 
+    final handoff = ref.watch(agentListHandoffProvider);
+    // 回调只使用构建期捕获的 notifier：帧后可能已卸载，不再读 ref。
+    final handoffNotifier = ref.read(agentListHandoffProvider.notifier);
+    // 目标线程已离开可见选择：未消费的意图不再可能被消费，帧后只清它自己。
+    if (handoff != null && handoff != threadId) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => handoffNotifier.clearIfMatches(handoff),
+      );
+    }
+
     Widget agentInfo(BuildContext context) => Consumer(
       builder: (context, ref, _) {
         final mcp = ref.watch(
@@ -117,10 +128,14 @@ class AcpWorkspaceConnector extends ConsumerWidget {
             : null,
         key: workspaceKey,
         agentInfoPanel: agentInfo,
-        agentListPanel: (context) => AgentListPanelConnector(
+        agentListPanel: (context, onShowingDetails) => AgentListPanelConnector(
           threadId: threadId,
           currentDetails: agentInfo(context),
+          onShowingDetails: onShowingDetails,
         ),
+        agentListHandoff: handoff,
+        onAgentListHandoffApplied: () =>
+            handoffNotifier.clearIfMatches(threadId),
         plan: pending || hasHostPlan
             ? ConversationWorkspacePlan(
                 identity: pending ? (target, pendingId) : (target, identity),

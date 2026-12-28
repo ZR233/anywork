@@ -82,6 +82,8 @@ final class SubagentRowData {
   final DateTime updatedAt;
   final SubagentStatus status;
 
+  bool get isAcp => acpIdentity != null;
+
   CatAction get action => switch (status) {
     SubagentStatus.running => switch (role) {
       'explorer' => CatAction.search,
@@ -138,4 +140,30 @@ final class SubagentListData {
   final List<SubagentRowData> closed;
 
   bool get isEmpty => members.isEmpty && closed.isEmpty;
+}
+
+/// 成员行展示的角色。
+///
+/// 目录里的角色是成员定义 ID；宿主派生的 ACP 入口属于内部命名空间，映射时已经
+/// 去掉。缺失表示角色未知，界面据此省略角色，不用协议名、账号或占位文字补齐。
+String? agentRowRole(String role) {
+  final value = role.trim();
+  return value.isEmpty ? null : value;
+}
+
+/// ACP 子智能体第二行：只展示已知的角色与模型。
+///
+/// 角色与模型同名时只留一次；与标题重复的部分不再展示；均缺失时没有第二行。
+/// 这里不补齐协议名、账号、主会话模型或占位文字。
+String? acpAgentSubtitle({String? role, String? model, String? title}) {
+  final heading = title?.trim() ?? '';
+  final parts = <String>[];
+  for (final part in [role, model]) {
+    final value = part?.trim() ?? '';
+    if (value.isEmpty) continue;
+    if (heading.isNotEmpty && value == heading) continue;
+    if (parts.contains(value)) continue;
+    parts.add(value);
+  }
+  return parts.isEmpty ? null : parts.join(' · ');
 }

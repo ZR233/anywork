@@ -52,6 +52,7 @@ class ChildInteractionConnector extends ConsumerWidget {
             padding: const EdgeInsets.only(bottom: 8),
             child: _buildCard(
               context,
+              ref,
               hostThreadId,
               item,
               commands.status(item.interactionId),
@@ -101,6 +102,7 @@ class ChildInteractionConnector extends ConsumerWidget {
 
   Widget _buildCard(
     BuildContext context,
+    WidgetRef ref,
     String hostThreadId,
     ChildInteractionSummary item,
     InteractionActionStatus? action,
@@ -130,16 +132,42 @@ class ChildInteractionConnector extends ConsumerWidget {
       ),
     };
     final failure = action?.error;
+    // 能确认来源是本会话成员时，来源标识就是直达其会话的入口；
+    // 无法确认时只保留只读标识，不猜测成员身份。
+    final sourceLabel = sources[item.childThreadId];
     return ChildInteractionCardView(
       interactionId: item.interactionId,
       revision: item.revision,
-      source: sources[item.childThreadId] ?? item.childThreadId,
+      source: sourceLabel ?? item.childThreadId,
+      onOpenSource: sourceLabel == null
+          ? null
+          : () => _openSource(context, ref, item.childThreadId),
       pending: pending,
       accepted: accepted,
       blocked: blocked,
       failure: failure == null ? null : _reasonText(context, failure),
       child: child,
     );
+  }
+
+  /// 直达来源成员的会话：复用既有目录命令，失败沿用本功能的原因文案。
+  ///
+  /// 待决交互仍由原主会话处理：这里只切换会话，不产生任何决定。
+  Future<void> _openSource(
+    BuildContext context,
+    WidgetRef ref,
+    String childThreadId,
+  ) async {
+    try {
+      await ref
+          .read(anyworkClientProvider)
+          .directoryCommands
+          .selectAgentThread(childThreadId);
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_reasonText(context, error))));
+    }
   }
 }
 
