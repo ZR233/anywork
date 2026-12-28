@@ -349,6 +349,8 @@ impl<'a> Invocation<'a> {
                 context,
                 super::attempt::StreamAttemptExecution {
                     transport,
+                    logical_id,
+                    retry,
                     trace,
                     inference_timer: &inference_timer,
                     current: self.current.as_deref_mut(),

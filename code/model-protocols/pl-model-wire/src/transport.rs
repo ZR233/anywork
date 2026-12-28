@@ -1,6 +1,8 @@
 //! Network execution only. The invocation owner decides whether an operation can be retried.
+mod attempt;
 mod diagnostics;
 mod sse_limit;
+pub use attempt::{HttpBodies, HttpFacts, SseAttempt};
 pub use diagnostics::RequestDiagnostics;
 
 use crate::wire_codec::SsePolicy;
@@ -8,10 +10,7 @@ use futures::{StreamExt, stream::BoxStream};
 use pl_protocol::{ProviderFailure, ProviderFailureKind as Kind, ProviderFailureStage};
 use pl_protocol::{PureError, Result};
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 const ERROR_BODY_LIMIT: usize = 16_384;
 pub const DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS: u64 = 300;
@@ -99,7 +98,7 @@ pub async fn read_response_error_with_observation<T>(
         diagnostics,
         headers_received,
         observe,
-        Vec::new(),
+        None,
     )
     .await
 }
@@ -111,28 +110,56 @@ async fn read_error_body<T>(
     diagnostics: Option<&RequestDiagnostics>,
     headers_received: ErrorObservedAt,
     observe: impl FnOnce(&[u8]) -> T,
-    mut body: Vec<u8>,
+    sse: Option<(&SseAttempt, Option<hyper::body::Bytes>)>,
 ) -> (HttpResponseFailure, Option<T>) {
     let status = response.status().as_u16();
     let headers = response.headers().clone();
 
+    let (attempt, prefix) = match sse {
+        Some((attempt, prefix)) => (Some(attempt), prefix),
+        None => (None, None),
+    };
+    let mut body = prefix.map_or_else(Vec::new, |chunk| {
+        chunk[..chunk.len().min(ERROR_BODY_LIMIT)].to_vec()
+    });
     let mut stream = response.bytes_stream();
     let mut body_failure = None;
     let mut body_complete = false;
-    let mut payload_received = headers_received;
+    let mut payload_received = attempt
+        .and_then(SseAttempt::last_chunk)
+        .unwrap_or(headers_received);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    while body.len() < ERROR_BODY_LIMIT {
+    // Only the first 16 KiB participate in classification. An explicitly enabled
+    // capture can retain the rest under the same absolute read deadline. Neither
+    // extra bytes nor their timestamps/errors may change the policy decision.
+    while body.len() < ERROR_BODY_LIMIT || attempt.is_some_and(SseAttempt::capturing) {
+        let diagnostic_only = body.len() == ERROR_BODY_LIMIT;
         let chunk = match tokio::time::timeout_at(deadline, stream.next()).await {
             Ok(Some(Ok(chunk))) => chunk,
             Ok(Some(Err(error))) => {
+                if let Some(attempt) = attempt {
+                    attempt.boundary("bodyError");
+                }
+                if diagnostic_only {
+                    break;
+                }
                 body_failure = Some(reqwest_body_error_to_pure(error));
                 break;
             }
             Ok(None) => {
-                body_complete = true;
+                if let Some(attempt) = attempt {
+                    attempt.eof();
+                }
+                body_complete = !diagnostic_only;
                 break;
             }
             Err(error) => {
+                if let Some(attempt) = attempt {
+                    attempt.boundary("bodyDeadline");
+                }
+                if diagnostic_only {
+                    break;
+                }
                 body_failure = Some(
                     transport_failure(stage, "error response body read deadline exceeded")
                         .with_source(error)
@@ -141,7 +168,14 @@ async fn read_error_body<T>(
                 break;
             }
         };
-        payload_received = ErrorObservedAt::now();
+        let received = ErrorObservedAt::now();
+        if let Some(attempt) = attempt {
+            attempt.chunk(&chunk, received);
+        }
+        if diagnostic_only {
+            continue;
+        }
+        payload_received = received;
         let remaining = ERROR_BODY_LIMIT - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
     }
@@ -252,38 +286,23 @@ pub async fn sse_frames(
     request_timeout: Duration,
     binding: Option<ErrorPolicyBinding<'_>>,
 ) -> Result<BoxStream<'static, Result<RawSseFrame>>> {
+    let (client, request) = request.build_split();
+    let request = request.map_err(reqwest_error_to_pure)?;
+    let attempt = SseAttempt::new(&request, 0);
+    send_sse(&client, request, request_timeout, binding, attempt).await
+}
+
+/// Send the same built request that was inspected by `SseAttempt::new`.
+pub async fn send_sse(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    request_timeout: Duration,
+    binding: Option<ErrorPolicyBinding<'_>>,
+    attempt: Arc<SseAttempt>,
+) -> Result<BoxStream<'static, Result<RawSseFrame>>> {
     let policy = binding
         .map(|b| SsePolicy::for_wire(b.wire_api, b.endpoint))
         .unwrap_or_default();
-    let (response, diagnostics) = send_stream_request(request, request_timeout).await?;
-    let headers_received = ErrorObservedAt::now();
-    let (response, prefix) = validate_stream_response(
-        response,
-        request_timeout,
-        policy,
-        binding,
-        &diagnostics,
-        headers_received,
-    )
-    .await?;
-    Ok(frame_response(
-        response,
-        prefix,
-        policy,
-        diagnostics,
-        headers_received,
-    ))
-}
-
-async fn send_stream_request(
-    request: reqwest::RequestBuilder,
-    request_timeout: Duration,
-) -> Result<(reqwest::Response, Arc<RequestDiagnostics>)> {
-    // Inspect the built request once using reqwest's sensitive-header flags. This context
-    // belongs only to this send/stream and is never logged, cached globally or Debug-derived.
-    let (client, request) = request.build_split();
-    let request = request.map_err(reqwest_error_to_pure)?;
-    let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
     let response = tokio::time::timeout(request_timeout, client.execute(request))
         .await
         .map_err(|error| {
@@ -294,8 +313,24 @@ async fn send_stream_request(
             .with_source(error)
         })?
         .map_err(reqwest_error_to_pure)?;
-
-    Ok((response, diagnostics))
+    let headers_received = ErrorObservedAt::now();
+    attempt.headers(&response, headers_received);
+    let (response, prefix) = validate_stream_response(
+        response,
+        request_timeout,
+        policy,
+        binding,
+        &attempt,
+        headers_received,
+    )
+    .await?;
+    Ok(frame_response(
+        response,
+        prefix,
+        policy,
+        attempt,
+        headers_received,
+    ))
 }
 
 async fn validate_stream_response(
@@ -303,7 +338,7 @@ async fn validate_stream_response(
     request_timeout: Duration,
     policy: SsePolicy,
     binding: Option<ErrorPolicyBinding<'_>>,
-    diagnostics: &RequestDiagnostics,
+    attempt: &SseAttempt,
     headers_received: ErrorObservedAt,
 ) -> Result<(reqwest::Response, Option<hyper::body::Bytes>)> {
     let is_sse = match response.headers().get(CONTENT_TYPE) {
@@ -320,7 +355,7 @@ async fn validate_stream_response(
         && policy.probe_unlabelled_body
         && response.status() == reqwest::StatusCode::OK
     {
-        tokio::time::timeout(request_timeout, response.chunk())
+        let chunk = tokio::time::timeout(request_timeout, response.chunk())
             .await
             .map_err(|error| {
                 transport_failure(
@@ -329,7 +364,13 @@ async fn validate_stream_response(
                 )
                 .with_source(error)
             })?
-            .map_err(reqwest_body_error_to_pure)?
+            .map_err(reqwest_body_error_to_pure)?;
+        if let Some(bytes) = &chunk {
+            attempt.chunk(bytes, ErrorObservedAt::now());
+        } else {
+            attempt.eof();
+        }
+        chunk
     } else {
         None
     };
@@ -354,12 +395,10 @@ async fn validate_stream_response(
             response,
             binding,
             ProviderFailureStage::Request,
-            Some(diagnostics),
+            Some(&attempt.diagnostics),
             headers_received,
             |_| (),
-            prefix.map_or_else(Vec::new, |chunk| {
-                chunk[..chunk.len().min(ERROR_BODY_LIMIT)].to_vec()
-            }),
+            Some((attempt, prefix)),
         )
         .await
         .0
@@ -374,30 +413,32 @@ fn frame_response(
     response: reqwest::Response,
     prefix: Option<hyper::body::Bytes>,
     policy: SsePolicy,
-    diagnostics: Arc<RequestDiagnostics>,
+    attempt: Arc<SseAttempt>,
     headers_received: ErrorObservedAt,
 ) -> BoxStream<'static, Result<RawSseFrame>> {
-    let request_id = request_id(response.headers()).map(|id| diagnostics.redact_text(id));
+    let request_id = attempt.request_id();
     let header_retry = ObservedRetry::from_headers(response.headers(), headers_received);
     // The framer can retain a chunk across polls when it contains multiple events.
     // All those frames inherit the time that chunk was read from the HTTP body.
-    let chunk_received = Arc::new(Mutex::new(headers_received));
-    let body = observed_body(
+    let body = futures::stream::iter(prefix.into_iter().map(Ok)).chain(observed_body(
         response,
-        prefix,
-        diagnostics.clone(),
+        attempt.clone(),
         request_id.clone(),
-        chunk_received.clone(),
-    );
+    ));
     let stream = sse_stream::SseByteStream::new(sse_limit::bounded(body, request_id.clone()));
+    let marker = attempt.clone();
     stream
         .take_while(move |event| {
-            futures::future::ready(!event.as_ref().is_ok_and(|event| policy.ends_stream(event)))
+            let end = event.as_ref().is_ok_and(|event| policy.ends_stream(event));
+            if end {
+                marker.boundary("endMarker");
+            }
+            futures::future::ready(!end)
         })
         .filter_map(move |event| {
-            let diagnostics = diagnostics.clone();
+            let diagnostics = attempt.diagnostics.clone();
             let request_id = request_id.clone();
-            let observed_at = *chunk_received.lock().expect("SSE receive clock");
+            let observed_at = attempt.last_chunk().unwrap_or(headers_received);
             async move {
                 match event {
                     Ok(event) if policy.skip_marker(&event) => None,
@@ -446,40 +487,44 @@ fn frame_response(
 
 fn observed_body(
     response: reqwest::Response,
-    prefix: Option<hyper::body::Bytes>,
-    transport_diagnostics: Arc<RequestDiagnostics>,
+    attempt: Arc<SseAttempt>,
     body_request_id: Option<String>,
-    record_chunk_time: Arc<Mutex<ErrorObservedAt>>,
 ) -> impl futures::Stream<Item = Result<hyper::body::Bytes>> + Send + 'static {
     let version = response.version();
     let status = response.status().as_u16();
     let started = std::time::Instant::now();
-    let mut received_bytes = 0_u64;
-    let chunks = futures::stream::iter(prefix.into_iter().map(Ok)).chain(response.bytes_stream());
-    chunks.map(move |chunk| match chunk {
-        Ok(chunk) => {
-            *record_chunk_time.lock().expect("SSE receive clock") = ErrorObservedAt::now();
-            received_bytes = received_bytes.saturating_add(chunk.len() as u64);
-            Ok(chunk)
-        }
-        Err(error) => {
-            let timed_out = error.is_timeout();
-            let mut error = reqwest_body_error_to_pure(error);
-            if let PureError::Provider(failure) = &mut error {
-                failure.context.stage = pl_protocol::ProviderFailureStage::Stream;
-                failure.context.request_id = body_request_id.clone();
-                // A successful response status is diagnostic context, not the cause of
-                // a locally expired stream deadline. Keep the status for other body failures.
-                failure.http_status = (!timed_out).then_some(status);
-                failure.message.push_str(&format!(
-                    "; version={version:?}; received_bytes={received_bytes}; read_elapsed_ms={}; request_id={}",
-                    started.elapsed().as_millis(),
-                    body_request_id.as_deref().unwrap_or("unknown"),
-                ));
+    let mut chunks = response.bytes_stream();
+    futures::stream::poll_fn(move |cx| {
+        let Some(chunk) = std::task::ready!(chunks.poll_next_unpin(cx)) else {
+            attempt.eof();
+            return std::task::Poll::Ready(None);
+        };
+        std::task::Poll::Ready(Some(match chunk {
+            Ok(chunk) => {
+                attempt.chunk(&chunk, ErrorObservedAt::now());
+                Ok(chunk)
             }
-            transport_diagnostics.redact_error(&mut error);
-            Err(error)
-        }
+            Err(error) => {
+                attempt.boundary("bodyError");
+                let timed_out = error.is_timeout();
+                let mut error = reqwest_body_error_to_pure(error);
+                if let PureError::Provider(failure) = &mut error {
+                    failure.context.stage = pl_protocol::ProviderFailureStage::Stream;
+                    failure.context.request_id = body_request_id.clone();
+                    // A successful response status is diagnostic context, not the cause of
+                    // a locally expired stream deadline. Keep the status for other body failures.
+                    failure.http_status = (!timed_out).then_some(status);
+                    let received_bytes = attempt.received_bytes();
+                    failure.message.push_str(&format!(
+                        "; version={version:?}; received_bytes={received_bytes}; read_elapsed_ms={}; request_id={}",
+                        started.elapsed().as_millis(),
+                        body_request_id.as_deref().unwrap_or("unknown"),
+                    ));
+                }
+                attempt.diagnostics.redact_error(&mut error);
+                Err(error)
+            }
+        }))
     })
 }
 

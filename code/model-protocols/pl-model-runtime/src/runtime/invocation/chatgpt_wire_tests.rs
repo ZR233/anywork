@@ -826,3 +826,251 @@ async fn chat_affinity_uses_scoped_headers_without_a_body_key() {
     assert_eq!(ids[0].0, ids[1].0);
     assert_ne!(ids[0].1, ids[1].1);
 }
+
+fn captured_body(request: &str) -> serde_json::Value {
+    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+/// Sends one production request through the real encoder and returns its captured outbound body.
+async fn captured_completion_body(
+    runtime: &ModelRuntime,
+    listener: &TcpListener,
+    request: CompletionRequest,
+) -> serde_json::Value {
+    let (response, recorded) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            runtime.complete(request, ModelInvocationContext::default()),
+            record(listener, false),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+    captured_body(&recorded)
+}
+
+/// One completed step: the frozen assistant output plus the tool result it produced.
+fn multi_step_request(source_isolation: Option<String>, result_call_id: &str) -> CompletionRequest {
+    use crate::completion::{
+        ModelContextItem, ResponsesContextItem, ResponsesContextItemKind, ToolCallKind,
+        ToolCallRecord, ToolResultRecord,
+    };
+
+    let mut request = prompt();
+    request.tools = vec![crate::completion::tool_definition_to_spec(
+        &pl_agent_tool::ToolDefinition::json(
+            "lookup",
+            "lookup",
+            serde_json::json!({"type": "object", "properties": {"q": {"type": "string"}}}),
+        )
+        .unwrap(),
+        crate::completion::ToolCallPolicy::DirectOnly,
+    )];
+    let assistant = Message {
+        role: MessageRole::Assistant,
+        content: MessageContent::text(""),
+        presentation: Default::default(),
+        reasoning_content: None,
+        tool_calls: Some(vec![ToolCallRecord {
+            item_id: "item-lookup".into(),
+            call_id: "call-lookup".into(),
+            name: "lookup".into(),
+            kind: ToolCallKind::Function,
+            arguments: serde_json::json!({"q": "task"}),
+            caller: None,
+        }]),
+        tool_result: None,
+        metadata: Default::default(),
+    };
+    let result = Message {
+        role: MessageRole::Tool,
+        content: MessageContent::text("found"),
+        presentation: Default::default(),
+        reasoning_content: None,
+        tool_calls: None,
+        tool_result: Some(ToolResultRecord {
+            data: None,
+            item_id: "item-lookup".into(),
+            call_id: result_call_id.into(),
+            name: "lookup".into(),
+            kind: ToolCallKind::Function,
+        }),
+        metadata: Default::default(),
+    };
+    let reasoning = ResponsesContextItem {
+        kind: ResponsesContextItemKind::Reasoning,
+        value: serde_json::json!({
+            "type": "reasoning", "id": "rs-1", "encrypted_content": "opaque", "status": "completed"
+        }),
+    };
+    let semantic: Vec<ModelContextItem> = vec![reasoning.into(), assistant.into()];
+    request.input.extend(semantic.clone());
+    request.input.push(result.into());
+    request.replay_spans = vec![crate::completion::replay::ReplaySpan {
+        start: 1,
+        semantic,
+        output: vec![
+            serde_json::json!({
+                "type": "reasoning", "id": "rs-1", "encrypted_content": "opaque", "status": "completed"
+            }),
+            serde_json::json!({
+                "type": "function_call", "id": "item-lookup", "call_id": "call-lookup",
+                "name": "lookup", "arguments": "{\"q\":\"task\"}", "status": "completed"
+            }),
+        ],
+        source_isolation,
+    }];
+    request
+}
+
+#[tokio::test]
+async fn siwc_tool_controls_follow_declared_tools_and_explicit_selection() {
+    let schema = serde_json::json!({"type": "object", "properties": {}});
+    let function_tool = || {
+        crate::completion::tool_definition_to_spec(
+            &pl_agent_tool::ToolDefinition::json("lookup", "lookup", schema.clone()).unwrap(),
+            crate::completion::ToolCallPolicy::DirectOnly,
+        )
+    };
+    let web_search_tool = || crate::completion::ToolSpec::WebSearch {
+        options: crate::completion::HostedWebSearchOptions::OpenAi {
+            external_web_access: false,
+            indexed_web_access: None,
+            filters: None,
+            user_location: None,
+            search_context_size: None,
+            search_content_types: None,
+        },
+    };
+    // (subscription, declared tools, explicit tool_choice, explicit parallel, expected wire)
+    for (subscription, tools, tool_choice, parallel, expected_choice, expected_parallel) in [
+        (true, Vec::new(), None, None, None, None),
+        (true, Vec::new(), Some("none"), None, Some("none"), None),
+        (true, Vec::new(), None, Some(true), None, Some(true)),
+        (
+            true,
+            vec![function_tool()],
+            None,
+            None,
+            Some("auto"),
+            Some(false),
+        ),
+        (
+            true,
+            vec![web_search_tool()],
+            None,
+            None,
+            Some("auto"),
+            Some(false),
+        ),
+        (false, Vec::new(), None, None, Some("auto"), Some(false)),
+    ] {
+        let declares_tools = !tools.is_empty();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, mut runtime) = wire_fixture(subscription, &listener);
+        if !subscription {
+            runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+        }
+        if tools
+            .iter()
+            .any(|tool| matches!(tool, crate::completion::ToolSpec::WebSearch { .. }))
+        {
+            runtime.model.spec.capabilities.web_search = true;
+            runtime
+                .endpoint
+                .service_capabilities
+                .web_search
+                .hosted_responses = true;
+        }
+        let mut request = prompt();
+        request.tools = tools;
+        if let Some(choice) = tool_choice {
+            request.tool_choice = choice.to_owned();
+        }
+        if let Some(parallel) = parallel {
+            request.parallel_tool_calls = parallel;
+        }
+        let body = captured_completion_body(&runtime, &listener, request).await;
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(
+            body.get("tools").is_some()
+                || input.iter().any(|item| item["type"] == "additional_tools"),
+            declares_tools,
+            "{expected_choice:?}/{expected_parallel:?}"
+        );
+        assert_eq!(
+            body.get("tool_choice").cloned(),
+            expected_choice.map(serde_json::Value::from)
+        );
+        assert_eq!(
+            body.get("parallel_tool_calls").cloned(),
+            expected_parallel.map(serde_json::Value::from)
+        );
+    }
+}
+
+#[tokio::test]
+async fn siwc_multi_step_history_pairs_calls_with_results_and_replays_bound_encrypted_reasoning() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    let isolation =
+        crate::runtime::binding_cache_namespace(runtime.account_id(), runtime.endpoint());
+    let body = captured_completion_body(
+        &runtime,
+        &listener,
+        multi_step_request(Some(isolation.clone()), "call-lookup"),
+    )
+    .await;
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[0]["type"], "additional_tools");
+    assert_eq!(input[1]["role"], "user");
+    assert_eq!(input[2]["type"], "reasoning");
+    assert_eq!(input[2]["encrypted_content"], "opaque");
+    let calls: Vec<_> = input
+        .iter()
+        .filter(|item| item["type"] == "function_call")
+        .collect();
+    let outputs: Vec<_> = input
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(calls[0]["call_id"], "call-lookup");
+    assert_eq!(outputs[0]["call_id"], calls[0]["call_id"]);
+    assert_eq!(
+        outputs[0]["output"],
+        serde_json::json!([{"type": "input_text", "text": "found"}])
+    );
+
+    // Provenance and pairing are enforced before any byte reaches the endpoint.
+    for (label, request, config_error) in [
+        (
+            "foreign owner",
+            multi_step_request(Some("other-account".into()), "call-lookup"),
+            true,
+        ),
+        (
+            "unknown provenance",
+            multi_step_request(None, "call-lookup"),
+            true,
+        ),
+        (
+            "mismatched result",
+            multi_step_request(Some(isolation), "call-other"),
+            false,
+        ),
+    ] {
+        let failure = tokio::select! {
+            result = runtime.complete(request, ModelInvocationContext::default()) =>
+                result.unwrap_err(),
+            _ = listener.accept() => panic!("{label} request reached the server"),
+        };
+        if config_error {
+            assert!(
+                matches!(*failure.source, PureError::ConfigError(_)),
+                "{label}"
+            );
+        }
+    }
+}

@@ -18,22 +18,49 @@ impl From<StringOrNumber> for String {
     }
 }
 
+// Only optional fields of an already identified error are best-effort. A bad
+// hint must not discard a valid code, or vice versa. Keep envelope parsing strict.
+fn optional_field<'de, D, T>(input: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let raw = Value::deserialize(input)?;
+    Ok(serde_json::from_value(raw).ok())
+}
+
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct ErrorFields {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "optional_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub code: Option<StringOrNumber>,
     #[serde(rename = "type")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "optional_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub error_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "optional_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "optional_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub param: Option<StringOrNumber>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_code: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "optional_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub retry_after_ms: Option<StringOrNumber>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<Value>,

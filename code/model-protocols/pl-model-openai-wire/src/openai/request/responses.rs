@@ -141,8 +141,10 @@ pub(super) struct ResponsesRequestBody {
     model: String,
     input: Vec<ResponsesInputItem>,
     stream: bool,
-    tool_choice: String,
-    parallel_tool_calls: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_tool_calls: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<ResponsesTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,12 +180,12 @@ impl ResponsesRequestBody {
                 }],
             ));
         }
-        if chatgpt
+        let declares_local_tools = chatgpt
             && request
                 .tools
                 .iter()
-                .any(|tool| matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. }))
-        {
+                .any(|tool| matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. }));
+        if declares_local_tools {
             let projected_tools = project_tools(request.tools.iter().filter(|tool| {
                 matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. })
             }))?;
@@ -334,6 +336,9 @@ impl ResponsesRequestBody {
         )?;
         let tools = (!tools.is_empty()).then_some(tools);
 
+        // SIWC declares local tools in input, not in the top-level tools list.
+        let omit_tool_defaults = chatgpt && !declares_local_tools && tools.is_none();
+
         let mut include = Vec::new();
         if model.capabilities.reasoning && (chatgpt || options.include_encrypted_reasoning) {
             include.push("reasoning.encrypted_content".to_owned());
@@ -360,8 +365,10 @@ impl ResponsesRequestBody {
                 .unwrap_or_else(|| model.metadata.model_id.clone()),
             input,
             stream: true,
-            tool_choice: request.tool_choice.clone(),
-            parallel_tool_calls: request.parallel_tool_calls,
+            tool_choice: (!omit_tool_defaults || request.tool_choice != "auto")
+                .then(|| request.tool_choice.clone()),
+            parallel_tool_calls: (!omit_tool_defaults || request.parallel_tool_calls)
+                .then_some(request.parallel_tool_calls),
             tools,
             temperature: request.temperature,
             store: false,

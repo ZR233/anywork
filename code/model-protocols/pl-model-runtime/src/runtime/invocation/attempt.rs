@@ -33,6 +33,8 @@ impl StreamAttempt {
 
 pub(super) struct StreamAttemptExecution<'a> {
     pub transport: crate::protocol::ConnectionMode,
+    pub logical_id: &'a str,
+    pub retry: u32,
     pub trace: Option<CompletionTraceContext>,
     pub inference_timer: &'a InferenceTimer,
     pub current: Option<&'a mut crate::runtime::current::CurrentProducer>,
@@ -80,8 +82,10 @@ impl ModelRuntime {
             self.run_budget.as_ref(),
         );
 
+        let (logical_id, generation, retry) =
+            (execution.logical_id, execution.generation, execution.retry);
         let opened = execution.open(self, body, context, &dispatch).await;
-        let attempt = execution
+        let mut attempt = execution
             .collect(
                 opened,
                 context,
@@ -91,6 +95,19 @@ impl ModelRuntime {
             )
             .await;
         finish_attempt(&attempt, &dispatch);
+        if let Err(failure) = &mut attempt.result
+            && !failure.is_cancelled()
+            && let Some(http) = dispatch.http.into_inner()
+        {
+            http.failed(
+                failure,
+                context,
+                logical_id,
+                generation,
+                retry,
+                attempt.replay_safe,
+            );
+        }
         attempt
     }
 }
@@ -224,6 +241,7 @@ fn track_events(
         .map({
             let inference_timer = inference_timer.clone();
             let telemetry = dispatch.telemetry.clone();
+            let http = dispatch.http.get().map(|http| http.exchange.clone());
             let mut first_output_observed = false;
             let mut progress = crate::runtime::thread_model::progress::ProgressProjection::new(
                 context.stream.clone(),
@@ -244,6 +262,11 @@ fn track_events(
                 }
                 if let Ok(event) = &event {
                     inference_timer.observe(event);
+                    if let Some(http) = &http
+                        && !matches!(event, crate::stream::event::ModelStreamEvent::Failed { .. })
+                    {
+                        http.event(event.first_output_source().is_some());
+                    }
                     if let Some(telemetry) = &telemetry {
                         if !first_output_observed {
                             let source = match event.first_output_source() {

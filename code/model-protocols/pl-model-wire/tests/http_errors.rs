@@ -519,3 +519,113 @@ async fn unlabelled_responses_first_chunk_uses_the_supplied_deadline() {
     assert!(failure.message.contains("first chunk deadline"));
     assert!(is_timeout_failure(&failure));
 }
+
+#[test]
+fn undecodable_http_error_bodies_keep_the_status_decision_and_wait_hint() {
+    use pl_model_wire::protocol::WireApi;
+    use pl_model_wire::provider_error::{
+        ClassifiedProviderError, ErrorDecodeError, ErrorObservedAt, ErrorPolicyBinding,
+        ObservedRetry, ProviderErrorContext, ProviderErrorEntry, ProviderErrorInput,
+        ProviderErrorPolicy, StreamFrameContext,
+    };
+    use pl_model_wire::transport::response_failure;
+    use pl_protocol::ProviderFailureStage;
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    #[derive(Debug)]
+    struct Undecodable;
+
+    impl ProviderErrorPolicy for Undecodable {
+        fn decode_error(
+            &self,
+            input: ProviderErrorInput<'_>,
+        ) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
+            // The status-only retry stays with the policy; an unreadable body is structural.
+            if input.payload.is_some() {
+                Err(ErrorDecodeError::Structure("fixture envelope"))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    let observed_at = ErrorObservedAt::now();
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_static("30"));
+    let policy = Undecodable;
+    let binding = Some(ErrorPolicyBinding {
+        policy: &policy,
+        wire_api: WireApi::Responses,
+        endpoint: None,
+    });
+    let http = |status| {
+        response_failure(
+            binding,
+            br#"{"error":42}"#,
+            &ProviderErrorContext {
+                stage: ProviderFailureStage::Request,
+                request_id: None,
+                http_status: Some(status),
+                observed_at,
+                header_retry: ObservedRetry::from_headers(&headers, observed_at),
+                redact: &str::to_owned,
+            },
+        )
+    };
+
+    let failed = http(503);
+    assert_eq!(failed.kind, ProviderFailureKind::ServiceBusy);
+    assert_eq!(
+        failed.retry,
+        RetryDisposition::Retryable {
+            retry_after_ms: Some(30_000)
+        }
+    );
+    assert_eq!(failed.http_status, Some(503));
+    assert!(
+        failed
+            .sources()
+            .any(|source| source.is::<ErrorDecodeError>())
+    );
+
+    // A successful response carries no HTTP failure evidence.
+    let succeeded = http(200);
+    assert_eq!(succeeded.kind, ProviderFailureKind::Protocol);
+    assert_eq!(succeeded.retry, RetryDisposition::Permanent);
+
+    // An established stream keeps reporting the structural failure.
+    let streamed = StreamFrameContext {
+        policy: &policy,
+        entry: ProviderErrorEntry::Sse,
+        event_name: Some("error"),
+        wire_api: WireApi::Responses,
+        endpoint: None,
+        failure: ProviderErrorContext {
+            stage: ProviderFailureStage::Stream,
+            request_id: None,
+            http_status: None,
+            observed_at,
+            header_retry: ObservedRetry::Absent,
+            redact: &str::to_owned,
+        },
+    }
+    .decode_failure(&serde_json::json!({"error": 42}))
+    .expect("a malformed error frame must fail");
+    assert_eq!(streamed.kind, ProviderFailureKind::Protocol);
+    assert_eq!(streamed.retry, RetryDisposition::Permanent);
+}
+
+#[test]
+fn redaction_keeps_provider_line_breaks_and_masks_keys() {
+    use pl_model_wire::provider_error::redact_secret_like_values;
+
+    assert_eq!(
+        redact_secret_like_values("first line\nsecond line\nkey sk-abcdefghijklmnop"),
+        "first line\nsecond line\nkey [REDACTED_API_KEY]"
+    );
+    // Repeated separators stay intact and never hide the token that follows them.
+    assert_eq!(
+        redact_secret_like_values("key  sk-abcdefghijklmnop\t sk_abcdefghijklmnop"),
+        "key  [REDACTED_API_KEY]\t [REDACTED_API_KEY]"
+    );
+}
