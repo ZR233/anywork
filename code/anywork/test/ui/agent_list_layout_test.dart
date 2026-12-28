@@ -411,7 +411,13 @@ void main() {
           final status = find.descendant(of: row, matching: find.text(label));
           expect(status, findsOneWidget, reason: label);
           expect(tester.widget<Text>(status).semanticsLabel, label);
-          expect(find.bySemanticsLabel(RegExp('Executor · ACP')), findsWidgets);
+          // 第二行只展示已知角色：该 fixture 没有对端上报模型，
+          // 也不得用协议名补齐。
+          final subtitle = find.byKey(StudioDriverKeys.agentModel(threadId));
+          expect(subtitle, findsOneWidget, reason: label);
+          final subtitleText = tester.widget<Text>(subtitle).data ?? '';
+          expect(subtitleText, contains('Executor'), reason: label);
+          expect(subtitleText, isNot(contains('ACP')), reason: label);
           expect(
             find.byKey(StudioDriverKeys.agentStop(threadId)),
             findsNothing,

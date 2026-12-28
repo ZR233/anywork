@@ -239,7 +239,7 @@ void runAcpWaitDesktop({required bool fiveChildren}) {
             .members
             .firstWhere((row) => !row.current);
         await tester.tap(
-          find.byKey(StudioDriverKeys.agentTaskSummary(member.threadId)),
+          find.byKey(ValueKey('agent-details-${member.threadId}')),
         );
         final details = find.byType(AgentInfoPanelView);
         await scene.until(

@@ -352,7 +352,7 @@ void main() {
             Consumer(
               builder: (_, ref, _) => SessionHeader(
                 state: ref.watch(headerViewProvider),
-                onOpenAgents: () => workspace.currentState!.openAgentList(),
+                onOpenAgents: () => workspace.currentState!.toggleAgentList(),
               ),
             ),
             Expanded(
@@ -382,6 +382,14 @@ void main() {
     );
     expect(tester.widget<StatusBarButton>(_entry).selected, isFalse);
     expect(transport.reads, isEmpty);
+
+    // 列表可见时再点顶栏收起右栏，再点重新显示列表。
+    await tester.tap(header);
+    await tester.pump();
+    expect(find.byType(SubagentList), findsNothing);
+    await tester.tap(header);
+    await tester.pump();
+    expect(find.byType(SubagentList), findsOneWidget);
 
     await tester.tap(_entry);
     await tester.pump();
@@ -1218,9 +1226,8 @@ void main() {
       expect(initial.threadId, member.threadId);
       expect(find.text(member.task), findsOneWidget);
 
-      await tester.tap(
-        find.byKey(StudioDriverKeys.agentTaskSummary('thread-main')),
-      );
+      // 当前成员行不进入会话；行尾信息按钮单独打开详情。
+      await tester.tap(find.byKey(const ValueKey('agent-details-thread-main')));
       await tester.pump();
       expect(find.text(member.task), findsNothing);
       expect(transport.reads, hasLength(1));
@@ -1341,7 +1348,9 @@ void main() {
       expect(current.model, 'gpt-6.2-sol');
       expect(current.action, CatAction.read);
       expect(find.text(summary), findsNothing);
-      await tester.tap(find.text(member.task));
+      await tester.tap(
+        find.byKey(ValueKey('agent-details-${member.threadId}')),
+      );
       await tester.pump();
       expect(find.text(summary), findsOneWidget);
       expect(client.selection.state.selectedThreadId, 'thread-main');
@@ -1357,7 +1366,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Late child'), findsNothing);
       expect(find.text(summary), findsNothing);
-      await tester.tap(find.text(member.task));
+      await tester.tap(
+        find.byKey(ValueKey('agent-details-${member.threadId}')),
+      );
       await tester.pump();
       transport.reads.last.reply.complete(
         _native(threadId: member.threadId, name: 'Focused child', child: true),

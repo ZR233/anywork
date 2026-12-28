@@ -443,9 +443,11 @@ SubagentList _members() {
     int id,
     String role,
     String task,
-    String model, {
+    String? model, {
     SubagentStatus status = SubagentStatus.running,
     String? summary,
+    bool current = false,
+    ({String sessionId, String agentId})? acpIdentity,
   }) => SubagentRowData(
     threadId: 'thread-$id',
     appearance: catAppearance('search', 'agent-$id'),
@@ -454,69 +456,89 @@ SubagentList _members() {
     model: model,
     status: status,
     summary: summary,
+    current: current,
+    acpIdentity: acpIdentity,
     updatedAt: DateTime(2026, 12, 25, 10, 32),
   );
-  return SubagentList(
-    currentDetails: AgentInfoPanelView(data: _nativeRoot, onRefresh: () {}),
-    childDetails: (row, overview) => AgentInfoPanelView(
-      memberOverview: overview,
-      onRefresh: () {},
-      data: NativeAgentInfoViewData(
-        name: row.role,
-        role: row.role,
-        isChild: true,
-        isLive: row.status != SubagentStatus.closed,
-        status: row.status == SubagentStatus.closed ? '历史' : '实时',
-        isLoading: false,
-        errorMessage: null,
-        modelName: row.model,
-        modelRouteFrozen: true,
-        workspaceMode: 'directory',
-        projectRoot: '/workspace/search',
-        prompt: AgentPromptBlockViewData(
-          label: '系统指令',
-          content: '在项目目录中完成「${row.task}」，记录验证结果并向主智能体汇报。',
-        ),
+  final rows = <SubagentRowData>[
+    SubagentRowData(
+      threadId: 'root',
+      appearance: catAppearance('search', 'root'),
+      root: true,
+      task: '优化文件搜索',
+      model: _nativeRoot.modelName,
+      modelIdentity: (
+        account: _nativeRoot.account!,
+        model: _nativeRoot.modelId!,
+        effort: _nativeRoot.effort,
       ),
+      role: 'root',
+      status: SubagentStatus.running,
+      updatedAt: DateTime(2026, 12, 25),
     ),
-    onOpen: (_) {},
-    data: SubagentListData([
-      SubagentRowData(
-        threadId: 'root',
-        appearance: catAppearance('search', 'root'),
-        current: true,
-        root: true,
-        task: '优化文件搜索',
-        model: _nativeRoot.modelName,
-        modelIdentity: (
-          account: _nativeRoot.account!,
-          model: _nativeRoot.modelId!,
-          effort: _nativeRoot.effort,
+    member(
+      17,
+      'explorer',
+      '梳理文件搜索入口',
+      'GLM-5',
+      summary: '已找到文件树和最近打开列表两个入口，正在核对两边的筛选规则。',
+    ),
+    member(
+      5,
+      'executor',
+      '实现拼音匹配',
+      'GPT-5.4',
+      summary: '全拼匹配已经接入，正在为文件名补充首字母索引。',
+      current: true,
+    ),
+    // ACP 子智能体：模型已知与对端未报告各一行。
+    member(
+      21,
+      'explorer',
+      '核对协议配置',
+      'Claude 4.5 Sonnet',
+      acpIdentity: (sessionId: 'search', agentId: 'agent-21'),
+    ),
+    member(
+      22,
+      'reviewer',
+      '整理宿主指令',
+      null,
+      acpIdentity: (sessionId: 'search', agentId: 'agent-22'),
+    ),
+    member(4, 'worktree_executor', '接入搜索快捷键', 'Kimi K2'),
+    member(15, 'reviewer', '核对回归用例', 'GPT-5.4'),
+    member(1, '测试者', '确认索引更新方式', 'Kimi K2', status: SubagentStatus.input),
+    member(11, '文档作者', '编写使用说明', 'GLM-5', status: SubagentStatus.idle),
+    member(18, 'explorer', '检查索引缓存', 'GLM-5', status: SubagentStatus.closed),
+  ];
+  Widget panel(SubagentRowData row, {MemberOverviewBuilder? overview}) =>
+      AgentInfoPanelView(
+        memberOverview: overview,
+        onRefresh: () {},
+        data: NativeAgentInfoViewData(
+          name: row.role,
+          role: row.role,
+          isChild: true,
+          isLive: row.status != SubagentStatus.closed,
+          status: row.status == SubagentStatus.closed ? '历史' : '实时',
+          isLoading: false,
+          errorMessage: null,
+          modelName: row.model,
+          modelRouteFrozen: true,
+          workspaceMode: 'directory',
+          projectRoot: '/workspace/search',
+          prompt: AgentPromptBlockViewData(
+            label: '系统指令',
+            content: '在项目目录中完成「${row.task}」，记录验证结果并向主智能体汇报。',
+          ),
         ),
-        role: 'root',
-        status: SubagentStatus.running,
-        updatedAt: DateTime(2026, 12, 25),
-      ),
-      member(
-        17,
-        'explorer',
-        '梳理文件搜索入口',
-        'GLM-5',
-        summary: '已找到文件树和最近打开列表两个入口，正在核对两边的筛选规则。',
-      ),
-      member(
-        5,
-        'executor',
-        '实现拼音匹配',
-        'GPT-5.4',
-        summary: '全拼匹配已经接入，正在为文件名补充首字母索引。',
-      ),
-      member(4, 'worktree_executor', '接入搜索快捷键', 'Kimi K2'),
-      member(15, 'reviewer', '核对回归用例', 'GPT-5.4'),
-      member(1, '测试者', '确认索引更新方式', 'Kimi K2', status: SubagentStatus.input),
-      member(11, '文档作者', '编写使用说明', 'GLM-5', status: SubagentStatus.idle),
-      member(18, 'explorer', '检查索引缓存', 'GLM-5', status: SubagentStatus.closed),
-    ]),
+      );
+  return SubagentList(
+    currentDetails: panel(rows.firstWhere((row) => row.current)),
+    childDetails: (row, overview) => panel(row, overview: overview),
+    onOpen: (_) {},
+    data: SubagentListData(rows),
   );
 }
 

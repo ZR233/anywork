@@ -27,6 +27,58 @@ const _approvalChild = 'thread-child-a';
 const _staleChild = 'thread-child-s';
 const _alternateChild = 'thread-alt-child';
 
+/// 目录里真实存在的成员会话：直达入口必须能把它切过去。
+const _reviewerChild = 'thread-reviewer';
+
+/// 不在本会话成员目录里的来源：只能保留只读标识。
+const _unknownChild = 'thread-child-unknown';
+
+const _reviewerApproval = PendingInteraction(
+  id: 'interaction-r',
+  threadId: _reviewerChild,
+  turnId: 'child-turn-r',
+  kind: InteractionKind.toolApproval,
+  title: 'Review the diff',
+  body: 'The reviewer agent wants to review the diff',
+  payload: ToolApprovalInteractionPayload(
+    toolName: 'shell',
+    arguments: {'command': 'git diff'},
+    workingDirectory: '/tmp',
+  ),
+  revision: 3,
+);
+
+const _unknownApproval = PendingInteraction(
+  id: 'interaction-u',
+  threadId: _unknownChild,
+  turnId: 'child-turn-u',
+  kind: InteractionKind.toolApproval,
+  title: 'Run the cleanup',
+  body: 'The unknown member wants to run a command',
+  payload: ToolApprovalInteractionPayload(
+    toolName: 'shell',
+    arguments: {'command': 'rm -rf build'},
+    workingDirectory: '/tmp',
+  ),
+  revision: 1,
+);
+
+/// 本会话的成员之一，且目录里存在对应会话。
+StudioAgentView _reviewerMember() => StudioAgentView(
+  agentId: _reviewerChild,
+  sessionId: _rootId,
+  parentAgentId: _rootId,
+  threadId: _reviewerChild,
+  role: 'executor',
+  delegationMode: DelegationMode.profile,
+  delegationPreference: DelegationPreference.balanced,
+  task: 'Reviewer member',
+  activity: const NativeStudioAgentActivity(
+    state: WaitingInteractionStudioAgent('child-turn', 'interaction'),
+  ),
+  updatedAt: DateTime.utc(2026, 1, 1),
+);
+
 const _question = PendingInteraction(
   id: 'interaction-q',
   threadId: _questionChild,
@@ -169,6 +221,10 @@ final class _ChildCardTransport extends RecordingDemoTransport {
       ];
 
   List<ChildInteractionSummary> summaries;
+
+  /// 额外的会话成员：只改变成员身份目录，不改变交互集合。
+  List<StudioAgentView> extraMembers = const [];
+
   final List<
     ({
       String host,
@@ -250,9 +306,10 @@ final class _ChildCardTransport extends RecordingDemoTransport {
               sessionId,
               AgentDirectoryState(
                 revision: frame.stamp.revision,
-                values: _members()
-                    .where((member) => member.sessionId == sessionId)
-                    .toList(),
+                values: [
+                  ..._members(),
+                  ...extraMembers,
+                ].where((member) => member.sessionId == sessionId).toList(),
               ),
             ),
             frame.stamp.revision,
@@ -1284,6 +1341,129 @@ void main() {
     );
     expect(fixture.transport.decisions, isEmpty);
     expect(fixture.transport.readCalls, 0);
+    await _close(tester, fixture);
+  });
+
+  testWidgets('来源成员可确认时直达其会话，且不提交任何决议', (tester) async {
+    final fixture = await _fixture(
+      tester,
+      configure: (transport) {
+        transport.extraMembers = [_reviewerMember()];
+        // 首次订阅在选定根会话时就已投递基线，交互集合必须在订阅前排定。
+        transport.summaries = const [
+          ChildInteractionSummary(
+            childThreadId: _reviewerChild,
+            interactionId: 'interaction-r',
+            kind: InteractionKind.toolApproval,
+            revision: 3,
+            interaction: _reviewerApproval,
+          ),
+        ];
+      },
+    );
+    await _pump(tester, fixture);
+    final source = find.byKey(
+      const ValueKey('child-interaction-source-interaction-r'),
+    );
+    await pumpClientUntil(
+      tester,
+      () => source.evaluate().isNotEmpty,
+      'source entry renders',
+    );
+    expect(
+      find.descendant(of: source, matching: find.byType(TextButton)),
+      findsOneWidget,
+      reason: '能确认的来源成员给直达入口',
+    );
+    expect(
+      find.descendant(of: source, matching: find.textContaining('From ')),
+      findsOneWidget,
+      reason: '直达入口仍然说明来源是谁',
+    );
+
+    await tester.tap(
+      find.descendant(of: source, matching: find.byType(TextButton)),
+    );
+    await pumpClientUntil(
+      tester,
+      () =>
+          fixture.graph.client.selection.state.selectedThreadId ==
+          _reviewerChild,
+      'member session selected',
+    );
+    expect(fixture.transport.decisions, isEmpty, reason: '直达来源不提交任何待决交互的决议');
+    expect(fixture.transport.readCalls, 0);
+    await _close(tester, fixture);
+  });
+
+  testWidgets('来源身份无法确认时只保留只读标识', (tester) async {
+    final fixture = await _fixture(
+      tester,
+      configure: (transport) => transport.summaries = const [
+        ChildInteractionSummary(
+          childThreadId: _unknownChild,
+          interactionId: 'interaction-u',
+          kind: InteractionKind.toolApproval,
+          revision: 1,
+          interaction: _unknownApproval,
+        ),
+      ],
+    );
+    await _pump(tester, fixture);
+    await pumpClientUntil(
+      tester,
+      () => find
+          .byKey(StudioDriverKeys.childInteractionCard('interaction-u'))
+          .evaluate()
+          .isNotEmpty,
+      'unknown source card renders',
+    );
+    expect(
+      find.byKey(const ValueKey('child-interaction-source-interaction-u')),
+      findsNothing,
+      reason: '无法确认成员身份时不给出直达入口',
+    );
+    expect(find.text('From $_unknownChild'), findsOneWidget);
+    await _close(tester, fixture);
+  });
+
+  testWidgets('来源会话打不开时保留提示且不切换会话', (tester) async {
+    final fixture = await _fixture(
+      tester,
+      configure: (transport) => transport.summaries = const [
+        ChildInteractionSummary(
+          childThreadId: _questionChild,
+          interactionId: 'interaction-q',
+          kind: InteractionKind.userInput,
+          revision: 4,
+          interaction: _question,
+        ),
+      ],
+    );
+    await _pump(tester, fixture);
+    final source = find.byKey(
+      const ValueKey('child-interaction-source-interaction-q'),
+    );
+    await pumpClientUntil(
+      tester,
+      () => source.evaluate().isNotEmpty,
+      'source entry renders',
+    );
+    await tester.tap(
+      find.descendant(of: source, matching: find.byType(TextButton)),
+    );
+    await pumpClientUntil(
+      tester,
+      () => find.byType(SnackBar).evaluate().isNotEmpty,
+      'failure hint visible',
+    );
+    expect(find.textContaining(_questionChild), findsOneWidget);
+    expect(
+      fixture.graph.client.selection.state.selectedThreadId,
+      _rootId,
+      reason: '打不开来源会话时不切换当前会话',
+    );
+    expect(fixture.transport.decisions, isEmpty);
     await _close(tester, fixture);
   });
 }

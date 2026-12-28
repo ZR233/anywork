@@ -22,6 +22,7 @@ class AgentDirectory extends ConsumerStatefulWidget {
     required this.childDetails,
     required this.onOpen,
     this.recoveryIssues = const [],
+    this.onShowingDetails,
     super.key,
   });
 
@@ -29,7 +30,12 @@ class AgentDirectory extends ConsumerStatefulWidget {
   final List<StudioRecoveryIssue> recoveryIssues;
   final Widget currentDetails;
   final ChildDetailsBuilder childDetails;
+
+  /// 进入该成员会话。
   final ValueChanged<String> onOpen;
+
+  /// 列表在目录与成员详情之间切换时通知外部。
+  final ValueChanged<bool>? onShowingDetails;
 
   @override
   ConsumerState<AgentDirectory> createState() => _AgentDirectoryState();
@@ -245,9 +251,48 @@ class _AgentDirectoryState extends ConsumerState<AgentDirectory> {
       currentDetails: widget.currentDetails,
       childDetails: widget.childDetails,
       onOpen: widget.onOpen,
+      onShowingDetails: widget.onShowingDetails,
       controls: (row) => _controls(row, agents[row.threadId]!),
+      rowBuilder: _rowBuilder,
     );
   }
+
+  /// 生产装配层：只对合格的 ACP 子成员补齐对端上报模型。
+  ///
+  /// 预览与组件测试直接渲染列表，不经过这里，行内因此不会访问 Client。
+  Widget _rowBuilder(
+    SubagentRowData row,
+    Widget Function(String? model) buildRow,
+  ) {
+    final target = _acpModelTarget(row);
+    if (target == null) return buildRow(null);
+    return _AcpModelRow(target: target, buildRow: buildRow);
+  }
+
+  /// 只有合格的 ACP 子成员才取值：主成员、已关闭成员与访问受阻成员都跳过。
+  AcpMemberTarget? _acpModelTarget(SubagentRowData row) {
+    final identity = row.acpIdentity;
+    if (identity == null) return null;
+    if (row.root) return null;
+    if (row.status == SubagentStatus.closed ||
+        row.status == SubagentStatus.closeFailed) {
+      return null;
+    }
+    if (_blocksAccess(row)) return null;
+    return (
+      sessionId: identity.sessionId,
+      agentId: identity.agentId,
+      threadId: row.threadId,
+    );
+  }
+
+  bool _blocksAccess(SubagentRowData row) =>
+      recoveryIssuesForTarget(
+        widget.recoveryIssues,
+        workspaceId: widget.snapshot.workspaceId,
+        threadId: row.threadId,
+      ).firstOrNull?.blocksAccess ==
+      true;
 
   AgentRowControls _controls(SubagentRowData row, StudioAgentView agent) {
     final recoveryIssue = recoveryIssuesForTarget(
@@ -393,3 +438,20 @@ AgentExecutionView? _nativeExecution(StudioAgentView agent) =>
       NativeStudioAgentActivity(:final execution) => execution,
       AcpStudioAgentActivity() => null,
     };
+
+/// 行级订阅 ACP 成员的对端上报模型。
+///
+/// 只读宿主已发布成员信息（实例为零），不打开连接、不请求对端；读取失败按
+/// “模型未知”处理，失败原因由成员详情按需呈现。
+class _AcpModelRow extends ConsumerWidget {
+  const _AcpModelRow({required this.target, required this.buildRow});
+
+  final AcpMemberTarget target;
+  final Widget Function(String? model) buildRow;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final model = ref.watch(acpMemberModelProvider(target)).value;
+    return buildRow(model);
+  }
+}

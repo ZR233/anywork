@@ -54,6 +54,7 @@ import '../conversation/composer/composer.dart';
 import '../conversation/composer/view_models/conversation_backend_view_model.dart';
 import '../conversation/acp/connectors/acp_workspace_connector.dart';
 import '../agent_info/connectors/agent_info_panel_connector.dart';
+import '../agent_info/view_models/agent_list_handoff.dart';
 import '../conversation/workspace/conversation_workspace.dart';
 import '../conversation/timeline/view_models/thread_runtime_fields.dart';
 import '../status/thread_status_bar.dart';
@@ -318,7 +319,7 @@ class _StudioShellState extends ConsumerState<StudioShell> {
                                     state: header,
                                     onOpenAgents: () => _workspaceKey
                                         .currentState
-                                        ?.openAgentList(),
+                                        ?.toggleAgentList(),
                                   ),
                                 ),
                               ],

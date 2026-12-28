@@ -91,6 +91,8 @@ class ConversationWorkspace extends StatefulWidget {
     this.taskPanel,
     this.agentInfoPanel,
     this.agentListPanel,
+    this.agentListHandoff,
+    this.onAgentListHandoffApplied,
     this.topBanner,
     this.readingAction,
     this.readingBanner,
@@ -115,7 +117,22 @@ class ConversationWorkspace extends StatefulWidget {
 
   /// Reads agent information even when only directory identity is available.
   final WidgetBuilder? agentInfoPanel;
-  final WidgetBuilder? agentListPanel;
+
+  /// 成员列表面板；[onShowingDetails] 接收列表在目录与成员详情之间的切换。
+  final Widget Function(
+    BuildContext context,
+    ValueChanged<bool> onShowingDetails,
+  )?
+  agentListPanel;
+
+  /// 成员行已成功进入的会话；本线程的工作区按实际布局承接右栏后清除。
+  ///
+  /// 由工作区之外的稳定 owner 持有：工作区状态可能随线程切换、
+  /// Native↔ACP 切换或加载过渡重建，意图不能只记在旧状态里。
+  final String? agentListHandoff;
+
+  /// 承接已应用；与 [agentListHandoff] 成对提供。
+  final VoidCallback? onAgentListHandoffApplied;
 
   final Widget? topBanner;
   final Widget? readingAction;
@@ -129,15 +146,63 @@ class ConversationWorkspace extends StatefulWidget {
 class ConversationWorkspaceState extends State<ConversationWorkspace> {
   int _listRequest = 0;
 
+  /// 列表面板当前是否在展示成员详情（目录与详情互斥）。
+  ///
+  /// 由列表在每次切换与挂载时报告；工作区只在顶栏操作时读取。
+  bool _agentListShowingDetails = false;
+
   /// 顶栏始终定位到列表，即使右栏正在查看某个成员。
   void openAgentList() {
     if (widget.agentListPanel == null) return;
     setState(() {
       _listRequest++;
+      _agentListShowingDetails = false;
       _sidebar!
         ..showingAgentList = true
         ..openPanel(ConversationSidebarPanelKind.agentInfo);
     });
+  }
+
+  /// 顶栏开关：列表可见时收起右栏；从成员详情或其他面板点击则显示列表。
+  void toggleAgentList() {
+    if (widget.agentListPanel == null) return;
+    final sidebar = _sidebar!;
+    if (sidebar.isPanelOpen(ConversationSidebarPanelKind.agentInfo) &&
+        sidebar.showingAgentList &&
+        !_agentListShowingDetails) {
+      setState(sidebar.collapse);
+      return;
+    }
+    openAgentList();
+  }
+
+  void _setAgentListShowingDetails(bool showing) {
+    // 只记录事实：下一次顶栏操作时读取，不触发重建。
+    _agentListShowingDetails = showing;
+  }
+
+  /// 成员行已成功进入本线程：按本次实际布局承接右栏。
+  ///
+  /// 并排布局保留列表与新的选中标记；覆盖布局（含窄窗浮层）收起右栏，
+  /// 即使本线程原先有面板打开。意图由外部稳定 owner 持有，这里只消费。
+  void _applyAgentListHandoff(double workspaceWidth) {
+    final sidebar = _sidebar!;
+    const kind = ConversationSidebarPanelKind.agentInfo;
+    final covering =
+        workspaceWidth < ConversationWorkspaceShell.sideBySideThreshold ||
+        sidebar.layoutModeFor(kind) == ConversationSidebarLayoutMode.expanded;
+    if (covering) {
+      sidebar.collapse();
+    } else {
+      sidebar
+        ..showingAgentList = true
+        ..openPanel(kind);
+    }
+    _agentListShowingDetails = false;
+    final applied = widget.onAgentListHandoffApplied;
+    if (applied == null) return;
+    // 清除放在帧后：构建期间不改写外部事实源。
+    WidgetsBinding.instance.addPostFrameCallback((_) => applied());
   }
 
   final _localStorage = PageStorageBucket();
@@ -225,6 +290,11 @@ class ConversationWorkspaceState extends State<ConversationWorkspace> {
   Widget _buildWorkspace(BuildContext context, double workspaceWidth) {
     final l10n = context.l10n;
     final sidebar = _sidebar!;
+    // 成员行已成功进入本线程：按本次实际布局承接右栏（并排保留、覆盖收起）。
+    if (widget.agentListHandoff == widget.threadId &&
+        widget.onAgentListHandoffApplied != null) {
+      _applyAgentListHandoff(workspaceWidth);
+    }
     final hasCurrent = widget.hasCurrentSidebarProjection;
     final plan = hasCurrent ? widget.plan : null;
     final pending = plan?.pending ?? false;
@@ -339,7 +409,7 @@ class ConversationWorkspaceState extends State<ConversationWorkspace> {
               ? agentInfo
               : (context) => KeyedSubtree(
                   key: ValueKey(_listRequest),
-                  child: list(context),
+                  child: list(context, _setAgentListShowingDetails),
                 ),
         ),
     });
@@ -376,6 +446,7 @@ class ConversationWorkspaceState extends State<ConversationWorkspace> {
             ? null
             : () => setState(() {
                 if (kind == agentInfoKind && sidebar.showingAgentList) {
+                  _agentListShowingDetails = false;
                   sidebar
                     ..showingAgentList = false
                     ..openPanel(kind, defaultMode: entry.defaultLayoutMode);

@@ -20,31 +20,42 @@ class SubagentRow extends StatelessWidget {
     required this.data,
     required this.clock,
     required this.sheet,
-    required this.onTap,
-    required this.onOpen,
+    required this.onEnter,
+    required this.onDetails,
     this.controls,
+    this.model,
     super.key,
   });
 
   final SubagentRowData data;
   final CatClock? clock;
   final ui.Image? sheet;
-  final VoidCallback onTap;
-  final VoidCallback onOpen;
+
+  /// 整行点击：直接进入该成员会话。当前成员不重复加载，访问受阻成员不触发。
+  final VoidCallback onEnter;
+
+  /// 行尾信息按钮：单独打开成员详情，不切换会话。
+  final VoidCallback onDetails;
   final AgentRowControls? controls;
+
+  /// 生产装配层解析出的模型（当前只有 ACP 对端上报模型）。
+  ///
+  /// 缺失时用目录里的模型；行本身不访问 Client，合成数据也不会触发读取。
+  final String? model;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final id = data.threadId;
     final blocked = controls?.blocked ?? false;
+    final canEnter = !blocked && !data.current;
     final role = data.root
         ? l10n.rolePlanner
         : data.retired
         ? l10n.agentRoleRetired
-        : context.roleLabel(data.role);
+        : _displayRole(context, agentRowRole(data.role));
     final title = data.root || data.task.isEmpty || data.task == data.role
-        ? role
+        ? (role ?? '')
         : data.task;
     return LayoutBuilder(
       builder: (context, bounds) {
@@ -81,9 +92,10 @@ class SubagentRow extends StatelessWidget {
                 Expanded(
                   child: Semantics(
                     selected: data.current,
-                    button: true,
+                    button: canEnter,
                     child: InkWell(
-                      onTap: blocked ? null : onTap,
+                      key: ValueKey('agent-enter-$id'),
+                      onTap: canEnter ? onEnter : null,
                       child: Padding(
                         padding: const EdgeInsetsDirectional.fromSTEB(
                           8,
@@ -130,16 +142,16 @@ class SubagentRow extends StatelessWidget {
                   child: controls?.stop,
                 ),
                 SizedBox.square(
+                  key: ValueKey('agent-details-slot-$id'),
                   dimension: 36,
-                  child: data.current
-                      ? null
-                      : IconButton(
-                          key: ValueKey('agent-open-$id'),
-                          tooltip: '${l10n.threadOpenAction} · $title',
-                          icon: const Icon(Icons.north_east, size: 18),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: blocked ? null : onOpen,
-                        ),
+                  child: IconButton(
+                    key: ValueKey('agent-details-$id'),
+                    tooltip: '${l10n.settingsOpenDetails} · $title',
+                    icon: const Icon(Icons.info_outline, size: 18),
+                    visualDensity: VisualDensity.compact,
+                    // 访问受阻同样不提供详情入口；恢复按钮仍独立可用。
+                    onPressed: blocked ? null : onDetails,
+                  ),
                 ),
                 const SizedBox(width: 6),
               ],
@@ -153,32 +165,35 @@ class SubagentRow extends StatelessWidget {
   Widget _identity(
     BuildContext context,
     String title,
-    String role,
+    String? role,
     Widget? compactStatus,
   ) {
     final l10n = context.l10n;
     final id = data.threadId;
     final identity = data.modelIdentity;
-    final model = data.model?.trim() ?? '';
+    final modelName = (model ?? data.model)?.trim() ?? '';
     final effort = identity?.effort?.trim() ?? '';
-    final modelLabel = data.acpIdentity != null
-        ? l10n.accountsAcp
-        : model.isEmpty
+    final isAcp = data.acpIdentity != null;
+    final modelLabel = isAcp
+        ? modelName
+        : modelName.isEmpty
         ? l10n.delegationModelNotRecorded
-        : model;
+        : modelName;
     final subtitle = data.root
         ? [
-            if (model.isNotEmpty) model,
+            if (modelName.isNotEmpty) modelName,
             if (effort.isNotEmpty) l10n.agentInfoEffortValue(effort),
           ].join(' · ')
+        : isAcp
+        ? acpAgentSubtitle(role: role, model: modelName, title: title) ?? ''
         : [
-            if (role != title && role != modelLabel) role,
+            if (role != null && role != title && role != modelLabel) role,
             if (modelLabel != title) modelLabel,
           ].join(' · ');
     final description = identity == null
         ? subtitle
         : [
-            if (model.isNotEmpty && model != identity.model) model,
+            if (modelName.isNotEmpty && modelName != identity.model) modelName,
             '${identity.account} / ${identity.model}',
             if (effort.isNotEmpty) l10n.agentInfoEffortValue(effort),
           ].join('\n');
@@ -248,6 +263,10 @@ Widget _avatar(
   sheet: sheet,
   clock: clock,
 );
+
+/// 角色未知时整行不显示角色，不用协议名或占位文字补齐。
+String? _displayRole(BuildContext context, String? role) =>
+    role == null ? null : context.roleLabel(role);
 
 class SubagentOverview extends StatelessWidget {
   const SubagentOverview({

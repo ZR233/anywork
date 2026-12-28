@@ -15,6 +15,14 @@ typedef ChildDetailsBuilder = Widget Function(
   MemberOverviewBuilder overview,
 );
 
+/// 行构建包装：生产装配层可按成员补齐只读事实（当前只有 ACP 对端上报模型）。
+///
+/// 预览与组件测试不提供包装，行内因此不会访问 Client。
+typedef SubagentRowBuilder = Widget Function(
+  SubagentRowData row,
+  Widget Function(String? model) buildRow,
+);
+
 /// The sidebar shows either a directory or one agent. Unmounting the details
 /// releases their observations. The directory keeps its own scroll position.
 class SubagentList extends StatefulWidget {
@@ -24,6 +32,8 @@ class SubagentList extends StatefulWidget {
     required this.childDetails,
     required this.onOpen,
     this.controls,
+    this.onShowingDetails,
+    this.rowBuilder,
     super.key,
   });
 
@@ -31,8 +41,18 @@ class SubagentList extends StatefulWidget {
   final ChildDetailsBuilder childDetails;
 
   final SubagentListData data;
+
+  /// 进入该成员会话（整行点击与详情内的「打开会话」共用）。
   final ValueChanged<String> onOpen;
   final AgentRowControls Function(SubagentRowData)? controls;
+
+  /// 目录与成员详情互斥；外部据此区分「列表可见」与「成员详情」。
+  ///
+  /// 只做通知，不触发外部重建：外部在用户下一次操作时读取最新值。
+  final ValueChanged<bool>? onShowingDetails;
+
+  /// 生产装配层提供的行包装；缺失时直接渲染行，不补任何只读事实。
+  final SubagentRowBuilder? rowBuilder;
 
   @override
   State<SubagentList> createState() => _SubagentListState();
@@ -64,6 +84,7 @@ class _SubagentListState extends State<SubagentList> {
   void initState() {
     super.initState();
     _stream.addListener(_listener);
+    widget.onShowingDetails?.call(false);
   }
 
   void _loaded(ImageInfo image, bool synchronous) {
@@ -74,7 +95,21 @@ class _SubagentListState extends State<SubagentList> {
   @override
   void didUpdateWidget(SubagentList oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_selectedId != null && _selected == null) _selectedId = null;
+    // 成员消失后回到目录；此处紧跟本轮重建，不额外请求重建。
+    if (_selectedId != null && _selected == null) {
+      _selectedId = null;
+      widget.onShowingDetails?.call(false);
+    }
+  }
+
+  void _showDetails(String threadId) {
+    setState(() => _selectedId = threadId);
+    widget.onShowingDetails?.call(true);
+  }
+
+  void _showList() {
+    setState(() => _selectedId = null);
+    widget.onShowingDetails?.call(false);
   }
 
   @override
@@ -156,9 +191,7 @@ class _SubagentListState extends State<SubagentList> {
             alignment: WrapAlignment.spaceBetween,
             children: [
               TextButton.icon(
-                onPressed: () => setState(() {
-                  _selectedId = null;
-                }),
+                onPressed: _showList,
                 icon: const Icon(Icons.arrow_back, size: 16),
                 label: Text(context.l10n.agentInfoBackToList),
               ),
@@ -206,15 +239,21 @@ class _SubagentListState extends State<SubagentList> {
     );
   }
 
-  Widget _row(SubagentRowData row, CatClock? clock) => SubagentRow(
-    key: ValueKey(row.threadId),
-    data: row,
-    controls: widget.controls?.call(row),
-    onOpen: () => widget.onOpen(row.threadId),
-    clock: clock,
-    sheet: _sheet?.image,
-    onTap: () => setState(() => _selectedId = row.threadId),
-  );
+  Widget _row(SubagentRowData row, CatClock? clock) {
+    Widget buildRow(String? model) => SubagentRow(
+      key: ValueKey(row.threadId),
+      data: row,
+      controls: widget.controls?.call(row),
+      onEnter: () => widget.onOpen(row.threadId),
+      onDetails: () => _showDetails(row.threadId),
+      clock: clock,
+      sheet: _sheet?.image,
+      model: model,
+    );
+    final builder = widget.rowBuilder;
+    return builder == null ? buildRow(null) : builder(row, buildRow);
+  }
+
   Widget _closedGroup(BuildContext context) => Semantics(
     expanded: _showClosed,
     button: true,

@@ -1,6 +1,7 @@
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../widgets/interaction_widgets.dart';
@@ -37,6 +38,7 @@ class ChildInteractionCardView extends StatelessWidget {
     required this.blocked,
     required this.child,
     this.failure,
+    this.onOpenSource,
     super.key,
   });
 
@@ -48,6 +50,9 @@ class ChildInteractionCardView extends StatelessWidget {
   final bool blocked;
   final String? failure;
   final Widget child;
+
+  /// 直达来源成员会话的入口；`null` 表示来源身份无法确认，只保留只读标识。
+  final VoidCallback? onOpenSource;
 
   @override
   Widget build(BuildContext context) {
@@ -64,10 +69,17 @@ class ChildInteractionCardView extends StatelessWidget {
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              InfoChip(
-                icon: Icons.account_tree_outlined,
-                label: context.l10n.childInteractionFrom(source),
-              ),
+              if (onOpenSource case final open?)
+                _SourceLink(
+                  key: ValueKey('child-interaction-source-$interactionId'),
+                  label: context.l10n.childInteractionFrom(source),
+                  onOpen: open,
+                )
+              else
+                InfoChip(
+                  icon: Icons.account_tree_outlined,
+                  label: context.l10n.childInteractionFrom(source),
+                ),
               Text(
                 context.l10n.childInteractionRevision(revision),
                 key: ValueKey('child-interaction-revision-$interactionId'),
@@ -103,6 +115,53 @@ class ChildInteractionCardView extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 来源成员的直达入口。
+///
+/// 只有能确认来源是本会话成员时才出现；点击只切换会话，不参与待决交互的决议。
+class _SourceLink extends StatelessWidget {
+  const _SourceLink({required this.label, required this.onOpen, super.key});
+
+  final String label;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final labelStyle = context.text.bodySmall?.copyWith(
+      color: colors.primary,
+      fontFamily: studioCodeFontFamily,
+    );
+    return Tooltip(
+      message: context.l10n.threadOpenAction,
+      child: TextButton(
+        onPressed: onOpen,
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: colors.primary,
+          textStyle: labelStyle,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.account_tree_outlined, size: 14, color: colors.primary),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: labelStyle,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
