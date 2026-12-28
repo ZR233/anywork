@@ -1,6 +1,7 @@
 //! Invocation admission, cancellation and final observation handoff.
 mod attempt;
 mod connection;
+mod http_failure;
 mod prepare;
 mod recovery;
 mod timing;
@@ -225,6 +226,7 @@ enum DispatchStage {
 // outside that future so cancellation and opening errors retain the same evidence.
 pub(super) struct AttemptDispatch<'a> {
     stage: AtomicU8,
+    http: OnceLock<http_failure::HttpAttempt>,
     budget: Option<&'a super::RunBudget>,
     stream: Option<&'a pl_model_types::model::ModelStreamSender>,
     telemetry: Option<Arc<TransportTelemetry>>,
@@ -238,6 +240,7 @@ impl<'a> AttemptDispatch<'a> {
     ) -> Self {
         Self {
             budget,
+            http: OnceLock::new(),
             stage: AtomicU8::new(DispatchStage::Unsent as u8),
             stream,
             telemetry: stream

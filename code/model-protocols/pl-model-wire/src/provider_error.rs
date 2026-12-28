@@ -22,6 +22,7 @@ pub enum ProviderErrorEntry {
 }
 
 /// The payload is borrowed and may be absent for an HTTP response without JSON.
+#[derive(Clone, Copy)]
 pub struct ProviderErrorInput<'a> {
     pub entry: ProviderErrorEntry,
     /// SSE event field when the transport supplied one.
@@ -248,12 +249,37 @@ pub fn decode_provider_failure(
 ) -> Option<ProviderFailure> {
     match policy.decode_error(input) {
         Ok(classified) => classified.map(|error| error.into_failure(context)),
-        Err(error) => Some(
-            ClassifiedProviderError::new(Kind::Protocol, false, error.to_string())
-                .into_failure(context)
-                .with_source(error),
-        ),
+        Err(error) => Some(undecodable_failure(policy, input, context, error)),
     }
+}
+
+/// A failing HTTP status already proves that the request failed, so an unreadable error
+/// body keeps the status-based decision and every received wait hint instead of turning a
+/// recoverable status into a permanent protocol error. Successful responses and established
+/// streams carry no such evidence and keep reporting the structural failure.
+fn undecodable_failure(
+    policy: &dyn ProviderErrorPolicy,
+    input: ProviderErrorInput<'_>,
+    context: &ProviderErrorContext<'_>,
+    error: ErrorDecodeError,
+) -> ProviderFailure {
+    let failed_status = (input.entry == ProviderErrorEntry::HttpResponse)
+        .then_some(input.http_status)
+        .flatten()
+        .filter(|status| !(200..=299).contains(status));
+    let classified = match failed_status {
+        // The policy still owns vendor-specific status rules; only the body is dropped.
+        Some(status) => policy
+            .decode_error(ProviderErrorInput {
+                payload: None,
+                ..input
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| ClassifiedProviderError::from_http_status(Some(status))),
+        None => ClassifiedProviderError::new(Kind::Protocol, false, error.to_string()),
+    };
+    classified.into_failure(context).with_source(error)
 }
 
 pub fn transport_failure(
@@ -323,12 +349,17 @@ fn redact_json(value: Value, redact: &dyn Fn(&str) -> String) -> Value {
     }
 }
 
+/// Redacts secret-like tokens while keeping the provider's own spacing and line breaks.
 pub fn redact_secret_like_values(input: &str) -> String {
-    input
-        .split_whitespace()
-        .map(redact_secret_like_token)
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut output = String::with_capacity(input.len());
+    for piece in input.split_inclusive(char::is_whitespace) {
+        let token = piece.trim_end();
+        if !token.is_empty() {
+            output.push_str(&redact_secret_like_token(token));
+        }
+        output.push_str(&piece[token.len()..]);
+    }
+    output
 }
 
 fn redact_secret_like_token(token: &str) -> String {

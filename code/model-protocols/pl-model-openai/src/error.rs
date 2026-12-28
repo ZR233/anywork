@@ -37,7 +37,6 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                 ) {
                     subscription.invalidate_catalog();
                 }
-                let param = error.param.clone();
                 let mut classified = error.classify(
                     rule.kind,
                     rule.retryable && !matches!(status, Some(401 | 403)),
@@ -46,9 +45,6 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                     && let Some(status) = input.http_status
                 {
                     classified.http_status = Some(status);
-                }
-                if let Some(param) = param {
-                    classified.details = Some(Box::new(serde_json::json!({"param": param})));
                 }
                 if rule.kind == Kind::Quota {
                     subscription.pause_usage(SubscriptionPause::UsageLimit);
@@ -614,10 +610,13 @@ mod tests {
                     "{code}"
                 );
             }
+            // A failing status already proves the request failed, so an unreadable envelope
+            // keeps the gateway decision instead of a permanent protocol error.
             let malformed = response_failure(binding, br#"{"error":"invalid shape"}"#, &context);
+            assert_eq!(malformed.message, "invalid shape");
             assert_eq!(
-                (malformed.kind, malformed.retry),
-                (Kind::Protocol, RetryDisposition::Permanent)
+                (malformed.kind, malformed.retry.is_retryable()),
+                (Kind::ServiceBusy, true)
             );
 
             let failure = response_failure(
@@ -1174,6 +1173,152 @@ mod tests {
                 response_failure(sub_binding, invalid.to_string().as_bytes(), &http_context);
             assert_eq!(decoded.kind, Kind::Quota);
             assert_eq!(decoded.details, None);
+        }
+    }
+
+    #[test]
+    fn unreadable_http_error_bodies_keep_policy_specific_status_rules() {
+        let observed_at = ErrorObservedAt::now();
+        for (policy, expected) in [
+            (
+                crate::adapter::ADAPTER.error_policy,
+                [
+                    (502, Kind::ServiceBusy, true),
+                    (408, Kind::Transport, true),
+                    (429, Kind::Unknown, true),
+                ],
+            ),
+            (
+                crate::adapter::COMPATIBLE_ADAPTER.error_policy,
+                [
+                    (502, Kind::ServiceBusy, true),
+                    (408, Kind::Unknown, false),
+                    (429, Kind::Unknown, true),
+                ],
+            ),
+        ] {
+            let binding = Some(ErrorPolicyBinding {
+                policy,
+                wire_api: WireApi::Responses,
+                endpoint: None,
+            });
+            for (status, kind, retryable) in expected {
+                let failure = response_failure(
+                    binding,
+                    br#"{"error":42}"#,
+                    &ProviderErrorContext {
+                        stage: ProviderFailureStage::Request,
+                        request_id: None,
+                        http_status: Some(status),
+                        observed_at,
+                        header_retry: ObservedRetry::Absent,
+                        redact: &str::to_owned,
+                    },
+                );
+                assert_eq!(
+                    (failure.kind, failure.retry.is_retryable()),
+                    (kind, retryable),
+                    "HTTP {status}"
+                );
+                assert_eq!(failure.http_status, Some(status));
+            }
+        }
+    }
+
+    #[test]
+    fn declared_param_merges_with_reset_details_and_stays_redacted() {
+        let body = json!({"error": {
+            "type": "usage_limit_reached",
+            // A malformed optional hint must not hide the quota reason or its reset time.
+            "retry_after_ms": {"unexpected": true},
+            "message": "The usage limit has been reached",
+            "param": "tools for synthetic-secret",
+            "resets_at": 1_778_839_243,
+            "resets_in_seconds": 756
+        }});
+        let context = ProviderErrorContext {
+            stage: ProviderFailureStage::Request,
+            request_id: None,
+            http_status: Some(429),
+            observed_at: ErrorObservedAt::now(),
+            header_retry: ObservedRetry::Absent,
+            redact: &|text| text.replace("synthetic-secret", "[redacted]"),
+        };
+        let subscription = subscription_endpoint();
+        let quota = response_failure(
+            Some(ErrorPolicyBinding {
+                policy: crate::adapter::ADAPTER.error_policy,
+                wire_api: WireApi::Responses,
+                endpoint: Some(&subscription),
+            }),
+            body.to_string().as_bytes(),
+            &context,
+        );
+        assert_eq!(quota.kind, Kind::Quota);
+        assert_eq!(
+            quota.details.as_deref(),
+            Some(&json!({
+                "param": "tools for [redacted]",
+                "resetsAt": 1_778_839_243,
+                "resetsInSeconds": 756
+            }))
+        );
+
+        // The compatible policy receives the same declared param without reset details.
+        let compatible = response_failure(
+            Some(ErrorPolicyBinding {
+                policy: crate::adapter::COMPATIBLE_ADAPTER.error_policy,
+                wire_api: WireApi::Responses,
+                endpoint: None,
+            }),
+            body.to_string().as_bytes(),
+            &context,
+        );
+        assert_eq!(
+            compatible.details.as_deref(),
+            Some(&json!({"param": "tools for [redacted]"}))
+        );
+    }
+
+    #[test]
+    fn stream_terminal_frames_without_a_reason_fail_without_becoming_quota() {
+        let context = StreamFrameContext {
+            policy: crate::adapter::ADAPTER.error_policy,
+            entry: ProviderErrorEntry::Sse,
+            event_name: None,
+            wire_api: WireApi::Responses,
+            endpoint: None,
+            failure: ProviderErrorContext {
+                stage: ProviderFailureStage::Stream,
+                request_id: None,
+                http_status: None,
+                observed_at: ErrorObservedAt::now(),
+                header_retry: ObservedRetry::Absent,
+                redact: &str::to_owned,
+            },
+        };
+        for frame in [
+            json!({"type":"response.incomplete","response":{"status":"incomplete"}}),
+            json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{}}}),
+            json!({"type":"response.failed","response":{"status":"failed","error":{}}}),
+            json!({"type":"error","error":{}}),
+        ] {
+            let mut decoder = pl_model_openai_wire::codec::OPENAI_WIRE_CODEC
+                .new_stream_decoder(WireApi::Responses, &Default::default());
+            let decoded = decoder.decode_frame(&frame.to_string(), &context).unwrap();
+            assert!(decoded.reached_terminal, "{frame}");
+            assert!(
+                !decoded
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, ModelStreamEvent::Completed { .. })),
+                "{frame}"
+            );
+            let Some(ModelStreamEvent::Failed { failure }) = decoded.events.last() else {
+                panic!("a terminal frame must fail: {frame}");
+            };
+            assert_ne!(failure.kind, Kind::Quota, "{frame}");
+            assert!(!failure.retry.is_retryable(), "{frame}");
         }
     }
 }

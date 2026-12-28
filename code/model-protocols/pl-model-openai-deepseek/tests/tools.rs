@@ -1351,10 +1351,12 @@ async fn upload_truncated_error_retains_the_error_envelope_decode_cause() {
     server.finish_upload(true).await;
     assert_eq!(failure.outcome, UploadFailureOutcome::Unknown);
     let provider = failure.source.provider_failure_ref().unwrap();
-    assert_eq!(provider.kind, Kind::Protocol);
+    // The malformed body does not revoke the HTTP status or authorize replay of this upload.
+    assert_eq!(provider.kind, Kind::RateLimit);
     assert_eq!(provider.http_status, Some(429));
-    assert!(!provider.retry.is_retryable());
-    assert_eq!(provider.reported_wait_ms, Some(127));
+    assert!(provider.retry.is_retryable());
+    assert_eq!(provider.retry.retry_after_ms(), Some(127));
+    assert_eq!(provider.reported_wait_ms, None);
     assert!(provider.retry_deadline().is_some());
     assert!(
         matches!(

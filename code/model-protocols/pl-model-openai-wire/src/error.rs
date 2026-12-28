@@ -46,6 +46,10 @@ impl OpenAiError {
         result.error_type = self.error_type;
         result.http_status = self.http_status;
         result.retry_hint = self.retry_hint;
+        // Every caller receives the declared param through the shared details contract.
+        if let Some(param) = self.param {
+            result.details = Some(Box::new(serde_json::json!({ "param": param })));
+        }
         result
     }
     /// Applies vendor-specific HTTP status tweaks and business-code classification on top of the
@@ -127,6 +131,17 @@ pub fn decode_openai_error(
     let terminal_code = terminal.map(|(code, _)| code.to_owned());
     let mut inner: ErrorFields = match body_error {
         Some(error) if error.is_object() => serde_json::from_value(error.clone())?,
+        // A string can describe an HTTP error, but is never a business code
+        // and cannot stand in for a structured failure event on an open stream.
+        Some(Value::String(message))
+            if input.entry == ProviderErrorEntry::HttpResponse
+                && input.http_status.is_some_and(|s| s >= 300) =>
+        {
+            ErrorFields {
+                message: Some(message.clone()),
+                ..ErrorFields::default()
+            }
+        }
         Some(_) => return Err(ErrorDecodeError::Structure("error must be an object")),
         None => ErrorFields::default(),
     };

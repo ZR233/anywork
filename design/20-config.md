@@ -8,6 +8,8 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 
 ## 20.1 配置位置与产品身份
 
+`ANYWORK_HTTP_FAILURE_DIR` 是仅用于本机原生模型 HTTP SSE [失败诊断](./17-studio-storage.md#179-诊断内容与隐私脱敏)的进程启动环境变量，默认不设置，不是 TOML 或账号字段，也不经配置保存、热重载或同步到远端工作区。
+
 `anywork` 使用独立的产品身份，默认仅访问 `~/.anywork` 数据根目录，操作系统凭据服务名固定为 `anywork`，产品环境变量前缀为 `ANYWORK_`。显式指定的数据根目录遵循命令行参数与环境变量优先级。
 
 主配置默认位于用户主目录的 `.anywork/config.toml`。Windows 使用系统用户配置文件目录，Linux 与 macOS 优先使用非空 `HOME`，否则查询系统用户主目录。会话、产品数据库与调试日志的数据布局由 [存储契约](./17-studio-storage.md) 统一定义。用户自定义智能体模板单独保存于 `~/.anywork/agents/*.toml`。配置结构版本号以代码常量为准。

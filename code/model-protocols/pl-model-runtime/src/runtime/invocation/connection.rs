@@ -189,10 +189,16 @@ impl Connection<'_> {
             wire_api: self.api,
             endpoint: Some(&self.runtime.endpoint),
         };
-        let stream = crate::runtime::transport::sse_frames(
-            reqwest::RequestBuilder::from_parts(self.runtime.http_client.clone(), request),
+        let http = self
+            .dispatch
+            .http
+            .get_or_init(|| super::http_failure::HttpAttempt::new(&request, self.api));
+        let stream = crate::runtime::transport::send_sse(
+            &self.runtime.http_client,
+            request,
             self.runtime.response_idle_timeout,
             Some(binding),
+            http.exchange.clone(),
         )
         .await;
         if let Some(capture) = &capture {
