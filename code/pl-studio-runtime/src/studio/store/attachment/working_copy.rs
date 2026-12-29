@@ -106,12 +106,15 @@ impl ComposerDestination {
                 &path,
             )
             .await?;
+            let publish_parent = path.parent().context("missing uploads directory")?;
+            #[cfg(windows)]
+            // tempfile's Windows persist_noclobber uses MoveFileExW; canonical paths avoid its
+            // failure on long ordinary paths when the parent itself is valid.
+            let publish_parent = tokio::fs::canonicalize(publish_parent).await?;
+            let target = publish_parent.join(name);
             let mut source =
                 tokio::fs::File::from_std(file).take(original.byte_len().saturating_add(1));
-            let (file, pending) = tempfile::NamedTempFile::new_in(
-                path.parent().context("missing uploads directory")?,
-            )?
-            .into_parts();
+            let (file, pending) = tempfile::NamedTempFile::new_in(publish_parent)?.into_parts();
             let mut output = tokio::fs::File::from_std(file);
             let copied = tokio::select! {
                 biased;
@@ -125,7 +128,6 @@ impl ComposerDestination {
             output.flush().await?;
             let staged = FileVersion::read(&output).await?;
             drop(output);
-            let target = path.clone();
             match tokio::task::spawn_blocking(move || pending.persist_noclobber(target)).await? {
                 Ok(()) => published = Some(staged),
                 Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}

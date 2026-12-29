@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shellapi.h>
+#include <pathcch.h>
 #include <wrl/client.h>
 
 #include <flutter/standard_method_codec.h>
@@ -156,7 +157,8 @@ void Save(HWND window, const std::wstring& filename, Result* result) {
   result->Success(flutter::EncodableValue(utf8));
 }
 
-void Reveal(const std::wstring& path, Result* result) {
+void Reveal(std::wstring path, Result* result) {
+  std::replace(path.begin(), path.end(), L'/', L'\\');
   const DWORD attributes = ::GetFileAttributesW(path.c_str());
   if (::PathIsRelativeW(path.c_str()) ||
       attributes == INVALID_FILE_ATTRIBUTES ||
@@ -164,8 +166,19 @@ void Reveal(const std::wstring& path, Result* result) {
     return Fail(result, "Find original local file",
                 HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
   }
+  // Keep the extended path for Win32 I/O. Explorer parses drive and UNC
+  // display names instead, even when the file is beyond MAX_PATH.
+  // A trailing dot or space can name a different file after normalization.
+  if (path.compare(0, 4, L"\\\\?\\") == 0 &&
+      (path.back() == L'.' || path.back() == L' ' ||
+       path.find(L".\\") != std::wstring::npos ||
+       path.find(L" \\") != std::wstring::npos)) {
+    return Fail(result, "Resolve original local file", E_INVALIDARG);
+  }
+  HRESULT status = ::PathCchStripPrefix(path.data(), path.size() + 1);
+  if (FAILED(status)) return Fail(result, "Resolve original local file", status);
   PIDLIST_ABSOLUTE item = nullptr;
-  HRESULT status = ::SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
+  status = ::SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
   if (FAILED(status)) return Fail(result, "Resolve original local file", status);
   status = ::SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
   ::CoTaskMemFree(item);
