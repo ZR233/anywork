@@ -65,7 +65,8 @@ impl Index {
         for (root, bytes, count) in self
             .reservations
             .iter()
-            .map(|a| (&a.target, a.bytes, 1))
+            // Retained publication proofs consume disk, not staging slots.
+            .map(|a| (&a.target, a.bytes, usize::from(!a.published)))
             .chain(
                 self.unregistered
                     .iter()
@@ -175,11 +176,14 @@ impl Ledger {
     ) -> Result<()> {
         let mut removed = Vec::new();
         for row in &self.index.reservations {
-            if row.target.endpoint != *endpoint
-                || !expired(row.updated_at, now)
-                || resuming.is_some_and(|(target, id)| {
-                    row.target == *target && row.id.as_deref() == Some(id)
-                })
+            // A start without an ID cannot resume. Once its lease is free,
+            // reclaim the reservation without touching any helper files.
+            if row.id.is_some()
+                && (row.target.endpoint != *endpoint
+                    || !expired(row.updated_at, now)
+                    || resuming.is_some_and(|(target, id)| {
+                        row.target == *target && row.id.as_deref() == Some(id)
+                    }))
             {
                 continue;
             }
@@ -401,6 +405,71 @@ impl Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_publications_reserve_disk_but_not_transfer_slots() -> Result<()> {
+        let target = Target {
+            endpoint: WorkspaceEndpoint::Local,
+            connection: WorkspaceEndpoint::Local,
+            root: "/staging".into(),
+        };
+        let mut index = Index::default();
+        for n in 0..MAX_GLOBAL_TRANSACTIONS {
+            index.reservations.push(Allocation {
+                token: uuid::Uuid::new_v4(),
+                target: target.clone(),
+                id: Some(n.to_string()),
+                bytes: 1,
+                updated_at: 0,
+                published: true,
+            });
+        }
+        // A new Studio process must also accept existing quota ledgers.
+        let mut saved: Index = serde_json::from_slice(&serde_json::to_vec(&index)?)?;
+        saved.admit(&target, 12 * 1024 * 1024, 1)?;
+        assert!(saved.admit(&target, MAX_ENDPOINT, 1).is_err());
+        for row in &mut saved.reservations[..MAX_ENDPOINT_TRANSACTIONS] {
+            row.published = false;
+        }
+        assert!(saved.admit(&target, 1, 1).is_err());
+        saved.admit(&target, 0, 0)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_starts_release_only_unbound_idle_reservations() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let anchor = directory.path().canonicalize()?;
+        let mut ledger = Ledger::open(&anchor, anchor.join("quota"), TaskTracker::new())?;
+        let executor = Executor::local()?;
+        for id in [None, None, Some("resumable".into())] {
+            ledger.index.reservations.push(Allocation {
+                token: uuid::Uuid::new_v4(),
+                target: Target {
+                    endpoint: WorkspaceEndpoint::Local,
+                    connection: WorkspaceEndpoint::Local,
+                    root: "/staging".into(),
+                },
+                id,
+                bytes: 42,
+                updated_at: 0,
+                published: false,
+            });
+        }
+        let live = ledger.index.reservations[0].token;
+        let _lease = ledger.lease(live)?;
+        ledger
+            .reap(&WorkspaceEndpoint::Local, &executor, 1, None)
+            .await?;
+        assert_eq!(ledger.index.reservations.len(), 2);
+        assert_eq!(ledger.index.reservations[0].token, live);
+        assert_eq!(
+            ledger.index.reservations[1].id.as_deref(),
+            Some("resumable")
+        );
+        executor.close().await?;
+        Ok(())
+    }
 
     #[test]
     fn staging_quota_counts_existing_bytes_reservations_and_each_stable_endpoint() {
