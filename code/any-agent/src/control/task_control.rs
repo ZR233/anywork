@@ -412,7 +412,7 @@ async fn readable_task(
     access: &Access<'_>,
     id: &str,
 ) -> Result<(TaskRecord, Option<crate::thread::ToolDelivery>), ThreadError> {
-    match access.reader().get(id) {
+    let interrupted = match access.reader().get(id) {
         Ok(task)
             if !is_readable_task(&task)
                 || matches!(access, Access::External { host, .. } if task.external_epoch != Some(host.runtime_epoch())
@@ -423,9 +423,17 @@ async fn readable_task(
             });
         }
         Ok(task) if !task.status.is_terminal() => return Ok((task, None)),
-        Ok(_) | Err(ThreadError::TaskNotFound { .. }) => (),
+        // Recovery can identify a task interrupted before its receipt was saved.
+        // A committed original still takes precedence over that local status.
+        Ok(task) if task.status == TaskStatus::Interrupted => {
+            Some(crate::thread::cold::DurableToolTask {
+                task,
+                delivery: None,
+            })
+        }
+        Ok(_) | Err(ThreadError::TaskNotFound { .. }) => None,
         Err(error) => return Err(error),
-    }
+    };
     match access {
         Access::Native(access) => access.durable(id).await,
         Access::External {
@@ -438,6 +446,7 @@ async fn readable_task(
                 .await
         }
     }?
+    .or(interrupted)
     .filter(|fact| fact.task.id == id
         && is_readable_task(&fact.task)
         && !matches!(access, Access::External { host, .. } if fact.task.external_epoch != Some(host.runtime_epoch())

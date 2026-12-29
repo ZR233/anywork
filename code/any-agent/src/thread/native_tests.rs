@@ -3829,6 +3829,18 @@ async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
         "Current snapshot must not duplicate unbounded child error chains"
     );
     let current = serde_json::from_str(&encoded).unwrap();
+    // A crash leaves no cancellation receipt for the running child. Keep only
+    // the history committed before the test shuts down the old owner.
+    observe(&thread, |_| history.original(&fail_child_id).is_some()).await;
+    let history = Arc::new(RecoveryHistory {
+        exports: std::sync::Mutex::new(
+            history
+                .exports
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        ),
+    });
     thread.close().await.unwrap();
     assert!(matches!(
         running.await.unwrap(),
@@ -3906,6 +3918,16 @@ async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
                 "task",
                 json!({"op":"read", "id": fail_child_id}),
             ),
+            call(
+                "get-interrupted",
+                "task",
+                json!({"op":"get", "id": hanging_child_id}),
+            ),
+            call(
+                "read-interrupted",
+                "task",
+                json!({"op":"read", "id": hanging_child_id}),
+            ),
         ])
         .unwrap();
     let after_lookup = next_step(&mut restored_steps).await;
@@ -3930,6 +3952,12 @@ async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
     assert!(find_result("read-pid").contains(&"X".repeat(256)));
     assert!(find_result("get-fail").contains("failed"));
     assert!(find_result("read-fail").contains("FAIL_CHAIN_4096_"));
+    let interrupted: Value = serde_json::from_str(&find_result("get-interrupted")).unwrap();
+    assert_eq!(interrupted["id"], hanging_child_id, "{interrupted}");
+    assert_eq!(interrupted["status"], "interrupted");
+    assert_eq!(interrupted["resultAvailable"], false);
+    let read: Value = serde_json::from_str(&find_result("read-interrupted")).unwrap();
+    assert_eq!(read["error"]["code"], "not_available", "{read}");
     assert_eq!(pid_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(fail_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     after_lookup.respond.send(vec![]).unwrap();
