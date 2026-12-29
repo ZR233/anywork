@@ -327,7 +327,24 @@ pub(super) async fn persist(inner: &Inner, effects: &[Arc<Effect>]) -> Result<()
     lock_progress(inner).enter_stage(Some(HistoryStage::SqlCommit), database_started);
     let committed: Result<()> = async {
         let events = freeze_batch(inner, &history, effects).await?;
-        history.accept_segments(&events).await?;
+        let sequences = history.accept_segments(&events).await?;
+        if let Some(observe) = &inner.channel.tool_observer {
+            let tasks = effects
+                .iter()
+                .flat_map(|effect| effect.effect.tasks.iter())
+                .map(|task| (task.call_id.as_str(), task))
+                .collect::<std::collections::HashMap<_, _>>();
+            for (event, seq) in events
+                .iter()
+                .flat_map(|segment| segment.iter())
+                .zip(sequences)
+            {
+                if let Some(call_id) = &event.call_id {
+                    let task = tasks.get(call_id.as_str()).copied();
+                    observe(event, seq, task);
+                }
+            }
+        }
         Ok(())
     }
     .await;

@@ -2240,6 +2240,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpHostMcpSummary dco_decode_bridge_acp_host_mcp_summary(dynamic raw);
 
   @protected
+  BridgeAcpHostToolCall dco_decode_bridge_acp_host_tool_call(dynamic raw);
+
+  @protected
   BridgeAcpInstallAvailability dco_decode_bridge_acp_install_availability(
     dynamic raw,
   );
@@ -4671,6 +4674,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpHostToolCall> dco_decode_list_bridge_acp_host_tool_call(
+    dynamic raw,
+  );
+
+  @protected
   List<BridgeAcpInstallEntry> dco_decode_list_bridge_acp_install_entry(
     dynamic raw,
   );
@@ -4725,9 +4733,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   List<BridgeAcpSubmittedAttachment>
   dco_decode_list_bridge_acp_submitted_attachment(dynamic raw);
-
-  @protected
-  List<BridgeAcpToolCall> dco_decode_list_bridge_acp_tool_call(dynamic raw);
 
   @protected
   List<BridgeAcpToolContent> dco_decode_list_bridge_acp_tool_content(
@@ -8611,6 +8616,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpHostToolCall sse_decode_bridge_acp_host_tool_call(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpInstallAvailability sse_decode_bridge_acp_install_availability(
     SseDeserializer deserializer,
   );
@@ -11734,6 +11744,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpHostToolCall> sse_decode_list_bridge_acp_host_tool_call(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<BridgeAcpInstallEntry> sse_decode_list_bridge_acp_install_entry(
     SseDeserializer deserializer,
   );
@@ -11800,11 +11815,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   List<BridgeAcpSubmittedAttachment>
   sse_decode_list_bridge_acp_submitted_attachment(SseDeserializer deserializer);
-
-  @protected
-  List<BridgeAcpToolCall> sse_decode_list_bridge_acp_tool_call(
-    SseDeserializer deserializer,
-  );
 
   @protected
   List<BridgeAcpToolContent> sse_decode_list_bridge_acp_tool_content(
@@ -16376,6 +16386,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_host_tool_call(
+    BridgeAcpHostToolCall self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_install_availability(
     BridgeAcpInstallAvailability self,
     SseSerializer serializer,
@@ -20183,6 +20199,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_acp_host_tool_call(
+    List<BridgeAcpHostToolCall> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_acp_install_entry(
     List<BridgeAcpInstallEntry> self,
     SseSerializer serializer,
@@ -20263,12 +20285,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_acp_submitted_attachment(
     List<BridgeAcpSubmittedAttachment> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_bridge_acp_tool_call(
-    List<BridgeAcpToolCall> self,
     SseSerializer serializer,
   );
 

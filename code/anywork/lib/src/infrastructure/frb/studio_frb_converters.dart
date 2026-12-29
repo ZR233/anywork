@@ -10,29 +10,6 @@ const _conversationClosedFailure = StudioFailure(
 int? _exactNullableTimelineInt(BigInt? value, String what) =>
     value == null ? null : exactTimelineInt(value, what);
 
-int _exactSignedTimelineInt(Object value) {
-  final integer = switch (value) {
-    final BigInt number => number,
-    final int number => BigInt.from(number),
-    _ => throw const StudioFailure(
-      code: StudioFailureCode.internal,
-      message: 'Timeline integer has an unsupported representation',
-      retryable: false,
-      correlationId: 'client-timeline-integer-type',
-    ),
-  };
-  final converted = integer.toInt();
-  if (BigInt.from(converted) != integer) {
-    throw const StudioFailure(
-      code: StudioFailureCode.overloaded,
-      message: 'Timeline integer cannot be represented exactly',
-      retryable: false,
-      correlationId: 'client-timeline-range',
-    );
-  }
-  return converted;
-}
-
 StudioAgentView _agentDirectoryEntryFromFrb(
   frb.BridgeAgentDirectoryEntryDto agent,
 ) {

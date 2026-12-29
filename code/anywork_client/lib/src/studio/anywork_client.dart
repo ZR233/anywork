@@ -889,6 +889,23 @@ class AnyworkClient {
   Future<Uint8List> readAttachmentBytes(String threadId, String attachmentId) =>
       _query(() => transport.readThreadAttachment(threadId, attachmentId));
 
+  Future<ResourceWindow> readResourceWindow(
+    String threadId,
+    String resourceId, {
+    required int offset,
+    required int maxBytes,
+  }) => _query(() {
+    final reader = transport;
+    if (reader is! ThreadResourcePort)
+      throw UnsupportedError('Thread resource reads are unavailable');
+    return (reader as ThreadResourcePort).readResourceWindow(
+      threadId: threadId,
+      resourceId: resourceId,
+      offset: offset,
+      maxBytes: maxBytes,
+    );
+  });
+
   Future<String?> readAcpFileDisplay(String threadId, String displayId) =>
       _query(() => transport.readAcpFileDisplay(threadId, displayId));
 

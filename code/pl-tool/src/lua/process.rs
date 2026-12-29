@@ -8,7 +8,7 @@ use crate::{
     exec::{ThreadProcessControl, ThreadProcessWait, saved_command_resources},
     execution_domain::ThreadExecutionDomains,
 };
-use any_agent::context::ContextContent;
+use any_agent::{context::ContextContent, thread::ToolOutcome};
 use pl_tool_command::list_commands::ListCommandsArgs;
 use pl_tool_lua::{ProcessCall, ProcessError, ProcessOutput, ReadEncoding};
 use serde::Serialize;
@@ -88,7 +88,16 @@ impl ProcessBackend {
                         observation,
                     } => {
                         let value = encode(result)?;
-                        let output = &observation.delivery().output;
+                        let delivery = observation.delivery();
+                        let output = &delivery.output;
+                        // Compare the whole committed value, never text that happens
+                        // to look like JSON or only a selection of process fields.
+                        let forwards_result = matches!(delivery.outcome, ToolOutcome::Succeeded)
+                            && output.data() == Some(&value)
+                            && output
+                                .content()
+                                .iter()
+                                .all(|part| matches!(part, ContextContent::Text { .. }));
                         let captures =
                             saved_command_resources(output.details()).map_err(|error| {
                                 ProcessError::new("not_available", error.to_string())
@@ -98,11 +107,20 @@ impl ProcessBackend {
                             .map(|reference| ContextContent::Resource { reference })
                             .collect::<Vec<_>>();
                         let content = output.content().to_vec();
-                        return Ok(ProcessOutput::new(value).with_frame_observation(
+                        let result = ProcessOutput::new(value);
+                        let result = if forwards_result {
+                            result.with_forwarded_process(pid)
+                        } else {
+                            result
+                        };
+                        return Ok(result.with_frame_observation(
                             observation.wait_lifetime(),
                             move |_, _| async move {
                                 observation.observed().await.map_err(thread_error)?;
-                                host.retain_resources(content.iter().chain(&captures));
+                                host.retain_resources(
+                                    content.iter().chain(&captures),
+                                    forwards_result,
+                                );
                                 Ok(())
                             },
                         ));

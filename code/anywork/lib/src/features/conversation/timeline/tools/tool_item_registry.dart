@@ -12,6 +12,7 @@ import 'items/collaboration/send_message_tool_item.dart';
 import 'items/collaboration/spawn_agent_tool_item.dart';
 import 'items/collaboration/wait_agent_tool_item.dart';
 import 'items/command/exec_tool_item.dart';
+import 'items/command/host_control_tool_item.dart';
 import 'items/command/run_code_tool_item.dart';
 import 'items/command/stored_execution_tool_item.dart';
 import 'items/filesystem/apply_patch_tool_item.dart';
@@ -100,6 +101,9 @@ class TimelineToolItemRegistry {
   /// exact presentation contracts, not a parallel execution catalog or guessed
   /// aliases. Uncontracted historical names use the existing matcher rules.
   TimelineToolItemAdapter? lookupHostToolStyle(String toolName) {
+    for (final control in _orderedAdapters.whereType<HostControlToolItem>()) {
+      if (control.name == toolName) return control;
+    }
     final contractName = 'builtin.$toolName@';
     for (final entry in _byExactContract.entries) {
       if (entry.key.startsWith(contractName)) return entry.value;
@@ -143,6 +147,9 @@ final TimelineToolItemRegistry timelineToolItemRegistry =
       adapters: const [
         // Command & code execution
         RunCodeToolItem(),
+        HostControlToolItem('api'),
+        HostControlToolItem('task'),
+        HostControlToolItem('wait'),
         ExecToolItem(),
         StoredExecutionToolItem(StoredExecutionTool.stdin),
         StoredExecutionToolItem(StoredExecutionTool.wait),
@@ -202,7 +209,36 @@ final TimelineToolItemRegistry timelineToolItemRegistry =
       ],
     );
 
-const acpToolItem = AcpToolItem(hostStyleLookup: _lookupHostToolStyle);
+const acpToolItem = AcpToolItem(
+  hostStyleLookup: _lookupHostToolStyle,
+  categoryLookup: toolWorkCategory,
+);
+
+/// Both the owner row and an identified peer's borrowed style use the
+/// resolved adapter, never a second string-based list of execution names.
+TimelineToolCategory toolWorkCategory(TimelineToolItemAdapter adapter) =>
+    switch (adapter) {
+      RunCodeToolItem() => TimelineToolCategory.program,
+      ExecToolItem() => TimelineToolCategory.command,
+      HostControlToolItem(name: 'task') => TimelineToolCategory.task,
+      HostControlToolItem(name: 'wait') ||
+      WaitAgentToolItem() ||
+      StoredExecutionToolItem(
+        tool: StoredExecutionTool.wait,
+      ) => TimelineToolCategory.wait,
+      ApplyPatchToolItem() ||
+      ApplySessionNotePatchToolItem() ||
+      WriteSessionNoteToolItem() => TimelineToolCategory.edit,
+      ReadSessionNoteToolItem() ||
+      ReadAgentSessionToolItem() ||
+      ViewImageToolItem() => TimelineToolCategory.read,
+      WebSearchToolItem() ||
+      DeepseekWebSearchToolItem() ||
+      DeepseekWebFetchToolItem() ||
+      SearchSessionNoteToolItem() ||
+      LspQueryToolItem() => TimelineToolCategory.search,
+      _ => TimelineToolCategory.other,
+    };
 
 // The ACP adapter borrows styling from this same registry through a narrow
 // callback; it does not depend on the registry or maintain a second catalog.

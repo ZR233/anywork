@@ -8,7 +8,7 @@ use pl_studio_storage::{
     resource_store::FileResourceStore,
     thread_writer::{AdmissionObserver, ThreadStorageSink},
 };
-use std::sync::{Arc, atomic::AtomicU64};
+use std::sync::Arc;
 
 use pl_studio_storage::thread_writer::HistoryChannel;
 
@@ -92,12 +92,11 @@ pub async fn attach_isolated_projection(
     history: HistoryStore,
     resources: FileResourceStore,
     thread: &AgentHost,
-    budget: Arc<AtomicU64>,
+    channel: Arc<HistoryChannel>,
     files: Option<tokio::sync::mpsc::UnboundedSender<FileDisplayFact>>,
     retain_inbox_originals: bool,
     admission_observer: Option<AdmissionObserver>,
 ) -> Result<Arc<HistoryChannel>> {
-    let channel = Arc::new(HistoryChannel::new(budget));
     let projection = bind(&history, thread.runtime_epoch())?;
     let projection = run(
         history.thread_id().to_owned(),

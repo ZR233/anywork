@@ -256,6 +256,7 @@ pub(crate) struct AcpResources {
     mcp: ThreadMcpSlot,
     /// The factory that published the owner's observations; it also owns its close completion.
     mcp_factory: OnceLock<StudioThreadFactory>,
+    pub(in crate::studio::runtime) host_tools: super::host_tools::HostTools,
     pub(crate) program_owner: Arc<OnceLock<any_agent::thread::AgentHost>>,
     installer_abort: OnceLock<tokio::task::AbortHandle>,
     pub(in crate::studio::runtime) workspace_tools:
@@ -353,6 +354,7 @@ impl AcpResources {
             host_preparation: Mutex::new(()),
             mcp: ThreadMcpSlot::default(),
             mcp_factory: OnceLock::new(),
+            host_tools: super::host_tools::HostTools::default(),
             program_owner: Arc::new(OnceLock::new()),
             installer_abort: OnceLock::new(),
             workspace_tools: OnceLock::new(),

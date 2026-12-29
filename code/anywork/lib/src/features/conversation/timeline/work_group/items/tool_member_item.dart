@@ -86,7 +86,38 @@ TimelineToolPresentation workGroupToolPresentationFromMember(
     createdAt: _millisToDateTime(member.startedAtMs),
     completedAt: _millisToDateTime(member.finishedAtMs),
     wait: _decodeWaitJson(member.waitJson),
+    forwardedCallIds: _legacyExecForwarding(member, item),
   );
+}
+
+/// Old Lua `exec` atoms predate event envelopes. Read only their original
+/// output relation, never infer forwarding from source or an unknown schema.
+List<String> _legacyExecForwarding(
+  WorkGroupToolCall member,
+  ChatItemPresentation item,
+) {
+  if (member.toolName != 'exec' ||
+      (member.presentationContract?.isNotEmpty ?? false) ||
+      item.compatibility != ChatItemCompatibility.unknown) {
+    return const [];
+  }
+  try {
+    final raw = jsonDecode(member.payloadJson);
+    if (raw is! Map || raw.containsKey('contract')) return const [];
+    if (raw case {'data': {'state': final Map state}}) {
+      final output = state['output'];
+      if (output is! Map ||
+          state.containsKey('kind') &&
+              !const {'succeeded', 'completed'}.contains(state['kind']) ||
+          output['exitCode'] != null && output['exitCode'] != 0) {
+        return const [];
+      }
+      return verifiedForwardedCallIds(output['forwardedCallIds']);
+    }
+  } on FormatException {
+    return const [];
+  }
+  return const [];
 }
 
 /// 渲染工作组内的工具调用，直接复用 [TimelineToolItemView] 与 [timelineToolItemRegistry]。

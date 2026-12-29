@@ -179,6 +179,7 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     final output = item.output;
     final preview =
         item.livePreview ?? (output.trim() == item.error?.trim() ? '' : output);
+    final process = _processPreview(item, preview);
     return [
       if (item.resource('command') case final command?)
         context.resourceView(
@@ -195,13 +196,32 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
             showCopy: page.start == 0 && page.eof,
           ),
         ),
+      if (process != null)
+        TerminalDetailBody(
+          wrap: true,
+          values: [
+            if (process.stdout.isNotEmpty)
+              ToolDetailText(l10n.timelineToolDetailResult, process.stdout),
+            if (process.stderr.isNotEmpty)
+              ToolDetailText(
+                l10n.timelineToolDetailStderr,
+                process.stderr,
+                code: true,
+              ),
+            if (process.error case final message?
+                when message.isNotEmpty && message.trim() != item.error?.trim())
+              ToolDetailText(l10n.timelineToolDetailError, message, code: true),
+          ],
+        ),
       if (preview.isNotEmpty || item.resource('result') != null)
         context.resourceView(
           'tool.result',
-          l10n.timelineToolDetailResult,
+          process == null
+              ? l10n.timelineToolDetailResult
+              : l10n.timelineOutcomeRawRecord,
           text: preview,
           resource: item.resource('result'),
-          disclosed: true,
+          disclosed: process == null,
         ),
       if (item.resource('stdoutRef') case final ref? when ref.bytes > 0)
         context.resourceView(
@@ -216,5 +236,83 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
           resource: ref,
         ),
     ];
+  }
+
+  /// Only the inline ProcessResult authored by exec@3 is a transport envelope.
+  /// Live logs, stream windows and Lua return values are always literal text.
+  /// Never turn a wire reference string into a resource grant.
+  ({String stdout, String stderr, String? error})? _processPreview(
+    TimelineToolPresentation item,
+    String preview,
+  ) {
+    if (item.presentationContract != contractId ||
+        item.name != 'exec' ||
+        item.livePreview != null ||
+        item.resource('result') != null ||
+        !preview.trimLeft().startsWith('{')) {
+      return null;
+    }
+    final data = decodeJsonObject(preview);
+    if (data
+        case {
+          'pid': final String pid,
+          'domain': final String domain,
+          'status':
+              'exited' ||
+              'signaled' ||
+              'timed_out' ||
+              'failed' ||
+              'interrupted',
+          'elapsedMs': final int elapsed,
+          'cancelRequested': bool(),
+          'stdout': final String stdout,
+          'stderr': final String stderr,
+          'stdoutTruncated': bool(),
+          'stderrTruncated': bool(),
+        }
+        when pid.isNotEmpty && domain.isNotEmpty && elapsed >= 0) {
+      if (!data.keys.every(
+        const {
+          'pid',
+          'domain',
+          'status',
+          'elapsedMs',
+          'cancelRequested',
+          'code',
+          'signal',
+          'stdout',
+          'stderr',
+          'stdoutTruncated',
+          'stderrTruncated',
+          'stdoutRef',
+          'stderrRef',
+          'error',
+        }.contains,
+      )) {
+        return null;
+      }
+      for (final key in ['code', 'signal']) {
+        if (data[key] != null && data[key] is! int) return null;
+      }
+      for (final key in ['stdoutRef', 'stderrRef']) {
+        if (data[key] != null && data[key] is! String) return null;
+      }
+      if (item.exitCode != null && item.exitCode != data['code'] ||
+          item.payload['durationMs'] != null &&
+              item.payload['durationMs'] != elapsed ||
+          item.payload['domain'] != null && item.payload['domain'] != domain) {
+        return null;
+      }
+      final error = data['error'];
+      if (error != null && (error is! Map || error['message'] is! String)) {
+        return null;
+      }
+      return (
+        stdout: stdout,
+        stderr: stderr,
+        error: error is Map ? error['message'] as String : null,
+      );
+    }
+    return null;
   }
 }

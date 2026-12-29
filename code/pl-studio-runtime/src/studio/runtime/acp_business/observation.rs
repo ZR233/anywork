@@ -1,6 +1,6 @@
 use crate::protocol::*;
 use any_agent::thread::{AgentHost, ThreadSnapshot, ThreadSubscription};
-use pl_acp::session::{Event, Observer, schema};
+use pl_acp::session::{Event, Observer};
 use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::watch;
 
@@ -45,9 +45,9 @@ pub struct AcpSessionObservation {
     workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
     program_updates: Option<ThreadSubscription>,
     program_owner: Arc<OnceLock<AgentHost>>,
-    pending_host_event: Option<AcpSessionEvent>,
+    host_revision: u64,
+    host_updates: watch::Receiver<super::host_tools::HostWindow>,
     active_skills: Vec<pl_studio_protocol::ActiveSkill>,
-    host_tool_calls: Vec<schema::ToolCall>,
     ended: bool,
 }
 
@@ -73,9 +73,9 @@ impl AcpSessionObservation {
             workflow_updates,
             program_updates: program_owner.get().map(AgentHost::subscribe),
             program_owner,
-            pending_host_event: None,
+            host_revision: 0,
+            host_updates: resources.host_tools.subscribe(),
             active_skills,
-            host_tool_calls: Vec::new(),
             ended: false,
         }
     }
@@ -84,9 +84,6 @@ impl AcpSessionObservation {
         loop {
             if self.ended {
                 return None;
-            }
-            if let Some(event) = self.pending_host_event.take() {
-                return Some(event);
             }
             let event = tokio::select! {
                 biased;
@@ -111,12 +108,17 @@ impl AcpSessionObservation {
                     }
                     continue;
                 }
+                Ok(()) = self.host_updates.changed(), if self.program_updates.is_some() => {
+                    let calls = self.host_updates.borrow_and_update().calls(&mut self.host_revision);
+                    if !calls.is_empty() {
+                        return Some(AcpSessionEvent::HostToolsUpdated { calls });
+                    }
+                    continue;
+                }
                 snapshot = next_program_snapshot(&mut self.program_updates) => {
-                    if let Some(snapshot) = snapshot && let Some(owner) = self.program_owner.get() {
-                        let calls = project_host_calls(owner, &snapshot, &self.host_tool_calls).await;
-                        if self.host_tool_calls != calls {
-                            self.host_tool_calls = calls.clone();
-                            self.pending_host_event = Some(AcpSessionEvent::HostToolsUpdated { calls });
+                    if let Some(snapshot) = snapshot {
+                        if let Some(resources) = self.activity_owner.upgrade() {
+                            resources.host_tools.progress(&snapshot);
                         }
                         if let Ok(active_skills) = pl_studio_session::thread_projection::active_skills(&snapshot)
                             && self.active_skills != active_skills
@@ -237,96 +239,6 @@ async fn next_program_snapshot(
         *subscription = None;
     }
     snapshot
-}
-
-async fn project_host_calls(
-    owner: &AgentHost,
-    snapshot: &ThreadSnapshot,
-    previous: &[schema::ToolCall],
-) -> Vec<schema::ToolCall> {
-    use any_agent::thread::task::{TaskKind, TaskStatus};
-    let mut rows = snapshot
-        .tasks
-        .values()
-        .chain(snapshot.terminal_tasks.iter())
-        .filter(|task| {
-            task.external_epoch.is_some()
-                && (task.kind == TaskKind::Program
-                    || task.tool_id == pl_tool::file_display::TOOL_SHOW_FILES)
-        })
-        .collect::<Vec<_>>();
-    rows.sort_unstable_by_key(|task| task.started_sequence);
-    let mut calls = Vec::with_capacity(rows.len());
-    for task in rows {
-        let status = match task.status {
-            TaskStatus::Running | TaskStatus::Cancelling => schema::ToolCallStatus::InProgress,
-            TaskStatus::Succeeded => schema::ToolCallStatus::Completed,
-            _ => schema::ToolCallStatus::Failed,
-        };
-        if task.status.is_terminal()
-            && let Some(call) = previous.iter().find(|call| {
-                call.tool_call_id.0.as_ref() == task.id
-                    && call.status == status
-                    && call.raw_output.is_some()
-            })
-        {
-            calls.push(call.clone());
-            continue;
-        }
-        let raw_output = if task.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
-            && task.status == TaskStatus::Succeeded
-        {
-            Some(
-                serde_json::json!({"displayId": crate::studio::runtime::file_display::program_display_id(&task.call_id)}),
-            )
-        } else {
-            let live = snapshot
-                .deliveries
-                .iter()
-                .find(|delivery| delivery.call_id == task.call_id);
-            let retained = if live.is_none()
-                && task.kind == TaskKind::Program
-                && task.status.is_terminal()
-            {
-                owner
-                    .external_tool_delivery(&task.id, tokio_util::sync::CancellationToken::new())
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            live.or(retained.as_ref()).and_then(|delivery| {
-                delivery
-                    .output
-                    .content()
-                    .iter()
-                    .find_map(|part| match part {
-                        any_agent::context::ContextContent::Text { text } => {
-                            Some(serde_json::json!(bounded_text(text)))
-                        }
-                        _ => None,
-                    })
-            })
-        };
-        let input = task
-            .invocation
-            .as_ref()
-            .map(|call| serde_json::json!(bounded_text(call.arguments.content())));
-        calls.push(
-            schema::ToolCall::new(task.id.clone(), format!("anywork_{}", task.tool_id))
-                .name(format!("anywork_{}", task.tool_id))
-                .kind(schema::ToolKind::Execute)
-                .status(status)
-                .raw_input(input)
-                .raw_output(raw_output),
-        );
-    }
-    calls
-}
-
-fn bounded_text(text: &str) -> &str {
-    &text[..text.floor_char_boundary(4096)]
 }
 
 async fn watch_change<T: Clone>(updates: &mut Option<watch::Receiver<T>>) -> Option<T> {

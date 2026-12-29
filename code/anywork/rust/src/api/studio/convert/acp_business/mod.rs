@@ -565,8 +565,14 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                     BridgeAcpSessionEvent::HostToolsUpdated {
                         calls: calls
                             .into_iter()
-                            .map(notification::tool_call)
-                            .collect::<R<_>>()?,
+                            .map(|call| BridgeAcpHostToolCall {
+                                member: super::presentation::work_group_member(call.member),
+                                task_id: call.task_id,
+                                parent_call_id: call.parent_call_id,
+                                display_id: call.display_id,
+                                historical: call.historical,
+                            })
+                            .collect(),
                     }
                 }
                 p::AcpSessionEvent::ActiveSkillsUpdated { active_skills } => {

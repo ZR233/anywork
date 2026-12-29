@@ -31,7 +31,7 @@ Widget acpWorkActivityComparisonPreview() => _shell(
             statusString: 'running',
             kind: 'execute',
             arguments: _source,
-            program: (ownerObservation: true, source: _source),
+            program: _source,
           ),
         ]),
         _stage('waiting', [
@@ -41,7 +41,7 @@ Widget acpWorkActivityComparisonPreview() => _shell(
             hostToolName: 'anywork_run_code',
             kind: 'execute',
             arguments: _source,
-            program: (ownerObservation: true, source: _source),
+            program: _source,
             output: '重试请求已发出。',
           ),
           _tool(
@@ -68,7 +68,7 @@ Widget acpWorkActivityComparisonPreview() => _shell(
             statusString: 'failed',
             kind: 'execute',
             arguments: _source,
-            program: (ownerObservation: true, source: _source),
+            program: _source,
             output: '重试请求返回 503。',
           ),
           _tool(
@@ -137,7 +137,7 @@ AcpTimelineToolCallItem _tool({
   String kind = 'other',
   String arguments = '',
   String output = '',
-  ({bool ownerObservation, String? source})? program,
+  String? program,
 }) => AcpTimelineToolCallItem(
   id: id,
   toolCallId: id,
@@ -151,7 +151,7 @@ AcpTimelineToolCallItem _tool({
     presentationContract: 'acp.tool.$kind',
     acpHostToolName: hostToolName,
     acpTitleToolName: titleToolName,
-    acpProgram: program,
+    acpProgramSource: program,
     arguments: arguments,
     output: output,
   ),

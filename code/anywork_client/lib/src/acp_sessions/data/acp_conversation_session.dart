@@ -106,16 +106,19 @@ final class _AcpMessageEntryBuffer {
 
 /// The complete tool projection assigned to an entry by the session.
 final class AcpConversationToolItem extends AcpConversationContentItem {
-  const AcpConversationToolItem._(
-    this.toolCallId,
-    this.fields,
-    this.meta, {
-    this.isHostExecution = false,
-  });
-  final bool isHostExecution;
+  const AcpConversationToolItem._(this.toolCallId, this.fields, this.meta);
   final AcpToolCallId toolCallId;
   final AcpToolCallUpdateFieldsView fields;
   final AcpJsonObject? meta;
+}
+
+/// Distinct from a peer tool, even when the peer picks the same ID.
+final class AcpConversationHostToolItem extends AcpConversationContentItem {
+  const AcpConversationHostToolItem._(this.call, {this.unplaced = false});
+
+  /// No replay boundary was verified. Never attach this to an adjacent turn.
+  final bool unplaced;
+  final AcpHostToolCallView call;
 }
 
 /// Other formal updates remain visible without coercion into message text.
@@ -319,7 +322,7 @@ final class AcpConversationSession {
   AcpConversationHistory _history;
   final _content = _AcpContentBuffer<AcpConversationContentItem>();
   final _hostTools =
-      <AcpToolCallId, ({int after, AcpConversationToolItem item})>{};
+      <String, ({int? after, AcpConversationHostToolItem item})>{};
   List<AcpConversationContentItem>? _mergedContent;
   List<AcpConversationContentItem>? _mergedProviderEntries;
   final _messageEntries = <int, _AcpMessageEntryBuffer>{};
@@ -681,17 +684,7 @@ final class AcpConversationSession {
       case AcpWorkflowStateUpdatedEventView(:final state):
         _acceptWorkflowState(state);
       case AcpHostToolsUpdatedEventView(:final calls):
-        for (final call in calls) {
-          final previous = _hostTools[call.toolCallId];
-          _hostTools[call.toolCallId] = (
-            after: previous?.after ?? _content.length,
-            item: _toolItem(call, isHostExecution: true),
-          );
-        }
-        while (_hostTools.length > 256) {
-          _hostTools.remove(_hostTools.keys.first);
-        }
-        _mergedContent = null;
+        _acceptHostTools(calls);
       case AcpActiveSkillsUpdatedEventView(:final activeSkills):
         _activeSkills = activeSkills;
       case AcpGapEventView(:final gap):
@@ -875,24 +868,56 @@ final class AcpConversationSession {
     return operation.snapshot(parts);
   }
 
-  static AcpConversationToolItem _toolItem(
-    AcpToolCallView call, {
-    bool isHostExecution = false,
-  }) => AcpConversationToolItem._(
-    call.toolCallId,
-    AcpToolCallUpdateFieldsView(
-      title: call.title,
-      name: call.name,
-      kind: call.kind,
-      status: call.status,
-      content: call.content,
-      locations: call.locations,
-      rawInput: call.rawInput,
-      rawOutput: call.rawOutput,
-    ),
-    call.meta,
-    isHostExecution: isHostExecution,
-  );
+  static AcpConversationToolItem _toolItem(AcpToolCallView call) =>
+      AcpConversationToolItem._(
+        call.toolCallId,
+        AcpToolCallUpdateFieldsView(
+          title: call.title,
+          name: call.name,
+          kind: call.kind,
+          status: call.status,
+          content: call.content,
+          locations: call.locations,
+          rawInput: call.rawInput,
+          rawOutput: call.rawOutput,
+        ),
+        call.meta,
+      );
+
+  void _acceptHostTools(List<AcpHostToolCallView> calls) {
+    const terminal = {
+      'completed',
+      'succeeded',
+      'failed',
+      'cancelled',
+      'denied',
+      'interrupted',
+    };
+    for (final call in calls) {
+      final member = call.member;
+      final previous = _hostTools[member.callId];
+      final known = previous?.item.call;
+      if (known != null &&
+          (known.member.seq > member.seq ||
+              known.member.toolName != member.toolName ||
+              known.taskId != call.taskId ||
+              terminal.contains(known.member.status) &&
+                  known.member.status != member.status ||
+              known.member == member &&
+                  known.displayId == call.displayId &&
+                  known.parentCallId == call.parentCallId)) {
+        continue;
+      }
+      _hostTools[member.callId] = (
+        after: call.historical ? null : previous?.after ?? _content.length,
+        item: AcpConversationHostToolItem._(call),
+      );
+      _mergedContent = null;
+    }
+    while (_hostTools.length > 256) {
+      _hostTools.remove(_hostTools.keys.first);
+    }
+  }
 
   List<AcpConversationContentItem> _withHostTools(
     List<AcpConversationContentItem> providerEntries,
@@ -902,18 +927,72 @@ final class AcpConversationSession {
         _mergedContent != null) {
       return _mergedContent!;
     }
-    final tools = _hostTools.values.iterator;
-    var hasTool = tools.moveNext();
+    final anchors = _historicalAnchors(providerEntries);
+    final anchored = <int, List<AcpConversationHostToolItem>>{};
+    final unplaced = <AcpConversationHostToolItem>[];
+    for (final tool in _hostTools.values) {
+      final after = tool.after ?? anchors[tool.item.call.member.callId];
+      if (after == null) {
+        unplaced.add(
+          AcpConversationHostToolItem._(tool.item.call, unplaced: true),
+        );
+        continue;
+      }
+      final index = after > providerEntries.length
+          ? providerEntries.length
+          : after;
+      (anchored[index] ??= []).add(tool.item);
+    }
     final result = <AcpConversationContentItem>[];
     for (var index = 0; index <= providerEntries.length; index++) {
-      while (hasTool && tools.current.after <= index) {
-        result.add(tools.current.item);
-        hasTool = tools.moveNext();
-      }
+      if (anchored[index] case final tools?) result.addAll(tools);
       if (index < providerEntries.length) result.add(providerEntries[index]);
     }
+    result.addAll(unplaced);
     _mergedProviderEntries = providerEntries;
     return _mergedContent = List.unmodifiable(result);
+  }
+
+  /// Recompute on either side of replay: the owner and the peer may arrive
+  /// in either order, and a later page can invalidate a formerly unique match.
+  Map<String, int> _historicalAnchors(
+    List<AcpConversationContentItem> entries,
+  ) {
+    final history = {
+      for (final entry in _hostTools.entries)
+        if (entry.value.after == null) entry.key: entry.value.item.call,
+    };
+    if (history.isEmpty) return const {};
+    final receipts = matchedAcpHostEchoes(
+      _hostTools.values
+          .map((tool) => tool.item.call)
+          .where((call) => call.member.toolName == 'run_code'),
+      entries.whereType<AcpConversationToolItem>(),
+    );
+    final anchors = <String, int>{};
+    for (final (index, entry) in entries.indexed) {
+      if (entry is! AcpConversationToolItem) continue;
+      if (receipts[entry] case final match?) {
+        anchors[match.callId] = index + 1;
+      }
+    }
+    // A nested operation inherits only a verified ancestor's boundary. Do
+    // not infer ancestry from Lua source, arrival order or peer tool names.
+    for (final id in history.keys) {
+      var cursor = id;
+      final seen = <String>{};
+      while (!anchors.containsKey(cursor) && seen.add(cursor)) {
+        final parent = history[cursor]?.parentCallId;
+        if (parent == null) break;
+        cursor = parent;
+      }
+      if (anchors[cursor] case final index?) {
+        for (final child in seen) {
+          anchors[child] = index;
+        }
+      }
+    }
+    return anchors;
   }
 
   List<AcpConversationContentItem> _snapshotContent() {

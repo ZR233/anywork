@@ -16,6 +16,7 @@ import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/connectors/file_reading_panel.dart';
 import '../../timeline/connectors/timeline_file_download.dart';
 import '../../timeline/widgets/timeline_image_view.dart';
+import '../../timeline/widgets/timeline_resource_reader.dart';
 import 'acp_file_display_connector.dart';
 import '../state/acp_view_state.dart';
 import '../state/acp_timeline_row.dart';
@@ -96,23 +97,41 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
           _AcpTimelineItemConnector(threadId: threadId, row: row),
     );
     final start = _startFileDownload;
-    return start == null
-        ? content
-        : TimelineFileDownloadScope(
-            start: start,
-            links: switch (ref.read(appGraphProvider).desktopFiles) {
-              final files? => WorkspaceLinks(
-                files,
-                threadId,
-                () =>
-                    mounted &&
-                    widget.threadId == threadId &&
-                    _window.generation == generation,
-              ),
-              null => null,
-            },
-            child: content,
-          );
+    final client = ref.watch(anyworkClientProvider);
+    return TimelineResourceScope(
+      reader: (
+        identity: _window,
+        generation: generation,
+        isActive: () =>
+            mounted &&
+            widget.threadId == threadId &&
+            _window.generation == generation,
+        readResourceWindow: (id, {required offset, required maxBytes}) =>
+            client.readResourceWindow(
+              threadId,
+              id,
+              offset: offset,
+              maxBytes: maxBytes,
+            ),
+      ),
+      child: start == null
+          ? content
+          : TimelineFileDownloadScope(
+              start: start,
+              links: switch (ref.read(appGraphProvider).desktopFiles) {
+                final files? => WorkspaceLinks(
+                  files,
+                  threadId,
+                  () =>
+                      mounted &&
+                      widget.threadId == threadId &&
+                      _window.generation == generation,
+                ),
+                null => null,
+              },
+              child: content,
+            ),
+    );
   }
 }
 

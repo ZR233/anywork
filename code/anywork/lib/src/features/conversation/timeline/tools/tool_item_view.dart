@@ -199,6 +199,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             markdownBuilder: widget.markdownBuilder,
             additionalContentBuilder: widget.additionalContentBuilder,
             staticObservation: _isStaticObservation,
+            forwarded: widget.detailsOnly && item.forwardedCallIds.isNotEmpty,
             reader: TimelineResourceScope.of(context),
             contentWitness: widget.contentWitness,
           );

@@ -254,6 +254,8 @@ sealed class AcpTimelineItemPresentation with _$AcpTimelineItemPresentation {
     required String toolCallId,
     required TimelineToolPresentation tool,
     required AcpToolStatusKind status,
+    WorkGroupToolCall? hostMember,
+    @Default(<WorkGroupToolCall>[]) List<WorkGroupToolCall> forwardedCalls,
     String? kindLabel,
     String? rawName,
     String? fileDisplayId,

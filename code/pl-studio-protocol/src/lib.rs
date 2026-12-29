@@ -19,6 +19,7 @@ pub mod skills_types;
 pub mod thread_mode_id;
 pub mod time;
 pub mod updater_types;
+pub mod work_group;
 pub mod workflow_types;
 pub mod workspace_types;
 pub mod worktree_types;

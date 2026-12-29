@@ -324,11 +324,16 @@ impl HostMcp {
                 .binding
                 .store
                 .clone();
+            let observer = match member {
+                Some(member) => Some(member.host_tools.attach(&history, &resources).await),
+                None => None,
+            };
             self.program.history = Some(
                 crate::studio::storage::thread_writer::ThreadStorageSink::attach_external(
                     history,
                     resources,
                     &program_owner,
+                    observer,
                 )
                 .await?,
             );
@@ -1227,7 +1232,12 @@ impl Handler {
             }
             (None, Disposition::Direct | Disposition::ProgramControl) => InvocationMode::Call,
         };
-        match (binding.invocation())(self.host.clone(), input, context, mode).await {
+        let observation = self.host.acp_host_resources().ok().map(|resources| {
+            resources
+                .host_tools
+                .direct(&context.call_id, tool_id, input.content())
+        });
+        let outcome = match (binding.invocation())(self.host.clone(), input, context, mode).await {
             Ok(BindingReply::Tool(result)) => Ok(HostCallOutcome::Direct(result)),
             Ok(BindingReply::Interaction {
                 id,
@@ -1238,7 +1248,11 @@ impl Handler {
                 .interactions
                 .reply(id, status, receipt, first_acceptance),
             Err(error) => Ok(HostCallOutcome::Direct(control_result(error))),
+        };
+        if let Some(observation) = observation {
+            observation.finish(&outcome);
         }
+        outcome
     }
 }
 

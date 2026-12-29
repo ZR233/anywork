@@ -4,6 +4,8 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 
 import 'package:anywork/src/features/conversation/acp/view_models/acp_tool_display_identity.dart';
+import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_timeline_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/state/acp_timeline_row.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
@@ -21,12 +23,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../support/pump_client_future.dart';
 import 'acp_components_support.dart';
+import '../support/acp_host_tool_fixture.dart';
 
 AcpTimelineToolCallItem _card({
   String callId = 'host-call',
   String? name,
   AcpJsonValue? input,
-  bool isHostExecution = false,
   String? title,
   AcpJsonValue? output,
   AcpToolKindView kind = AcpToolKindView.other,
@@ -45,7 +47,6 @@ AcpTimelineToolCallItem _card({
       rawOutput: output,
     ),
     meta: meta,
-    isHostExecution: isHostExecution,
   );
   return AcpTimelineItemPresentation.toolCall(
     id: id.value,
@@ -58,6 +59,302 @@ AcpTimelineToolCallItem _card({
 }
 
 void main() {
+  for (final historical in [false, true]) {
+    testWidgets(
+      'Host forwarding uses real parents and terminal facts (history: $historical)',
+      (tester) async {
+        final harness = await AcpComponentHarness.create();
+        addTearDown(() => harness.close(tester));
+        final child = hostTool(
+          'child',
+          tool: 'inspect',
+          parentCallId: 'program',
+          historical: historical,
+          output: 'child result',
+        );
+        final parent = hostTool(
+          'program',
+          taskId: 'task-id',
+          source: 'return inspect()',
+          historical: historical,
+          seq: 7,
+          forwarded: ['child'],
+          output: 'child result',
+        );
+        harness.emit(AcpHostToolsUpdatedEventView([child, child, parent]));
+        harness.emit(
+          AcpHostToolsUpdatedEventView([
+            hostTool(
+              'program',
+              taskId: 'task-id',
+              status: 'running',
+              seq: 8,
+              historical: historical,
+            ),
+            hostTool(
+              'program',
+              taskId: 'task-id',
+              status: 'failed',
+              seq: 6,
+              historical: historical,
+            ),
+            hostTool(
+              'independent',
+              source: 'return 12',
+              output: '12',
+              historical: historical,
+            ),
+            hostTool(
+              'wrong-parent',
+              forwarded: ['child'],
+              historical: historical,
+            ),
+            hostTool(
+              'failed',
+              status: 'failed',
+              forwarded: ['child'],
+              historical: historical,
+            ),
+            hostTool(
+              'missing',
+              forwarded: ['not-present'],
+              historical: historical,
+            ),
+            for (final tool in ['api', 'task', 'wait'])
+              hostTool(tool, tool: tool, historical: historical),
+          ]),
+        );
+        await pumpClientUntil(
+          tester,
+          () => harness.owner.state.content.length == 9,
+          'unique host operations',
+        );
+        final row =
+            mapAcpTimelineRows(
+                  threadId: 'thread',
+                  content: harness.owner.state.content,
+                  running: false,
+                ).single
+                as AcpTimelineProcessRow;
+        final items = row.items.cast<AcpTimelineToolCallItem>();
+        expect(items.map((item) => item.toolCallId), [
+          'child',
+          'independent',
+          'wrong-parent',
+          'failed',
+          'missing',
+          'api',
+          'task',
+          'wait',
+        ]);
+        final forwarded = items.first.forwardedCalls.single;
+        expect(forwarded.callId, 'program');
+        expect(forwarded.status, 'succeeded');
+        expect(items[1].tool.output, '12');
+        expect(items[3].status, AcpToolStatusKind.failed);
+        for (final control in items.skip(5)) {
+          expect(
+            timelineToolItemRegistry.lookupHostToolStyle(control.tool.name)?.id,
+            control.tool.presentationContract,
+          );
+        }
+        await tester.pumpWidget(
+          acpTestApp(
+            SingleChildScrollView(
+              child: AcpWorkGroupMemberView(
+                item: items.first,
+                initiallyExpanded: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        _expectNativeLua(tester, 'return inspect()');
+        expect(find.text('child result'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'a failed peer entry and a same-name foreign tool survive Host updates',
+    (tester) async {
+      final harness = await AcpComponentHarness.create(
+        entries: [
+          for (final (index, name) in [
+            'anywork_run_code',
+            'mcp_other_anywork_run_code',
+          ].indexed)
+            AcpToolEntryChangeView(
+              index: index,
+              call: AcpToolCallView(
+                toolCallId: AcpToolCallId('peer-$index'),
+                title: 'MCP Tool anywork_run_code',
+                name: name,
+                kind: AcpToolKindView.execute,
+                status: AcpToolCallStatusView.failed,
+                rawOutput: const AcpJsonString('tool not enabled'),
+              ),
+            ),
+        ],
+      );
+      addTearDown(() => harness.close(tester));
+      harness.emit(
+        AcpHostToolsUpdatedEventView([
+          hostTool('own', source: 'return 12', output: '12'),
+        ]),
+      );
+      await pumpClientUntil(
+        tester,
+        () => harness.owner.state.content.length == 3,
+        'distinct peer and host records',
+      );
+      final row =
+          mapAcpTimelineRows(
+                threadId: 'thread',
+                content: harness.owner.state.content,
+                running: false,
+              ).single
+              as AcpTimelineProcessRow;
+      final items = row.items.cast<AcpTimelineToolCallItem>();
+      expect(items.map((item) => item.toolCallId), ['peer-0', 'peer-1', 'own']);
+      for (final peer in items.take(2)) {
+        expect(peer.hostMember, isNull);
+        expect(peer.tool.output, contains('tool not enabled'));
+        expect(peer.status, AcpToolStatusKind.failed);
+      }
+    },
+  );
+
+  for (final hostFirst in [false, true]) {
+    testWidgets(
+      'historical Programs follow their own turn across late replay (Host first: $hostFirst)',
+      (tester) async {
+        const lua = 'return inspect()';
+        AcpToolEntryChangeView receipt(int index, String id, String taskId) =>
+            AcpToolEntryChangeView(
+              index: index,
+              call: AcpToolCallView(
+                toolCallId: AcpToolCallId(id),
+                title: 'Program receipt',
+                name: 'mcp_anywork_anywork_run_code',
+                kind: AcpToolKindView.execute,
+                status: AcpToolCallStatusView.completed,
+                rawInput: AcpJsonObject({'input': const AcpJsonString(lua)}),
+                rawOutput: AcpJsonObject({
+                  'id': AcpJsonString(taskId),
+                  'status': const AcpJsonString('running'),
+                  'reason': const AcpJsonString('detached'),
+                  'cursor': const AcpJsonString('cursor'),
+                }),
+              ),
+            );
+        final replay = [
+          acpTextEntry(0, 'first question', kind: AcpEntryKindView.user),
+          receipt(1, 'first-echo', 'task:first'),
+          acpTextEntry(2, 'first answer'),
+          acpTextEntry(3, 'second question', kind: AcpEntryKindView.user),
+          receipt(4, 'second-echo', 'task:second'),
+        ];
+        final harness = await AcpComponentHarness.create(
+          entries: hostFirst ? replay.take(3).toList() : replay,
+        );
+        addTearDown(() => harness.close(tester));
+        final host = AcpHostToolsUpdatedEventView([
+          hostTool(
+            'operation',
+            tool: 'inspect',
+            parentCallId: 'second',
+            historical: true,
+            output: 'answer',
+          ),
+          hostTool(
+            'second',
+            taskId: 'task:second',
+            source: lua,
+            forwarded: ['operation'],
+            historical: true,
+          ),
+          hostTool(
+            'first',
+            taskId: 'task:first',
+            source: lua,
+            output: 'independent result',
+            historical: true,
+          ),
+          hostTool(
+            'uncertain',
+            taskId: 'task:unknown',
+            source: lua,
+            output: 'unplaced result',
+            historical: true,
+          ),
+        ]);
+        harness.emit(host);
+        harness.emit(host);
+        List<AcpTimelineRow> rows() => mapAcpTimelineRows(
+          threadId: 'thread',
+          content: harness.owner.state.content,
+          running: false,
+        );
+        Iterable<String> ids(AcpTimelineRow row) =>
+            (row as AcpTimelineProcessRow).items
+                .cast<AcpTimelineToolCallItem>()
+                .map((item) => item.toolCallId);
+        if (hostFirst) {
+          await pumpClientUntil(
+            tester,
+            () => harness.owner.state.content.length == 7,
+            'partial replay',
+          );
+          final partial = rows();
+          expect(partial, hasLength(4));
+          expect(ids(partial[1]), ['first']);
+          expect(ids(partial[3]), ['operation', 'uncertain']);
+          harness.emit(AcpEntryPageEventView(replay.skip(3).toList()));
+        }
+        await pumpClientUntil(
+          tester,
+          () => harness.owner.state.content.length == 9,
+          'both replayed turns and original calls',
+        );
+        final complete = rows();
+        expect(complete, hasLength(6));
+        expect(complete[0], isA<AcpTimelineMessageRow>());
+        expect(ids(complete[1]), ['first']);
+        expect(complete[2], isA<AcpTimelineMessageRow>());
+        expect(complete[3], isA<AcpTimelineMessageRow>());
+        expect(ids(complete[4]), ['operation']);
+        final operation =
+            (complete[4] as AcpTimelineProcessRow).items.single
+                as AcpTimelineToolCallItem;
+        expect(operation.forwardedCalls.single.callId, 'second');
+        expect(ids(complete[5]), ['uncertain']);
+        expect(
+          harness.owner.state.content
+              .whereType<AcpConversationHostToolItem>()
+              .where((item) => item.unplaced)
+              .map((item) => item.call.member.callId),
+          ['uncertain'],
+        );
+        expect(
+          harness.owner.state.content.whereType<AcpConversationToolItem>(),
+          hasLength(2),
+        );
+        harness.entry(receipt(5, 'ambiguous-echo', 'task:second'));
+        await pumpClientUntil(
+          tester,
+          () => harness.owner.state.content.length == 10,
+          'ambiguous second receipt',
+        );
+        final ambiguous = rows();
+        expect(ids(ambiguous[1]), ['first']);
+        expect(ids(ambiguous[4]), ['second-echo', 'ambiguous-echo']);
+        expect(ids(ambiguous[5]), ['operation', 'uncertain']);
+      },
+    );
+  }
+
   testWidgets('only the receipt for the same owner Program is coalesced', (
     tester,
   ) async {
@@ -113,14 +410,7 @@ void main() {
       );
     }
 
-    AcpToolCallView owner(String id) => AcpToolCallView(
-      toolCallId: AcpToolCallId(id),
-      title: 'anywork_run_code',
-      name: 'anywork_run_code',
-      kind: AcpToolKindView.execute,
-      status: AcpToolCallStatusView.completed,
-      rawInput: source,
-    );
+    AcpHostToolCallView owner(String id) => hostTool(id, source: source.value);
     final harness = await AcpComponentHarness.create(
       entries: [
         receipt(0, 'flat-pure-receipt', 'third-owner'),
@@ -262,7 +552,7 @@ void main() {
       await tester.pumpWidget(acpTestApp(AcpWorkGroupMemberView(item: item)));
       expect(find.text(expected), findsOneWidget);
       expect(item.tool.acpHostToolName, isNull);
-      expect(item.tool.acpProgram, isNull);
+      expect(item.tool.acpProgramSource, isNull);
       expect(find.text('已受理'), findsNothing);
     }
   });
@@ -271,8 +561,8 @@ void main() {
     'run_code lifecycle titles are localized without ACP category metadata',
     (tester) async {
       for (final (locale, label, queued, running, succeeded, failed) in [
-        ('zh', '运行代码', '排队中', '运行中', null, null),
-        ('en', 'Run code', 'Queued', 'Running', null, null),
+        ('zh', '运行代码', '排队中', '运行中', null, '失败'),
+        ('en', 'Run code', 'Queued', 'Running', null, 'Failed'),
       ]) {
         for (final (status, expected) in [
           (AcpToolCallStatusView.pending, queued),
@@ -281,15 +571,19 @@ void main() {
           (AcpToolCallStatusView.failed, failed),
           (null, null),
         ]) {
-          final tool = mapAcpToolPresentation(
-            const AcpToolCallId('localized-host'),
-            AcpToolCallUpdateFieldsView(
-              name: 'anywork_run_code',
-              status: status,
-              kind: AcpToolKindView.execute,
+          final tool = mapAcpHostToolItem(
+            'thread',
+            hostTool(
+              'localized-host',
+              status: switch (status) {
+                AcpToolCallStatusView.pending => 'queued',
+                AcpToolCallStatusView.inProgress => 'running',
+                AcpToolCallStatusView.completed => 'succeeded',
+                AcpToolCallStatusView.failed => 'failed',
+                null => 'unknown',
+              },
             ),
-            isHostExecution: true,
-          );
+          ).tool;
           await tester.pumpWidget(
             MaterialApp(
               theme: pureStudioTheme(),
@@ -310,7 +604,7 @@ void main() {
           expect(row.icon, Icons.code);
           expect(row.meta, expected);
           if (status == AcpToolCallStatusView.failed) {
-            expect(row.trailingSemantics, locale == 'zh' ? '已失败' : 'Failed');
+            expect(row.essentialMeta, locale == 'zh' ? '失败' : 'Failed');
           }
         }
       }
@@ -320,39 +614,30 @@ void main() {
   test(
     'bare anywork names require the Host owner and cannot override metadata',
     () {
-      for (final host in [false, true]) {
+      expect(_card(name: ' anywork_run_code ').tool.acpHostToolName, isNull);
+      for (final meta in [
+        AcpJsonObject({'is_mcp_tool_call': AcpJsonBool(false)}),
+        AcpJsonObject({
+          'mcp': AcpJsonObject({
+            'server': AcpJsonString('other'),
+            'tool': AcpJsonString('anywork_run_code'),
+          }),
+        }),
+        AcpJsonObject({
+          'mcp': AcpJsonObject({
+            'server': AcpJsonString('anywork'),
+            'tool': AcpJsonString('anywork_exec'),
+          }),
+        }),
+      ]) {
         expect(
-          _card(
-            name: ' anywork_run_code ',
-            isHostExecution: host,
-          ).tool.acpHostToolName,
-          host ? 'anywork_run_code' : isNull,
+          acpToolDisplayIdentity(
+            name: 'anywork_run_code',
+            title: null,
+            meta: meta,
+          ).hostToolName,
+          isNull,
         );
-        for (final meta in [
-          AcpJsonObject({'is_mcp_tool_call': AcpJsonBool(false)}),
-          AcpJsonObject({
-            'mcp': AcpJsonObject({
-              'server': AcpJsonString('other'),
-              'tool': AcpJsonString('anywork_run_code'),
-            }),
-          }),
-          AcpJsonObject({
-            'mcp': AcpJsonObject({
-              'server': AcpJsonString('anywork'),
-              'tool': AcpJsonString('anywork_exec'),
-            }),
-          }),
-        ]) {
-          expect(
-            acpToolDisplayIdentity(
-              name: 'anywork_run_code',
-              title: null,
-              meta: meta,
-              isHostExecution: host,
-            ).hostToolName,
-            isNull,
-          );
-        }
       }
     },
   );
@@ -427,12 +712,20 @@ void main() {
         }),
       ),
     ]) {
-      final card = _card(
-        name: name,
-        isHostExecution: host,
-        input: input,
-        output: const AcpJsonString('{"output":{"ok":true}}'),
-      );
+      final card = host
+          ? mapAcpHostToolItem(
+              'thread',
+              hostTool(
+                'host-call',
+                source: lua,
+                output: '{"output":{"ok":true}}',
+              ),
+            )
+          : _card(
+              name: name,
+              input: input,
+              output: const AcpJsonString('{"output":{"ok":true}}'),
+            );
       await tester.pumpWidget(
         acpTestApp(
           SingleChildScrollView(
@@ -448,12 +741,16 @@ void main() {
       expect(row.meta, host ? isNull : '已受理');
       expect(row.icon, Icons.code);
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
-      final blocks = tester
-          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-          .toList();
-      expect(blocks.first.language, 'lua');
-      expect(blocks.first.text, lua);
-      expect(blocks, hasLength(1));
+      if (host) {
+        _expectNativeLua(tester, lua);
+      } else {
+        final blocks = tester
+            .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+            .toList();
+        expect(blocks, hasLength(1));
+        expect(blocks.single.language, 'lua');
+        expect(blocks.single.text, lua);
+      }
       expect(find.text('{"output":{"ok":true}}'), findsOneWidget);
       expect(
         tester
@@ -772,15 +1069,7 @@ void main() {
       addTearDown(() => harness.close(tester));
       harness.emit(
         AcpHostToolsUpdatedEventView([
-          AcpToolCallView(
-            toolCallId: ownerId,
-            title: "anywork_run_code",
-            name: 'anywork_run_code',
-            kind: AcpToolKindView.execute,
-            status: AcpToolCallStatusView.completed,
-            rawInput: const AcpJsonString(source),
-            rawOutput: const AcpJsonString('42'),
-          ),
+          hostTool(ownerId.value, source: source, output: '42'),
         ]),
       );
       await pumpClientUntil(
@@ -793,9 +1082,14 @@ void main() {
         (providerId, '已受理', '{"id":"owner-program","status":"queued"}'),
         (ownerId, null, '42'),
       ]) {
-        final entry = harness.owner.state.content
-            .whereType<AcpConversationToolItem>()
-            .singleWhere((tool) => tool.toolCallId == id);
+        final entry = harness.owner.state.content.singleWhere(
+          (tool) => switch (tool) {
+            AcpConversationToolItem(:final toolCallId) => toolCallId == id,
+            AcpConversationHostToolItem(:final call) =>
+              call.member.callId == id.value,
+            _ => false,
+          },
+        );
         final view = mapAcpTimelineItem(
           threadId: 'thread',
           index: 0,
@@ -817,10 +1111,15 @@ void main() {
         expect(row.label, '运行代码');
         expect(row.meta, status);
         expect(find.text('lua'), findsOneWidget);
-        expect(
-          tester.widget<StudioCodeBlock>(find.byType(StudioCodeBlock)).text,
-          source,
-        );
+        if (id == ownerId) {
+          _expectNativeLua(tester, source);
+        } else {
+          final block = tester.widget<StudioCodeBlock>(
+            find.byType(StudioCodeBlock),
+          );
+          expect(block.language, 'lua');
+          expect(block.text, source);
+        }
         expect(find.text(value), findsOneWidget);
       }
     },
@@ -1264,5 +1563,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('peer replay output'), findsWidgets);
     },
+  );
+}
+
+void _expectNativeLua(WidgetTester tester, String source) {
+  final lua = find.byWidgetPredicate(
+    (widget) => widget is StudioMarkdownCodeBlock && widget.language == 'lua',
+  );
+  expect(lua, findsOneWidget);
+  expect(tester.widget<StudioMarkdownCodeBlock>(lua).code, source);
+  final fields = tester.widgetList<CodeField>(
+    find.descendant(of: lua, matching: find.byType(CodeField)),
+  );
+  expect(fields.map((block) => (block.name, block.codes)), [('lua', source)]);
+  expect(
+    tester
+        .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+        .where((block) => block.language == 'lua'),
+    isEmpty,
   );
 }

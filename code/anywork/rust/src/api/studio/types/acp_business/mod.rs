@@ -1,4 +1,4 @@
-//! Explicit FRB mirrors of the locked official ACP v1 data, never Native timeline values.
+//! FRB mirrors of ACP v1 and separate Studio host observations.
 pub mod content;
 pub mod notification;
 pub use content::*;
@@ -6,9 +6,18 @@ pub use notification::*;
 
 use super::{
     BridgeAcpAuthMethod, BridgeError, BridgePlanRuntimeSnapshot, BridgeUserQuestion,
-    BridgeWorkflowRun, BridgeWorkflowRuntimeGraphSnapshot,
+    BridgeWorkGroupMember, BridgeWorkflowRun, BridgeWorkflowRuntimeGraphSnapshot,
 };
 use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeAcpHostToolCall {
+    pub member: BridgeWorkGroupMember,
+    pub task_id: Option<String>,
+    pub parent_call_id: Option<String>,
+    pub display_id: Option<String>,
+    pub historical: bool,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeAcpJsonValue {
@@ -583,7 +592,7 @@ pub enum BridgeAcpSessionEvent {
         state: Box<BridgeAcpWorkflowStateSnapshot>,
     },
     HostToolsUpdated {
-        calls: Vec<BridgeAcpToolCall>,
+        calls: Vec<BridgeAcpHostToolCall>,
     },
     ActiveSkillsUpdated {
         active_skills: Vec<(String, String)>,

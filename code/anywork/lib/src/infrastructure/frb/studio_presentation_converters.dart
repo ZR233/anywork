@@ -88,9 +88,6 @@ SessionDetailWindow _sessionDetailWindowFromFrb(
   bytes: value.bytes,
 );
 
-int? _timelineMillisFromFrb(Object? value) =>
-    value == null ? null : _exactSignedTimelineInt(value);
-
 StudioModelRecoveryNotice _recoveryNoticeFromFrb(
   frb_presentation.BridgeModelRecoveryNotice value,
 ) => StudioModelRecoveryNotice(
@@ -119,7 +116,7 @@ TimelineItem _timelineItemFromFrb(
           : _resourceContentRefFromFrb(row.contentRef!),
       attachments: jsonDecode(row.attachmentsJson) as List<Object?>,
       sessionReferences: row.sessionReferences.map(_sessionReferenceFromFrb),
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_AssistantText row =>
     TimelineAssistantText(
@@ -140,7 +137,7 @@ TimelineItem _timelineItemFromFrb(
       modelRecoveryFailureRef: row.modelRecoveryFailureRef == null
           ? null
           : _resourceContentRefFromFrb(row.modelRecoveryFailureRef!),
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_WorkGroup row => TimelineWorkGroup(
     id: row.id,
@@ -154,8 +151,8 @@ TimelineItem _timelineItemFromFrb(
       row.beforeBoundarySeq,
       'next boundary sequence',
     ),
-    firstEventAtMs: _timelineMillisFromFrb(row.firstEventAtMs),
-    lastEventAtMs: _timelineMillisFromFrb(row.lastEventAtMs),
+    firstEventAtMs: timelineMillisFromFrb(row.firstEventAtMs),
+    lastEventAtMs: timelineMillisFromFrb(row.lastEventAtMs),
   ),
   final frb_presentation.BridgeTimelineItem_Compaction row =>
     TimelineCompaction(
@@ -172,7 +169,7 @@ TimelineItem _timelineItemFromFrb(
         row.tokensAfter,
         'post-compaction tokens',
       ),
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_PlanResolution row =>
     TimelinePlanResolution(
@@ -188,7 +185,7 @@ TimelineItem _timelineItemFromFrb(
       feedbackRef: row.feedbackRef == null
           ? null
           : _resourceContentRefFromFrb(row.feedbackRef!),
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_ConnectionNotice row =>
     TimelineConnectionNotice(
@@ -218,7 +215,7 @@ TimelineItem _timelineItemFromFrb(
         row.durationMs,
         'connection duration',
       ),
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_TurnOutcome row =>
     TimelineTurnOutcome(
@@ -234,7 +231,7 @@ TimelineItem _timelineItemFromFrb(
       messageRef: row.messageRef == null
           ? null
           : _resourceContentRefFromFrb(row.messageRef!),
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_StandaloneTool row =>
     TimelineStandaloneTool(
@@ -247,7 +244,7 @@ TimelineItem _timelineItemFromFrb(
       state: row.state,
       summary: row.summary,
       payloadJson: row.payloadJson,
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_Fallback row => TimelineFallback(
     id: row.id,
@@ -256,21 +253,9 @@ TimelineItem _timelineItemFromFrb(
     eventKind: row.eventKind,
     reason: row.reason,
     rawPreview: row.rawPreview,
-    occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+    occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
   ),
 };
-
-ToolExecutionMetadata? _toolExecutionFromFrb(
-  frb_presentation.BridgeToolExecutionMetadata? value,
-) => value == null
-    ? null
-    : ToolExecutionMetadata(
-        domain: value.domain,
-        requestedDomain: value.requestedDomain,
-        targetLabel: value.targetLabel,
-        transport: value.transport,
-        cwd: value.cwd,
-      );
 
 WorkMemberHead _workMemberHeadFromFrb(
   frb_presentation.BridgeWorkMemberHead value,
@@ -373,27 +358,11 @@ WorkGroupMember _workGroupMemberFromFrb(
           ? null
           : _resourceContentRefFromFrb(row.contentRef!),
       outcome: row.outcome,
-      startedAtMs: _timelineMillisFromFrb(row.startedAtMs),
-      finishedAtMs: _timelineMillisFromFrb(row.finishedAtMs),
+      startedAtMs: timelineMillisFromFrb(row.startedAtMs),
+      finishedAtMs: timelineMillisFromFrb(row.finishedAtMs),
     ),
   final frb_presentation.BridgeWorkGroupMember_ToolCall row =>
-    WorkGroupToolCall(
-      id: row.id,
-      seq: exactTimelineInt(row.seq, 'sequence'),
-      callId: row.callId,
-      turnId: row.turnId,
-      toolName: row.toolName,
-      presentationContract: row.presentationContract,
-      execution: _toolExecutionFromFrb(row.execution),
-      status: row.status,
-      summary: row.summary,
-      arguments: row.arguments,
-      resultPreview: row.resultPreview,
-      payloadJson: row.payloadJson,
-      waitJson: row.waitJson,
-      startedAtMs: _timelineMillisFromFrb(row.startedAtMs),
-      finishedAtMs: _timelineMillisFromFrb(row.finishedAtMs),
-    ),
+    workGroupToolCallFromFrb(row),
   final frb_presentation.BridgeWorkGroupMember_Agent row => WorkGroupAgent(
     id: row.id,
     seq: exactTimelineInt(row.seq, 'sequence'),
@@ -402,8 +371,8 @@ WorkGroupMember _workGroupMemberFromFrb(
     status: row.status,
     summary: row.summary,
     payloadJson: row.payloadJson,
-    startedAtMs: _timelineMillisFromFrb(row.startedAtMs),
-    finishedAtMs: _timelineMillisFromFrb(row.finishedAtMs),
+    startedAtMs: timelineMillisFromFrb(row.startedAtMs),
+    finishedAtMs: timelineMillisFromFrb(row.finishedAtMs),
   ),
   final frb_presentation.BridgeWorkGroupMember_FileChange row =>
     WorkGroupFileChange(
@@ -411,7 +380,7 @@ WorkGroupMember _workGroupMemberFromFrb(
       seq: exactTimelineInt(row.seq, 'sequence'),
       summary: row.summary,
       payloadJson: row.payloadJson,
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeWorkGroupMember_Skill row => WorkGroupSkill(
     id: row.id,
@@ -419,7 +388,7 @@ WorkGroupMember _workGroupMemberFromFrb(
     name: row.name,
     summary: row.summary,
     payloadJson: row.payloadJson,
-    occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+    occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
   ),
   final frb_presentation.BridgeWorkGroupMember_Fallback row =>
     WorkGroupFallback(
@@ -428,7 +397,7 @@ WorkGroupMember _workGroupMemberFromFrb(
       eventId: row.eventId,
       eventKind: row.eventKind,
       reason: row.reason,
-      occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
+      occurredAtMs: timelineMillisFromFrb(row.occurredAtMs),
     ),
 };
 
@@ -477,8 +446,8 @@ LiveStatusSnapshot liveStatusFromFrb(
         items: phase.items.map(_workGroupMemberFromFrb),
         waitingForEvent: phase.waitingForEvent,
         reasoningPreview: phase.reasoningPreview,
-        startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
-        waitingApiStartedAtMs: _timelineMillisFromFrb(
+        startedAtMs: timelineMillisFromFrb(phase.startedAtMs),
+        waitingApiStartedAtMs: timelineMillisFromFrb(
           phase.waitingApiStartedAtMs,
         ),
       ),
@@ -487,12 +456,12 @@ LiveStatusSnapshot liveStatusFromFrb(
         attemptId: phase.attemptId,
         itemId: phase.itemId,
         text: phase.text,
-        startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
+        startedAtMs: timelineMillisFromFrb(phase.startedAtMs),
       ),
     final frb_presentation.BridgeLiveStatusPhase_Compacting phase =>
       LiveStatusCompacting(
         manual: phase.manual,
-        startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
+        startedAtMs: timelineMillisFromFrb(phase.startedAtMs),
       ),
     final frb_presentation.BridgeLiveStatusPhase_Reconnecting phase =>
       LiveStatusReconnecting(
@@ -507,12 +476,10 @@ LiveStatusSnapshot liveStatusFromFrb(
         transport: phase.transport,
         fallbackTransport: phase.fallbackTransport,
         reasonKind: phase.reasonKind,
-        startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
+        startedAtMs: timelineMillisFromFrb(phase.startedAtMs),
       ),
     final frb_presentation.BridgeLiveStatusPhase_Stopping phase =>
-      LiveStatusStopping(
-        startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
-      ),
+      LiveStatusStopping(startedAtMs: timelineMillisFromFrb(phase.startedAtMs)),
   },
 );
 
@@ -686,7 +653,7 @@ UsageCallSnapshot _sessionUsageObservationFromFrb(
       source.effectSequence,
       'usage effect sequence',
     ),
-    observedAt: _exactSignedTimelineInt(source.observedAt),
+    observedAt: exactSignedTimelineInt(source.observedAt),
     purpose: source.purpose,
     outcome: usageTerminalStatusFromFrb(source.outcome),
     status: usageReportStatusFromFrb(value.status),

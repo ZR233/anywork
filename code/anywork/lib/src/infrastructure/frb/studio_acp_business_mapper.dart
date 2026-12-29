@@ -7,7 +7,11 @@ import '../../rust/api/studio/types/acp_business/notification.dart' as n;
 import 'studio_interaction_converters.dart';
 import 'studio_workflow_converters.dart';
 
-// Only structural translation. No protocol parser, state, replay or Native DTOs.
+import '../../rust/api/studio/types/presentation.dart'
+    show BridgeWorkGroupMember_ToolCall;
+import 'studio_tool_converters.dart';
+
+// Only structural translation. No protocol parsing or replay state.
 AcpJsonObject? acpMetaFromFrb(Map<String, b.BridgeAcpJsonValue>? value) =>
     value == null
     ? null
@@ -776,7 +780,19 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       b.BridgeAcpSessionEvent_WorkflowStateUpdated(:final state) =>
         AcpWorkflowStateUpdatedEventView(acpWorkflowStateFromFrb(state)),
       b.BridgeAcpSessionEvent_HostToolsUpdated(:final calls) =>
-        AcpHostToolsUpdatedEventView(calls.map(_toolCall)),
+        AcpHostToolsUpdatedEventView(
+          calls.map(
+            (call) => AcpHostToolCallView(
+              member: workGroupToolCallFromFrb(
+                call.member as BridgeWorkGroupMember_ToolCall,
+              ),
+              taskId: call.taskId,
+              parentCallId: call.parentCallId,
+              displayId: call.displayId,
+              historical: call.historical,
+            ),
+          ),
+        ),
       b.BridgeAcpSessionEvent_ActiveSkillsUpdated(:final activeSkills) =>
         AcpActiveSkillsUpdatedEventView(activeSkills),
       b.BridgeAcpSessionEvent_Gap(:final gap) => AcpGapEventView(_gap(gap)),

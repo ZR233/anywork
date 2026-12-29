@@ -35,6 +35,7 @@ import 'package:path/path.dart' as p;
 
 import 'support/agy_remote_workspace.dart';
 import 'support/agy_host_evidence.dart';
+import 'support/agy_host_programs.dart';
 import 'support/agy_phase_runner.dart';
 import 'support/agy_park_only.dart';
 import 'support/agy_load_only.dart';
@@ -57,6 +58,10 @@ void main() {
     (tester) async {
       if (Platform.environment['ANYWORK_AGY_LIVE'] != '1') {
         throw StateError('Explicit live opt-in requires ANYWORK_AGY_LIVE=1');
+      }
+      if (Platform.environment['ANYWORK_AGY_PROGRAM_REOPEN'] == '1') {
+        await reopenAgyProgram(binding);
+        return;
       }
       final parkOnly = Platform.environment['ANYWORK_AGY_PARK_ONLY'] == '1';
       if (parkOnly) {
@@ -566,13 +571,16 @@ void main() {
         final model = options!.singleWhere(
           (option) => option.id.value == 'model',
         );
-        final hydrogen = _values(model.kind as AcpSelectConfigView)
-            .singleWhere((option) => option.value.value == 'gemini-4-hydrogen');
+        final requested =
+            Platform.environment['ANYWORK_AGY_PROGRAM_MODEL'] ??
+            'gemini-4-hydrogen';
+        final selected = _values(model.kind as AcpSelectConfigView)
+            .singleWhere((option) => option.value.value == requested);
         draftOwner.setAcpConfig(
           model.id,
-          AcpSelectConfigValueView(hydrogen.value),
+          AcpSelectConfigValueView(selected.value),
         );
-        evidence['programModel'] = hydrogen.value.value;
+        evidence['programModel'] = selected.value.value;
       }
       final intendedOptions = Map.of(draftOwner.acpSelections);
       final intendedMode = draftOwner.acpMode;
@@ -784,6 +792,10 @@ void main() {
         isNotEmpty,
       );
       expect(owner.state.content.whereType<AcpConversationToolItem>(), isEmpty);
+      expect(
+        owner.state.content.whereType<AcpConversationHostToolItem>(),
+        isEmpty,
+      );
       evidence['startupNotifications'] = owner.state.content
           .whereType<AcpConversationUpdateItem>()
           .map((item) => item.update.runtimeType.toString())
@@ -1202,7 +1214,10 @@ void main() {
         }
       }
       if (programOnly) {
-        const source = """local pid = tools.exec({command='sleep 12; printf host-program-682'})
+        const source = """local pid = tools.exec({
+  purpose='查看项目说明',
+  command='sleep 12; cat README.md && printf host-program-682'
+})
 return proc.wait(pid)""";
         final input =
             'Use only the anywork Host MCP tools. First discover exec. '
@@ -1230,37 +1245,32 @@ return proc.wait(pid)""";
         );
         await tester.tap(send);
         evidence['promptCount'] = 2;
-        Iterable<AcpConversationToolItem> programs() =>
-            owner.state.content.whereType<AcpConversationToolItem>().where(
-              (item) =>
-                  item.isHostExecution &&
-                  item.fields.name == 'anywork_run_code',
-            );
+        Iterable<AcpHostToolCallView> programs() =>
+            agyHostPrograms(owner.state.content);
         await scene.until(
-          () => programs().any(
-            (item) => item.fields.status == AcpToolCallStatusView.inProgress,
-          ),
+          () => programs().any((item) => item.member.status == 'running'),
           'shared Program is visible while still running',
           timeout: const Duration(seconds: 90),
         );
-        await scene.capture('agy-hydrogen-program-running');
+        await scene.capture('agy-program-running');
         await scene.until(
           () {
             checkOwner();
             return owner.state.activeRun == null &&
                 owner.state.lastCompleted!.completionSequence >
                     firstCompletion &&
-                programs().any(
-                  (item) =>
-                      item.fields.status == AcpToolCallStatusView.completed,
-                );
+                programs().any((item) => item.member.status == 'succeeded');
           },
-          'real Hydrogen result and original Host Program completion',
+          'real AGY result and original Host Program completion',
           timeout: const Duration(seconds: 120),
         );
         final program = programs().single;
+        evidence['threadId'] = threadId;
+        evidence['remoteSessionId'] = owner.state.remoteSessionId!.value;
+        evidence['programTaskId'] = program.taskId!;
+        await record('host-program-finished');
         expect(
-          (program.fields.rawOutput as AcpJsonString).value,
+          await agyProgramOutput(graph.client, threadId, program),
           contains('host-program-682'),
         );
         final caller = owner.state.target!.agentId;
@@ -1274,13 +1284,12 @@ return proc.wait(pid)""";
             (call) =>
                 call.toolId == 'anywork_run_code' &&
                 call.arguments['mode'] == null &&
-                call.data?['id'] == program.toolCallId.value &&
+                call.data?['id'] == program.taskId! &&
                 call.data?['status'] == 'succeeded' &&
                 call.data?['reason'] == 'conditionMet',
           );
         });
         expect(calls.any((call) => call.toolId == 'anywork_api'), isTrue);
-        evidence['programTaskId'] = program.toolCallId.value;
         expect(
           calls.where((call) => call.toolId == 'anywork_run_code'),
           hasLength(1),
@@ -1293,24 +1302,33 @@ return proc.wait(pid)""";
           isEmpty,
         );
         evidence['receivedOriginalProgramInOneCall'] = true;
+        Iterable<String> programIds(AcpTimelineProcessRow row) sync* {
+          for (final item in row.items.whereType<AcpTimelineToolCallItem>()) {
+            if (item.hostMember?.toolName == 'run_code') {
+              yield item.hostMember!.callId;
+            }
+            for (final forwarded in item.forwardedCalls) {
+              if (forwarded.toolName == 'run_code') yield forwarded.callId;
+            }
+          }
+        }
+
         final group = find.byWidgetPredicate(
           (widget) =>
               widget is AcpTimelineProcessGroupView &&
-              widget.row.items.whereType<AcpTimelineToolCallItem>().any(
-                (item) => item.toolCallId == program.toolCallId.value,
-              ),
+              programIds(widget.row).contains(program.member.callId),
         );
         await scene.until(
           () => group.evaluate().length == 1,
           'the completed Program is rendered in the timeline',
         );
         final row = tester.widget<AcpTimelineProcessGroupView>(group).row;
+        expect(programIds(row), orderedEquals([program.member.callId]));
         expect(
-          row.items
-              .whereType<AcpTimelineToolCallItem>()
-              .where((item) => item.tool.name.contains('anywork_run_code'))
-              .map((item) => item.toolCallId),
-          orderedEquals([program.toolCallId.value]),
+          row.items.whereType<AcpTimelineToolCallItem>().where(
+            (item) => item.hostMember?.toolName == 'exec',
+          ),
+          hasLength(1),
         );
         final groupDisclosure = find.byKey(
           ValueKey('acp-process-group-disclosure:${row.id}'),
@@ -1318,10 +1336,42 @@ return proc.wait(pid)""";
         await tester.ensureVisible(groupDisclosure);
         await tester.tap(groupDisclosure);
         await tester.pumpAndSettle();
-        await scene.capture('agy-hydrogen-program-completed');
+        await scene.capture('agy-program-completed');
+        final commandItem = row.items
+            .whereType<AcpTimelineToolCallItem>()
+            .singleWhere((item) => item.hostMember?.toolName == 'exec');
+        final details = find.byKey(
+          ValueKey('timeline-tool-details:${commandItem.tool.id}'),
+        );
+        await tester.ensureVisible(details);
+        await tester.tap(details);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(details);
+        await scene.capture('agy-program-details');
+        final visible = row.items.whereType<AcpTimelineToolCallItem>();
+        expect(
+          visible.where(
+            (item) =>
+                item.tool.statusString == 'succeeded' &&
+                (item.tool.acpHostToolName == 'anywork_run_code' ||
+                    item.hostMember?.toolName == 'run_code'),
+          ),
+          isEmpty,
+          reason: 'The forwarded Program and its echo belong to the command',
+        );
+        expect(
+          visible.where(
+            (item) =>
+                item.tool.statusString == 'succeeded' &&
+                (item.tool.acpHostToolName == 'anywork_api' ||
+                    item.hostMember?.toolName == 'api'),
+          ),
+          hasLength(calls.where((call) => call.toolId == 'anywork_api').length),
+          reason: 'Count discovery calls, not both ends of their transport',
+        );
         await closeHarness();
         evidence['coverage'] =
-            'real Hydrogen, original Host Program running and completed';
+            'real ${evidence['programModel']}, original Host Program running and completed';
         evidence['verdict'] = 'passed';
         evidence['shutdown'] = 'completed';
         await record('host-program-acceptance-complete');

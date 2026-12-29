@@ -15,6 +15,7 @@ class FrbStudioTransport
         AcpPort,
         CostLedgerPort,
         ObservationTransport,
+        ThreadResourcePort,
         SessionMetaSnapshotPort {
   FrbStudioTransport({
     required this.runtime,
@@ -1036,6 +1037,15 @@ class FrbStudioTransport
     );
     return _sessionMetaFromFrb(snapshot);
   }
+
+  @override
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
+    required int offset,
+    required int maxBytes,
+  }) =>
+      _readThreadResource(_ensureReady, threadId, resourceId, offset, maxBytes);
 
   @override
   Future<ConversationFeedHandle> openConversationFeed(

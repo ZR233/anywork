@@ -32,8 +32,12 @@ impl SessionReadOwner {
                 )
             })
         }
-        self.canonical()
-            .read_authorized_thread(thread_id)
+        // Resource ownership belongs to a directory member, not a Native Thread projection.
+        let member = self
+            .directory_member(thread_id)
+            .map_err(public_error)?
+            .ok_or_else(|| StudioError::not_found("session"))?;
+        self.ensure_member_read_access(thread_id, &member.session.workspace_id)
             .map_err(public_error)?;
         let reader = match self.store.open_committed_history_reader(thread_id).await {
             Ok(reader) => Some(reader),

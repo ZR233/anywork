@@ -17,7 +17,7 @@ final class TimelineToolPresentation {
     this.displayArguments,
     this.acpHostToolName,
     this.acpTitleToolName,
-    this.acpProgram,
+    this.acpProgramSource,
     this.acpResult,
     this.createdAt,
     this.completedAt,
@@ -47,9 +47,8 @@ final class TimelineToolPresentation {
   /// Exact title spelling only. It cannot identify the tool or its result.
   final String? acpTitleToolName;
 
-  /// Lua source and observation provenance for the identified ACP host Program.
-  /// The peer call may complete with a receipt; only the owner observes the Program.
-  final ({bool ownerObservation, String? source})? acpProgram;
+  /// Only the submitted input of a positively identified peer MCP invocation.
+  final String? acpProgramSource;
 
   /// Public result fields or MCP text delivered as typed ACP data, not inferred
   /// from the serialized [output]. No field here is an execution fact.

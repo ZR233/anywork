@@ -222,8 +222,17 @@ impl HistoryWriteTarget {
 #[error("history target belongs to another channel")]
 pub struct HistoryTargetWrongOwner;
 
+/// Synchronous projection of tool events whose resource grants have committed.
+/// Implementations borrow the frozen batch; they must not block or perform I/O.
+pub type ToolEventObserver = Arc<
+    dyn Fn(&crate::history::HistoryEvent, u64, Option<&any_agent::thread::task::TaskRecord>)
+        + Send
+        + Sync,
+>;
+
 /// Reliable persistence state owned by the session manager, not by a writer incarnation.
 pub struct HistoryChannel {
+    pub(super) tool_observer: Option<ToolEventObserver>,
     pub(super) progress: Mutex<Progress>,
     pub(super) changed: Arc<tokio::sync::Notify>,
     pub(super) step_lock: tokio::sync::Mutex<()>,
@@ -592,6 +601,7 @@ impl HistoryChannel {
             recovered_generation: None,
         });
         Self {
+            tool_observer: None,
             progress: Mutex::new(Progress::default()),
             changed: Arc::new(tokio::sync::Notify::new()),
             step_lock: tokio::sync::Mutex::new(()),
@@ -606,6 +616,11 @@ impl HistoryChannel {
             signal,
             capacity_changed: None,
         }
+    }
+
+    pub fn with_tool_observer(mut self, observer: Option<ToolEventObserver>) -> Self {
+        self.tool_observer = observer;
+        self
     }
 
     pub fn subscribe_signal(&self) -> tokio::sync::watch::Receiver<StorageSignal> {

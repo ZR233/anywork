@@ -180,6 +180,163 @@ fn named_argument_errors_identify_line_and_zero_dispatch() {
 #[derive(Clone, Default)]
 struct CommandMock(Arc<Mutex<Vec<String>>>);
 
+#[tokio::test]
+async fn spawned_process_forwarding_uses_the_confirmed_complete_result() {
+    for source in [
+        "local p=tools.exec{}; return proc.wait(p)",
+        "local p=tools.exec{}; local r=proc.wait(p); proc.wait(p); return r",
+    ] {
+        let result = run_raw(source, SpawnedProcessMock::default()).await;
+        assert_eq!(result.error, None, "{source}: {result:?}");
+        assert_eq!(result.forwarded_nested_count, 1, "{source}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.output).unwrap(),
+            spawned_process_result("task:p1"),
+        );
+    }
+    let result = run_raw(
+        r#"
+        local a, b = tools.exec{}, tools.exec{}
+        return parallel({
+            function() return proc.wait(a) end,
+            function() return proc.wait(b) end
+        })
+        "#,
+        SpawnedProcessMock::default(),
+    )
+    .await;
+    assert_eq!(result.error, None);
+    assert_eq!(result.forwarded_nested_count, 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap(),
+        json!([
+            spawned_process_result("task:p1"),
+            spawned_process_result("task:p2")
+        ]),
+    );
+}
+
+#[tokio::test]
+async fn spawned_process_forwarding_rejects_independent_or_incomplete_output() {
+    for source in [
+        "return tools.exec{}",
+        "local p=tools.exec{}; proc.wait(p)",
+        "local p=tools.exec{}; print('independent'); return proc.wait(p)",
+        "local p=tools.exec{}; local r=proc.wait(p); print(r); return r",
+        "local p=tools.exec{}; local r=proc.wait(p); return r.stdout",
+        "local p=tools.exec{}; local r=proc.wait(p); return json.encode(r)",
+        "local p=tools.exec{}; local r=proc.wait(p); return {code=r.code,stdout=r.stdout}",
+        "local p=tools.exec{}; local r=proc.wait(p); r.stdout='changed'; return r",
+        "local p=tools.exec{}; local r=proc.wait(p); r.stderr=nil; return r",
+        "local p=tools.exec{}; local r=proc.wait(p); r.extra=true; return r",
+        "local a,b=tools.exec{},tools.exec{}; return proc.wait(a)",
+        "local a,b=tools.exec{},tools.exec{}; local x,y=proc.wait(a),proc.wait(b); return {y,x}",
+        "local p=tools.exec{}; return proc.wait('task:foreign')",
+        "return proc.wait('task:foreign')",
+    ] {
+        let result = run_raw(source, SpawnedProcessMock::default()).await;
+        assert_eq!(result.error, None, "{source}: {result:?}");
+        assert_eq!(result.forwarded_nested_count, 0, "{source}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn spawned_process_forwarding_requires_owner_proof_and_acknowledgement() {
+    for (proven, observed, acknowledged) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let host = SpawnedProcessMock {
+            proven,
+            observed,
+            acknowledged,
+            ..Default::default()
+        };
+        let result = run_raw(
+            "local p=tools.exec{}; local ok,r=pcall(proc.wait,p); return r",
+            host,
+        )
+        .await;
+        assert_eq!(result.error, None);
+        assert_eq!(result.forwarded_nested_count, 0, "{result:?}");
+    }
+}
+
+struct SpawnedProcessMock {
+    calls: Mutex<usize>,
+    proven: bool,
+    observed: bool,
+    acknowledged: bool,
+}
+
+impl Default for SpawnedProcessMock {
+    fn default() -> Self {
+        Self {
+            calls: Mutex::new(0),
+            proven: true,
+            observed: true,
+            acknowledged: true,
+        }
+    }
+}
+
+impl ToolHost for SpawnedProcessMock {
+    fn bindings(&self) -> Vec<Binding> {
+        vec![Binding {
+            name: "exec".into(),
+            parallel: false,
+            kind: super::BindingKind::JsonValue,
+        }]
+    }
+
+    async fn call(&self, name: String, _: String) -> Result<Option<HostValue>, CallFailure> {
+        assert_eq!(name, "exec");
+        let mut calls = self.calls.lock().unwrap();
+        *calls += 1;
+        Ok(Some(HostValue::SpawnedProcess(format!("task:p{}", *calls))))
+    }
+
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
+        let ProcessCall::Wait { pid, .. } = call else {
+            panic!("unexpected process operation: {call:?}");
+        };
+        let result = ProcessOutput::new(spawned_process_result(&pid));
+        let result = if self.proven {
+            result.with_forwarded_process(pid)
+        } else {
+            result
+        };
+        if !self.observed {
+            return Ok(result);
+        }
+        let acknowledged = self.acknowledged;
+        Ok(result.with_observation(move |_| async move {
+            if acknowledged {
+                Ok(())
+            } else {
+                Err(ProcessError::new("not_available", "observation refused"))
+            }
+        }))
+    }
+}
+
+fn spawned_process_result(pid: &str) -> Value {
+    json!({
+        "pid":pid,
+        "domain":"workspace",
+        "status":"exited",
+        "elapsedMs":12,
+        "cancelRequested":false,
+        "code":0,
+        "stdout":"host-program-682",
+        "stderr":"",
+        "stdoutTruncated":false,
+        "stderrTruncated":false,
+        "stdoutRef":"pl.studio.resource:example",
+    })
+}
+
 impl ToolHost for CommandMock {
     fn bindings(&self) -> Vec<Binding> {
         vec![

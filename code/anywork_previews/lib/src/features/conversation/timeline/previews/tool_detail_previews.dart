@@ -1,7 +1,6 @@
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expanded_items.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
-import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
 import 'package:anywork/src/features/conversation/acp/state/acp_timeline_row.dart';
 import 'package:anywork/src/features/conversation/acp/widgets/acp_timeline_process_group_view.dart';
 
@@ -582,16 +581,22 @@ const _comparisonLua = 'return "已检查 3 个文件；无更改。"';
 const _comparisonOutput = '已检查 3 个文件；无更改。';
 
 Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
-  final acpTool = mapAcpToolPresentation(
-    const AcpToolCallId('preview-host-run-code'),
-    AcpToolCallUpdateFieldsView(
-      name: 'anywork_run_code',
-      kind: AcpToolKindView.execute,
-      status: AcpToolCallStatusView.completed,
-      rawInput: AcpJsonString(_comparisonLua),
-      rawOutput: AcpJsonString(_comparisonOutput),
+  final acpTool = mapAcpHostToolItem(
+    'preview',
+    AcpHostToolCallView(
+      member: WorkGroupToolCall(
+        id: 'preview-host-run-code',
+        callId: 'preview-host-run-code',
+        seq: 1,
+        toolName: 'run_code',
+        summary: 'run_code',
+        presentationContract: 'builtin.run_code@3',
+        status: 'succeeded',
+        arguments: _comparisonLua,
+        resultPreview: _comparisonOutput,
+        payloadJson: '{}',
+      ),
     ),
-    isHostExecution: true,
   );
   return _toolHost(
     Column(
@@ -603,16 +608,7 @@ Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
           initiallyExpandTools: true,
           row: AcpTimelineProcessRow(
             id: 'preview-host-code-group',
-            items: [
-              AcpTimelineToolCallItem(
-                id: acpTool.id,
-                toolCallId: acpTool.toolCallId,
-                status: AcpToolStatusKind.completed,
-                kindLabel: 'execute',
-                rawName: 'anywork_run_code',
-                tool: acpTool,
-              ),
-            ],
+            items: [acpTool],
           ),
         ),
         const SizedBox(height: 16),

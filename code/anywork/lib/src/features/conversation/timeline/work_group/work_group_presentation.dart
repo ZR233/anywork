@@ -1,13 +1,11 @@
-import '../tools/items/media/show_files_tool_item.dart';
-
-import 'dart:convert';
-
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 
 import '../state/chat_item_presentation.dart';
 import '../state/chat_payload_reading.dart';
 import '../state/timeline_feed_projection.dart';
+import '../tools/items/media/show_files_tool_item.dart';
+import '../tools/items/command/run_code_tool_item.dart';
 import 'items/tool_member_item.dart';
 
 /// A visible member and the original forwarding calls reachable in its details.
@@ -31,12 +29,13 @@ class WorkGroupMemberPresentation {
 
 /// Projects one complete group without changing its members, order or identity.
 List<WorkGroupMemberPresentation> workGroupPresentation(
-  List<WorkGroupMember> members,
-) {
+  List<WorkGroupMember> members, {
+  Map<String, String?>? parents,
+}) {
   final hosts = _forwardingHosts([
     for (final member in members)
       if (member is WorkGroupToolCall) _liveForwardingFacts(member) else null,
-  ]);
+  ], parents: parents);
   final details = <int, List<WorkGroupToolCall>>{};
   for (final MapEntry(key: parent, value: host) in hosts.entries) {
     details
@@ -84,15 +83,6 @@ _ForwardingFacts _historicalForwardingFacts(ToolMemberHead head) {
   final exitCode = historicalToolExitCode(head);
   final preview = head.preview;
   final relation = preview is Map ? preview['forwardedCallIds'] : null;
-  final ids = relation is List
-      ? relation.whereType<String>().toList()
-      : <String>[];
-  final verified =
-      relation is List &&
-      ids.length == relation.length &&
-      ids.length <= 64 &&
-      ids.toSet().length == ids.length &&
-      ids.every((id) => id.trim().isNotEmpty);
   return (
     callId: head.callId,
     lua: lua,
@@ -100,7 +90,7 @@ _ForwardingFacts _historicalForwardingFacts(ToolMemberHead head) {
         const {'succeeded', 'completed'}.contains(head.status) &&
         (exitCode == null || exitCode == 0),
     terminal: _terminal(head.status),
-    forwarded: lua && verified ? ids : const [],
+    forwarded: lua ? verifiedForwardedCallIds(relation) : const [],
   );
 }
 
@@ -137,13 +127,14 @@ _ForwardingFacts _liveForwardingFacts(WorkGroupToolCall member) {
         const {'succeeded', 'completed'}.contains(tool.statusString) &&
         (tool.exitCode == null || tool.exitCode == 0),
     terminal: _canPresentTerminal(member),
-    forwarded: lua
-        ? (_forwardedCallIds(member.payloadJson) ?? const [])
-        : const [],
+    forwarded: tool?.forwardedCallIds ?? const [],
   );
 }
 
-Map<int, int> _forwardingHosts(List<_ForwardingFacts?> members) {
+Map<int, int> _forwardingHosts(
+  List<_ForwardingFacts?> members, {
+  Map<String, String?>? parents,
+}) {
   final calls = <String, List<int>>{};
   for (var i = 0; i < members.length; i++) {
     if (members[i] case final member?) {
@@ -174,7 +165,11 @@ Map<int, int> _forwardingHosts(List<_ForwardingFacts?> members) {
       final indices = calls[callId];
       if (indices == null || indices.length != 1 || indices.single == i) break;
       final target = members[indices.single]!;
-      if (target.lua || !target.terminal) break;
+      if (target.lua ||
+          !target.terminal ||
+          parents != null && parents[callId] != parent.callId) {
+        break;
+      }
       targets.add(indices.single);
     }
     if (targets.length == parent.forwarded.length) {
@@ -186,32 +181,8 @@ Map<int, int> _forwardingHosts(List<_ForwardingFacts?> members) {
 }
 
 bool _isLuaExec(String name, String? contract) =>
-    name == 'exec' && const {'', 'generic@1'}.contains(contract ?? '');
-
-List<String>? _forwardedCallIds(String payload) {
-  try {
-    final decoded = jsonDecode(payload);
-    if (decoded is! Map) return null;
-    final data = decoded['data'];
-    if (data is! Map) return null;
-    final state = data['state'];
-    if (state is! Map) return null;
-    final output = state['output'];
-    if (output is! Map) return null;
-    final ids = output['forwardedCallIds'];
-    if (ids is! List || ids.isEmpty) return null;
-    final result = <String>[];
-    for (final id in ids) {
-      if (id is! String || id.trim().isEmpty || result.contains(id)) {
-        return null;
-      }
-      result.add(id);
-    }
-    return result;
-  } on FormatException {
-    return null;
-  }
-}
+    (name == 'run_code' && contract == RunCodeToolItem.contractId) ||
+    (name == 'exec' && const {'', 'generic@1'}.contains(contract ?? ''));
 
 bool _terminal(String status) => const {
   'succeeded',

@@ -145,6 +145,8 @@ class WorkGroupMemberView extends StatelessWidget {
                         monotonicMicros: monotonicMicros,
                         onContentLayout: onContentLayout,
                       ),
+                    if (additionalContentBuilder case final builder?)
+                      Builder(builder: builder),
                   ],
                 ),
         ),

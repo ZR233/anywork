@@ -74,6 +74,7 @@ import '../../rust/api/studio/handlers/acp_business/feed.dart' as frb_acp_feed;
 import '../../rust/api/studio/types/acp_business.dart' as frb_acp_types;
 import '../../rust/api/studio/handlers/agent_info.dart' as frb_agent_info;
 import '../../rust/api/studio/types/agent_info.dart' as frb_agent_types;
+import 'studio_tool_converters.dart';
 import 'studio_acp_business_mapper.dart' as acp_mapper;
 
 export 'package:anywork_client/studio_ports.dart';

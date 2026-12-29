@@ -6,6 +6,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
 import '../../../../presentation/providers/thread_directory_store.dart';
+import '../../timeline/work_group/work_group_presentation.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
 import 'acp_content_view_model.dart';
@@ -259,65 +260,22 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
   final displayedFiles = <String>{};
   var boundary = (entry: -1, part: 0);
   var process = <_ItemPosition>[];
+  var unplaced = false;
 
   void flushProcess() {
-    if (process.isEmpty) return;
-    final ownerPrograms = {
-      for (final position in process)
-        if (content[position.entry] case final AcpConversationToolItem owner)
-          if (owner
-              case AcpConversationToolItem(
-                isHostExecution: true,
-                :final toolCallId,
-                :final fields,
-              )
-              when fields.name == 'anywork_run_code' &&
-                  acpToolDisplayIdentity(
-                        name: fields.name,
-                        title: fields.title,
-                        meta: owner.meta,
-                        rawInput: fields.rawInput,
-                        isHostExecution: true,
-                      ).hostToolName ==
-                      'anywork_run_code')
-            toolCallId.value: fields,
-    };
-    if (ownerPrograms.isNotEmpty) {
-      final echoesByProgram = <String, List<_ItemPosition>>{};
-      for (final position in process) {
-        final entry = content[position.entry];
-        if (entry is! AcpConversationToolItem) continue;
-        final receipt = acpProgramReceipt(entry);
-        if (receipt == null) continue;
-        final owner = ownerPrograms[receipt.id];
-        if (owner == null) continue;
-        final sameSource = switch (owner.rawInput) {
-          null => receipt.source == null,
-          AcpJsonString(:final value) => value == receipt.source,
-          _ => false,
-        };
-        final compatibleStatus =
-            owner.status == AcpToolCallStatusView.completed ||
-            (!receipt.succeeded &&
-                owner.status == AcpToolCallStatusView.inProgress);
-        if (sameSource && compatibleStatus) {
-          (echoesByProgram[receipt.id] ??= []).add(position);
-        }
-      }
-      // More than one peer call claiming the same Program can be an
-      // intentional second submission/observation; do not collapse either.
-      final echoes = {
-        for (final candidates in echoesByProgram.values)
-          if (candidates.length == 1) candidates.single,
-      };
-      process.removeWhere(echoes.contains);
-    }
     if (process.isEmpty) return;
     rows.add((boundary: boundary, items: process, isMessage: false));
     process = [];
   }
 
   for (final (index, source) in content.indexed) {
+    final outsideReplay =
+        source is AcpConversationHostToolItem && source.unplaced;
+    if (unplaced != outsideReplay) {
+      flushProcess();
+      boundary = (entry: index, part: 0);
+      unplaced = outsideReplay;
+    }
     if (source case AcpConversationMessageItem(:final parts)) {
       for (final (partIndex, part) in parts.indexed) {
         final position = (entry: index, part: partIndex);
@@ -331,17 +289,15 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
           boundary = position;
         }
       }
-    } else if (source case AcpConversationToolItem(
-      :final fields,
-      :final meta,
-      :final isHostExecution,
-    )) {
+    } else if (source is AcpConversationToolItem ||
+        source is AcpConversationHostToolItem) {
       final position = (entry: index, part: 0);
-      final displayId = extractAcpFileDisplayId(
-        fields,
-        meta: meta,
-        isHostExecution: isHostExecution,
-      );
+      final displayId = switch (source) {
+        AcpConversationHostToolItem(:final call) => call.displayId,
+        AcpConversationToolItem(:final fields, :final meta) =>
+          extractAcpFileDisplayId(fields, meta: meta),
+        _ => null,
+      };
       if (displayId == null) {
         process.add(position);
       } else if (displayedFiles.add(displayId)) {
@@ -405,10 +361,7 @@ List<AcpTimelineRow> _projectRows(
   var providerIndex = 0;
   final messageIndices = [
     for (final source in history.content)
-      if (source case AcpConversationToolItem(isHostExecution: true))
-        -1
-      else
-        providerIndex++,
+      if (source is AcpConversationHostToolItem) -1 else providerIndex++,
   ];
   AcpTimelineItemPresentation project(
     _ItemPosition position, {
@@ -476,7 +429,11 @@ List<AcpTimelineRow> _projectRows(
           ? 'start'
           : project(row.boundary).id;
       final id = '$processScope:$boundary:process';
-      final items = row.items.map(project).toList();
+      final (:items, :echoes) = _visibleWork(
+        history.content,
+        row.items,
+        project,
+      );
       // Keep the same reading anchor as a later tool turns the thought into a
       // group, but do not wrap a genuinely standalone thought in a group.
       rows.add(switch (items) {
@@ -484,7 +441,7 @@ List<AcpTimelineRow> _projectRows(
           thought,
           processId: id,
         ),
-        _ => AcpTimelineProcessRow(id: id, items: items),
+        _ => AcpTimelineProcessRow(id: id, items: items, hostEchoes: echoes),
       });
     }
   }
@@ -492,4 +449,59 @@ List<AcpTimelineRow> _projectRows(
     ..clear()
     ..addAll(nextPresented);
   return List.unmodifiable(rows);
+}
+
+/// Only host members enter the Native forwarding rules. The peer's namespace
+/// remains separate even when it reports a matching call ID or program name.
+({
+  List<AcpTimelineItemPresentation> items,
+  Map<String, AcpTimelineToolCallItem> echoes,
+})
+_visibleWork(
+  List<AcpConversationContentItem> content,
+  List<_ItemPosition> positions,
+  AcpTimelineItemPresentation Function(_ItemPosition) project,
+) {
+  final sources = positions.map((position) => content[position.entry]);
+  final hostCalls = sources
+      .whereType<AcpConversationHostToolItem>()
+      .map((item) => item.call)
+      .toList();
+  if (hostCalls.isEmpty) {
+    return (items: positions.map(project).toList(), echoes: const {});
+  }
+  final matches = matchedAcpHostEchoes(
+    hostCalls,
+    sources.whereType<AcpConversationToolItem>(),
+  );
+  final visible = {
+    for (final row in workGroupPresentation(
+      [for (final call in hostCalls) call.member],
+      parents: {
+        for (final call in hostCalls) call.member.callId: call.parentCallId,
+      },
+    ))
+      row.member.id: row.forwardedCalls,
+  };
+  final items = <AcpTimelineItemPresentation>[];
+  final echoes = <String, AcpTimelineToolCallItem>{};
+  for (final position in positions) {
+    if (matches[content[position.entry]] case final match?) {
+      if (!match.receiptOnly) {
+        echoes[match.callId] = project(position) as AcpTimelineToolCallItem;
+      }
+      continue;
+    }
+    if (content[position.entry] case AcpConversationHostToolItem(:final call)) {
+      final parents = visible[call.member.id];
+      if (parents == null) continue;
+      final item = project(position) as AcpTimelineToolCallItem;
+      items.add(
+        parents.isEmpty ? item : item.copyWith(forwardedCalls: parents),
+      );
+    } else {
+      items.add(project(position));
+    }
+  }
+  return (items: items, echoes: echoes);
 }

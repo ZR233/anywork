@@ -1,7 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
+import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_code_block.dart';
 import '../../timeline/tools/items/acp/acp_tool_details_scope.dart';
+import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/work_group_member_view.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
@@ -11,6 +14,7 @@ import 'acp_content_block_view.dart';
 class AcpWorkGroupMemberView extends StatelessWidget {
   const AcpWorkGroupMemberView({
     required this.item,
+    this.hostEchoes = const [],
     this.activityHeader = false,
     this.initiallyExpanded = false,
     this.storageScope,
@@ -22,6 +26,7 @@ class AcpWorkGroupMemberView extends StatelessWidget {
   });
 
   final AcpTimelineItemPresentation item;
+  final List<AcpTimelineToolCallItem> hostEchoes;
   final bool activityHeader;
   final bool initiallyExpanded;
   final String? storageScope;
@@ -39,6 +44,18 @@ class AcpWorkGroupMemberView extends StatelessWidget {
         storage?.writeState(context, expanded, identifier: storageId);
 
     return switch (item) {
+      AcpTimelineToolCallItem(
+        hostMember: final member?,
+        :final forwardedCalls,
+      ) =>
+        WorkGroupMemberView(
+          member: member,
+          forwardedCalls: forwardedCalls,
+          additionalContentBuilder: hostEchoes.isEmpty ? null : _originalEchoes,
+          isLive: true,
+          initiallyExpanded: stored ?? initiallyExpanded,
+          onExpansionChanged: remember,
+        ),
       final AcpTimelineToolCallItem tool => AcpToolDetailsScope(
         cardKey: ValueKey(AcpViewKeyValues.toolCard(tool.toolCallId)),
         locations: tool.locations,
@@ -72,6 +89,37 @@ class AcpWorkGroupMemberView extends StatelessWidget {
       _ => throw ArgumentError.value(item, 'item', 'Not a work group member'),
     };
   }
+
+  Widget _originalEchoes(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final echo in hostEchoes)
+        TimelineActivityDisclosure(
+          key: ValueKey('acp-tool-raw-payload:${echo.id}'),
+          titleBuilder: (_, expanded) => TimelineActivityRow(
+            icon: Icons.data_object_outlined,
+            label: context.l10n.acpToolRawPayloadToggle,
+            expanded: expanded,
+          ),
+          children: [
+            StudioCodeBlock(
+              text: echo.tool.arguments,
+              language: context.l10n.timelineToolArguments,
+              horizontalScroll: false,
+            ),
+            StudioCodeBlock(
+              text: echo.tool.output,
+              language: context.l10n.timelineToolOutput,
+              horizontalScroll: false,
+            ),
+            for (final block in echo.contentBlocks)
+              if (block case AcpTextBlockPresentation(:final text)
+                  when text != echo.tool.output)
+                StudioCodeBlock(text: text, horizontalScroll: false),
+          ],
+        ),
+    ],
+  );
 
   Widget? _thoughtBody(BuildContext context, AcpTimelineThoughtItem thought) {
     final blocks = [

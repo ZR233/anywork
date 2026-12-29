@@ -140,12 +140,13 @@ impl ThreadStorageSink {
         history: HistoryStore,
         resources: FileResourceStore,
         thread: &any_agent::thread::AgentHost,
+        observer: Option<pl_studio_storage::thread_writer::ToolEventObserver>,
     ) -> Result<Arc<HistoryChannel>> {
         attach_isolated_projection(
             history,
             resources,
             thread,
-            Arc::new(AtomicU64::new(0)),
+            Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))).with_tool_observer(observer)),
             None,
             true,
             None,
@@ -165,7 +166,7 @@ impl ThreadStorageSink {
             history,
             resources,
             thread,
-            budget,
+            Arc::new(HistoryChannel::new(budget)),
             Some(files),
             false,
             Some(Arc::new(move |write| completion.admitted(write))),

@@ -16,6 +16,17 @@ import 'support/tool_status_labels.dart';
 /// Markdown renderer callback injected by parent timeline views.
 typedef TimelineToolMarkdownBuilder = Widget Function(String id, String text);
 
+enum TimelineToolCategory {
+  read,
+  edit,
+  command,
+  program,
+  task,
+  wait,
+  search,
+  other,
+}
+
 /// Lightweight context evaluated by [TimelineToolMatcher] to decide whether an
 /// adapter handles a given tool item.
 @immutable
@@ -455,6 +466,7 @@ class TimelineToolItemContext {
     this.reader,
     this.contentWitness,
     this.staticObservation = false,
+    this.forwarded = false,
   });
 
   final BuildContext buildContext;
@@ -464,6 +476,7 @@ class TimelineToolItemContext {
   final TimelineToolMarkdownBuilder? markdownBuilder;
   final WidgetBuilder? additionalContentBuilder;
   final bool staticObservation;
+  final bool forwarded;
   final TimelineResourceReader? reader;
   final Widget Function(String, Widget)? contentWitness;
 

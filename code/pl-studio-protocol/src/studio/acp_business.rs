@@ -436,6 +436,18 @@ pub enum AcpEntryChange {
     },
 }
 
+/// Host executions are not ACP peer notifications. The enclosing observation
+/// supplies session identity; only Core-owned calls carry a task identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHostToolCall {
+    pub member: crate::work_group::WorkGroupMember,
+    pub task_id: Option<String>,
+    pub parent_call_id: Option<String>,
+    pub display_id: Option<String>,
+    pub historical: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -491,7 +503,7 @@ pub enum AcpSessionEvent {
     },
     /// Bounded current Host executions projected from the shared Core facts.
     HostToolsUpdated {
-        calls: Vec<acp_schema::ToolCall>,
+        calls: Vec<AcpHostToolCall>,
     },
     ActiveSkillsUpdated {
         active_skills: Vec<crate::ActiveSkill>,

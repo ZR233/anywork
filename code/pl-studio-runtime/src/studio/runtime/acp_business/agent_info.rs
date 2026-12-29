@@ -33,10 +33,7 @@ impl super::super::SessionReadOwner {
         let stale = || projection::failure(sdk::Error::Stale);
         let session_id = SessionId::new(target.session_id.clone()).map_err(|_| stale())?;
 
-        let member = match self.domain.published_member(&target.thread_id)? {
-            Some(member) => Some(member),
-            None => self.store.directory_member(&target.thread_id)?,
-        };
+        let member = self.directory_member(&target.thread_id)?;
         let reference = if let Some(member) = &member {
             ensure!(
                 member.session.session_id == target.session_id

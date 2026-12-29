@@ -14,32 +14,36 @@ import 'acp_components_support.dart';
 
 void main() {
   testWidgets(
-    'Client HostToolsUpdated identity reaches the actual conversation entry',
+    'Peer MCP fields, locations and rich content reach the conversation unchanged',
     (tester) async {
-      final harness = await AcpComponentHarness.create();
-      addTearDown(() => harness.close(tester));
       const lua =
           'local pid = tools["exec"]({command="pwd"})\nreturn proc.wait(pid)\n';
       const result = '  {"stdout":"/workspace","code":0}\n';
-      harness.emit(
-        AcpHostToolsUpdatedEventView([
-          AcpToolCallView(
-            toolCallId: const AcpToolCallId('actual-host'),
-            title: 'anywork_run_code',
-            name: 'anywork_run_code',
-            kind: AcpToolKindView.execute,
-            status: AcpToolCallStatusView.completed,
-            rawInput: const AcpJsonString(lua),
-            rawOutput: const AcpJsonString(result),
-            content: const [
-              AcpToolContentView(content: AcpTextContentView(text: 'ACP note')),
-            ],
-            locations: const [
-              AcpToolCallLocationView(path: '/workspace/main.dart', line: 4),
-            ],
+      final harness = await AcpComponentHarness.create(
+        entries: [
+          AcpToolEntryChangeView(
+            index: 0,
+            call: AcpToolCallView(
+              toolCallId: const AcpToolCallId('actual-host'),
+              title: 'anywork_run_code',
+              name: 'mcp_anywork_anywork_run_code',
+              kind: AcpToolKindView.execute,
+              status: AcpToolCallStatusView.completed,
+              rawInput: AcpJsonObject({'input': const AcpJsonString(lua)}),
+              rawOutput: const AcpJsonString(result),
+              content: const [
+                AcpToolContentView(
+                  content: AcpTextContentView(text: 'ACP note'),
+                ),
+              ],
+              locations: const [
+                AcpToolCallLocationView(path: '/workspace/main.dart', line: 4),
+              ],
+            ),
           ),
-        ]),
+        ],
       );
+      addTearDown(() => harness.close(tester));
       await pumpClientUntil(
         tester,
         () => harness.owner.state.content.isNotEmpty,
@@ -47,7 +51,7 @@ void main() {
       );
       final source =
           harness.owner.state.content.single as AcpConversationToolItem;
-      expect(source.isHostExecution, isTrue);
+      expect(source.fields.name, 'mcp_anywork_anywork_run_code');
       final item = mapAcpTimelineItem(
         threadId: 'thread',
         index: 0,
