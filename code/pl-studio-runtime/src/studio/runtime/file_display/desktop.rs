@@ -2,6 +2,8 @@
 use super::*;
 use pl_tool::workspace_file::WorkspaceFileBackend;
 
+mod paths;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DesktopAction {
     Status,
@@ -32,43 +34,6 @@ pub struct DesktopFileResult {
     pub copy_reason: Option<String>,
     pub remote: bool,
     pub enabled: bool,
-}
-
-fn can_launch(filename: &str) -> bool {
-    let Some((_, ext)) = filename.rsplit_once('.') else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "doc"
-            | "docx"
-            | "xls"
-            | "xlsx"
-            | "ppt"
-            | "pptx"
-            | "odt"
-            | "ods"
-            | "odp"
-            | "pdf"
-            | "csv"
-            | "txt"
-            | "md"
-            | "markdown"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "webp"
-            | "bmp"
-            | "tiff"
-            | "mp3"
-            | "mp4"
-            | "wav"
-            | "mov"
-            | "mkv"
-            | "psd"
-            | "blend"
-    )
 }
 
 impl super::StudioFilesHandle<'_> {
@@ -258,8 +223,12 @@ impl DisplayFiles<'_> {
             if request.action != Copy
                 && let Some(rel) = projected
             {
-                match mount().await {
-                    Ok(dir) => result.path = Some(dir.join(rel)),
+                let mapped = async {
+                    let dir = mount().await?;
+                    checked_mount_file(&dir, &rel, target.size).await
+                };
+                match mapped.await {
+                    Ok(path) => result.path = Some(path),
                     Err(error) if request.action == Reveal => return Err(error),
                     Err(error) => result.copy_reason = Some(error.to_string()),
                 }
@@ -267,24 +236,13 @@ impl DisplayFiles<'_> {
             if result.path.is_none() {
                 ensure!(request.action != Reveal, "No network directory available");
                 check()?;
-                let dir = self
-                    .reads
-                    .store
-                    .product()
-                    .paths()
-                    .home()
-                    .join("cache/opened")
-                    .join(uuid::Uuid::new_v4().simple().to_string());
+                let dir = paths::copy_directory(
+                    self.reads.store.product().paths().home(),
+                    &uuid::Uuid::new_v4().simple().to_string(),
+                );
+                let target_path = paths::copy_file(&dir, filename)
+                    .context("Independent copy path unavailable for the system shell")?;
                 tokio::fs::create_dir_all(&dir).await?;
-                let filename = if pl_remote_mount::component(filename) && filename.len() < 200 {
-                    filename.to_string()
-                } else {
-                    format!(
-                        "file.{}",
-                        filename.rsplit('.').next().context("Missing extension")?
-                    )
-                };
-                let target_path = dir.join(filename);
                 let mut staged = StagedDestination::open(target_path.clone()).await?;
                 let (_sender, pause) = watch::channel(false);
                 let control = TransferControl {
@@ -310,8 +268,74 @@ impl DisplayFiles<'_> {
     }
 }
 
+fn can_launch(filename: &str) -> bool {
+    let Some((_, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "pdf"
+            | "csv"
+            | "txt"
+            | "md"
+            | "markdown"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "tiff"
+            | "mp3"
+            | "mp4"
+            | "wav"
+            | "mov"
+            | "mkv"
+            | "psd"
+            | "blend"
+    )
+}
+
+async fn checked_mount_file(dir: &Path, relative: &str, size: u64) -> Result<PathBuf> {
+    let path = paths::mounted_file(dir, relative)
+        .context("Network file path too long for Windows Shell")?;
+    // A ready volume can still have a stale directory listing.
+    let metadata = tokio::fs::metadata(&path)
+        .await
+        .context("Access network file")?;
+    ensure!(
+        metadata.is_file() && metadata.len() == size,
+        "Network file unavailable or out of date"
+    );
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn ready_volume_must_also_expose_the_expected_file() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("报告.pdf");
+        let resolve = |size| super::checked_mount_file(root.path(), "报告.pdf", size);
+        assert!(resolve(0).await.is_err());
+        std::fs::create_dir(&path)?;
+        assert!(resolve(path.metadata()?.len()).await.is_err());
+        std::fs::remove_dir(&path)?;
+        std::fs::write(&path, b"report")?;
+        assert!(resolve(5).await.is_err());
+        assert_eq!(resolve(6).await?, path);
+        Ok(())
+    }
+
     #[test]
     fn only_documents_and_media_launch() {
         for (name, expected) in [
