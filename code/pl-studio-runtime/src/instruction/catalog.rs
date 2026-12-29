@@ -216,7 +216,7 @@ impl InstructionCatalog {
             &[]
         };
         let delegation: &[String] = if delegation_available {
-            &manifest.capability.delegation
+            manifest.capability.delegation.for_backend(backend)
         } else {
             &[]
         };
@@ -226,10 +226,7 @@ impl InstructionCatalog {
             .base
             .required
             .iter()
-            .chain(match backend {
-                BackendKind::Native => &manifest.backend.native,
-                BackendKind::Acp => &manifest.backend.acp,
-            })
+            .chain(manifest.backend.for_backend(backend))
             .chain(protocol)
             .chain(default)
             .filter(|name| seen.insert(name.as_str()))
@@ -424,7 +421,6 @@ impl InstructionManifest {
         let base = [
             ("base.required", &self.base.required),
             ("base.default", &self.base.default),
-            ("capability.delegation", &self.capability.delegation),
             ("capability.skills", &self.capability.skills),
             ("mode.mode.auto", &self.mode.auto),
             ("session.non-interactive", &self.session.non_interactive),
@@ -440,6 +436,16 @@ impl InstructionManifest {
                     ("backend.native", &self.backend.native),
                     ("backend.acp", &self.backend.acp),
                 ][..],
+            ),
+            (
+                "capability.delegation",
+                &[
+                    (
+                        "capability.delegation.native",
+                        &self.capability.delegation.native,
+                    ),
+                    ("capability.delegation.acp", &self.capability.delegation.acp),
+                ],
             ),
             (
                 "protocol",
@@ -537,6 +543,15 @@ struct BackendSlots {
     acp: Vec<String>,
 }
 
+impl BackendSlots {
+    fn for_backend(&self, backend: BackendKind) -> &[String] {
+        match backend {
+            BackendKind::Native => &self.native,
+            BackendKind::Acp => &self.acp,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct ProtocolSlots {
@@ -548,7 +563,7 @@ struct ProtocolSlots {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CapabilitySlots {
-    delegation: Vec<String>,
+    delegation: BackendSlots,
     skills: Vec<String>,
 }
 

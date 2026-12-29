@@ -40,9 +40,10 @@ check; shared checkouts do not share session scratch.
 
 ## Prepare only what the task needs
 
-If configuration is missing, failed or mismatched, load `studio-config`, then
-load its `references/lsp.md` support file through the skill reader. The main
-skill is only an index; do not guess its installed path or search a user's home.
+Before a configuration change, verify the current anywork schema, target and
+reload behavior. If any are missing, consult `studio-config` at
+`references/lsp.md` through the skill reader. Never guess an installation path
+or search a user's home.
 
 Verify the executable on the execution side. Consult that server's official
 manual and installed-version help for startup, configuration namespaces, option

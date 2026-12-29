@@ -939,7 +939,7 @@ async fn acp_delivers_workspace_images_without_exposing_image_inspection() -> Re
                         &workspace.host.identity,
                         workspace.root.to_str().context("business root")?,
                         tools,
-                        false,
+                        None,
                     )
                     .await?;
                     assert!(instructions.contains("## 工作过程与沟通"));

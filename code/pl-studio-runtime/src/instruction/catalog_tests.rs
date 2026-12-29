@@ -47,7 +47,8 @@ fn renders_base_and_standalone_from_the_validated_catalog_only() {
             body("native"),
             body("native-channels"),
             body("system"),
-            body("delegation")
+            body("delegation"),
+            body("native-delegation")
         ]
         .join("\n\n"),
     );
@@ -78,6 +79,29 @@ fn renders_base_and_standalone_from_the_validated_catalog_only() {
         catalog.standalone(StandalonePurpose::PermissionReview),
         body("permission-review"),
     );
+}
+
+#[test]
+fn delegation_instructions_require_the_capability_and_match_the_backend() {
+    let catalog = load_builtin_catalog();
+    for (backend, expected, other) in [
+        (BackendKind::Native, "native-delegation", "acp-delegation"),
+        (BackendKind::Acp, "acp-delegation", "native-delegation"),
+    ] {
+        let solo = catalog.render_base(backend, None, None, false);
+        assert!(!solo.contains("spawn_agent"));
+        assert!(!solo.contains("agent_once"));
+        assert!(!solo.contains("mcp__server__tool"));
+        assert!(solo.contains("Stepdown Rule"));
+        let delegated = catalog.render_base(backend, None, None, true);
+        for name in ["delegation", expected] {
+            let block = catalog.document(name).unwrap().body.as_ref();
+            assert_eq!(delegated.matches(block).count(), 1);
+            assert!(!solo.contains(block));
+        }
+        assert!(delegated.contains("spawn_agent"));
+        assert!(!delegated.contains(catalog.document(other).unwrap().body.as_ref()));
+    }
 }
 
 #[test]
@@ -149,6 +173,11 @@ fn rejects_invalid_manifests_before_rendering() {
             "document = \"skill-stepdown\"",
             "document = \"system\"",
             "duplicate guidance document",
+        ),
+        (
+            r#"acp = ["delegation", "acp-delegation"]"#,
+            "acp = []",
+            "capability.delegation.acp must not be empty",
         ),
         ("[base]", "[base]\nunknown = []", "unknown field"),
         ("\nacp = [\"acp\"]", "", "missing field"),

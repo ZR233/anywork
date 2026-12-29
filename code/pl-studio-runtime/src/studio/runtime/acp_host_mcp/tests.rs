@@ -21,12 +21,14 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         ..Default::default()
     };
     let catalog = crate::config::test_instructions();
-    let root_text = instruction_base(&catalog, &config, &root, ".", None, false);
-    let child_text = instruction_base(&catalog, &config, &child, ".", None, false);
+    let root_text = instruction_base(&catalog, &config, &root, ".", None, None);
+    let child_text = instruction_base(&catalog, &config, &child, ".", None, None);
     let root_role = "你是主智能体，担任架构师和项目负责人";
     assert!(root_text.contains(root_role));
     assert!(!child_text.contains(root_role));
     for text in [root_text, child_text] {
+        assert!(!text.contains("spawn_agent"));
+        assert!(!text.contains("## Automatic delegation"));
         assert!(text.contains("## 方案讨论、确认与执行"));
         assert!(text.contains("## ACP 协议差异"));
         assert!(!text.contains("## 工作过程与沟通"));
@@ -58,7 +60,30 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         warnings: Vec::new(),
         complete: true,
     };
-    let with_override = instruction_base(&catalog, &config, &root, ".", Some(&skills), true);
+    let automatic = crate::DelegationSettings {
+        mode: crate::DelegationMode::Automatic,
+        ..Default::default()
+    };
+    let with_override = instruction_base(
+        &catalog,
+        &config,
+        &root,
+        ".",
+        Some(&skills),
+        Some(automatic),
+    );
+    assert!(with_override.contains("## Automatic delegation"));
+    assert!(with_override.contains("spawn_agent"));
+    let fixed = instruction_base(
+        &catalog,
+        &config,
+        &root,
+        ".",
+        Some(&skills),
+        Some(Default::default()),
+    );
+    assert!(fixed.contains("spawn_agent"));
+    assert!(!fixed.contains("## Automatic delegation"));
     assert!(!with_override.contains("Stepdown Rule"));
     assert!(!with_override.contains("`downstep-rule`"));
     assert!(with_override.contains("`project-communication`"));
@@ -70,7 +95,7 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         &child,
         ".",
         Some(&skills),
-        false,
+        None,
     );
     assert!(default_child.contains("Stepdown Rule"));
     assert!(default_child.contains("`downstep-rule`"));

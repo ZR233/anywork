@@ -364,12 +364,10 @@ mod tests {
         let first = assemble(&empty);
         let second = assemble(&with_unrelated_skill);
         assert_eq!(first.trusted_text(), second.trusted_text());
-        assert!(
-            first
-                .base
-                .content
-                .ends_with(instructions.document("delegation").unwrap().body.as_ref())
-        );
+        let delegation = ["delegation", "native-delegation"]
+            .map(|name| instructions.document(name).unwrap().body.as_ref())
+            .join("\n\n");
+        assert!(first.base.content.ends_with(&delegation));
         let skill_block = first
             .developer
             .iter()
@@ -539,6 +537,7 @@ mod tests {
                 channel,
                 general,
                 body("delegation"),
+                body("native-delegation"),
             ]
             .join("\n\n")
         };

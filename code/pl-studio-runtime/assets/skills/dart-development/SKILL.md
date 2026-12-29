@@ -24,9 +24,9 @@ Preserve the project's chosen architecture, SDK constraints and command entry po
 
 ## Understand the code
 
-When semantic queries are useful (including explanation-only tasks), use the
-independent `lsp-code-navigation` skill. Supply the SDK and package context above;
-reuse the skill if already loaded.
+For semantic questions, use the ready language server with the correct SDK
+and package context. Consult `lsp-code-navigation` if setup, symbol positions
+or incomplete results need investigation.
 Select the official language server's invocation and options from the installed
 SDK's help and [official LSP documentation](https://github.com/dart-lang/sdk/blob/main/pkg/analysis_server/tool/lsp_spec/README.md),
 not a fixed command or parameter list from this skill.

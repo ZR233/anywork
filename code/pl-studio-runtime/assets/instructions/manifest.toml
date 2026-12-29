@@ -14,8 +14,11 @@ chat-completions = ["tagged-channels"]
 gemini = ["tagged-channels"]
 
 [capability]
-delegation = ["delegation"]
 skills = ["skills-usage"]
+
+[capability.delegation]
+native = ["delegation", "native-delegation"]
+acp = ["delegation", "acp-delegation"]
 
 [role]
 "root:main" = ["role-main"]

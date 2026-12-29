@@ -12,9 +12,9 @@ pub(super) fn instructions(
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
-    delegation_available: bool,
+    delegation: Option<crate::DelegationSettings>,
 ) -> Result<String> {
-    let mut text = instruction_base(catalog, config, identity, cwd, None, delegation_available);
+    let mut text = instruction_base(catalog, config, identity, cwd, None, delegation);
     let path = std::path::Path::new(cwd);
     let documents = pl_tool::workspace::load_workspace_instruction_documents(
         path,
@@ -32,21 +32,14 @@ pub(super) async fn workspace_instructions(
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
     tools: &super::super::acp_workspace_tools::WorkspaceTools,
-    delegation_available: bool,
+    delegation: Option<crate::DelegationSettings>,
 ) -> Result<String> {
     let binding = &tools.binding;
     let skill_catalog = binding
         .skills
         .as_ref()
         .map(|(catalog, _)| catalog.snapshot());
-    let mut text = instruction_base(
-        catalog,
-        config,
-        identity,
-        cwd,
-        skill_catalog,
-        delegation_available,
-    );
+    let mut text = instruction_base(catalog, config, identity, cwd, skill_catalog, delegation);
     let environment = &binding.environment;
     let files = binding
         .workspace
@@ -110,7 +103,7 @@ pub(super) fn instruction_base(
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
     skill_catalog: Option<&pl_tool::skill::SkillCatalog>,
-    delegation_available: bool,
+    delegation: Option<crate::DelegationSettings>,
 ) -> String {
     let mut text = format!(
         "ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\n",
@@ -121,6 +114,7 @@ pub(super) fn instruction_base(
             "root"
         },
     );
+    let delegation_available = delegation.is_some();
     // ACP 只尊重非空 config.base_override > base.default；绝不注入 Native 模型模板。
     let base_override =
         (!config.base_override.trim().is_empty()).then_some(config.base_override.as_str());
@@ -139,6 +133,13 @@ pub(super) fn instruction_base(
         if let Some(guidance) = catalog.render_role_guidance(STUDIO_ROOT_ID, caps) {
             append_instruction(&mut text, &guidance);
         }
+    }
+    if let Some(selection) = delegation
+        && let Some(preference) = crate::studio::delegation::preference_prompt(selection, |pref| {
+            catalog.delegation_preference(pref)
+        })
+    {
+        append_instruction(&mut text, &preference);
     }
     append_instruction(
         &mut text,

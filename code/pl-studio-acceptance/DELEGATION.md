@@ -559,9 +559,9 @@ root 运行两受控 native 与必要门禁，再由人工判定。原报告没�
 使用本文件开头的正式命令。该场景复用现有 manual-gui、synthetic A/B loopback 账号、
 真实 GUI/bridge/Runtime/Thread 工具、fixture response gate、OwnedProcess 和
 内容捕获；不新增 harness、生产角色、用户配置、消费账本 API 或数据库注入。
-操作者在项目草稿通过真实菜单选 **Simple、自动/平衡**，每个独立问题创建新 root。
-Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型决策质量、真实固定/自动
-用户配置或供应商兼容性。后续真实 Task 验收仍是独立要求。
+操作者在项目草稿使用内置工作模式 `mode.auto`，将分发设为自动、偏好设为平衡。每个独立问题创建新 root。
+工作模式与分发策略分别核对。Plan 确认只由实际设计变化或用户明确要求触发。
+此场景验证受控的报告和回送流程。真实模型的决策、用户配置与供应商兼容性另行验证。
 
 ### first：实际动作及标记
 
@@ -697,4 +697,4 @@ reopen 先通过既有 `restoreColdStartTarget` 逐个恢复 busy/changed/closed
   静态脚本核对、旧 GUI06 证据或 Rust 编译不冒充新组合通过。
 - 无公开 report 重投、observer crash 或未移交窗口入口；这些仅由代码审查/获准保存专项
   覆盖，本场景不实测、不私写库、不宣称所有崩溃 exactly-once、逐 inbox 账本、跨平台、
-  Task提示词遵循或真实模型审查质量已获证明。
+  真实工作模式提示词遵循或真实模型审查质量已获证明。

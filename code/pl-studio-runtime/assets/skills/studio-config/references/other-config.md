@@ -62,7 +62,7 @@ indexes, model observations and call records. Workspace/session keys hash stable
 IDs, not display names. `workspace.toml`, `session.toml`, checkpoints, history
 databases, attachments and resource indexes are runtime-owned, not manual settings.
 
-Manage Feishu bots through the [connector console](../SKILL.md#feishu-connectors).
+Manage Feishu bots through the [connector console](#feishu-connectors).
 The runtime coordinates their configuration, state, and credentials. Do not
 hand-author or overwrite those files.
 
@@ -86,3 +86,16 @@ apply; anywork does not add keepalive settings or an automatic reconnect policy.
 Project Skills and LSP files are read on their workspace target; user, system and
 external read-only Skills remain on the desktop. Check each resource's actual
 source before editing. No configuration format or field changes are required.
+
+
+## Feishu connectors
+
+Use the connector console to register the application, choose a model, review
+pairing requests, and grant chat access. The connector configuration has
+`schema_version = 5`. Its optional `workspace_id` associates an existing project
+for `tools_enabled`; omit the field or use an empty value for a standalone
+connector. Execution uses the managed workspace under the connector directory.
+The protected credential store holds the application secret. Use the console
+to edit a saved connector so changes participate in revision and credential
+checks. Verify the connected state and send a test message from an authorized
+chat.
