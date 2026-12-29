@@ -1,6 +1,7 @@
 <div align="center">
   <img src="design/assets/anywork-app-icon.png" alt="糊来帮图标" width="104" />
   <h1>糊来帮 · anywork</h1>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-Community-1C1C1C" alt="LINUX DO 社区" /></a>
   <p><strong>把积攒的模型账号，变成一支能分工、能审查、能交付的 AI 工程团队。</strong></p>
   <p>
     <a href="https://github.com/ZR233/anywork/releases/latest">下载桌面版</a> ·
