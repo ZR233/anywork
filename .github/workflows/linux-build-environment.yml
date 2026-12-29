@@ -66,36 +66,36 @@ jobs:
           TRUSTED_IMAGE_PUBLISH: ${{ inputs.mode == 'publish' && github.repository == 'ZR233/anywork' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         run: |
           set -euo pipefail
-          if docker buildx imagetools inspect "$IMAGE_TAG" --format '{{json .Manifest}}' \
-              > "$RUNNER_TEMP/linux-manifest.json" 2> "$RUNNER_TEMP/linux-manifest-error.txt"; then
-            digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/linux-manifest.json")"
-            echo "imageRef=ghcr.io/zr233/anywork-linux-build@$digest" >> "$GITHUB_OUTPUT"
-            echo 'build=false' >> "$GITHUB_OUTPUT"
-          else
-            cat "$RUNNER_TEMP/linux-manifest-error.txt" >&2
-            if [ "$MODE" = resolve ]; then
-              echo 'The immutable source requires a published, publicly readable build environment. Run Linux Build Image first.' >&2
-              exit 1
-            fi
-            # Only an absent manifest permits a candidate. DNS, rate limits, auth
-            # failures and unavailable registries must not silently change the path.
-            missing=false
-            if grep -Eqi 'manifest unknown|manifest_unknown|name_unknown|not found' "$RUNNER_TEMP/linux-manifest-error.txt"; then
-              missing=true
-            elif [ "$TRUSTED_IMAGE_PUBLISH" = true ] &&
-                grep -Eq 'failed to fetch anonymous token:.*403 Forbidden' "$RUNNER_TEMP/linux-manifest-error.txt"; then
-              # GHCR also returns anonymous-token 403 before a package is first
-              # created. Only the trusted publisher may bootstrap a candidate;
-              # its authenticated write stage must still check the existing tag,
-              # and publication must end with anonymous access verification.
+          # Release Please can finish before the image for the same inputs is published.
+          errors="$RUNNER_TEMP/linux-manifest-error.txt"
+          retries=60
+          until docker buildx imagetools inspect "$IMAGE_TAG" --format '{{json .Manifest}}' \
+              > "$RUNNER_TEMP/linux-manifest.json" 2> "$errors"; do
+            cat "$errors" >&2
+            if [ "$TRUSTED_IMAGE_PUBLISH" = true ] &&
+                grep -Eq 'failed to fetch anonymous token:.*403 Forbidden' "$errors"; then
+              # Only the trusted publisher can bootstrap a new registry package.
               echo 'Bootstrapping registry package; public access is not yet established.' >> "$GITHUB_STEP_SUMMARY"
-              missing=true
-            fi
-            if [ "$missing" != true ]; then
+            elif ! grep -Eqi 'manifest unknown|manifest_unknown|name_unknown' "$errors" &&
+                ! grep -Fq "$IMAGE_TAG: not found" "$errors"; then
+              # A DNS error such as "host not found" does not mean the tag is absent.
               exit 1
             fi
-            echo 'build=true' >> "$GITHUB_OUTPUT"
-          fi
+            if [ "$MODE" != resolve ]; then
+              echo 'build=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$retries" -eq 0 ]; then
+              echo "Missing published environment $IMAGE_TAG. Check Linux Build Image before retrying." >&2
+              exit 1
+            fi
+            echo "Waiting 30s for $IMAGE_TAG ($retries retries remaining)."
+            sleep 30
+            retries=$((retries - 1))
+          done
+          digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/linux-manifest.json")"
+          echo "imageRef=ghcr.io/zr233/anywork-linux-build@$digest" >> "$GITHUB_OUTPUT"
+          echo 'build=false' >> "$GITHUB_OUTPUT"
 
       # Hosted runners already provide the Buildx CLI for registry inspection.
       # Create a BuildKit builder only when an unpublished input needs a build.

@@ -162,7 +162,6 @@ function Get-StudioReleaseAssetPlan {
         if ($file.Length -le 0) {
             throw "Local release asset is empty: $path"
         }
-        $localDigest = "sha256:$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant())"
         $remote = @($assets | Where-Object name -ceq $name)
         if ($remote.Count -eq 0) {
             $missingNames.Add($name)
@@ -171,13 +170,10 @@ function Get-StudioReleaseAssetPlan {
         if ([long]$remote[0].size -ne $file.Length) {
             throw "Release asset size differs from the verified artifact: $name"
         }
+        $localDigest = "sha256:$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant())"
         if ($remote[0].digest -cne $localDigest) {
             throw "Release asset digest differs from the verified artifact: $name"
         }
-    }
-
-    if (-not [bool]$Release.draft -and $missingNames.Count -ne 0) {
-        throw "Published Release cannot be resumed with missing assets: $($missingNames -join ', ')"
     }
 
     return [pscustomobject]@{

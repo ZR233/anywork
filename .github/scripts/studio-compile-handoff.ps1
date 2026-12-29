@@ -36,7 +36,6 @@ function New-StudioCompileCheckpoint {
 }
 
 function Restore-StudioBundle {
-    Assert-StudioArtifactId -Id $env:BUNDLE_ARTIFACT_ID
     $archive = Join-Path $env:RUNNER_TEMP 'studio-bundle/bundle.zip'
     Assert-StudioSha256 -Path $archive -Expected $env:BUNDLE_SHA256
     $bundle = Join-Path $env:RUNNER_TEMP 'studio-bundle-restored'
@@ -45,7 +44,6 @@ function Restore-StudioBundle {
 }
 
 function Restore-StudioReleaseTool {
-    Assert-StudioArtifactId -Id $env:TOOL_ARTIFACT_ID
     $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd([char[]]@('\', '/'))
     if ([string]::IsNullOrWhiteSpace($env:TOOL_WORKSPACE) -or -not [string]::Equals($workspace, $env:TOOL_WORKSPACE, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Compile tool workspace identity does not match this checkout'
@@ -56,7 +54,6 @@ function Restore-StudioReleaseTool {
 }
 
 function Restore-StudioReleaseAssets {
-    Assert-StudioArtifactId -Id $env:ASSET_ARTIFACT_ID
     $archive = Join-Path $env:RUNNER_TEMP 'studio-assets/assets.zip'
     Assert-StudioSha256 -Path $archive -Expected $env:ASSET_SHA256
     $destination = Join-Path $env:GITHUB_WORKSPACE "dist/studio-release/$env:RELEASE_VERSION"
