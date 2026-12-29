@@ -1,8 +1,8 @@
 //! Durable staging reservations. Those who admit, resume, and reap a transaction use the
 //! same owner-wide ledger and per-transaction lease. The helper arbitrates actual publication.
 use std::{
-    collections::BTreeMap,
     fs::File,
+    future::Future,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,16 +18,10 @@ use tokio_util::task::TaskTracker;
 
 use super::{Port, WorkspaceEndpoint, directories, records};
 
-const GIB: u64 = 1024 * 1024 * 1024;
-const MAX_ENDPOINT: u64 = 64 * GIB;
-const MAX_GLOBAL: u64 = 128 * GIB;
-const MAX_ENDPOINT_TRANSACTIONS: usize = 32;
-const MAX_GLOBAL_TRANSACTIONS: usize = 128;
 const RETAIN_SECONDS: i64 = 24 * 60 * 60;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Target {
-    // Count reconnects against the same stable endpoint, including inactive resumable data.
     endpoint: WorkspaceEndpoint,
     connection: WorkspaceEndpoint,
     root: String,
@@ -38,80 +32,13 @@ struct Allocation {
     token: uuid::Uuid,
     target: Target,
     id: Option<String>,
-    bytes: u64,
     updated_at: i64,
     published: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Inventory {
-    target: Target,
-    bytes: u64,
-    count: usize,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
     reservations: Vec<Allocation>,
-    unregistered: Vec<Inventory>,
-}
-
-impl Index {
-    fn admit(&self, target: &Target, bytes: u64, add: usize) -> Result<()> {
-        let mut global_bytes = 0u64;
-        let mut endpoint_bytes = 0u64;
-        let mut global_count = 0usize;
-        let mut endpoint_count = 0usize;
-        for (root, bytes, count) in self
-            .reservations
-            .iter()
-            .map(|a| (&a.target, a.bytes, 1))
-            .chain(
-                self.unregistered
-                    .iter()
-                    .map(|i| (&i.target, i.bytes, i.count)),
-            )
-        {
-            global_bytes = global_bytes.saturating_add(bytes);
-            global_count = global_count.saturating_add(count);
-            if root.connection == target.connection {
-                endpoint_bytes = endpoint_bytes.saturating_add(bytes);
-                endpoint_count = endpoint_count.saturating_add(count);
-            }
-        }
-        ensure!(
-            endpoint_count.saturating_add(add) <= MAX_ENDPOINT_TRANSACTIONS
-                && global_count.saturating_add(add) <= MAX_GLOBAL_TRANSACTIONS,
-            "transfer staging transaction limit reached"
-        );
-        ensure!(
-            endpoint_bytes.saturating_add(bytes) <= MAX_ENDPOINT
-                && global_bytes.saturating_add(bytes) <= MAX_GLOBAL,
-            "transfer staging disk quota exceeded"
-        );
-        Ok(())
-    }
-
-    fn observe(&mut self, target: &Target, mut observed: BTreeMap<String, u64>) {
-        for allocation in &mut self.reservations {
-            if allocation.target == *target
-                && let Some(id) = &allocation.id
-                && let Some(bytes) = observed.remove(id)
-            {
-                allocation.bytes = allocation.bytes.max(bytes);
-            }
-        }
-        self.unregistered.retain(|saved| saved.target != *target);
-        if !observed.is_empty() {
-            self.unregistered.push(Inventory {
-                target: target.clone(),
-                bytes: observed
-                    .values()
-                    .fold(0u64, |sum, bytes| sum.saturating_add(*bytes)),
-                count: observed.len(),
-            });
-        }
-    }
 }
 
 struct Ledger {
@@ -126,10 +53,11 @@ impl Ledger {
         directories::prepare_host(anchor, &root, directories::Mode::Private)?;
         let lock = records::open_lock(&root.join("quota.lock"))?;
         lock.lock()?;
-        let index = match records::read_bounded(&root.join("quota.json"), 8 * 1024 * 1024) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).context("invalid transfer staging quota ledger")?
-            }
+        let path = root.join("quota.json");
+        records::verify_regular(&path)?;
+        let index = match File::open(path) {
+            Ok(file) => serde_json::from_reader(std::io::BufReader::new(file))
+                .context("invalid transfer staging quota ledger")?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Index::default(),
             Err(error) => return Err(error.into()),
         };
@@ -143,10 +71,6 @@ impl Ledger {
 
     async fn save(&self) -> Result<()> {
         let bytes = serde_json::to_vec(&self.index)?;
-        ensure!(
-            bytes.len() <= 8 * 1024 * 1024,
-            "transfer staging quota ledger is full"
-        );
         let path = self.root.join("quota.json");
         let lock = self.lock.clone();
         self.storage
@@ -175,11 +99,14 @@ impl Ledger {
     ) -> Result<()> {
         let mut removed = Vec::new();
         for row in &self.index.reservations {
-            if row.target.endpoint != *endpoint
-                || !expired(row.updated_at, now)
-                || resuming.is_some_and(|(target, id)| {
-                    row.target == *target && row.id.as_deref() == Some(id)
-                })
+            // A start without an ID cannot resume. Once its lease is free,
+            // reclaim the reservation without touching any helper files.
+            if row.id.is_some()
+                && (row.target.endpoint != *endpoint
+                    || !expired(row.updated_at, now)
+                    || resuming.is_some_and(|(target, id)| {
+                        row.target == *target && row.id.as_deref() == Some(id)
+                    }))
             {
                 continue;
             }
@@ -248,41 +175,64 @@ async fn reap_allocation(executor: &Executor, row: &Allocation) -> Result<()> {
     directories::remove_published_proof(executor, &transaction).await
 }
 
-async fn inventory(executor: &Executor, root: &str) -> Result<BTreeMap<String, u64>> {
-    let fs = executor.fs();
-    let root = executor.path(root)?;
-    let mut entries = fs.read_dir(&root).await?;
-    let mut observed = BTreeMap::new();
-    while let Some(entry) = entries.next().await? {
-        if !entry.is_dir || entry.is_symlink || !records::valid_transfer_id(&entry.name) {
-            continue;
-        }
-        let path = executor.join_path(&root, &entry.name)?;
-        let mut bytes = 0u64;
-        let mut occupied = false;
-        for leaf in ["data.part", "proof"] {
-            if let Some(metadata) = fs
-                .symlink_metadata(&executor.join_path(&path, leaf)?)
-                .await?
-            {
-                ensure!(
-                    metadata.is_file && !metadata.is_symlink,
-                    "invalid transfer staging entry"
-                );
-                bytes = bytes.saturating_add(metadata.len);
-                occupied = true;
-            }
-        }
-        // Aborted receipts and already-collected published receipts need no disk quota.
-        if occupied {
-            observed.insert(entry.name, bytes);
-        }
-        ensure!(
-            observed.len() <= MAX_GLOBAL_TRANSACTIONS * 8,
-            "too many existing transfer staging entries"
-        );
+pub(super) async fn check_target_space(transfer: &BoundTransfer) -> Result<()> {
+    let available = available_space(
+        transfer.endpoints.destination.domain,
+        &transfer.endpoints.destination.executor,
+        transfer.endpoints.destination.staging_root.as_str(),
+    );
+    check_transfer_space(transfer, available).await
+}
+
+async fn available_space(domain: Domain, executor: &Executor, root: &str) -> Result<u64> {
+    if matches!(domain, Domain::Host) {
+        let root = root.to_owned();
+        return tokio::task::spawn_blocking(move || fs4::available_space(root))
+            .await?
+            .context("could not query Host transfer staging space");
     }
-    Ok(observed)
+    let output = executor
+        .command("/usr/bin/python3")
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            include_str!("directories.py"),
+            "available-space",
+            root,
+        ])
+        .output()
+        .await?;
+    ensure!(
+        output.status.success(),
+        "could not query Workspace transfer staging space ({:?})",
+        output.status
+    );
+    std::str::from_utf8(&output.stdout)?
+        .trim()
+        .parse()
+        .context("Workspace returned an invalid available-space value")
+}
+
+async fn check_transfer_space(
+    transfer: &BoundTransfer,
+    available: impl Future<Output = Result<u64>>,
+) -> Result<()> {
+    if transfer.target.state != TransferState::InProgress {
+        return Ok(());
+    }
+    let remaining = transfer
+        .target
+        .source_version
+        .size
+        .checked_sub(transfer.target.durable_offset)
+        .context("helper durable offset exceeds transfer size")?;
+    let available = available.await?;
+    ensure!(
+        available >= remaining,
+        "insufficient transfer staging space: need {remaining} bytes, have {available}"
+    );
+    Ok(())
 }
 
 pub(super) struct Lease {
@@ -323,7 +273,6 @@ impl Port {
                 id.map(|id| (&target, id)),
             )
             .await?;
-        let mut actual = inventory(&destination.executor, &target.root).await?;
         let existing = id.and_then(|id| {
             ledger
                 .index
@@ -331,19 +280,12 @@ impl Port {
                 .iter()
                 .position(|row| row.target == target && row.id.as_deref() == Some(id))
         });
-        let bytes = transfer.target.source_version.size;
-        let (token, bytes, add) = if let Some(index) = existing {
+        let token = if let Some(index) = existing {
             let row = &ledger.index.reservations[index];
-            (row.token, 0, 0)
+            row.token
         } else {
-            let bytes = id.and_then(|id| actual.remove(id)).unwrap_or(0).max(bytes);
-            (uuid::Uuid::new_v4(), bytes, 1)
+            uuid::Uuid::new_v4()
         };
-        ledger.index.observe(&target, actual);
-        let admission = ledger.index.admit(&target, bytes, add);
-        // Persist known disk occupancy even when it stopped admission.
-        ledger.save().await?;
-        admission?;
         let lock = ledger.lease(token)?;
         if let Some(index) = existing {
             ledger.index.reservations[index].updated_at = now;
@@ -352,7 +294,6 @@ impl Port {
                 token,
                 target,
                 id: id.map(str::to_owned),
-                bytes,
                 updated_at: now,
                 published: transfer.target.state == TransferState::Published,
             });
@@ -402,44 +343,222 @@ impl Lease {
 mod tests {
     use super::*;
 
-    #[test]
-    fn staging_quota_counts_existing_bytes_reservations_and_each_stable_endpoint() {
-        let local = Target {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn production_space_check_uses_helper_latest_offset_and_skips_published() -> Result<()> {
+        use pl_remote_helper::fs::transfer::{
+            Collision, CommitRequest, ReadRange, StatusRequest, TransferBegin, WriteChunk,
+        };
+        use pl_tool_transfer::{DestinationEndpoint, ResolvedTransfer, SourceEndpoint};
+        use sha2::{Digest, Sha256};
+
+        let directory = tempfile::tempdir()?;
+        let anchor = directory.path().canonicalize()?;
+        let stage =
+            directories::prepare_host(&anchor, &anchor.join("stage"), directories::Mode::Private)?;
+        let executor = Executor::local()?;
+        let source = anchor.join("source");
+        let destination = anchor.join("destination");
+        let bytes = b"12345678";
+        std::fs::write(&source, bytes)?;
+        let fs = executor.fs();
+        let version = fs
+            .read_range(ReadRange {
+                path: source.to_str().context("source")?.into(),
+                expected_version: None,
+                offset: 0,
+                length: 0,
+            })
+            .await?
+            .version;
+        let stage_text = stage.to_str().context("stage")?.to_owned();
+        let destination_text = destination.to_str().context("destination")?.to_owned();
+        let begun = fs
+            .transfer_begin(TransferBegin {
+                staging_root: stage_text.clone(),
+                destination: destination_text,
+                source_version: version.clone(),
+                collision: Collision::CreateNew,
+            })
+            .await?;
+        let endpoints = ResolvedTransfer {
+            source: SourceEndpoint {
+                domain: Domain::Host,
+                executor: executor.clone(),
+                path: executor.path(source.to_str().context("source")?)?,
+                filename: "source".into(),
+            },
+            destination: DestinationEndpoint {
+                domain: Domain::Host,
+                executor: executor.clone(),
+                path: Some(executor.path(destination.to_str().context("destination")?)?),
+                uploads: executor.path(anchor.to_str().context("anchor")?)?,
+                staging_root: executor.path(&stage_text)?,
+            },
+        };
+        let initial = BoundTransfer {
+            endpoints: endpoints.clone(),
+            target: begun.clone(),
+        };
+        assert!(
+            check_transfer_space(&initial, std::future::ready(Ok(7)))
+                .await
+                .is_err()
+        );
+        let mut large = initial.clone();
+        large.target.source_version.size = 129 * 1024 * 1024 * 1024;
+        check_transfer_space(&large, std::future::ready(Ok(129 * 1024 * 1024 * 1024))).await?;
+
+        let written = fs
+            .transfer_write_chunk(
+                WriteChunk {
+                    locator: begun.locator.clone(),
+                    writer_epoch: begun.writer_epoch,
+                    expected_offset: 0,
+                    length: 4,
+                    checkpoint: true,
+                },
+                &bytes[..4],
+            )
+            .await?;
+        let latest = fs
+            .transfer_status(StatusRequest {
+                locator: begun.locator.clone(),
+                acquire_writer: true,
+            })
+            .await?;
+        assert_eq!(latest.durable_offset, written.durable_offset);
+        let latest = BoundTransfer {
+            endpoints: endpoints.clone(),
+            target: latest,
+        };
+        assert!(
+            check_transfer_space(&initial, std::future::ready(Ok(4)))
+                .await
+                .is_err()
+        );
+        check_transfer_space(&latest, std::future::ready(Ok(4))).await?;
+
+        let completed = fs
+            .transfer_write_chunk(
+                WriteChunk {
+                    locator: latest.target.locator.clone(),
+                    writer_epoch: latest.target.writer_epoch,
+                    expected_offset: latest.target.durable_offset,
+                    length: 4,
+                    checkpoint: true,
+                },
+                &bytes[4..],
+            )
+            .await?;
+        let published = fs
+            .transfer_commit(CommitRequest {
+                locator: begun.locator,
+                writer_epoch: completed.writer_epoch,
+                total_length: bytes.len() as u64,
+                source_sha256: Sha256::digest(bytes).into(),
+            })
+            .await?;
+        assert_eq!(published.state, TransferState::Published);
+        assert_eq!(std::fs::read(destination)?, bytes);
+        check_transfer_space(
+            &BoundTransfer {
+                endpoints,
+                target: published,
+            },
+            std::future::ready(Err(anyhow::anyhow!("published result queried disk space"))),
+        )
+        .await?;
+        executor.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_ledger_over_old_size_limit_and_count_remains_readable_and_savable() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let anchor = directory.path().canonicalize()?;
+        let ledger_dir = anchor.join("quota");
+        directories::prepare_host(&anchor, &ledger_dir, directories::Mode::Private)?;
+        let path = ledger_dir.join("quota.json");
+        let target = Target {
             endpoint: WorkspaceEndpoint::Local,
             connection: WorkspaceEndpoint::Local,
-            root: "/staging/one".into(),
+            root: "/staging".into(),
         };
-        let peer = WorkspaceEndpoint::Ssh {
-            host: "peer".into(),
-            port: 22,
-            username: "me".into(),
+        let index = Index {
+            reservations: (0..129)
+                .map(|_| Allocation {
+                    token: uuid::Uuid::new_v4(),
+                    target: target.clone(),
+                    id: Some("0123456789abcdef0123456789abcdef0123456789abcdef".into()),
+                    updated_at: 0,
+                    published: false,
+                })
+                .collect(),
         };
-        let remote = Target {
-            endpoint: peer.clone(),
-            connection: peer,
-            root: "/staging/two".into(),
-        };
-        let mut index = Index::default();
-        index.observe(&local, BTreeMap::from([("previous".into(), MAX_ENDPOINT)]));
-        assert!(index.admit(&local, 1, 1).is_err());
-        assert!(index.admit(&remote, MAX_ENDPOINT, 1).is_ok());
-        index.reservations.push(Allocation {
-            token: uuid::Uuid::nil(),
-            target: remote.clone(),
-            id: None,
-            bytes: MAX_ENDPOINT,
-            updated_at: 0,
-            published: false,
-        });
-        assert!(index.admit(&remote, 1, 1).is_err());
-        index.observe(&local, BTreeMap::new());
-        assert!(index.admit(&local, MAX_ENDPOINT, 1).is_ok());
-        index.unregistered.push(Inventory {
-            target: local.clone(),
-            bytes: 0,
-            count: MAX_ENDPOINT_TRANSACTIONS,
-        });
-        assert!(index.admit(&local, 0, 1).is_err());
+        let mut legacy = serde_json::to_value(index)?;
+        let object = legacy.as_object_mut().context("legacy ledger object")?;
+        object.insert("unregistered".into(), serde_json::json!([]));
+        object.insert(
+            "legacy_extra".into(),
+            serde_json::Value::String("x".repeat(9 * 1024 * 1024)),
+        );
+        let reservations = object
+            .get_mut("reservations")
+            .and_then(serde_json::Value::as_array_mut)
+            .context("legacy reservations")?;
+        for reservation in reservations {
+            reservation
+                .as_object_mut()
+                .context("legacy reservation")?
+                .insert(
+                    "bytes".into(),
+                    serde_json::json!(129_u64 * 1024 * 1024 * 1024),
+                );
+        }
+        std::fs::write(&path, serde_json::to_vec(&legacy)?)?;
+        let ledger = Ledger::open(&anchor, ledger_dir.clone(), TaskTracker::new())?;
+        assert_eq!(ledger.index.reservations.len(), 129);
+        ledger.save().await?;
+        drop(ledger);
+        let saved = Ledger::open(&anchor, ledger_dir, TaskTracker::new())?;
+        assert_eq!(saved.index.reservations.len(), 129);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_starts_release_only_unbound_idle_reservations() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let anchor = directory.path().canonicalize()?;
+        let mut ledger = Ledger::open(&anchor, anchor.join("quota"), TaskTracker::new())?;
+        let executor = Executor::local()?;
+        for id in [None, None, Some("resumable".into())] {
+            ledger.index.reservations.push(Allocation {
+                token: uuid::Uuid::new_v4(),
+                target: Target {
+                    endpoint: WorkspaceEndpoint::Local,
+                    connection: WorkspaceEndpoint::Local,
+                    root: "/staging".into(),
+                },
+                id,
+                updated_at: 0,
+                published: false,
+            });
+        }
+        let live = ledger.index.reservations[0].token;
+        let _lease = ledger.lease(live)?;
+        ledger
+            .reap(&WorkspaceEndpoint::Local, &executor, 1, None)
+            .await?;
+        assert_eq!(ledger.index.reservations.len(), 2);
+        assert_eq!(ledger.index.reservations[0].token, live);
+        assert_eq!(
+            ledger.index.reservations[1].id.as_deref(),
+            Some("resumable")
+        );
+        executor.close().await?;
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -517,15 +636,11 @@ mod tests {
                 token: uuid::Uuid::new_v4(),
                 target: target.clone(),
                 id: Some(locator.transfer_id.clone()),
-                bytes: version.size,
                 updated_at: stamp,
                 published: publish,
             });
             locators.push(locator);
         }
-        let observed = inventory(&executor, root).await?;
-        assert_eq!(observed.len(), 3);
-        assert_eq!(observed.values().sum::<u64>(), 3 * version.size);
         // Even an old transaction with a live original lease is left alone.
         let held = ledger.lease(ledger.index.reservations[0].token)?;
         ledger

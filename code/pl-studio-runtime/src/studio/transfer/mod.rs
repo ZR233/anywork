@@ -425,7 +425,7 @@ impl Port {
             tracing::warn!(%error, "published transfer staging reservation will be reconciled at expiry");
         }
         if let Ok(record) = self.record(&id) {
-            let target = transfer.target;
+            let target = transfer.target.clone();
             self.storage
                 .spawn_blocking(move || {
                     let mut binding = record.load()?;
@@ -433,7 +433,8 @@ impl Port {
                     record.save(&binding)
                 })
                 .await??;
-            return Ok(());
+            // Only now does a resume have the helper's authoritative offset.
+            return quota::check_target_space(&transfer).await;
         }
         let ledger = self.ledger().await?;
         let binding = Binding {
@@ -521,6 +522,7 @@ impl Port {
         }
         if target.locator.transfer_id.is_empty() {
             self.prepare_target(transfer).await?;
+            quota::check_target_space(transfer).await?;
         }
         if self.staging_token().is_none() {
             let lease = self.admit_staging(transfer).await?;

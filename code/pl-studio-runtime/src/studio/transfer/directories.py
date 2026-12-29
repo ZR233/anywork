@@ -37,6 +37,11 @@ def descend(parent, steps):
         os.close(result)
 
 
+if len(sys.argv) == 3 and sys.argv[1] == 'available-space':
+    space = os.statvfs(sys.argv[2])
+    print(space.f_bavail * space.f_frsize)
+    raise SystemExit(0)
+
 anchor, relative, kind = sys.argv[1:]
 if not anchor.startswith('/') or kind not in ('uploads', 'private', 'reap-proof'):
     raise ValueError('invalid transfer directory request')
