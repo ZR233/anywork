@@ -40,7 +40,6 @@ case "${1:-}" in
     printf 'toolWorkspace=%s\n' "$(pwd -P)" >> "$GITHUB_OUTPUT"
     ;;
   restore-inputs)
-    artifact_ids "$BUNDLE_ARTIFACT_ID" "$TOOL_ARTIFACT_ID"
     # The prebuilt tool locates this checkout through its compiled CARGO_MANIFEST_DIR.
     # Refuse a relocated workspace before restoring or executing that tool.
     test "$(pwd -P)" = "$TOOL_WORKSPACE"
@@ -64,7 +63,6 @@ case "${1:-}" in
     ;;
   restore-assets)
     version
-    artifact_ids "$ASSET_ARTIFACT_ID"
     archive="$RUNNER_TEMP/macos-assets/macos-assets.tar.gz"
     verify_sha "$archive" "$ASSET_SHA256"
     name="anywork-$RELEASE_VERSION-macos-arm64.zip"

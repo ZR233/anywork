@@ -80,7 +80,8 @@ jobs:
             echo "Preserving existing environment $tag" >> "$GITHUB_STEP_SUMMARY"
           else
             cat "$RUNNER_TEMP/existing-image-error.txt" >&2
-            grep -Eqi 'manifest unknown|manifest_unknown|name_unknown|not found' "$RUNNER_TEMP/existing-image-error.txt"
+            grep -Eqi 'manifest unknown|manifest_unknown|name_unknown' "$RUNNER_TEMP/existing-image-error.txt" ||
+              grep -Fq "$tag: not found" "$RUNNER_TEMP/existing-image-error.txt"
             docker tag "$IMAGE_ID" "$tag"
             docker push "$tag"
           fi

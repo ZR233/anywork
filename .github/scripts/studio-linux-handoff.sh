@@ -37,7 +37,6 @@ case "${1:-}" in
     printf 'toolWorkspace=%s\n' "$(pwd -P)" >> "$GITHUB_OUTPUT"
     ;;
   restore-inputs)
-    artifact_ids "$BUNDLE_ARTIFACT_ID" "$TOOL_ARTIFACT_ID"
     test "$(pwd -P)" = "$TOOL_WORKSPACE"
     verify_sha "$RUNNER_TEMP/linux-bundle/linux-bundle.tar.gz" "$BUNDLE_SHA256"
     verify_sha "$RUNNER_TEMP/linux-tool/linux-tool.tar.gz" "$TOOL_SHA256"
@@ -59,7 +58,6 @@ case "${1:-}" in
     ;;
   restore-assets)
     version
-    artifact_ids "$ASSET_ARTIFACT_ID"
     archive="$RUNNER_TEMP/linux-assets/linux-assets.tar.gz"
     verify_sha "$archive" "$ASSET_SHA256"
     name="anywork-$RELEASE_VERSION-linux-x86_64.deb"

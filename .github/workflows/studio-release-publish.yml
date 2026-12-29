@@ -1094,26 +1094,24 @@ jobs:
             Write-Output "Uploaded missing Release asset $name"
           }
 
-          $reconciled = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to re-read draft Release $env:RELEASE_ID"
-          }
-          $finalPlan = Get-StudioReleaseAssetPlan `
-            -Release $reconciled `
-            -Version $env:RELEASE_VERSION `
-            -AssetDirectory $releaseDir
-          if (-not $finalPlan.Complete) {
-            throw "Release $env:RELEASE_ID is still missing assets: $($finalPlan.MissingNames -join ', ')"
-          }
-
       - name: Publish complete Release as latest
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          . (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/studio-release-assets.ps1')
+          $releaseDir = Join-Path $env:GITHUB_WORKSPACE "dist/studio-release/$env:RELEASE_VERSION"
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to read Release $env:RELEASE_ID before publication"
+          if ($LASTEXITCODE -ne 0 -or [string]$release.id -cne $env:RELEASE_ID -or
+              $release.prerelease -or $release.tag_name -cne $env:RELEASE_TAG) {
+            throw "Cannot confirm Release $env:RELEASE_ID before publication"
+          }
+          $plan = Get-StudioReleaseAssetPlan `
+            -Release $release `
+            -Version $env:RELEASE_VERSION `
+            -AssetDirectory $releaseDir
+          if (-not $plan.Complete) {
+            throw "Release $env:RELEASE_ID is still missing assets: $($plan.MissingNames -join ', ')"
           }
           if ($release.draft) {
             gh api `
@@ -1130,8 +1128,6 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $published.draft -or $published.prerelease -or $published.tag_name -cne $env:RELEASE_TAG) {
             throw "Release $env:RELEASE_ID is not in the expected published state"
           }
-          . (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/studio-release-assets.ps1')
-          $releaseDir = Join-Path $env:GITHUB_WORKSPACE "dist/studio-release/$env:RELEASE_VERSION"
           $plan = Get-StudioReleaseAssetPlan `
             -Release $published `
             -Version $env:RELEASE_VERSION `

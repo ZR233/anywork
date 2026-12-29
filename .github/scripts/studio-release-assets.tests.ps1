@@ -49,6 +49,13 @@ try {
     if ($plan.Complete -or $plan.MissingNames.Count -ne $names.Count) {
         throw 'Empty draft did not identify all missing platform assets'
     }
+    # Missing remote assets still need nonempty local files before any upload.
+    $file = Join-Path $root $names[0]
+    Remove-Item -LiteralPath $file
+    Assert-Throws { Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root } 'Local release asset is missing'
+    [IO.File]::WriteAllText($file, '')
+    Assert-Throws { Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root } 'Local release asset is empty'
+    [IO.File]::WriteAllText($file, "payload:$($names[0])")
     $release.assets = @($assets | Where-Object name -ne $debName)
     $plan = Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root
     if ($plan.MissingNames.Count -ne 1 -or $plan.MissingNames[0] -cne $debName) {
@@ -61,6 +68,9 @@ try {
     if (-not (Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root).Complete) {
         throw 'Complete published Release was not accepted'
     }
+    $assets[0].size++
+    Assert-Throws { Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root } 'size differs'
+    $assets[0].size--
     $assets[0].digest = 'sha256:' + ('0' * 64)
     Assert-Throws { Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root } 'digest differs'
     $assets[0].digest = "sha256:$((Get-FileHash -LiteralPath (Join-Path $root $assets[0].name) -Algorithm SHA256).Hash.ToLowerInvariant())"
