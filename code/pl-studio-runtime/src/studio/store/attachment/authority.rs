@@ -673,7 +673,11 @@ mod tests {
             thread_id: thread.id,
             modality: crate::StudioAttachmentModality::File,
             media_type: "text/plain".into(),
-            filename: Some("notes.txt".into()),
+            filename: Some(if long {
+                format!("{}-notes-附件.txt", "mixed-附件-".repeat(10))
+            } else {
+                "notes.txt".into()
+            }),
             storage: AttachmentStorage::Retained {
                 domain: AttachmentDomain::Host,
                 original,
@@ -695,6 +699,58 @@ mod tests {
             assert!(authority.path.as_os_str().len() > 260);
         }
         Ok((directory, store, record, authority))
+    }
+
+    #[tokio::test]
+    async fn ssh_long_unicode_attachment_location_uses_native_publish_path() -> Result<()> {
+        let (_directory, store, record, archive_authority) = ssh_attachment(true).await?;
+        assert!(record.filename.as_ref().unwrap().len() < 200);
+        drop(
+            store
+                .record_attachments(
+                    &record.thread_id,
+                    vec![record.clone()],
+                    vec![archive_authority.clone()],
+                )
+                .await?,
+        );
+
+        let location = store
+            .thread_attachment_location(&record.thread_id, &record.id)
+            .await?
+            .context("materialized attachment location")?;
+        let local_path = location.local_path.context("local attachment path")?;
+        assert!(local_path.encode_utf16().count() > 260);
+        assert_eq!(
+            tokio::fs::read(&local_path).await?,
+            b"SSH Native text attachment"
+        );
+
+        tokio::fs::write(&local_path, b"independent local edit").await?;
+        let reused = store
+            .thread_attachment_location(&record.thread_id, &record.id)
+            .await?
+            .context("reused attachment location")?;
+        assert_eq!(
+            tokio::fs::read(reused.local_path.context("reused local path")?).await?,
+            b"independent local edit"
+        );
+
+        tokio::fs::remove_file(&local_path).await?;
+        let rebuilt = store
+            .thread_attachment_location(&record.thread_id, &record.id)
+            .await?
+            .context("rebuilt attachment location")?;
+        assert_eq!(
+            tokio::fs::read(rebuilt.local_path.context("rebuilt local path")?).await?,
+            b"SSH Native text attachment"
+        );
+        assert_eq!(
+            tokio::fs::read(&archive_authority.path).await?,
+            b"SSH Native text attachment"
+        );
+        store.product().close().await?;
+        Ok(())
     }
 
     fn text_facts(record: &crate::AttachmentRecord) -> FileFacts {
@@ -766,7 +822,7 @@ mod tests {
                 .location_resolver(&record.thread_id)
                 .resolve(&text_facts(&record), CancellationToken::new())
                 .await?;
-            assert!(note.contains("notes.txt"));
+            assert!(note.contains(&authority.filename));
             assert!(note.contains(&authority.authorization_id));
             assert!(!note.contains("\"path\""), "{note}");
             assert!(note.contains("tools.transfer_file"));
