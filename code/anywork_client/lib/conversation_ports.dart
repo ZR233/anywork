@@ -19,7 +19,7 @@ abstract interface class SessionMetaSnapshotPort {
 ///
 /// The stream is single-subscription and retains the initial events until it is
 /// listened to. Queries return Rust values without applying or regrouping them.
-abstract interface class ConversationFeedHandle {
+abstract interface class ConversationFeedHandle implements ThreadResourcePort {
   String get threadId;
   LiveStatusSnapshot get liveStatusSnapshot;
   SessionMetaSnapshot get sessionMetaSnapshot;
@@ -37,6 +37,19 @@ abstract interface class ConversationFeedHandle {
   });
   Future<TimelineItem> readBoundaryDetail({required String eventId});
 
+  Future<SessionDetailWindow> readSessionDetail({
+    required SessionDetailKind kind,
+    required int offset,
+    required int maxBytes,
+  });
+
+  /// Rust also emits this reset on [events]; consumers must apply it once.
+  Future<TimelinePatch> resetToLatest({int limit = 50});
+  void requestClose();
+  Future<void> close();
+}
+
+abstract interface class ThreadResourcePort {
   /// Reads one bounded window of a thread-visible resource.
   ///
   /// Native FRB resolves this operation by [threadId], not by the feed handle;
@@ -50,14 +63,4 @@ abstract interface class ConversationFeedHandle {
     required int offset,
     required int maxBytes,
   });
-  Future<SessionDetailWindow> readSessionDetail({
-    required SessionDetailKind kind,
-    required int offset,
-    required int maxBytes,
-  });
-
-  /// Rust also emits this reset on [events]; consumers must apply it once.
-  Future<TimelinePatch> resetToLatest({int limit = 50});
-  void requestClose();
-  Future<void> close();
 }

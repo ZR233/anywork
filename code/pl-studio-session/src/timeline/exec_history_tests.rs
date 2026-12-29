@@ -143,7 +143,7 @@ async fn writer_exec_heads_preserve_targets_domains_exit_codes_and_full_details(
         let resources = FileResourceStore::new(directory.path().join("resources"));
         let thread = AgentHost::start_external("exec-history".into())?;
         let channel = crate::native_delivery::attach_isolated_projection(
-            history.clone(), resources, &thread, Arc::new(AtomicU64::new(0)), None, false, None,
+            history.clone(), resources, &thread, Arc::new(pl_studio_storage::thread_writer::HistoryChannel::new(Arc::new(AtomicU64::new(0)))), None, false, None,
         ).await?;
         let command = format!("  printf '%s\\n' '{}'  ", "完整命令".repeat(100));
         let run = async {
@@ -283,7 +283,7 @@ async fn writer_legacy_exec_search_and_lsp_targets_are_available_in_bounded_list
             history.clone(),
             FileResourceStore::new(directory.path().join("resources")),
             &thread,
-            Arc::new(AtomicU64::new(0)),
+            Arc::new(pl_studio_storage::thread_writer::HistoryChannel::new(Arc::new(AtomicU64::new(0)))),
             None,
             false,
             None,

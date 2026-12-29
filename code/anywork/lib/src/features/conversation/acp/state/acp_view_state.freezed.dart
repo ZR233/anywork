@@ -2683,13 +2683,13 @@ return sessionUpdate(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage() when userMessage != null:
 return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage() when assistantMessage != null:
 return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem() when thought != null:
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem() when toolCall != null:
-return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
+return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.hostMember,_that.forwardedCalls,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
 return sessionUpdate(_that.id,_that.update);case _:
   return orElse();
 
@@ -2708,13 +2708,13 @@ return sessionUpdate(_that.id,_that.update);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  List<AcpContentBlockPresentation> blocks)  userMessage,required TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)  assistantMessage,required TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)  thought,required TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)  toolCall,required TResult Function( String id,  AcpUpdatePresentation update)  sessionUpdate,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  List<AcpContentBlockPresentation> blocks)  userMessage,required TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)  assistantMessage,required TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)  thought,required TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)  toolCall,required TResult Function( String id,  AcpUpdatePresentation update)  sessionUpdate,}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage():
 return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage():
 return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem():
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem():
-return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem():
+return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.hostMember,_that.forwardedCalls,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem():
 return sessionUpdate(_that.id,_that.update);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -2729,13 +2729,13 @@ return sessionUpdate(_that.id,_that.update);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult? Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult? Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult? Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult? Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult? Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult? Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult? Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult? Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage() when userMessage != null:
 return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage() when assistantMessage != null:
 return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem() when thought != null:
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem() when toolCall != null:
-return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
+return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.hostMember,_that.forwardedCalls,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
 return sessionUpdate(_that.id,_that.update);case _:
   return null;
 
@@ -2982,13 +2982,21 @@ as bool,
 
 
 class AcpTimelineToolCallItem implements AcpTimelineItemPresentation {
-  const AcpTimelineToolCallItem({required this.id, required this.toolCallId, required this.tool, required this.status, this.kindLabel, this.rawName, this.fileDisplayId,  List<String> locations = const <String>[],  List<String> terminals = const <String>[],  List<TimelinePatchDocument> diffs = const <TimelinePatchDocument>[],  List<AcpContentBlockPresentation> contentBlocks = const <AcpContentBlockPresentation>[]}): _locations = locations,_terminals = terminals,_diffs = diffs,_contentBlocks = contentBlocks;
+  const AcpTimelineToolCallItem({required this.id, required this.toolCallId, required this.tool, required this.status, this.hostMember,  List<WorkGroupToolCall> forwardedCalls = const <WorkGroupToolCall>[], this.kindLabel, this.rawName, this.fileDisplayId,  List<String> locations = const <String>[],  List<String> terminals = const <String>[],  List<TimelinePatchDocument> diffs = const <TimelinePatchDocument>[],  List<AcpContentBlockPresentation> contentBlocks = const <AcpContentBlockPresentation>[]}): _forwardedCalls = forwardedCalls,_locations = locations,_terminals = terminals,_diffs = diffs,_contentBlocks = contentBlocks;
 
 
 @override final  String id;
  final  String toolCallId;
  final  TimelineToolPresentation tool;
  final  AcpToolStatusKind status;
+ final  WorkGroupToolCall? hostMember;
+ final  List<WorkGroupToolCall> _forwardedCalls;
+@JsonKey() List<WorkGroupToolCall> get forwardedCalls {
+  if (_forwardedCalls is EqualUnmodifiableListView) return _forwardedCalls;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_forwardedCalls);
+}
+
  final  String? kindLabel;
  final  String? rawName;
  final  String? fileDisplayId;
@@ -3031,18 +3039,18 @@ $AcpTimelineToolCallItemCopyWith<AcpTimelineToolCallItem> get copyWith => _$AcpT
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineToolCallItem&&(identical(other.id, id) || other.id == id)&&(identical(other.toolCallId, toolCallId) || other.toolCallId == toolCallId)&&(identical(other.tool, tool) || other.tool == tool)&&(identical(other.status, status) || other.status == status)&&(identical(other.kindLabel, kindLabel) || other.kindLabel == kindLabel)&&(identical(other.rawName, rawName) || other.rawName == rawName)&&(identical(other.fileDisplayId, fileDisplayId) || other.fileDisplayId == fileDisplayId)&&const DeepCollectionEquality().equals(other.locations, _locations)&&const DeepCollectionEquality().equals(other.terminals, _terminals)&&const DeepCollectionEquality().equals(other.diffs, _diffs)&&const DeepCollectionEquality().equals(other.contentBlocks, _contentBlocks));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineToolCallItem&&(identical(other.id, id) || other.id == id)&&(identical(other.toolCallId, toolCallId) || other.toolCallId == toolCallId)&&(identical(other.tool, tool) || other.tool == tool)&&(identical(other.status, status) || other.status == status)&&(identical(other.hostMember, hostMember) || other.hostMember == hostMember)&&const DeepCollectionEquality().equals(other.forwardedCalls, _forwardedCalls)&&(identical(other.kindLabel, kindLabel) || other.kindLabel == kindLabel)&&(identical(other.rawName, rawName) || other.rawName == rawName)&&(identical(other.fileDisplayId, fileDisplayId) || other.fileDisplayId == fileDisplayId)&&const DeepCollectionEquality().equals(other.locations, _locations)&&const DeepCollectionEquality().equals(other.terminals, _terminals)&&const DeepCollectionEquality().equals(other.diffs, _diffs)&&const DeepCollectionEquality().equals(other.contentBlocks, _contentBlocks));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,toolCallId,tool,status,kindLabel,rawName,fileDisplayId,const DeepCollectionEquality().hash(_locations),const DeepCollectionEquality().hash(_terminals),const DeepCollectionEquality().hash(_diffs),const DeepCollectionEquality().hash(_contentBlocks));
+    return Object.hash(runtimeType,id,toolCallId,tool,status,hostMember,const DeepCollectionEquality().hash(_forwardedCalls),kindLabel,rawName,fileDisplayId,const DeepCollectionEquality().hash(_locations),const DeepCollectionEquality().hash(_terminals),const DeepCollectionEquality().hash(_diffs),const DeepCollectionEquality().hash(_contentBlocks));
 }
 
 @override
 String toString() {
-    return 'AcpTimelineItemPresentation.toolCall(id: $id, toolCallId: $toolCallId, tool: $tool, status: $status, kindLabel: $kindLabel, rawName: $rawName, fileDisplayId: $fileDisplayId, locations: $locations, terminals: $terminals, diffs: $diffs, contentBlocks: $contentBlocks)';
+    return 'AcpTimelineItemPresentation.toolCall(id: $id, toolCallId: $toolCallId, tool: $tool, status: $status, hostMember: $hostMember, forwardedCalls: $forwardedCalls, kindLabel: $kindLabel, rawName: $rawName, fileDisplayId: $fileDisplayId, locations: $locations, terminals: $terminals, diffs: $diffs, contentBlocks: $contentBlocks)';
 }
 
 
@@ -3053,7 +3061,7 @@ abstract mixin class $AcpTimelineToolCallItemCopyWith<$Res> implements $AcpTimel
   factory $AcpTimelineToolCallItemCopyWith(AcpTimelineToolCallItem value, $Res Function(AcpTimelineToolCallItem) _then) = _$AcpTimelineToolCallItemCopyWithImpl;
 @override @useResult
 $Res call({
- String id, String toolCallId, TimelineToolPresentation tool, AcpToolStatusKind status, String? kindLabel, String? rawName, String? fileDisplayId, List<String> locations, List<String> terminals, List<TimelinePatchDocument> diffs, List<AcpContentBlockPresentation> contentBlocks
+ String id, String toolCallId, TimelineToolPresentation tool, AcpToolStatusKind status, WorkGroupToolCall? hostMember, List<WorkGroupToolCall> forwardedCalls, String? kindLabel, String? rawName, String? fileDisplayId, List<String> locations, List<String> terminals, List<TimelinePatchDocument> diffs, List<AcpContentBlockPresentation> contentBlocks
 });
 
 
@@ -3070,13 +3078,15 @@ class _$AcpTimelineToolCallItemCopyWithImpl<$Res>
 
 /// Create a copy of AcpTimelineItemPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? toolCallId = null,Object? tool = null,Object? status = null,Object? kindLabel = freezed,Object? rawName = freezed,Object? fileDisplayId = freezed,Object? locations = null,Object? terminals = null,Object? diffs = null,Object? contentBlocks = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? toolCallId = null,Object? tool = null,Object? status = null,Object? hostMember = freezed,Object? forwardedCalls = null,Object? kindLabel = freezed,Object? rawName = freezed,Object? fileDisplayId = freezed,Object? locations = null,Object? terminals = null,Object? diffs = null,Object? contentBlocks = null,}) {
   return _then(AcpTimelineToolCallItem(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,toolCallId: null == toolCallId ? _self.toolCallId : toolCallId // ignore: cast_nullable_to_non_nullable
 as String,tool: null == tool ? _self.tool : tool // ignore: cast_nullable_to_non_nullable
 as TimelineToolPresentation,status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
-as AcpToolStatusKind,kindLabel: freezed == kindLabel ? _self.kindLabel : kindLabel // ignore: cast_nullable_to_non_nullable
+as AcpToolStatusKind,hostMember: freezed == hostMember ? _self.hostMember : hostMember // ignore: cast_nullable_to_non_nullable
+as WorkGroupToolCall?,forwardedCalls: null == forwardedCalls ? _self._forwardedCalls : forwardedCalls // ignore: cast_nullable_to_non_nullable
+as List<WorkGroupToolCall>,kindLabel: freezed == kindLabel ? _self.kindLabel : kindLabel // ignore: cast_nullable_to_non_nullable
 as String?,rawName: freezed == rawName ? _self.rawName : rawName // ignore: cast_nullable_to_non_nullable
 as String?,fileDisplayId: freezed == fileDisplayId ? _self.fileDisplayId : fileDisplayId // ignore: cast_nullable_to_non_nullable
 as String?,locations: null == locations ? _self._locations : locations // ignore: cast_nullable_to_non_nullable

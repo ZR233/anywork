@@ -14,6 +14,7 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_reas
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_work_group_shell.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_chrome.dart';
+import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter/rendering.dart';
@@ -23,6 +24,7 @@ import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
+import '../support/acp_host_tool_fixture.dart';
 import '../support/pump_client_future.dart';
 
 Finder get _reading => find.descendant(
@@ -53,7 +55,7 @@ AcpTimelineToolCallItem _tool({
   String arguments = '完整参数不可隐藏',
   String output = '完整输出',
   String name = '更新文件',
-  ({bool ownerObservation, String? source})? acpProgram,
+  String? acpProgramSource,
 }) => AcpTimelineToolCallItem(
   id: 'tool',
   toolCallId: 'call',
@@ -70,7 +72,7 @@ AcpTimelineToolCallItem _tool({
     statusString: 'succeeded',
     arguments: arguments,
     output: output,
-    acpProgram: acpProgram,
+    acpProgramSource: acpProgramSource,
   ),
   diffs: patch
       ? [
@@ -209,7 +211,7 @@ void main() {
       (view) => view.item.toolCallId.startsWith('title-'),
     )) {
       expect(title.item.acpHostToolName, isNull);
-      expect(title.item.acpProgram, isNull);
+      expect(title.item.acpProgramSource, isNull);
     }
     final failed = find.byKey(const ValueKey(('acp-tool', 'program-error')));
     await tester.tap(find.descendant(of: failed, matching: find.text('运行代码')));
@@ -373,32 +375,15 @@ void main() {
   testWidgets(
     'active Host code group localizes its header and uses shared member disclosure',
     (tester) async {
-      final tool = mapAcpToolPresentation(
-        const AcpToolCallId('host-code'),
-        AcpToolCallUpdateFieldsView(
-          name: 'anywork_run_code',
-          kind: AcpToolKindView.execute,
-          status: AcpToolCallStatusView.inProgress,
-          rawInput: AcpJsonString('return 42'),
-        ),
-        isHostExecution: true,
+      final item = mapAcpHostToolItem(
+        'thread',
+        hostTool('host-code', status: 'running', source: 'return 42'),
       );
       await tester.pumpWidget(
         acpTestApp(
           AcpTimelineProcessGroupView(
             initiallyExpanded: true,
-            row: AcpTimelineProcessRow(
-              id: 'host-code-group',
-              items: [
-                AcpTimelineToolCallItem(
-                  id: tool.id,
-                  toolCallId: tool.toolCallId,
-                  tool: tool,
-                  status: AcpToolStatusKind.inProgress,
-                  kindLabel: 'execute',
-                ),
-              ],
-            ),
+            row: AcpTimelineProcessRow(id: 'host-code-group', items: [item]),
           ),
         ),
       );
@@ -419,13 +404,18 @@ void main() {
         isTrue,
       );
       expect(find.byType(StudioCodeBlock), findsNothing);
+      expect(find.byType(StudioMarkdownCodeBlock), findsNothing);
+      expect(find.byType(CodeField), findsNothing);
       await tester.tap(find.byType(TimelineActivityRow).last);
       await tester.pump(const Duration(milliseconds: 300));
-      final source = tester.widget<StudioCodeBlock>(
-        find.byType(StudioCodeBlock),
+      final source = tester.widget<StudioMarkdownCodeBlock>(
+        find.byType(StudioMarkdownCodeBlock),
       );
       expect(source.language, 'lua');
-      expect(source.text, 'return 42');
+      expect(source.code, 'return 42');
+      final field = tester.widget<CodeField>(find.byType(CodeField));
+      expect(field.name, 'lua');
+      expect(field.codes, 'return 42');
       expect(find.byType(TimelineExpandedItems), findsOneWidget);
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
       expect(find.byType(SelectionArea), findsOneWidget);
@@ -693,7 +683,7 @@ void main() {
             name: 'run_code',
             arguments: '{}',
             output: '',
-            acpProgram: (ownerObservation: true, source: source),
+            acpProgramSource: source,
           ),
           initiallyExpanded: true,
         ),

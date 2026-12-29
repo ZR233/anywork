@@ -47,37 +47,6 @@ enum ExecutionStop {
 }
 
 struct AdmissionPause(Arc<AtomicUsize>);
-impl AdmissionPause {
-    fn new(admission: &Arc<AtomicUsize>) -> Self {
-        admission.fetch_add(1, Ordering::AcqRel);
-        Self(admission.clone())
-    }
-}
-impl Drop for AdmissionPause {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
-    }
-}
-
-fn result_array(lua: &Lua, values: impl IntoIterator<Item = Value>) -> mlua::Result<mlua::Table> {
-    let array = lua.create_sequence_from(
-        values
-            .into_iter()
-            .map(|value| if value.is_nil() { lua.null() } else { value }),
-    )?;
-    array.set_metatable(Some(lua.array_metatable()))?;
-    Ok(array)
-}
-
-async fn invoke_function(
-    lua: &Lua,
-    protected: Function,
-    index: usize,
-    function: Function,
-) -> (usize, mlua::Result<Value>) {
-    (index, diagnostic::invoke(lua, &protected, function).await)
-}
-
 pub use pl_agent_tool::BindingKind;
 
 #[derive(Debug, Clone)]
@@ -117,6 +86,9 @@ pub enum HostValue {
     /// Plain text returned by an MCP tool that provided no `structuredContent`.
     /// Passed directly to Lua as a string without extra JSON quoting and excluded from nested forwarding.
     McpText(String),
+    /// Owner-admitted process identity. Lua still receives the opaque PID string;
+    /// forwarding requires a separately confirmed terminal result for that PID.
+    SpawnedProcess(String),
 }
 
 impl From<serde_json::Value> for HostValue {
@@ -151,66 +123,6 @@ pub trait ToolHost: Send + Sync + 'static {
             "managed processes are unavailable in this host",
         )))
     }
-}
-
-fn lua_error_value(lua: &Lua, error: &impl Serialize) -> mlua::Result<Value> {
-    let value = lua.to_value(error)?;
-    if let Value::Table(table) = &value {
-        set_error_metatable(lua, table)?;
-    }
-    Ok(value)
-}
-
-fn lua_to_json(value: Value, raw: bool) -> mlua::Result<serde_json::Value> {
-    pl_agent_tool::typed::decode_with_path(mlua::serde::Deserializer::new(value))
-        .map_err(|(path, source)| diagnostic::json_conversion_error(path, source, raw))
-}
-
-/// Convert JSON values without routing numbers through serde_json's arbitrary-precision
-/// private map representation.
-pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
-    match value {
-        serde_json::Value::Null => Ok(lua.null()),
-        serde_json::Value::Bool(value) => Ok(Value::Boolean(*value)),
-        serde_json::Value::String(value) => Ok(Value::String(lua.create_string(value)?)),
-        serde_json::Value::Number(value) => {
-            if let Some(value) = value.as_i64() {
-                Ok(Value::Integer(value))
-            } else if let Some(value) = value.as_u64().filter(|value| *value <= i64::MAX as u64) {
-                Ok(Value::Integer(value as i64))
-            } else if let Some(value) = value.as_f64() {
-                Ok(Value::Number(value))
-            } else {
-                Err(mlua::Error::external(
-                    "JSON number is outside Lua's numeric range",
-                ))
-            }
-        }
-        serde_json::Value::Array(values) => {
-            let table = lua.create_table_with_capacity(values.len(), 0)?;
-            table.set_metatable(Some(lua.array_metatable()))?;
-            for (index, value) in values.iter().enumerate() {
-                table.raw_set(index + 1, json_to_lua(lua, value)?)?;
-            }
-            Ok(Value::Table(table))
-        }
-        serde_json::Value::Object(values) => {
-            let table = lua.create_table_with_capacity(0, values.len())?;
-            for (key, value) in values {
-                table.raw_set(key.as_str(), json_to_lua(lua, value)?)?;
-            }
-            Ok(Value::Table(table))
-        }
-    }
-}
-
-fn set_error_metatable(lua: &Lua, table: &mlua::Table) -> mlua::Result<()> {
-    let meta = lua.create_table()?;
-    meta.set(
-        "__tostring",
-        lua.create_function(|_, table: mlua::Table| table.get::<String>("message"))?,
-    )?;
-    table.set_metatable(Some(meta))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -550,6 +462,13 @@ async fn run<H: ToolHost>(
                                 Some(HostValue::McpText(text)) => {
                                     (Value::String(lua.create_string(&text)?), None)
                                 }
+                                Some(HostValue::SpawnedProcess(pid)) => {
+                                    let value = Value::String(lua.create_string(&pid)?);
+                                    if let Some(index) = index {
+                                        forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).spawned(index, pid);
+                                    }
+                                    return Ok((true, value));
+                                }
                                 None => (Value::Nil, None),
                             };
                             if let Some(index) = index {
@@ -596,7 +515,7 @@ async fn run<H: ToolHost>(
         globals.set("tools", tools.clone())?;
         let handoffs = Arc::new(tokio::sync::RwLock::new(()));
         let running = Arc::new(tokio::sync::RwLock::new(true));
-        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone(), raw_values.clone())?;
+        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone(), raw_values.clone(), forwarding.clone())?;
         globals.set("sleep", lua.create_async_function(|_, mut args: mlua::MultiValue| async move {
             if args.len() != 1 {
                 return Err(mlua::Error::external("sleep requires one millisecond argument"));
@@ -784,6 +703,97 @@ async fn run<H: ToolHost>(
         error,
         diagnostic,
     })
+}
+
+/// Convert JSON values without routing numbers through serde_json's arbitrary-precision
+/// private map representation.
+pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    match value {
+        serde_json::Value::Null => Ok(lua.null()),
+        serde_json::Value::Bool(value) => Ok(Value::Boolean(*value)),
+        serde_json::Value::String(value) => Ok(Value::String(lua.create_string(value)?)),
+        serde_json::Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                Ok(Value::Integer(value))
+            } else if let Some(value) = value.as_u64().filter(|value| *value <= i64::MAX as u64) {
+                Ok(Value::Integer(value as i64))
+            } else if let Some(value) = value.as_f64() {
+                Ok(Value::Number(value))
+            } else {
+                Err(mlua::Error::external(
+                    "JSON number is outside Lua's numeric range",
+                ))
+            }
+        }
+        serde_json::Value::Array(values) => {
+            let table = lua.create_table_with_capacity(values.len(), 0)?;
+            table.set_metatable(Some(lua.array_metatable()))?;
+            for (index, value) in values.iter().enumerate() {
+                table.raw_set(index + 1, json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+        serde_json::Value::Object(values) => {
+            let table = lua.create_table_with_capacity(0, values.len())?;
+            for (key, value) in values {
+                table.raw_set(key.as_str(), json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+    }
+}
+
+fn lua_to_json(value: Value, raw: bool) -> mlua::Result<serde_json::Value> {
+    pl_agent_tool::typed::decode_with_path(mlua::serde::Deserializer::new(value))
+        .map_err(|(path, source)| diagnostic::json_conversion_error(path, source, raw))
+}
+
+fn lua_error_value(lua: &Lua, error: &impl Serialize) -> mlua::Result<Value> {
+    let value = lua.to_value(error)?;
+    if let Value::Table(table) = &value {
+        set_error_metatable(lua, table)?;
+    }
+    Ok(value)
+}
+
+fn set_error_metatable(lua: &Lua, table: &mlua::Table) -> mlua::Result<()> {
+    let meta = lua.create_table()?;
+    meta.set(
+        "__tostring",
+        lua.create_function(|_, table: mlua::Table| table.get::<String>("message"))?,
+    )?;
+    table.set_metatable(Some(meta))
+}
+
+async fn invoke_function(
+    lua: &Lua,
+    protected: Function,
+    index: usize,
+    function: Function,
+) -> (usize, mlua::Result<Value>) {
+    (index, diagnostic::invoke(lua, &protected, function).await)
+}
+
+impl AdmissionPause {
+    fn new(admission: &Arc<AtomicUsize>) -> Self {
+        admission.fetch_add(1, Ordering::AcqRel);
+        Self(admission.clone())
+    }
+}
+impl Drop for AdmissionPause {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn result_array(lua: &Lua, values: impl IntoIterator<Item = Value>) -> mlua::Result<mlua::Table> {
+    let array = lua.create_sequence_from(
+        values
+            .into_iter()
+            .map(|value| if value.is_nil() { lua.null() } else { value }),
+    )?;
+    array.set_metatable(Some(lua.array_metatable()))?;
+    Ok(array)
 }
 
 // MLua exposes a native parser/traceback message rather than a separate line field.

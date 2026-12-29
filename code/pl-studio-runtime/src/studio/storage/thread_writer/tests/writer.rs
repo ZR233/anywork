@@ -724,7 +724,9 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
             directory.path().join("resources"),
         ),
         &thread,
-        Arc::new(AtomicU64::new(0)),
+        Arc::new(pl_studio_storage::thread_writer::HistoryChannel::new(
+            Arc::new(AtomicU64::new(0)),
+        )),
         None,
         false,
         None,
@@ -780,7 +782,9 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
             directory.path().join("resources"),
         ),
         &restored,
-        Arc::new(AtomicU64::new(0)),
+        Arc::new(pl_studio_storage::thread_writer::HistoryChannel::new(
+            Arc::new(AtomicU64::new(0)),
+        )),
         None,
         false,
         None,
@@ -858,6 +862,7 @@ async fn external_inbox_original_survives_ack_and_cold_window_release() -> Resul
             directory.path().join("resources"),
         ),
         &owner,
+        None,
     )
     .await?;
     let report = ThreadMessage {

@@ -76,7 +76,7 @@ ThreadActivityToolEntry _activityToolFromFrb(
     domain: value.domain,
     wakeIntervalMs: value.wakeIntervalMs == null
         ? null
-        : _exactSignedTimelineInt(value.wakeIntervalMs!),
+        : exactSignedTimelineInt(value.wakeIntervalMs!),
     startedAtMs: _exactNullableTimelineInt(value.startedAtMs, 'task start'),
     outputPreview: value.outputPreview,
     name: value.name,
@@ -97,7 +97,7 @@ ThreadActivityToolEntry _activityToolFromFrb(
     ordinal: _exactNullableTimelineInt(value.ordinal, 'state counter'),
     startedAt: value.startedAt?.toInt(),
     wait: value.wait == null ? null : _waitFromFrb(value.wait!),
-    backgroundExecution: _toolExecutionFromFrb(value.backgroundExecution),
+    backgroundExecution: toolExecutionFromFrb(value.backgroundExecution),
   );
 }
 
@@ -470,7 +470,7 @@ ConversationRuntimeUsage _conversationRuntimeUsageFromFrb(
     ),
     null => null,
   },
-  updatedAt: _exactSignedTimelineInt(value.updatedAt),
+  updatedAt: exactSignedTimelineInt(value.updatedAt),
 );
 
 ThreadRuntimeLiveUsageView? _liveUsageFromFrb(
@@ -536,7 +536,7 @@ ConversationRuntimeSnapshot _conversationRuntimeFromFrb(
   continuation: value.continuation == null
       ? null
       : _continuationFromFrb(value.continuation!),
-  updatedAt: _exactSignedTimelineInt(value.updatedAt),
+  updatedAt: exactSignedTimelineInt(value.updatedAt),
 );
 
 TimelineTodoListUpdate? _todoFromFrb(frb.BridgeTodoListSnapshot? value) {
@@ -574,7 +574,7 @@ ConversationMcpHealthSnapshot? _conversationMcpHealthFromFrb(
           message: entry.message,
           lastCheckedAt: entry.lastCheckedAt == null
               ? null
-              : _exactSignedTimelineInt(entry.lastCheckedAt!),
+              : exactSignedTimelineInt(entry.lastCheckedAt!),
           toolCount: _exactNullableTimelineInt(
             entry.toolCount,
             'MCP tool count',

@@ -1,5 +1,6 @@
 import 'dart:convert' show utf8;
 
+import '../../models/conversation_feed_models.dart' show WorkGroupToolCall;
 import '../../models/interaction_models.dart' show UserQuestionView;
 import '../../models/runtime_models.dart'
     show
@@ -637,11 +638,27 @@ final class AcpWorkflowStateUpdatedEventView extends AcpSessionEventView {
   final AcpWorkflowStateView state;
 }
 
+final class AcpHostToolCallView {
+  const AcpHostToolCallView({
+    required this.member,
+    this.taskId,
+    this.parentCallId,
+    this.displayId,
+    this.historical = false,
+  });
+
+  final WorkGroupToolCall member;
+  final String? taskId;
+  final String? parentCallId;
+  final String? displayId;
+  final bool historical;
+}
+
 final class AcpHostToolsUpdatedEventView extends AcpSessionEventView {
-  AcpHostToolsUpdatedEventView(Iterable<AcpToolCallView> calls)
+  AcpHostToolsUpdatedEventView(Iterable<AcpHostToolCallView> calls)
     : calls = List.unmodifiable(calls);
 
-  final List<AcpToolCallView> calls;
+  final List<AcpHostToolCallView> calls;
 }
 
 final class AcpActiveSkillsUpdatedEventView extends AcpSessionEventView {

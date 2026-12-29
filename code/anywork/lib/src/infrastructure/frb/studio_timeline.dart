@@ -80,27 +80,13 @@ final class FrbConversationFeedHandle
     required String resourceId,
     required int offset,
     required int maxBytes,
-  }) => FrbStudioTransport._bridgeCall(() async {
-    if (offset < 0 || maxBytes < 0) {
-      throw const StudioFailure(
-        code: StudioFailureCode.invalidArgument,
-        message: 'Invalid resource window range',
-        retryable: false,
-        correlationId: 'client-resource-window-range',
-      );
-    }
-    // No access to the feed's native handle: closing it does not revoke
-    // thread-scoped reads. The runtime still controls admission and visibility.
-    await _ensureRuntimeReady();
-    return _resourceWindowFromFrb(
-      await frb_timeline.readResourceWindow(
-        threadId: threadId,
-        resourceId: resourceId,
-        offset: BigInt.from(offset),
-        maxBytes: maxBytes,
-      ),
-    );
-  });
+  }) => _readThreadResource(
+    _ensureRuntimeReady,
+    threadId,
+    resourceId,
+    offset,
+    maxBytes,
+  );
 
   @override
   Future<SessionDetailWindow> readSessionDetail({
@@ -203,3 +189,31 @@ final class _FrbRawConversationFeed
     await _pumping;
   }
 }
+
+Future<ResourceWindow> _readThreadResource(
+  Future<void> Function() ensureRuntimeReady,
+  String threadId,
+  String resourceId,
+  int offset,
+  int maxBytes,
+) => FrbStudioTransport._bridgeCall(() async {
+  if (offset < 0 || maxBytes < 0) {
+    throw const StudioFailure(
+      code: StudioFailureCode.invalidArgument,
+      message: 'Invalid resource window range',
+      retryable: false,
+      correlationId: 'client-resource-window-range',
+    );
+  }
+  // No access to the feed's native handle: closing it does not revoke
+  // thread-scoped reads. The runtime still controls admission and visibility.
+  await ensureRuntimeReady();
+  return _resourceWindowFromFrb(
+    await frb_timeline.readResourceWindow(
+      threadId: threadId,
+      resourceId: resourceId,
+      offset: BigInt.from(offset),
+      maxBytes: maxBytes,
+    ),
+  );
+});

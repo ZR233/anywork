@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../app/theme/studio_tokens.dart';
@@ -49,10 +47,8 @@ String? acpToolKindLocalizedLabel(AppLocalizations l10n, String? kind) =>
       _ => null,
     };
 
-enum AcpToolCategory { read, edit, command, program, task, wait, search, other }
-
 typedef AcpToolDisplay = ({
-  AcpToolCategory category,
+  TimelineToolCategory category,
   String Function() label,
   IconData Function(BuildContext) icon,
   bool active,
@@ -67,7 +63,9 @@ typedef AcpToolDisplay = ({
 /// and `rawOutput` are peer reports that may omit output, carry plain text,
 /// or wrap structured fields without Native's strict JSON schema guarantees.
 class AcpToolItem extends TimelineToolItemAdapter {
-  const AcpToolItem({this.hostStyleLookup});
+  const AcpToolItem({this.hostStyleLookup, this.categoryLookup});
+
+  final TimelineToolCategory Function(TimelineToolItemAdapter)? categoryLookup;
 
   /// Styling lookup supplied by the owning presentation registry. It cannot
   /// replace this adapter or opt peer results into Native acceptance rules.
@@ -116,31 +114,21 @@ class AcpToolItem extends TimelineToolItemAdapter {
         : hostStyleLookup?.call(name.substring('anywork_'.length));
   }
 
-  AcpToolCategory _category(TimelineToolPresentation item) {
-    if (_titleAlias(item) != null) return AcpToolCategory.other;
-    if (item.acpProgram != null) return AcpToolCategory.program;
-    final host = item.acpHostToolName;
-    return switch (host) {
-      'anywork_exec' || 'anywork_exec_command' => AcpToolCategory.command,
-      'anywork_run_code' => AcpToolCategory.program,
-      'anywork_task' => AcpToolCategory.task,
-      'anywork_wait' || 'anywork_wait_agent' => AcpToolCategory.wait,
-      'anywork_api' => AcpToolCategory.other,
-      _ => switch (_kind(item)) {
-        'read' => AcpToolCategory.read,
-        'edit' || 'delete' || 'move' => AcpToolCategory.edit,
-        'execute' when host == null => AcpToolCategory.command,
-        'search' || 'fetch' => AcpToolCategory.search,
-        _ => AcpToolCategory.other,
-      },
+  TimelineToolCategory _category(TimelineToolPresentation item) {
+    if (_titleAlias(item) != null) return TimelineToolCategory.other;
+    final style = _hostStyle(item);
+    if (style != null) {
+      return categoryLookup?.call(style) ?? TimelineToolCategory.other;
+    }
+    return switch (_kind(item)) {
+      'read' => TimelineToolCategory.read,
+      'edit' || 'delete' || 'move' => TimelineToolCategory.edit,
+      'execute' when item.acpHostToolName == null =>
+        TimelineToolCategory.command,
+      'search' || 'fetch' => TimelineToolCategory.search,
+      _ => TimelineToolCategory.other,
     };
   }
-
-  String? _namedControl(AppLocalizations l10n, String? name) => switch (name) {
-    'anywork_api' => l10n.acpToolDiscoverTools,
-    'anywork_task' => l10n.acpToolManageTasks,
-    _ => null,
-  };
 
   AcpToolDisplay describe(
     AppLocalizations l10n,
@@ -172,10 +160,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
     AppLocalizations l10n,
     TimelineToolPresentation item,
   ) {
-    final name = item.acpHostToolName ?? _titleAlias(item);
-    if (item.acpProgram != null) return Icons.code;
-    if (name == 'anywork_api') return Icons.manage_search;
-    if (name == 'anywork_task') return Icons.task_alt;
     final style = _hostStyle(item);
     if (style is StructuredTimelineToolAdapter) {
       // Borrow just the registered icon glyph; the ACP row owns motion.
@@ -206,18 +190,21 @@ class AcpToolItem extends TimelineToolItemAdapter {
   String _displayName(
     AppLocalizations l10n,
     TimelineToolPresentation item,
-    AcpToolCategory category,
+    TimelineToolCategory category,
   ) {
     final titleAlias = _titleAlias(item);
     final style = _hostStyle(item);
     if (titleAlias != null) {
-      return _namedControl(l10n, titleAlias) ??
-          style?.displayName(l10n, item) ??
-          item.name;
+      return style?.displayName(l10n, item) ?? item.name;
     }
-    if (item.acpProgram != null) return l10n.timelineToolNameRunCode;
-    final control = _namedControl(l10n, item.acpHostToolName);
-    if (control != null) return control;
+    if (item.acpHostToolName != null &&
+        const {
+          TimelineToolCategory.program,
+          TimelineToolCategory.task,
+          TimelineToolCategory.wait,
+        }.contains(category)) {
+      return style?.displayName(l10n, item) ?? item.name;
+    }
     final displayArguments = item.displayArguments ?? item.arguments;
     final input = item.payload['acpInputIsObject'] == true
         ? decodeJsonObject(displayArguments)
@@ -227,7 +214,7 @@ class AcpToolItem extends TimelineToolItemAdapter {
         toolFirstLine(jsonStringValue(input[key])) ??
         toolFirstLine(jsonStringValue(args[key]));
     final kind = _kind(item);
-    final isCommand = category == AcpToolCategory.command;
+    final isCommand = category == TimelineToolCategory.command;
     if (isCommand) {
       final purpose = field('purpose');
       if (purpose != null) return purpose;
@@ -275,10 +262,13 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final state = switch (item.statusString) {
       'failed' => null, // Failure is the tinted category glyph and a11y state.
       'pending' => l10n.timelineToolStateQueued,
-      'running' || 'inProgress' when display.category == AcpToolCategory.wait =>
+      'running' || 'inProgress'
+          when display.category == TimelineToolCategory.wait =>
         l10n.timelineToolStateWaiting,
       'running' || 'inProgress' => l10n.timelineToolStateRunning,
-      'succeeded' when item.acpProgram?.ownerObservation == false =>
+      'succeeded'
+          when item.acpHostToolName == 'anywork_run_code' &&
+              item.payload['acpMcpError'] != true =>
         l10n.promptAccepted,
       _ => toolRowState(l10n, item),
     };
@@ -342,16 +332,10 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final hasOutput = item.output.trim().isNotEmpty;
     final category = _category(item);
     final execution =
-        category == AcpToolCategory.command ||
-        category == AcpToolCategory.program;
-    final programSource = item.acpProgram?.source;
-    // The owner publishes at most 4096 UTF-8 bytes without a completeness bit.
-    // A four-byte character can leave the last three bytes of that cap unused.
-    final mayBeClipped =
-        item.acpProgram?.ownerObservation == true &&
-        programSource != null &&
-        utf8.encode(programSource).length >= 4093;
-    final arguments = switch (category == AcpToolCategory.command
+        category == TimelineToolCategory.command ||
+        category == TimelineToolCategory.program;
+    final programSource = item.acpProgramSource;
+    final arguments = switch (category == TimelineToolCategory.command
         ? _hostStyle(item)
         : null) {
       _ when programSource != null && programSource.trim().isNotEmpty => [
@@ -366,9 +350,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
     };
     final result = item.acpResult;
     final resultText = result?.text ?? item.output;
-    final outputMayBeClipped =
-        item.acpProgram?.ownerObservation == true &&
-        utf8.encode(item.output).length >= 4093;
     final executionValues = <ToolDetailValue>[
       if (result?.isError == true)
         ToolDetailText(l10n.timelineToolDetailError, resultText, code: true),
@@ -381,6 +362,8 @@ class AcpToolItem extends TimelineToolItemAdapter {
           item.displayArguments != null &&
           hasArguments)
         ToolDetailText(l10n.timelineToolArguments, item.arguments, code: true),
+      if (item.payload['acpExtraInput'] case final String extra)
+        ToolDetailText(l10n.timelineToolArguments, extra),
       if (resultText.isNotEmpty &&
           result?.isError != true &&
           result?.fields.isNotEmpty != true)
@@ -406,8 +389,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
         TerminalDetailBody(
           values: executionValues,
           fullInline: true,
-          copySource: !mayBeClipped,
-          copyResult: !outputMayBeClipped,
           resultFields: [
             if (result != null)
               for (final MapEntry(:key, :value) in result.fields.entries)

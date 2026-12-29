@@ -133,218 +133,6 @@ struct HostResources {
     content: Vec<ContextContent>,
     has_non_text: bool,
     receipt_wake: Option<any_agent::thread::WakeTicket>,
-    has_spawned_process: bool,
-}
-
-fn mcp_text(protocol: &serde_json::Value) -> Option<String> {
-    let blocks = protocol
-        .get("content")?
-        .as_array()?
-        .iter()
-        .filter(|part| part["type"] == "text")
-        .filter_map(|part| part["text"].as_str())
-        .collect::<Vec<_>>();
-    (!blocks.is_empty()).then(|| blocks.join("\n"))
-}
-
-impl Host {
-    async fn invoke(
-        &self,
-        name: String,
-        arguments: String,
-    ) -> Result<Option<pl_tool_lua::HostValue>, Box<pl_tool_lua::CallFailure>> {
-        let binding = self
-            .bindings
-            .get(&name)
-            .ok_or_else(|| pl_tool_lua::CallFailure::from("unknown program tool"))?;
-        let is_mcp = binding.kind == BindingKind::McpJson;
-        let arguments = match binding.kind {
-            BindingKind::Text => OpaquePayload::text(arguments),
-            BindingKind::JsonValue | BindingKind::McpJson => {
-                OpaquePayload::new("application/json", 1, arguments)
-                    .map_err(|e| pl_tool_lua::CallFailure::from(e.to_string()))?
-            }
-        };
-        match binding.execution {
-            ExecutionMode::Spawned => {
-                let receipt = self
-                    .tasks
-                    .spawn_nested(binding.id.clone(), arguments)
-                    .await
-                    .map_err(thread_failure)?;
-                self.resources
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .has_spawned_process = true;
-                return Ok(Some(pl_tool_lua::HostValue::Json(
-                    serde_json::Value::String(receipt.id),
-                )));
-            }
-            ExecutionMode::Awaited => {}
-            ExecutionMode::Inline => {
-                return Err(Box::new("inline controls are unavailable in Lua".into()));
-            }
-        }
-        let completion = self
-            .tasks
-            .call_nested(binding.id.clone(), arguments, self.cancellation.clone())
-            .await
-            .map_err(thread_failure)?;
-        let observed = completion.output();
-        let structured = observed.and_then(ToolOutput::data).cloned();
-        let outcome = completion.outcome();
-        let operation_failed = matches!(
-            outcome,
-            ToolOutcome::Failed(error) if error.kind() == ToolFailureKind::Operation
-        );
-        let Some(mut diagnostic) = outcome.diagnostic().filter(|_| !operation_failed) else {
-            if let Some(observed) = observed {
-                self.retain_resources(observed.content());
-                if matches!(outcome, ToolOutcome::Succeeded)
-                    && let Some(ticket) = observed.receipt_wake()
-                {
-                    self.resources
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .receipt_wake = Some(ticket.clone());
-                }
-            }
-            let output = match structured {
-                Some(data) => Some(pl_tool_lua::HostValue::Json(data)),
-                None if is_mcp => observed
-                    .and_then(ToolOutput::details)
-                    .and_then(mcp_text)
-                    .map(pl_tool_lua::HostValue::McpText),
-                None => None,
-            };
-            return Ok(output);
-        };
-        if let ToolOutcome::Cancelled | ToolOutcome::TimedOut | ToolOutcome::Interrupted = outcome
-            && let Some(cause) = completion.error()
-        {
-            diagnostic
-                .message
-                .push_str(&format!(": {}", cause.diagnostic().message));
-        }
-        Err(Box::new(pl_tool_lua::CallFailure {
-            diagnostic,
-            output: structured,
-        }))
-    }
-
-    fn retain_resources<'a>(&self, content: impl IntoIterator<Item = &'a ContextContent>) {
-        let mut saved = self
-            .resources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for part in content {
-            saved.has_non_text |= !matches!(part, ContextContent::Text { .. });
-            if matches!(
-                part,
-                ContextContent::Resource { .. } | ContextContent::Media { .. }
-            ) && !saved.content.contains(part)
-            {
-                saved.content.push(part.clone());
-            }
-        }
-    }
-}
-
-impl pl_tool_lua::ToolHost for Host {
-    fn bindings(&self) -> Vec<pl_tool_lua::Binding> {
-        self.bindings
-            .iter()
-            .map(|(name, binding)| pl_tool_lua::Binding {
-                name: name.clone(),
-                parallel: binding.parallel,
-                kind: binding.kind,
-            })
-            .collect()
-    }
-    fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
-        Some(self.preview.clone())
-    }
-
-    async fn call(
-        &self,
-        name: String,
-        arguments: String,
-    ) -> Result<Option<pl_tool_lua::HostValue>, pl_tool_lua::CallFailure> {
-        self.invoke(name, arguments).await.map_err(|error| *error)
-    }
-
-    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
-        let backend = self.processes.as_ref().ok_or_else(|| {
-            ProcessError::new("not_available", "managed processes are unavailable")
-        })?;
-        backend.execute(self, call).await
-    }
-}
-
-fn thread_failure(error: ThreadError) -> pl_tool_lua::CallFailure {
-    pl_tool_lua::CallFailure {
-        diagnostic: error.tool_diagnostic(),
-        output: None,
-    }
-}
-
-fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bool) {
-    let maximum = result.model_output_bytes;
-    let error = result.error.as_deref().unwrap_or_default();
-    let separator = if !error.is_empty() && !result.output.is_empty() {
-        "\n"
-    } else {
-        ""
-    };
-    let text = format!("{error}{separator}{}", result.output);
-    if text.is_empty() {
-        return (
-            pl_output::bounded_text("Lua execution completed with no output.", maximum, 0).text,
-            false,
-        );
-    }
-    if text.len() <= maximum {
-        return (text, false);
-    }
-    let status = if result.error.is_some() {
-        "Lua execution failed; "
-    } else {
-        ""
-    };
-    let original_lines = text.lines().count();
-    let notice = format!(
-        "[{status}Output truncated; originalBytes={}; originalLines={original_lines}; use task with op=read, id={}, cursor=0]\n",
-        text.len(),
-        serde_json::to_string(task_id).expect("task identity encodes as JSON")
-    );
-    // The completion event still carries the task ID when there is no room for the notice.
-    let mut selected = if notice.len() <= maximum {
-        notice
-    } else {
-        String::new()
-    };
-    // Keep the failure ahead of the ordinary output even in a truncated preview.
-    selected.push_str(&pl_output::bounded_text(error, maximum - selected.len(), 0).text);
-    if !error.is_empty() && !result.output.is_empty() && selected.len() < maximum {
-        selected.push('\n');
-    }
-    let preview =
-        pl_output::OutputExcerpt::from_parts(result.output.as_bytes().to_vec(), Vec::new(), 0)
-            .project(maximum - selected.len());
-    selected.push_str(&preview.content);
-    (selected, true)
-}
-
-fn validated_input(input: &OpaquePayload) -> Result<ValidatedRunCodeInput, ToolError> {
-    use pl_agent_tool::typed::ArgumentError;
-    let source =
-        any_agent::binding::tool_input_text(input, "text/plain").map_err(ToolError::new)?;
-    ValidatedRunCodeInput::parse_source(source).map_err(|source| {
-        ToolError::new(ArgumentError::Validation {
-            path: None,
-            source: Box::new(source),
-        })
-    })
 }
 
 impl Tool for LuaTool {
@@ -408,7 +196,6 @@ impl Tool for LuaTool {
         let mut receipt_wake = None;
         if result.error.is_none()
             && !resources.has_non_text
-            && !resources.has_spawned_process
             && !truncated
             && result.forwarded_nested_count != 0
             && result.forwarded_nested_count == nested_call_ids.len()
@@ -449,6 +236,215 @@ impl Tool for LuaTool {
             None => Ok(output),
         }
     }
+}
+
+fn validated_input(input: &OpaquePayload) -> Result<ValidatedRunCodeInput, ToolError> {
+    use pl_agent_tool::typed::ArgumentError;
+    let source =
+        any_agent::binding::tool_input_text(input, "text/plain").map_err(ToolError::new)?;
+    ValidatedRunCodeInput::parse_source(source).map_err(|source| {
+        ToolError::new(ArgumentError::Validation {
+            path: None,
+            source: Box::new(source),
+        })
+    })
+}
+
+fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bool) {
+    let maximum = result.model_output_bytes;
+    let error = result.error.as_deref().unwrap_or_default();
+    let separator = if !error.is_empty() && !result.output.is_empty() {
+        "\n"
+    } else {
+        ""
+    };
+    let text = format!("{error}{separator}{}", result.output);
+    if text.is_empty() {
+        return (
+            pl_output::bounded_text("Lua execution completed with no output.", maximum, 0).text,
+            false,
+        );
+    }
+    if text.len() <= maximum {
+        return (text, false);
+    }
+    let status = if result.error.is_some() {
+        "Lua execution failed; "
+    } else {
+        ""
+    };
+    let original_lines = text.lines().count();
+    let notice = format!(
+        "[{status}Output truncated; originalBytes={}; originalLines={original_lines}; use task with op=read, id={}, cursor=0]\n",
+        text.len(),
+        serde_json::to_string(task_id).expect("task identity encodes as JSON")
+    );
+    // The completion event still carries the task ID when there is no room for the notice.
+    let mut selected = if notice.len() <= maximum {
+        notice
+    } else {
+        String::new()
+    };
+    // Keep the failure ahead of the ordinary output even in a truncated preview.
+    selected.push_str(&pl_output::bounded_text(error, maximum - selected.len(), 0).text);
+    if !error.is_empty() && !result.output.is_empty() && selected.len() < maximum {
+        selected.push('\n');
+    }
+    let preview =
+        pl_output::OutputExcerpt::from_parts(result.output.as_bytes().to_vec(), Vec::new(), 0)
+            .project(maximum - selected.len());
+    selected.push_str(&preview.content);
+    (selected, true)
+}
+
+impl pl_tool_lua::ToolHost for Host {
+    fn bindings(&self) -> Vec<pl_tool_lua::Binding> {
+        self.bindings
+            .iter()
+            .map(|(name, binding)| pl_tool_lua::Binding {
+                name: name.clone(),
+                parallel: binding.parallel,
+                kind: binding.kind,
+            })
+            .collect()
+    }
+    fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
+        Some(self.preview.clone())
+    }
+
+    async fn call(
+        &self,
+        name: String,
+        arguments: String,
+    ) -> Result<Option<pl_tool_lua::HostValue>, pl_tool_lua::CallFailure> {
+        self.invoke(name, arguments).await.map_err(|error| *error)
+    }
+
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
+        let backend = self.processes.as_ref().ok_or_else(|| {
+            ProcessError::new("not_available", "managed processes are unavailable")
+        })?;
+        backend.execute(self, call).await
+    }
+}
+
+impl Host {
+    async fn invoke(
+        &self,
+        name: String,
+        arguments: String,
+    ) -> Result<Option<pl_tool_lua::HostValue>, Box<pl_tool_lua::CallFailure>> {
+        let binding = self
+            .bindings
+            .get(&name)
+            .ok_or_else(|| pl_tool_lua::CallFailure::from("unknown program tool"))?;
+        let is_mcp = binding.kind == BindingKind::McpJson;
+        let arguments = match binding.kind {
+            BindingKind::Text => OpaquePayload::text(arguments),
+            BindingKind::JsonValue | BindingKind::McpJson => {
+                OpaquePayload::new("application/json", 1, arguments)
+                    .map_err(|e| pl_tool_lua::CallFailure::from(e.to_string()))?
+            }
+        };
+        match binding.execution {
+            ExecutionMode::Spawned => {
+                let receipt = self
+                    .tasks
+                    .spawn_nested(binding.id.clone(), arguments)
+                    .await
+                    .map_err(thread_failure)?;
+                return Ok(Some(pl_tool_lua::HostValue::SpawnedProcess(receipt.id)));
+            }
+            ExecutionMode::Awaited => {}
+            ExecutionMode::Inline => {
+                return Err(Box::new("inline controls are unavailable in Lua".into()));
+            }
+        }
+        let completion = self
+            .tasks
+            .call_nested(binding.id.clone(), arguments, self.cancellation.clone())
+            .await
+            .map_err(thread_failure)?;
+        let observed = completion.output();
+        let structured = observed.and_then(ToolOutput::data).cloned();
+        let outcome = completion.outcome();
+        let operation_failed = matches!(
+            outcome,
+            ToolOutcome::Failed(error) if error.kind() == ToolFailureKind::Operation
+        );
+        let Some(mut diagnostic) = outcome.diagnostic().filter(|_| !operation_failed) else {
+            if let Some(observed) = observed {
+                self.retain_resources(observed.content(), false);
+                if matches!(outcome, ToolOutcome::Succeeded)
+                    && let Some(ticket) = observed.receipt_wake()
+                {
+                    self.resources
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .receipt_wake = Some(ticket.clone());
+                }
+            }
+            let output = match structured {
+                Some(data) => Some(pl_tool_lua::HostValue::Json(data)),
+                None if is_mcp => observed
+                    .and_then(ToolOutput::details)
+                    .and_then(mcp_text)
+                    .map(pl_tool_lua::HostValue::McpText),
+                None => None,
+            };
+            return Ok(output);
+        };
+        if let ToolOutcome::Cancelled | ToolOutcome::TimedOut | ToolOutcome::Interrupted = outcome
+            && let Some(cause) = completion.error()
+        {
+            diagnostic
+                .message
+                .push_str(&format!(": {}", cause.diagnostic().message));
+        }
+        Err(Box::new(pl_tool_lua::CallFailure {
+            diagnostic,
+            output: structured,
+        }))
+    }
+
+    fn retain_resources<'a>(
+        &self,
+        content: impl IntoIterator<Item = &'a ContextContent>,
+        forwards_result: bool,
+    ) {
+        let mut saved = self
+            .resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for part in content {
+            saved.has_non_text |= !forwards_result && !matches!(part, ContextContent::Text { .. });
+            if matches!(
+                part,
+                ContextContent::Resource { .. } | ContextContent::Media { .. }
+            ) && !saved.content.contains(part)
+            {
+                saved.content.push(part.clone());
+            }
+        }
+    }
+}
+
+fn thread_failure(error: ThreadError) -> pl_tool_lua::CallFailure {
+    pl_tool_lua::CallFailure {
+        diagnostic: error.tool_diagnostic(),
+        output: None,
+    }
+}
+
+fn mcp_text(protocol: &serde_json::Value) -> Option<String> {
+    let blocks = protocol
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>();
+    (!blocks.is_empty()).then(|| blocks.join("\n"))
 }
 
 #[cfg(test)]

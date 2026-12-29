@@ -39,7 +39,7 @@ pub use batch::events::store_json;
 use channel::*;
 pub use channel::{
     HistoryChannel, HistoryStatus, HistoryTargetWrongOwner, HistoryWriteTarget,
-    ReviewDeliveryRetention,
+    ReviewDeliveryRetention, ToolEventObserver,
 };
 pub use prepared::{MeasuredJson, PreparedHistoryFacts, RetainedResourceFact, ReviewDeliveryFact};
 use sink::*;

@@ -538,6 +538,111 @@ void main() {
     },
   );
 
+  testWidgets(
+    'exec shows streams, not its process envelope, with originals on demand',
+    (tester) async {
+      const stdout = '{"stdout":"literal JSON from the command"}\n';
+      const stderr = 'warning\n';
+      const ref = 'pl.studio.resource:stdout';
+      final raw = jsonEncode({
+        'pid': 'task:nested:process',
+        'domain': 'workspace',
+        'status': 'exited',
+        'elapsedMs': 12007,
+        'cancelRequested': false,
+        'code': 0,
+        'stdout': stdout,
+        'stderr': stderr,
+        'stdoutTruncated': false,
+        'stderrTruncated': false,
+        'stdoutRef': ref,
+      });
+      final item = _historyToolCard(
+        id: 'terminal-process',
+        name: 'exec',
+        contract: 'builtin.exec@3',
+        status: 'succeeded',
+        arguments: '',
+        result: raw,
+        toolData: null,
+        includeArtifact: false,
+        fields: {
+          'command': 'fixture',
+          'domain': 'workspace',
+          'durationMs': 12007,
+          'exitCode': 0,
+          'stdoutRef': _resource(ref, stdout),
+        },
+      );
+      final reads = <(String, int)>[];
+      await tester.pumpWidget(
+        _host(
+          _windows(ChatItemView(item: item, initiallyExpanded: true), {
+            ref: stdout,
+          }, reads: reads),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(stdout), findsOneWidget);
+      expect(find.text(stderr), findsOneWidget);
+      expect(find.text(raw), findsNothing);
+      expect(reads, isEmpty);
+      await _expandResource(tester, _zh.timelineOutcomeRawRecord);
+      await tester.pumpAndSettle();
+      expect(find.text(raw), findsOneWidget);
+      expect(reads, isEmpty);
+      await _expandResource(tester, _zh.timelineToolDetailStdout);
+      await tester.pumpAndSettle();
+      expect(reads, [(ref, 0)]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'exec retains process diagnostics and leaves lookalike output literal',
+    (tester) async {
+      final process = {
+        'pid': 'task:nested:process',
+        'domain': 'workspace',
+        'status': 'failed',
+        'elapsedMs': 0,
+        'cancelRequested': false,
+        'stdout': '',
+        'stderr': '',
+        'stdoutTruncated': false,
+        'stderrTruncated': false,
+        'error': {'code': 'spawn', 'message': 'process diagnostic'},
+      };
+      for (final (body, recognized) in [
+        (process, true),
+        ({...process, 'extra': 'independent text'}, false),
+        ({'stdout': 'output', 'code': 0}, false),
+      ]) {
+        final raw = jsonEncode(body);
+        await tester.pumpWidget(
+          _host(
+            TimelineToolItemView(
+              key: ValueKey(raw),
+              item: _tool(
+                'builtin.exec@3',
+                '{"command":"fixture"}',
+                raw,
+                status: 'failed',
+              ),
+              initiallyExpanded: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text('process diagnostic'),
+          recognized ? findsOneWidget : findsNothing,
+        );
+        expect(find.text(raw), recognized ? findsNothing : findsOneWidget);
+      }
+    },
+  );
+
   testWidgets('oversized stdout pages as literal text without JSON decoding', (
     tester,
   ) async {

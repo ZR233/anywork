@@ -238,27 +238,39 @@ void main() {
       final duplicate = forwardingTool(callId: 'child', seq: 3);
       final linked = forwardingExec(forwardedCallIds: ['child']);
       expect(workGroupPresentation([linked, target, duplicate]).length, 3);
-      final uncontracted = WorkGroupToolCall(
-        id: 'uncontracted',
-        seq: 1,
-        callId: 'parent',
-        toolName: 'exec',
-        status: 'succeeded',
-        summary: 'exec',
-        payloadJson: jsonEncode({
-          'data': {
-            'state': {
-              'output': {
-                'forwardedCallIds': ['child'],
+      WorkGroupToolCall legacy(Object ids, {String? contract}) =>
+          WorkGroupToolCall(
+            id: 'uncontracted',
+            seq: 1,
+            callId: 'parent',
+            toolName: 'exec',
+            status: 'succeeded',
+            summary: 'exec',
+            payloadJson: jsonEncode({
+              'contract': ?contract,
+              'data': {
+                'state': {
+                  'output': {'forwardedCallIds': ids},
+                },
               },
-            },
-          },
-        }),
-      );
+            }),
+          );
+      final uncontracted = legacy(['child']);
       expect(
         workGroupPresentation([uncontracted, target]).single.member,
         same(target),
       );
+      for (final malformed in [
+        legacy(['child', 'child']),
+        legacy(['child', 1]),
+        legacy(['child', ' ']),
+        legacy(['child'], contract: 'foreign.event/3'),
+      ]) {
+        expect(
+          workGroupPresentation([malformed, target]).map((row) => row.member),
+          [malformed, target],
+        );
+      }
     },
   );
 

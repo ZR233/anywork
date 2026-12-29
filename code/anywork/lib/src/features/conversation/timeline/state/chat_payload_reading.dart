@@ -317,10 +317,7 @@ ToolCardReading readToolCard(
         toolData: payload.containsKey('toolData')
             ? ToolDataArtifactPresent(payload['toolData'])
             : const ToolDataArtifactAbsent(),
-        forwardedCallIds: switch (result['forwardedCallIds']) {
-          final List ids => List<String>.unmodifiable(ids.whereType<String>()),
-          _ => const [],
-        },
+        forwardedCallIds: verifiedForwardedCallIds(result['forwardedCallIds']),
         wait: wait,
       ),
     );
@@ -379,3 +376,15 @@ ThreadWaitTargetView _waitTarget(Map<String, Object?> value) =>
               'target.status',
             ),
     );
+
+/// A partial relation is not evidence that the entire Program was forwarded.
+List<String> verifiedForwardedCallIds(Object? relation) {
+  if (relation is! List || relation.isEmpty || relation.length > 64) {
+    return const [];
+  }
+  final ids = <String>{};
+  for (final id in relation) {
+    if (id is! String || id.trim().isEmpty || !ids.add(id)) return const [];
+  }
+  return List.unmodifiable(ids);
+}

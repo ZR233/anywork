@@ -173,9 +173,7 @@ AcpTimelineProcessRow _agyLoadReplayRow() {
         toolCallId: id,
         name: name,
         acpHostToolName: wrapped ? name : null,
-        acpProgram: programSource == null
-            ? null
-            : (ownerObservation: false, source: programSource),
+        acpProgramSource: programSource,
         presentationContract: 'acp.tool.execute',
         statusString: 'succeeded',
         arguments: json.convert(

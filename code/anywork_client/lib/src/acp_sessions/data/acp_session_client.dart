@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 
 import '../../models/agent_info_models.dart';
 import '../../models/runtime_models.dart' show ActiveSkill;
@@ -15,6 +16,7 @@ import '../domain/acp_values.dart';
 
 part 'acp_content_buffer.dart';
 part 'acp_conversation_session.dart';
+part 'acp_program_receipt.dart';
 
 /// Application-owned ACP commands and borrowed observation lifetimes.
 ///

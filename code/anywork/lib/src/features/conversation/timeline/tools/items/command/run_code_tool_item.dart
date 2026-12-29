@@ -137,6 +137,29 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
       result,
       displayedError: item.error,
     );
+    if (context.forwarded) {
+      if (!hasSource && values.isEmpty) return null;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (hasSource)
+            TerminalDetailBody(
+              wrap: true,
+              values: [ToolDetailText(luaSourceLabel, source, code: true)],
+            ),
+          if (values.isNotEmpty)
+            TimelineActivityDisclosure(
+              key: ValueKey('timeline-exec-raw:${item.id}'),
+              titleBuilder: (_, expanded) => TimelineActivityRow(
+                icon: Icons.data_object,
+                label: l10n.timelineToolDetailResult,
+                expanded: expanded,
+              ),
+              children: [TerminalDetailBody(wrap: true, values: values)],
+            ),
+        ],
+      );
+    }
     return hasSource || values.isNotEmpty
         ? TerminalDetailBody(
             wrap: true,
@@ -215,7 +238,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
           l10n.timelineToolDetailResult,
           text: item.livePreview,
           resource: output,
-          disclosed: true,
+          disclosed: !context.forwarded,
           showCopy: false,
           bodyBuilder: (text) => text.isEmpty
               ? const SizedBox.shrink()

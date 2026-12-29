@@ -3,6 +3,7 @@ mod agy_telemetry;
 mod api;
 
 mod agent_info;
+pub(super) mod host_tools;
 mod observation;
 mod projection;
 pub(in crate::studio::runtime) mod resources;

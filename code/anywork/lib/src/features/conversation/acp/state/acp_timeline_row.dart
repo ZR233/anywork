@@ -1,4 +1,5 @@
 import '../../timeline/state/tool_presentation.dart';
+import '../../timeline/tools/support/tool_status_labels.dart';
 
 import 'acp_view_state.dart';
 
@@ -22,16 +23,36 @@ final class AcpTimelineProcessRow extends AcpTimelineRow {
   AcpTimelineProcessRow({
     required this.id,
     required List<AcpTimelineItemPresentation> items,
-  }) : items = List.unmodifiable(items);
+    Map<String, AcpTimelineToolCallItem> hostEchoes = const {},
+  }) : items = List.unmodifiable(items),
+       _hostEchoes = Map.unmodifiable(hostEchoes);
 
   @override
   final String id;
   final List<AcpTimelineItemPresentation> items;
+  final Map<String, AcpTimelineToolCallItem> _hostEchoes;
+
+  /// Follow the same visible owner as the forwarded source, never a peer
+  /// operation that happens to have the same string ID.
+  List<AcpTimelineToolCallItem> echoesFor(AcpTimelineItemPresentation item) {
+    if (_hostEchoes.isEmpty ||
+        item is! AcpTimelineToolCallItem ||
+        item.hostMember == null) {
+      return const [];
+    }
+    return [
+      ?_hostEchoes[item.hostMember!.callId],
+      for (final parent in item.forwardedCalls) ?_hostEchoes[parent.callId],
+    ];
+  }
 
   AcpTimelineItemPresentation? get activeItem {
     for (final item in items.reversed) {
       if (switch (item) {
-        AcpTimelineToolCallItem(:final tool) => acpToolIsActive(tool),
+        AcpTimelineToolCallItem(:final tool, :final hostMember) =>
+          hostMember == null
+              ? acpToolIsActive(tool)
+              : isTimelineToolActive(tool.statusString),
         AcpTimelineThoughtItem(:final active) => active,
         _ => false,
       }) {

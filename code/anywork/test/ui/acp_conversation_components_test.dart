@@ -29,6 +29,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
+import '../support/acp_host_tool_fixture.dart';
 import '../support/pump_client_future.dart';
 import '../../../anywork_client/test/support/timeline_transport.dart'
     show TestConversationTransport;
@@ -1552,25 +1553,16 @@ void main() {
       await tester.pumpAndSettle();
       harness.emit(
         AcpHostToolsUpdatedEventView([
-          AcpToolCallView(
-            toolCallId: const AcpToolCallId('owner-display-not-peer-id'),
-            name: 'anywork_show_files',
-            title: 'anywork_show_files',
-            kind: AcpToolKindView.execute,
-            status: AcpToolCallStatusView.completed,
-            rawOutput: AcpJsonObject({
-              'displayId': const AcpJsonString('disp-acp-1'),
-            }),
+          hostTool(
+            'owner-display-not-peer-id',
+            tool: 'show_files',
+            displayId: 'disp-acp-1',
           ),
         ]),
       );
       await pumpClientUntil(
         tester,
-        () =>
-            harness.owner.state.content
-                .whereType<AcpConversationToolItem>()
-                .length ==
-            2,
+        () => harness.owner.state.content.length == 2,
         'peer and owner both report the stored delivery',
       );
       await tester.pumpAndSettle();

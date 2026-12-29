@@ -11,6 +11,8 @@ import '../../../../presentation/providers/client_provider.dart';
 import '../../timeline/state/patch_presentation.dart';
 import '../../timeline/state/timeline_file_presentation.dart';
 import '../../timeline/state/tool_presentation.dart';
+import '../../timeline/work_group/items/tool_member_item.dart';
+import '../../timeline/tools/support/tool_status_labels.dart';
 import '../state/acp_view_state.dart';
 import 'acp_tool_display_identity.dart';
 
@@ -239,25 +241,16 @@ TimelineToolPresentation mapAcpToolPresentation(
   AcpToolCallId id,
   AcpToolCallUpdateFieldsView fields, {
   AcpJsonObject? meta,
-  bool isHostExecution = false,
 }) {
   final identity = acpToolDisplayIdentity(
     name: fields.name,
     title: fields.title,
     meta: meta,
     rawInput: fields.rawInput,
-    isHostExecution: isHostExecution,
   );
-  // The owner path carries bounded source text directly. The provider's
-  // identified Host MCP call carries its published `input` parameter.
   final hostName = identity.hostToolName;
-  final source = switch (identity.hostToolArguments ?? fields.rawInput) {
-    AcpJsonString(:final value) when isHostExecution => value,
-    AcpJsonObject(:final values) when !isHostExecution =>
-      switch (values['input']) {
-        AcpJsonString(:final value) => value,
-        _ => null,
-      },
+  final source = switch (identity.hostToolArguments?.values['input']) {
+    AcpJsonString(:final value) when hostName == 'anywork_run_code' => value,
     _ => null,
   };
   return TimelineToolPresentation(
@@ -270,9 +263,7 @@ TimelineToolPresentation mapAcpToolPresentation(
         id.value,
     acpHostToolName: hostName,
     acpTitleToolName: identity.titleToolName,
-    acpProgram: hostName == 'anywork_run_code'
-        ? (ownerObservation: isHostExecution, source: source)
-        : null,
+    acpProgramSource: source,
     presentationContract: fields.kind != null
         ? 'acp.tool.${fields.kind!.name}'
         : 'acp.tool.other',
@@ -290,6 +281,19 @@ TimelineToolPresentation mapAcpToolPresentation(
         : null,
     payload: {
       'acpInputIsObject': fields.rawInput is AcpJsonObject,
+      if (source != null &&
+          !identity.isWrappedHostCall &&
+          identity.hostToolArguments!.values.length > 1)
+        'acpExtraInput': formatAcpJsonText(
+          AcpJsonObject({
+            for (final entry in identity.hostToolArguments!.values.entries)
+              if (entry.key != 'input') entry.key: entry.value,
+          }),
+        ),
+      if (fields.rawOutput case AcpJsonObject(
+        values: {'isError': AcpJsonBool(value: true)},
+      ))
+        'acpMcpError': true,
       'acpLocations': [
         for (final location
             in fields.locations ?? const <AcpToolCallLocationView>[])
@@ -316,7 +320,7 @@ TimelineToolPresentation mapAcpToolPresentation(
             hostName == 'anywork_exec_command'
         ? _projectAcpExecutionResult(
             fields.rawOutput,
-            isHostMcp: hostName != null && !isHostExecution,
+            isHostMcp: hostName != null,
           )
         : null,
   );
@@ -628,6 +632,7 @@ bool hasConversationalAcpContent(List<AcpConversationContentItem> content) {
             )) {
           return true;
         }
+      case AcpConversationHostToolItem():
       case AcpConversationToolItem():
         return true;
       case AcpConversationUpdateItem(:final update):
@@ -739,8 +744,10 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
   final itemId = switch (item) {
     AcpConversationMessageItem(:final targetInstance, operationId: final op?) =>
       '$threadId:composer:$targetInstance:$op',
-    AcpConversationToolItem(:final toolCallId, :final isHostExecution) =>
-      '$threadId:${isHostExecution ? 'host' : 'peer'}:${toolCallId.value}',
+    AcpConversationToolItem(:final toolCallId) =>
+      '$threadId:peer:${toolCallId.value}',
+    AcpConversationHostToolItem(:final call) =>
+      '$threadId:host:${call.member.callId}',
     _ => partIndex == 0 ? '$threadId:$index' : '$threadId:$index:$partIndex',
   };
   return switch (item) {
@@ -754,12 +761,11 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
       itemId,
       isLastAndRunning,
     ),
-    AcpConversationToolItem(
-      :final toolCallId,
-      :final fields,
-      :final meta,
-      :final isHostExecution,
-    ) =>
+    AcpConversationHostToolItem(:final call) => mapAcpHostToolItem(
+      threadId,
+      call,
+    ),
+    AcpConversationToolItem(:final toolCallId, :final fields, :final meta) =>
       () {
         final locations = <String>[
           for (final loc
@@ -769,11 +775,7 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
         final terminals = <String>[];
         final diffs = <TimelinePatchDocument>[];
         final contentBlocks = <AcpContentBlockPresentation>[];
-        final displayId = extractAcpFileDisplayId(
-          fields,
-          meta: meta,
-          isHostExecution: isHostExecution,
-        );
+        final displayId = extractAcpFileDisplayId(fields, meta: meta);
         final toolContents = fields.content ?? const <AcpToolCallContentView>[];
         for (var i = 0; i < toolContents.length; i++) {
           switch (toolContents[i]) {
@@ -793,12 +795,7 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
         return AcpTimelineItemPresentation.toolCall(
           id: displayId == null ? itemId : '$threadId:display:$displayId',
           toolCallId: toolCallId.value,
-          tool: mapAcpToolPresentation(
-            toolCallId,
-            fields,
-            meta: meta,
-            isHostExecution: isHostExecution,
-          ),
+          tool: mapAcpToolPresentation(toolCallId, fields, meta: meta),
           status: mapAcpToolStatus(fields.status),
           kindLabel: fields.kind?.name,
           rawName: fields.name,
@@ -846,4 +843,32 @@ AcpTimelineItemPresentation _mapMessagePart(
       active: active,
     ),
   };
+}
+
+AcpTimelineToolCallItem mapAcpHostToolItem(
+  String threadId,
+  AcpHostToolCallView call,
+) {
+  final member = call.member;
+  final tool = workGroupToolPresentationFromMember(
+    member,
+    isLive: !call.historical,
+  );
+  final displayId = call.displayId;
+  return AcpTimelineToolCallItem(
+    id: displayId == null
+        ? '$threadId:host:${member.callId}'
+        : '$threadId:display:$displayId',
+    toolCallId: member.callId,
+    tool: tool,
+    hostMember: member,
+    fileDisplayId: displayId,
+    status: isTimelineToolActive(tool.statusString)
+        ? AcpToolStatusKind.inProgress
+        : switch (tool.outcome) {
+            null => AcpToolStatusKind.unknown,
+            TimelineToolOutcome.succeeded => AcpToolStatusKind.completed,
+            _ => AcpToolStatusKind.failed,
+          },
+  );
 }

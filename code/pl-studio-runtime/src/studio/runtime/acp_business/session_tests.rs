@@ -1132,6 +1132,39 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
                 .contains("ACP original Program result"),
             "live Program delivery has a different result"
         );
+        let mut updates = resources.host_tools.subscribe();
+        let mut revision = 0;
+        let output_id = timeout(Duration::from_secs(5), async {
+            loop {
+                updates.changed().await?;
+                let calls = updates.borrow_and_update().calls(&mut revision);
+                if let Some(id) = program_output_id(&calls, &delivery.call_id, false)? {
+                    return Ok::<_, anyhow::Error>(id);
+                }
+            }
+        })
+        .await??;
+        assert_program_window(runtime, &target.thread_id, &output_id).await?;
+        let mut other = fixture
+            .open_intent(AcpOpenIntent::Load {
+                session_id: "unrelated".into(),
+            })
+            .await?;
+        Fixture::ready(&mut other).await?;
+        other.completion.wait().await?;
+        assert_ne!(other.target.thread_id, target.thread_id);
+        let denied = runtime
+            .read_resource_window(&other.target.thread_id, &output_id, 0, 8192)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, crate::StudioErrorCode::NotFound);
+        assert!(
+            runtime
+                .acp()
+                .close_session(other.target)
+                .await?
+                .local_complete
+        );
         assert!(
             runtime
                 .acp()
@@ -1139,15 +1172,16 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
                 .await?
                 .local_complete
         );
-        Ok::<_, anyhow::Error>((target, delivery))
+        Ok::<_, anyhow::Error>((target, delivery, output_id))
     }
     .await;
     let shutdown = runtime.shutdown_runtime().await;
-    let (target, live_delivery) = before_restart?;
+    let (target, live_delivery, output_id) = before_restart?;
     assert!(shutdown?.state.is_stopped());
 
     let restarted = restart_fixture(&fixture).await?;
     let after_restart = async {
+        assert_program_window(&restarted, &target.thread_id, &output_id).await?;
         let mut reopened = restarted
             .acp()
             .open_session(OpenAcpSessionRequest {
@@ -1164,6 +1198,23 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
         reopened.completion.wait().await?;
         assert_eq!(reopened.target.thread_id, target.thread_id);
         assert_ne!(reopened.target.instance, target.instance);
+        let owner = restarted
+            .session_commands
+            .domain
+            .table()
+            .get(&crate::SessionId::new(reopened.target.session_id.clone())?)
+            .context("reopened ACP session")?;
+        let member = owner
+            .resident_acp(&target.thread_id)?
+            .context("reopened ACP member")?;
+        let updates = member.host_tools.subscribe();
+        let mut revision = 0;
+        let restored = updates.borrow().calls(&mut revision);
+        let restored_id = program_output_id(&restored, &live_delivery.call_id, true)?
+            .context("restored Program output")?;
+        assert_eq!(restored_id, output_id);
+        assert_program_window(&restarted, &target.thread_id, &restored_id).await?;
+        assert!(updates.borrow().calls(&mut revision).is_empty());
         let reader = restarted
             .store
             .open_committed_history_reader(&target.thread_id)
@@ -1198,6 +1249,51 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
     let shutdown = restarted.shutdown_runtime().await;
     after_restart?;
     assert!(shutdown?.state.is_stopped());
+    Ok(())
+}
+
+fn program_output_id(
+    calls: &[pl_studio_protocol::AcpHostToolCall],
+    expected: &str,
+    historical: bool,
+) -> Result<Option<String>> {
+    for call in calls {
+        if let crate::WorkGroupMember::ToolCall {
+            call_id,
+            status,
+            payload_json,
+            ..
+        } = &call.member
+            && call_id == expected
+            && status == "succeeded"
+        {
+            assert_eq!(call.historical, historical);
+            let payload: serde_json::Value = serde_json::from_str(payload_json)?;
+            let id = payload["outputRef"]["resourceId"]
+                .as_str()
+                .context("Program outputRef")?;
+            return Ok(Some(id.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+async fn assert_program_window(
+    runtime: &crate::StudioRuntime,
+    thread_id: &str,
+    resource_id: &str,
+) -> Result<()> {
+    let page = runtime
+        .read_resource_window(thread_id, resource_id, 0, 8192)
+        .await
+        .map_err(|error| anyhow::anyhow!("Program output window: {error:?}"))?;
+    assert_eq!(page.offset, 0);
+    assert!(page.eof);
+    assert!(
+        page.text
+            .context("expected text output")?
+            .contains("ACP original Program result")
+    );
     Ok(())
 }
 
@@ -5467,19 +5563,83 @@ async fn first_acp_observation_subscribes_when_the_program_owner_is_ready() -> R
             if let AcpSessionEvent::HostToolsUpdated { calls } = event
                 && let Some(call) = calls
                     .iter()
-                    .find(|call| call.tool_call_id.0.as_ref() == receipt.id)
-                && call.status == pl_acp::session::schema::ToolCallStatus::Completed
+                    .find(|call| call.task_id.as_deref() == Some(receipt.id.as_str()))
+                && let crate::WorkGroupMember::ToolCall {
+                    arguments,
+                    status,
+                    payload_json,
+                    tool_name,
+                    call_id,
+                    ..
+                } = &call.member
+                && status == "succeeded"
             {
-                assert!(
-                    call.raw_output
-                        .as_ref()
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|output| output.contains("first-observation"))
-                );
+                assert_eq!(tool_name, "run_code");
+                assert_eq!(receipt.id, format!("task:{call_id}"));
+                assert_eq!(arguments.as_deref(), Some("return 'first-observation'"));
+                assert!(call.parent_call_id.is_none() && !call.historical);
+                let payload: serde_json::Value = serde_json::from_str(payload_json)?;
+                assert!(payload["codeRef"].is_object());
+                assert!(payload["outputRef"].is_object());
+                assert!(payload.get("receiptRef").is_none());
                 return Ok::<_, anyhow::Error>(());
             }
         }
         anyhow::bail!("ACP observation ended before the original Program result");
+    })
+    .await??;
+    let source = "return tools.list_commands({domain='workspace', activeOnly=true})";
+    let nested = owner
+        .submit_external(
+            ExternalProgram {
+                input: OpaquePayload::text(source),
+                client_request_id: None,
+                prompt_id: None,
+            },
+            CancellationToken::new(),
+        )
+        .await?;
+    timeout(Duration::from_secs(5), async {
+        let mut parent = None;
+        let mut child = None;
+        while let Some(event) = observation.recv().await {
+            let AcpSessionEvent::HostToolsUpdated { calls } = event else {
+                continue;
+            };
+            for call in calls {
+                let crate::WorkGroupMember::ToolCall {
+                    call_id,
+                    status,
+                    tool_name,
+                    payload_json,
+                    ..
+                } = call.member
+                else {
+                    continue;
+                };
+                if status != "succeeded" {
+                    continue;
+                }
+                if call.task_id.as_ref() == Some(&nested.id) {
+                    assert_eq!(tool_name, "run_code");
+                    parent = Some((
+                        call_id,
+                        serde_json::from_str::<serde_json::Value>(&payload_json)?,
+                    ));
+                } else if tool_name == "list_commands" {
+                    child = Some((call_id, call.parent_call_id));
+                }
+            }
+            if let (Some((program, payload)), Some((target, owner_id))) = (&parent, &child) {
+                assert_eq!(owner_id.as_ref(), Some(program));
+                assert_eq!(
+                    payload.pointer("/data/state/output/forwardedCallIds"),
+                    Some(&serde_json::json!([target]))
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+        anyhow::bail!("ACP observation ended before the nested operation");
     })
     .await??;
     fixture.runtime.shutdown_runtime().await?;

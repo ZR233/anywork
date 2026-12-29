@@ -99,11 +99,10 @@ impl StudioFilesHandle<'_> {
 
 impl DisplayFiles<'_> {
     fn ensure_acp_display_read_access(&self, thread_id: &str) -> Result<()> {
-        let member = match self.reads.domain.published_member(thread_id)? {
-            Some(member) => Some(member),
-            None => self.reads.store.directory_member(thread_id)?,
-        }
-        .ok_or_else(|| crate::StudioError::not_found("session"))?;
+        let member = self
+            .reads
+            .directory_member(thread_id)?
+            .ok_or_else(|| crate::StudioError::not_found("session"))?;
         ensure!(
             matches!(member.agent.backend, crate::AgentBackend::Acp { .. }),
             "Session is not an ACP thread"

@@ -67,6 +67,18 @@ impl SessionReadOwner {
         self.domain.resident_for_thread(thread_id)
     }
 
+    /// Resolve metadata for either backend. Only an absent published member permits
+    /// a catalog lookup; callers still have to authorize content reads.
+    pub(in crate::studio::runtime) fn directory_member(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<crate::studio::records::DirectoryMember>> {
+        match self.domain.published_member(thread_id)? {
+            Some(member) => Ok(Some(member)),
+            None => self.store.directory_member(thread_id),
+        }
+    }
+
     /// Read admission of one directory member, shared with the desktop's own reads.
     pub(crate) fn ensure_member_read_access(
         &self,

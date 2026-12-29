@@ -45,6 +45,171 @@ use tokio_util::sync::CancellationToken;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[tokio::test]
+async fn proc_wait_forwarding_requires_complete_confirmed_child_results() {
+    for (source, forwards) in [
+        ("local p=tools.exec(args); return proc.wait(p)", true),
+        (
+            "local p=tools.exec(args); local r=proc.wait(p); proc.wait(p); return r",
+            true,
+        ),
+        (
+            "local p=tools.exec(args); print('independent'); return proc.wait(p)",
+            false,
+        ),
+        (
+            "local p=tools.exec(args); local r=proc.wait(p); return {stdout=r.stdout,code=r.code}",
+            false,
+        ),
+        (
+            "local p=tools.exec(args); local r=proc.wait(p); r.stderr=nil; return r",
+            false,
+        ),
+        (
+            "local p=tools.exec(args); local r=proc.wait(p); return json.encode(r)",
+            false,
+        ),
+        ("local p=tools.exec(args); proc.wait(p); return p", false),
+        (
+            "--! max_output_bytes=16\nlocal p=tools.exec(args); return proc.wait(p)",
+            false,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let processes = Processes::local(root.path());
+        // Directives must precede the fixture's `local args` declaration.
+        let (directive, code) = if source.starts_with("--!") {
+            source.split_once('\n').unwrap()
+        } else {
+            ("", source)
+        };
+        let (tool, input) = program(
+            code,
+            json!({
+                "purpose":"验证终态原样转发",
+                "command":"printf host-program-682; printf diagnostic >&2",
+            }),
+        );
+        let input = Value::String(format!("{directive}\n{}", input.as_str().unwrap()));
+        let thread = processes
+            .start("forwarding", calls([(tool, input)]), [])
+            .await;
+        let completed = run(&thread, "forwarding").await;
+        let effects = thread.effects().await.unwrap();
+        processes.close(&thread).await;
+        completed.unwrap();
+        let parent = deliveries(&effects)
+            .find(|delivery| delivery.tool_id == "run_code")
+            .unwrap();
+        let child = deliveries(&effects)
+            .find(|delivery| delivery.tool_id == "exec")
+            .unwrap();
+        let child_data = child.output.data().unwrap();
+        assert_eq!(child_data["stdout"], "host-program-682", "{source}");
+        assert_eq!(child_data["stderr"], "diagnostic", "{source}");
+        assert!(child_data["stdoutRef"].is_string());
+        assert!(child_data["stderrRef"].is_string());
+        assert_eq!(
+            pl_tool::lua::saved_nested_call_ids(parent.output.details()).unwrap(),
+            Some(vec![child.call_id.clone()]),
+        );
+        let forwarded = pl_tool::lua::saved_forwarded_call_ids(parent.output.details());
+        assert_eq!(
+            forwarded,
+            if forwards {
+                vec![child.call_id.clone()]
+            } else {
+                vec![]
+            },
+            "{source}: {:?}",
+            parent.output,
+        );
+        if forwards {
+            let returned: Value =
+                serde_json::from_str(result(parent)["output"].as_str().unwrap()).unwrap();
+            assert_eq!(&returned, child_data);
+            // Resource references are retained, not re-owned or reconstructed.
+            for reference in pl_tool::exec::saved_command_resources(child.output.details()).unwrap()
+            {
+                assert!(
+                    parent
+                        .output
+                        .content()
+                        .contains(&ContextContent::Resource { reference })
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn proc_wait_forwarding_preserves_spawn_order_and_rejects_child_failure() {
+    for (code, exit, expected) in [
+        (
+            "local a,b=tools.exec(args),tools.exec(args); return parallel({function() return proc.wait(a) end,function() return proc.wait(b) end})",
+            0,
+            2,
+        ),
+        (
+            "local a,b=tools.exec(args),tools.exec(args); local x,y=proc.wait(a),proc.wait(b); return {y,x}",
+            0,
+            0,
+        ),
+        (
+            "local a,b=tools.exec(args),tools.exec(args); return proc.wait(a)",
+            0,
+            0,
+        ),
+        ("return proc.wait(tools.exec(args))", 7, 0),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let processes = Processes::local(root.path());
+        let thread = processes
+            .start(
+                "ordered-forwarding",
+                calls([program(
+                    code,
+                    json!({
+                        "purpose":"验证转发顺序与失败边界",
+                        "command":format!("printf host-program-682; exit {exit}"),
+                    }),
+                )]),
+                [],
+            )
+            .await;
+        let completed = run(&thread, "ordered-forwarding").await;
+        let effects = thread.effects().await.unwrap();
+        processes.close(&thread).await;
+        completed.unwrap();
+        let parent = deliveries(&effects)
+            .find(|delivery| delivery.tool_id == "run_code")
+            .unwrap();
+        let nested = pl_tool::lua::saved_nested_call_ids(parent.output.details())
+            .unwrap()
+            .unwrap();
+        let forwarded = pl_tool::lua::saved_forwarded_call_ids(parent.output.details());
+        assert_eq!(forwarded.len(), expected, "{code}");
+        if expected != 0 {
+            assert_eq!(forwarded, nested);
+            let returned: Vec<Value> =
+                serde_json::from_str(result(parent)["output"].as_str().unwrap()).unwrap();
+            for (call_id, value) in forwarded.iter().zip(&returned) {
+                let child = deliveries(&effects)
+                    .find(|delivery| &delivery.call_id == call_id)
+                    .unwrap();
+                assert_eq!(child.output.data(), Some(value));
+            }
+        }
+        if exit != 0 {
+            let child = deliveries(&effects)
+                .find(|delivery| delivery.tool_id == "exec")
+                .unwrap();
+            assert!(matches!(child.outcome, ToolOutcome::Failed(_)));
+            assert_eq!(child.output.data().unwrap()["code"], exit);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Archive(PathBuf);
 
@@ -986,6 +1151,12 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         original, &read_result,
         "Lua preserves the producer's receipt"
     );
+    for program in [creator, reader] {
+        assert!(
+            pl_tool::lua::saved_forwarded_call_ids(program.output.details()).is_empty(),
+            "a PID from a different Program is not this Program's forwarding candidate",
+        );
+    }
     assert_eq!(crate::program_evidence::program_receipts(&context).len(), 2);
     assert_eq!(crate::program_evidence::program_reports(&context).len(), 2);
     assert!(context.records.iter().all(|record| !matches!(

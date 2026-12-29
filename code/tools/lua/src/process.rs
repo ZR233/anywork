@@ -2,7 +2,10 @@ use super::{ToolHost, json_to_lua};
 use futures::future::BoxFuture;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Value};
 use serde::Deserialize;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -75,6 +78,7 @@ type ProcessAcknowledgement<'a> = Box<
 /// A process value with an optional acknowledgement after Lua installs it.
 pub struct ProcessOutput<'a> {
     value: serde_json::Value,
+    forwarded_process: Option<String>,
     wait_lifetime: Option<CancellationToken>,
     observation: Option<ProcessAcknowledgement<'a>>,
 }
@@ -83,9 +87,18 @@ impl<'a> ProcessOutput<'a> {
     pub fn new(value: serde_json::Value) -> Self {
         Self {
             value,
+            forwarded_process: None,
             observation: None,
             wait_lifetime: None,
         }
+    }
+
+    /// The host proved this is the successful PID's complete committed tool
+    /// result, not a timeout, a live snapshot or a reconstructed subset.
+    /// It becomes evidence only after the observation has been acknowledged.
+    pub fn with_forwarded_process(mut self, pid: String) -> Self {
+        self.forwarded_process = Some(pid);
+        self
     }
 
     pub fn with_observation<Fut>(
@@ -131,13 +144,6 @@ impl ProcessCall {
             _ => None,
         }
     }
-}
-
-fn release_on_close(lua: &Lua, token: CancellationToken) -> mlua::Result<Function> {
-    lua.create_function(move |_, ()| {
-        token.cancel();
-        Ok(())
-    })
 }
 
 #[derive(Default, Deserialize)]
@@ -204,6 +210,7 @@ pub(crate) fn install<H: ToolHost>(
     running: Arc<RwLock<bool>>,
     cancellation: tokio_util::sync::CancellationToken,
     raw_values: Option<Arc<[String]>>,
+    forwarding: Arc<Mutex<super::Forwarding>>,
 ) -> mlua::Result<()> {
     let proc = lua.create_table()?;
     let wrap: Function = lua
@@ -238,6 +245,7 @@ pub(crate) fn install<H: ToolHost>(
         let cancellation = cancellation.clone();
         let running = running.clone();
         let raw_values = raw_values.clone();
+        let forwarding = forwarding.clone();
         let call =
             lua.create_async_function(move |lua, (slot, args): (mlua::Table, MultiValue)| {
                 let host = host.clone();
@@ -245,6 +253,7 @@ pub(crate) fn install<H: ToolHost>(
                 let cancellation = cancellation.clone();
                 let running = running.clone();
                 let raw_values = raw_values.clone();
+                let forwarding = forwarding.clone();
                 async move {
                     let raised = |mut error: ProcessError| {
                         error.diagnostic.suggestion.get_or_insert_with(|| {
@@ -267,6 +276,10 @@ pub(crate) fn install<H: ToolHost>(
                     };
                     let lifetime =
                         matches!(call, ProcessCall::Wait { .. }).then(CancellationToken::new);
+                    let wait_pid = match &call {
+                        ProcessCall::Wait { pid, .. } => Some(pid.clone()),
+                        _ => None,
+                    };
                     let result = if let Some(wait) = &lifetime {
                         slot.raw_set("releaseWait", release_on_close(&lua, wait.clone())?)?;
                         WAIT_LIFETIME
@@ -281,16 +294,15 @@ pub(crate) fn install<H: ToolHost>(
                     };
                     let ProcessOutput {
                         value,
+                        forwarded_process,
                         wait_lifetime,
                         observation,
                     } = result;
-                    // proc observes an existing task, not a new nested invocation. There is
-                    // no forwarding candidate here unless the owner can prove another receipt
-                    // covers the program's return value.
-                    let value = json_to_lua(&lua, &value)?;
+                    let has_observation = observation.is_some();
+                    let lua_value = json_to_lua(&lua, &value)?;
                     // The private slot belongs to this exact Lua call frame (including
                     // parallel coroutines). Installing the real value can fail before receipt.
-                    slot.raw_set(1, value)?;
+                    slot.raw_set(1, lua_value)?;
                     if let Some(wait) = wait_lifetime.filter(|wait| Some(wait) != lifetime.as_ref())
                     {
                         slot.raw_set("releaseObservation", release_on_close(&lua, wait)?)?;
@@ -304,12 +316,27 @@ pub(crate) fn install<H: ToolHost>(
                             return raised(error);
                         }
                     }
+                    if let Some(pid) = forwarded_process
+                        .filter(|pid| has_observation && Some(pid) == wait_pid.as_ref())
+                    {
+                        forwarding
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .observed_process(&pid, value);
+                    }
                     Ok((true, Value::Nil))
                 }
             })?;
         proc.set(method.name(), wrap.call::<Function>(call)?)?;
     }
     lua.globals().set("proc", proc)
+}
+
+fn release_on_close(lua: &Lua, token: CancellationToken) -> mlua::Result<Function> {
+    lua.create_function(move |_, ()| {
+        token.cancel();
+        Ok(())
+    })
 }
 
 #[derive(Clone, Copy)]

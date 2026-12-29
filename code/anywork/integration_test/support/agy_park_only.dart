@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agy_host_evidence.dart';
+import 'agy_host_programs.dart';
 import 'production_studio_harness.dart';
 
 // This explicit live branch uses the existing disposable fixture, production
@@ -456,11 +457,9 @@ Future<void> _runAgyParkOnly({
         state.activeRun == active &&
         activity.kind == AcpSessionActivityKind.running &&
         continuationParents.containsKey(active)) {
-      for (final item in state.content.whereType<AcpConversationToolItem>()) {
-        if (item.isHostExecution &&
-            item.fields.name == 'anywork_run_code' &&
-            item.toolCallId.value != originalTaskId) {
-          programRuns.putIfAbsent(item.toolCallId.value, () => active);
+      for (final item in agyHostPrograms(state.content)) {
+        if (item.taskId != originalTaskId) {
+          programRuns.putIfAbsent(item.taskId!, () => active);
         }
       }
     }
@@ -593,11 +592,8 @@ Future<void> _runAgyParkOnly({
       AcpDirectoryActivity.parked,
     );
     final info = await client.acpSessions.readAgentInfo(target);
-    Iterable<AcpConversationToolItem> originalPrograms() =>
-        owner.state.content.whereType<AcpConversationToolItem>().where(
-          (item) =>
-              item.isHostExecution && item.fields.name == 'anywork_run_code',
-        );
+    Iterable<AcpHostToolCallView> originalPrograms() =>
+        agyHostPrograms(owner.state.content);
     await scene.until(
       () {
         check();
@@ -607,7 +603,7 @@ Future<void> _runAgyParkOnly({
     );
     // Identity is needed to follow the exact target. Detailed Host-log parsing
     // is not needed to navigate/capture, and must not abort the live run early.
-    final originalTask = originalPrograms().single.toolCallId.value;
+    final originalTask = originalPrograms().single.taskId!;
     originalTaskId = originalTask;
     evidence['originalTaskId'] = originalTask;
     await record('helium-parked-original-prompt-ended');
@@ -644,14 +640,8 @@ Future<void> _runAgyParkOnly({
         final state = owner.state;
         final active = state.activeRun;
         if (active == null) return false;
-        final secondPrograms = state.content
-            .whereType<AcpConversationToolItem>()
-            .where(
-              (item) =>
-                  item.isHostExecution &&
-                  item.fields.name == 'anywork_run_code' &&
-                  item.toolCallId.value != originalTask,
-            )
+        final secondPrograms = agyHostPrograms(state.content)
+            .where((item) => item.taskId != originalTask)
             .toList();
         final matched =
             backgroundRunning &&
@@ -662,21 +652,19 @@ Future<void> _runAgyParkOnly({
             sidebarWidget.evaluate().length == 1 &&
             tester.widget<SidebarThreadRow>(sidebarWidget).row.acpActivity ==
                 AcpDirectoryActivity.running &&
-            state.content.whereType<AcpConversationToolItem>().any(
+            agyHostPrograms(state.content).any(
               (item) =>
-                  item.isHostExecution &&
-                  item.toolCallId.value == originalTask &&
-                  item.fields.status == AcpToolCallStatusView.completed,
+                  item.taskId == originalTask &&
+                  item.member.status == 'succeeded',
             ) &&
             secondPrograms.length == 1 &&
-            secondPrograms.single.fields.status ==
-                AcpToolCallStatusView.inProgress &&
-            programRuns[secondPrograms.single.toolCallId.value] == active;
+            secondPrograms.single.member.status == 'running' &&
+            programRuns[secondPrograms.single.taskId!] == active;
         if (!matched) return false;
         // Bind only after the exact original task succeeded and the sole
         // second Program is executing in this qualified continuation.
         completionRun = active;
-        resumedTaskId = secondPrograms.single.toolCallId.value;
+        resumedTaskId = secondPrograms.single.taskId!;
         evidence['selectedContinuationRun'] = {
           'instance': completionRun.instance.toString(),
           'sequence': completionRun.sequence.toString(),
@@ -884,36 +872,27 @@ Future<void> _runAgyParkOnly({
     expect(resumedProgram.arguments['mode'], anyOf(isNull, 'auto'));
     expect(resumedProgram.data['status'], 'succeeded');
     expect(resumedProgram.data['hasOriginalResult'], isTrue);
-    final original = owner.state.content
-        .whereType<AcpConversationToolItem>()
-        .singleWhere(
-          (item) =>
-              item.isHostExecution && item.toolCallId.value == originalTask,
-        );
-    final resumed = owner.state.content
-        .whereType<AcpConversationToolItem>()
-        .singleWhere(
-          (item) =>
-              item.isHostExecution &&
-              item.toolCallId.value == resumedProgram.data['id'],
-        );
-    expect(original.fields.status, AcpToolCallStatusView.completed);
-    expect(resumed.fields.status, AcpToolCallStatusView.completed);
+    final observedPrograms = agyHostPrograms(owner.state.content);
+    final original = observedPrograms.singleWhere(
+      (item) => item.taskId == originalTask,
+    );
+    final resumed = observedPrograms.singleWhere(
+      (item) => item.taskId == resumedProgram.data['id'],
+    );
+    expect(original.member.status, 'succeeded');
+    expect(resumed.member.status, 'succeeded');
     expect(
-      (original.fields.rawInput as AcpJsonString).value
-          .split('\n')
-          .first
-          .trim(),
+      original.member.arguments!.split('\n').first.trim(),
       '--! wake_ms=-1',
       reason:
           'The accepted original Program must preserve completion-only timing',
     );
     expect(
-      (original.fields.rawOutput as AcpJsonString).value,
+      await agyProgramOutput(client, target.threadId, original),
       contains(targetMarker),
     );
     expect(
-      (resumed.fields.rawOutput as AcpJsonString).value,
+      await agyProgramOutput(client, target.threadId, resumed),
       contains(resumedMarker),
     );
     snapshotRunChain();

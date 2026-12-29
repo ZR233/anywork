@@ -15479,6 +15479,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpHostToolCall dco_decode_bridge_acp_host_tool_call(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return BridgeAcpHostToolCall(
+      member: dco_decode_bridge_work_group_member(arr[0]),
+      taskId: dco_decode_opt_String(arr[1]),
+      parentCallId: dco_decode_opt_String(arr[2]),
+      displayId: dco_decode_opt_String(arr[3]),
+      historical: dco_decode_bool(arr[4]),
+    );
+  }
+
+  @protected
   BridgeAcpInstallAvailability dco_decode_bridge_acp_install_availability(
     dynamic raw,
   ) {
@@ -16533,7 +16548,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
       case 12:
         return BridgeAcpSessionEvent_HostToolsUpdated(
-          calls: dco_decode_list_bridge_acp_tool_call(raw[1]),
+          calls: dco_decode_list_bridge_acp_host_tool_call(raw[1]),
         );
       case 13:
         return BridgeAcpSessionEvent_ActiveSkillsUpdated(
@@ -25861,6 +25876,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeAcpHostToolCall> dco_decode_list_bridge_acp_host_tool_call(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_acp_host_tool_call)
+        .toList();
+  }
+
+  @protected
   List<BridgeAcpInstallEntry> dco_decode_list_bridge_acp_install_entry(
     dynamic raw,
   ) {
@@ -25984,12 +26009,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return (raw as List<dynamic>)
         .map(dco_decode_bridge_acp_submitted_attachment)
         .toList();
-  }
-
-  @protected
-  List<BridgeAcpToolCall> dco_decode_list_bridge_acp_tool_call(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>).map(dco_decode_bridge_acp_tool_call).toList();
   }
 
   @protected
@@ -34800,6 +34819,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpHostToolCall sse_decode_bridge_acp_host_tool_call(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_member = sse_decode_bridge_work_group_member(deserializer);
+    var var_taskId = sse_decode_opt_String(deserializer);
+    var var_parentCallId = sse_decode_opt_String(deserializer);
+    var var_displayId = sse_decode_opt_String(deserializer);
+    var var_historical = sse_decode_bool(deserializer);
+    return BridgeAcpHostToolCall(
+      member: var_member,
+      taskId: var_taskId,
+      parentCallId: var_parentCallId,
+      displayId: var_displayId,
+      historical: var_historical,
+    );
+  }
+
+  @protected
   BridgeAcpInstallAvailability sse_decode_bridge_acp_install_availability(
     SseDeserializer deserializer,
   ) {
@@ -36085,7 +36123,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
         return BridgeAcpSessionEvent_WorkflowStateUpdated(state: var_state);
       case 12:
-        var var_calls = sse_decode_list_bridge_acp_tool_call(deserializer);
+        var var_calls = sse_decode_list_bridge_acp_host_tool_call(deserializer);
         return BridgeAcpSessionEvent_HostToolsUpdated(calls: var_calls);
       case 13:
         var var_activeSkills = sse_decode_list_record_string_string(
@@ -48302,6 +48340,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeAcpHostToolCall> sse_decode_list_bridge_acp_host_tool_call(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeAcpHostToolCall>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_acp_host_tool_call(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<BridgeAcpInstallEntry> sse_decode_list_bridge_acp_install_entry(
     SseDeserializer deserializer,
   ) {
@@ -48495,20 +48547,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BridgeAcpSubmittedAttachment>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_bridge_acp_submitted_attachment(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<BridgeAcpToolCall> sse_decode_list_bridge_acp_tool_call(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <BridgeAcpToolCall>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_bridge_acp_tool_call(deserializer));
     }
     return ans_;
   }
@@ -58607,6 +58645,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_acp_host_tool_call(
+    BridgeAcpHostToolCall self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_work_group_member(self.member, serializer);
+    sse_encode_opt_String(self.taskId, serializer);
+    sse_encode_opt_String(self.parentCallId, serializer);
+    sse_encode_opt_String(self.displayId, serializer);
+    sse_encode_bool(self.historical, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_acp_install_availability(
     BridgeAcpInstallAvailability self,
     SseSerializer serializer,
@@ -59663,7 +59714,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_box_bridge_acp_workflow_state_snapshot(state, serializer);
       case BridgeAcpSessionEvent_HostToolsUpdated(calls: final calls):
         sse_encode_i_32(12, serializer);
-        sse_encode_list_bridge_acp_tool_call(calls, serializer);
+        sse_encode_list_bridge_acp_host_tool_call(calls, serializer);
       case BridgeAcpSessionEvent_ActiveSkillsUpdated(
         activeSkills: final activeSkills,
       ):
@@ -69126,6 +69177,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_bridge_acp_host_tool_call(
+    List<BridgeAcpHostToolCall> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_acp_host_tool_call(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_bridge_acp_install_entry(
     List<BridgeAcpInstallEntry> self,
     SseSerializer serializer,
@@ -69290,18 +69353,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_acp_submitted_attachment(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_bridge_acp_tool_call(
-    List<BridgeAcpToolCall> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_bridge_acp_tool_call(item, serializer);
     }
   }
 

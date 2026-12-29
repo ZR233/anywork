@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'agy_host_trace.dart';
+import 'agy_host_programs.dart';
 import 'agy_host_evidence.dart';
 import 'agy_remote_workspace.dart';
 import 'agy_submission_evidence.dart';
@@ -103,9 +104,7 @@ final class _Phases {
   Future<void> snapshot(String name) async {
     final state = owner.state;
     final calls = AgyHostTrace(
-      state.content.whereType<AcpConversationToolItem>().where(
-        (item) => !item.isHostExecution,
-      ),
+      state.content.whereType<AcpConversationToolItem>(),
     ).diagnostics(safeCommands: safeCommands, markers: markers);
     final pending = calls
         .where(
@@ -148,9 +147,8 @@ final class _Phases {
       'watchErrorType': watchError?.runtimeType.toString(),
       'userInputEvidence': submission?.diagnostics(),
       'hostPrograms': [
-        for (final item in state.content.whereType<AcpConversationToolItem>())
-          if (item.isHostExecution)
-            {'id': item.toolCallId.value, 'status': item.fields.status?.name},
+        for (final item in agyHostPrograms(state.content))
+          {'id': item.taskId!, 'status': item.member.status},
       ],
     };
     await File(p.join(scene.harness.artifacts.path, '$name.json'))
@@ -196,8 +194,14 @@ final class _Phases {
         }
         // Event-driven incremental process sampling, including a child while its
         // wait_agent call is in flight. Keep and join every sampling future.
-        for (final call in state.content.whereType<AcpConversationToolItem>()) {
-          final key = '${call.toolCallId.value}:${call.fields.status?.name}';
+        for (final (origin, id, status) in [
+          for (final call in state.content.whereType<AcpConversationToolItem>())
+            ('peer', call.toolCallId.value, call.fields.status?.name),
+          for (final item
+              in state.content.whereType<AcpConversationHostToolItem>())
+            ('host', item.call.member.callId, item.call.member.status),
+        ]) {
+          final key = '$origin:$id:$status';
           if (!observedCalls.add(key)) continue;
           final sampledPhase = phase;
           samples = samples.then((_) async {
@@ -206,7 +210,7 @@ final class _Phases {
             } catch (error) {
               samplingErrors.add({
                 'phase': sampledPhase,
-                'toolCallId': call.toolCallId.value,
+                'toolCallId': id,
                 'errorType': error.runtimeType.toString(),
               });
             }
@@ -378,9 +382,8 @@ final class _Phases {
     final promptCountBeforePhase = evidence['promptCount'] as int;
     final before = owner.state.lastCompleted;
     final beforeSequence = before?.completionSequence ?? BigInt.zero;
-    final previousCalls = owner.state.content
-        .whereType<AcpConversationToolItem>()
-        .map((call) => call.toolCallId)
+    final previousCalls = agyHostPrograms(owner.state.content)
+        .map((call) => call.taskId!)
         .toSet();
     final draft = scene.graph.client.drafts.composer(threadId);
     final result = <String, Object?>{
@@ -504,35 +507,21 @@ final class _Phases {
         expect(finalText, isNotEmpty);
       }
       if (remote != null) {
-        final calls = owner.state.content
-            .whereType<AcpConversationToolItem>()
-            .where((item) => !previousCalls.contains(item.toolCallId))
-            .toList();
-        final programs = calls
-            .where(
-              (item) =>
-                  item.isHostExecution &&
-                  item.fields.name == 'anywork_run_code',
-            )
+        final programs = agyHostPrograms(owner.state.content)
+            .where((item) => !previousCalls.contains(item.taskId))
             .toList();
         expect(programs, hasLength(spec.id == 'C' ? 1 : 2));
-        expect(programs.map((item) => item.fields.status), switch (spec.id) {
-          'A' => [
-            AcpToolCallStatusView.completed,
-            AcpToolCallStatusView.failed,
-          ],
-          'B' => [
-            AcpToolCallStatusView.completed,
-            AcpToolCallStatusView.completed,
-          ],
-          _ => [AcpToolCallStatusView.inProgress],
+        expect(programs.map((item) => item.member.status), switch (spec.id) {
+          'A' => ['succeeded', 'failed'],
+          'B' => ['succeeded', 'succeeded'],
+          _ => ['running'],
         });
         result['hostPrograms'] = [
           for (final item in programs)
-            {'id': item.toolCallId.value, 'status': item.fields.status?.name},
+            {'id': item.taskId!, 'status': item.member.status},
         ];
-        final ids = programs.map((item) => item.toolCallId.value).toSet();
-        final taskId = programs.last.toolCallId.value;
+        final ids = programs.map((item) => item.taskId!).toSet();
+        final taskId = programs.last.taskId!;
         final observed = await hostLog!.observePrograms(
           owner.state.target!.agentId,
           (records) {

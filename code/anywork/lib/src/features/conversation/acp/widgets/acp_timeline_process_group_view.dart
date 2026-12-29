@@ -5,6 +5,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../timeline/tools/items/acp/acp_tool_item.dart';
 import '../../timeline/tools/tool_item_registry.dart';
+import '../../timeline/tools/tool_item_adapter.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/timeline_expanded_items.dart';
 import '../../timeline/widgets/timeline_patch_diff_view.dart';
@@ -53,6 +54,7 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
               AcpWorkGroupMemberView(
                 key: ValueKey(item.id),
                 item: item,
+                hostEchoes: row.echoesFor(item),
                 storageScope: row.id,
                 initiallyExpanded:
                     initiallyExpandTools && item is AcpTimelineToolCallItem,
@@ -71,7 +73,7 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
     final l10n = context.l10n;
     final tools = {
       for (final tool in row.items.whereType<AcpTimelineToolCallItem>())
-        tool: acpToolItem.describe(l10n, tool.tool, tool.diffs),
+        tool: _describe(context, tool),
     };
     final active = row.activeItem;
     if (active != null) {
@@ -90,7 +92,7 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
             ? l10n.acpProcessGroupRunningActivitiesMeta(row.items.length)
             : null,
         indicatorStyle: switch (tool?.category) {
-          AcpToolCategory.command || AcpToolCategory.program =>
+          TimelineToolCategory.command || TimelineToolCategory.program =>
             TimelineActivityIndicatorStyle.circularProgress,
           _ => TimelineActivityIndicatorStyle.restingCat,
         },
@@ -99,7 +101,7 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
       );
     }
 
-    final summary = <AcpToolCategory, int>{};
+    final summary = <TimelineToolCategory, int>{};
     var failed = 0;
     var additions = 0;
     var deletions = 0;
@@ -109,20 +111,23 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
       additions += tool.additions;
       deletions += tool.deletions;
     }
-    String describe(AcpToolCategory category, int count) => switch (category) {
-      AcpToolCategory.read => l10n.acpProcessGroupPartRead(count),
-      AcpToolCategory.edit => l10n.acpProcessGroupPartEdit(count),
-      AcpToolCategory.command => l10n.acpProcessGroupPartExecute(count),
-      AcpToolCategory.program => l10n.acpProcessGroupPartRunCode(count),
-      AcpToolCategory.task => l10n.acpProcessGroupPartTask(count),
-      AcpToolCategory.wait => l10n.acpProcessGroupPartWait(count),
-      AcpToolCategory.search => l10n.acpProcessGroupPartSearch(count),
-      AcpToolCategory.other => l10n.acpProcessGroupPartOtherTools(count),
+    String describe(
+      TimelineToolCategory category,
+      int count,
+    ) => switch (category) {
+      TimelineToolCategory.read => l10n.acpProcessGroupPartRead(count),
+      TimelineToolCategory.edit => l10n.acpProcessGroupPartEdit(count),
+      TimelineToolCategory.command => l10n.acpProcessGroupPartExecute(count),
+      TimelineToolCategory.program => l10n.acpProcessGroupPartRunCode(count),
+      TimelineToolCategory.task => l10n.acpProcessGroupPartTask(count),
+      TimelineToolCategory.wait => l10n.acpProcessGroupPartWait(count),
+      TimelineToolCategory.search => l10n.acpProcessGroupPartSearch(count),
+      TimelineToolCategory.other => l10n.acpProcessGroupPartOtherTools(count),
     };
     final text = tools.isEmpty
         ? l10n.acpProcessGroupThoughtsOnly(row.items.length)
         : [
-            for (final category in AcpToolCategory.values)
+            for (final category in TimelineToolCategory.values)
               if (summary[category] case final count?)
                 describe(category, count),
           ].join(' · ');
@@ -156,5 +161,38 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
       trailingSemantics: semantics.isEmpty ? null : semantics.join(' · '),
       expanded: expanded,
     );
+  }
+
+  AcpToolDisplay _describe(BuildContext context, AcpTimelineToolCallItem item) {
+    final tool = item.tool;
+    if (item.hostMember == null) {
+      return acpToolItem.describe(context.l10n, tool, item.diffs);
+    }
+    final adapter = timelineToolItemRegistry.resolveForPresentation(tool);
+    final controller = adapter.createController(tool);
+    try {
+      final summary = adapter.buildRowSummary(
+        TimelineToolItemContext(
+          buildContext: context,
+          l10n: context.l10n,
+          item: tool,
+          controller: controller,
+        ),
+      );
+      return (
+        category: toolWorkCategory(adapter),
+        label: () => summary.label,
+        icon: (_) => switch (summary.icon) {
+          TimelineToolIconData(:final icon) => icon,
+          TimelineToolIconWidget(:final fallbackIcon) => fallbackIcon,
+        },
+        active: summary.active,
+        failed: summary.isIssue || tool.exitCode != null && tool.exitCode != 0,
+        additions: 0,
+        deletions: 0,
+      );
+    } finally {
+      controller.dispose();
+    }
   }
 }
