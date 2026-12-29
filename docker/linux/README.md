@@ -67,7 +67,7 @@ rustup 安装其 channel、profile、components 和 targets，不另设 `RUST_VE
 
 非 Rust 工具的固定版本和下载摘要位于 `versions.env`，生成器独立位于 `codegen.env`，
 以便升级生成器时复用其他镜像层。基础镜像固定 digest。
-当前 Flutter 基线为 stable 3.50.0，随附 Dart 3.14.0；Windows/macOS CI 与发布构建
+当前 Flutter 基线为 stable 3.50.4，随附 Dart 3.14.4。Windows/macOS CI 与发布构建
 使用同一 Flutter 版本。升级时同步应用的 SDK 约束与 Pub 锁文件，并从 Flutter 官方
 release metadata 核对 Linux SDK 的 SHA-256。
 Flutter、交叉编译工具、生成器与 Rust 使用独立制作阶段，升级 Rust 时可复用其余工具层。
