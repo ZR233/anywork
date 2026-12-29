@@ -277,18 +277,21 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         );
         use crate::instruction::AcpHostToolSlot;
         let catalog = runtime.instructions();
-        let pieces = [
+        let preference = catalog.delegation_preference(crate::DelegationPreference::Balanced);
+        let tool_instructions = [
             catalog.acp_host_tool(AcpHostToolSlot::RunCode),
             catalog.acp_host_tool(AcpHostToolSlot::PlanRead),
             catalog.acp_host_tool(AcpHostToolSlot::Mcp),
             catalog.acp_host_tool(AcpHostToolSlot::PlanInteraction),
-            catalog.delegation_preference(crate::DelegationPreference::Balanced),
         ];
         let instructions = instructions
             .as_str()
             .context("actual ACP peer instructions")?;
-        assert!(instructions.ends_with(&format!("\n\n{}", pieces.join("\n\n"))));
-        for piece in pieces {
+        // Delegation follows the role, before skills and project input. Only the
+        // tools mounted by Host MCP are appended after the workspace instructions.
+        assert!(instructions.contains(&format!("\n\n{preference}\n\n{}", catalog.skills_usage())));
+        assert!(instructions.ends_with(&format!("\n\n{}", tool_instructions.join("\n\n"))));
+        for piece in tool_instructions.into_iter().chain([preference]) {
             assert_eq!(instructions.matches(piece.as_str()).count(), 1);
         }
         assert!(instructions.contains("ACP developer fixture without a trailing newline.\n\n"));
