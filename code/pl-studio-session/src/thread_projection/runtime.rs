@@ -314,14 +314,72 @@ fn project_with_mode(
 pub fn active_skills(
     state: &ThreadSnapshot,
 ) -> Result<Vec<pl_studio_protocol::ActiveSkill>, ProjectionError> {
-    Ok(state
-        .extensions
-        .values()
-        .filter(|record| record.payload.format() == "pl.tool.skill-view")
-        .map(|record| pl_tool::skill::saved_skill_extension(&record.payload))
-        .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?
-        .into_iter()
-        .collect())
+    use pl_tool::skill::{SKILL_VIEW_EXTENSION_FORMAT, saved_skill_document};
+
+    let mut skills = std::collections::BTreeMap::new();
+    for record in state.extensions.values() {
+        if record.payload.format() == SKILL_VIEW_EXTENSION_FORMAT
+            && let Some(skill) = saved_skill_document(&record.payload)?
+        {
+            skills.insert(skill.name, skill.source.as_str().into());
+        }
+    }
+    Ok(skills.into_iter().collect())
+}
+
+#[cfg(test)]
+mod skill_projection_tests {
+    use super::active_skills;
+    use any_agent::{
+        context::OpaquePayload,
+        thread::{ThreadSnapshot, extensions::ExtensionRecord},
+    };
+    use pl_tool::skill::SKILL_VIEW_EXTENSION_FORMAT;
+    use serde_json::json;
+
+    #[test]
+    fn restored_skill_projection_ignores_legacy_references_and_failures() -> anyhow::Result<()> {
+        let mut state = ThreadSnapshot::default();
+        for (name, path, success) in [
+            ("reference-only", "references/legacy.md", true),
+            ("failed", "SKILL.md", false),
+            ("main", "SKILL.md", true),
+        ] {
+            let resource = json!({"kind":"directory", "path":"/mounted/skills"});
+            let receipt = json!({
+                "success": success,
+                "skill": {
+                    "name": name,
+                    "description": "fixture",
+                    "platforms": [],
+                    "source": "project",
+                    "providerId": "fixture-source",
+                    "invocation": {"modelInvocable": true, "userInvocable": true},
+                    "resourceBase": resource,
+                },
+                "filePath": path,
+                "resourceBase": resource,
+                "resourceHint": "",
+                "content": "fixture",
+            });
+            state.extensions.insert(
+                name.into(),
+                ExtensionRecord {
+                    revision: 1,
+                    payload: OpaquePayload::new(
+                        SKILL_VIEW_EXTENSION_FORMAT,
+                        1,
+                        receipt.to_string(),
+                    )?,
+                },
+            );
+        }
+        assert_eq!(
+            active_skills(&state)?,
+            vec![("main".into(), "project".into())]
+        );
+        Ok(())
+    }
 }
 
 #[cfg(test)]

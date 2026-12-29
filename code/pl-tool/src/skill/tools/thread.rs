@@ -1,17 +1,21 @@
 //! Host-owned discovery, permissions and extension commit for standalone skill tools.
-use super::super::{
-    FrozenSkillCatalog, SkillDiscoverySources, SkillLoadInvocation, SkillResourceBase, SkillSummary,
+use super::{
+    SkillDirectoryMapping,
+    reader::{CatalogReader, DirectoryMapper},
 };
 use any_agent::{
     context::{ContextContent, OpaquePayload},
-    thread::extensions::ExtensionMutation,
-    tool::{ToolOutput, opaque::ToolError},
+    tool::{
+        ToolOutput,
+        opaque::{ToolAuthorization, ToolError},
+    },
 };
 use pl_agent_tool::typed::{TypedTool, decode_json};
-use pl_tool_skill::support::{Document, SkillReader, SkillResourceLocation};
-use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use pl_protocol::PureError;
+use std::{path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
+
+use crate::skill::{FrozenSkillCatalog, SkillDiscoverySources, SkillSummary};
 
 #[derive(Debug, Clone, Copy)]
 pub enum ThreadSkillKind {
@@ -43,10 +47,19 @@ impl ThreadSkillKind {
 #[derive(Debug)]
 pub struct ThreadSkillTool {
     definition: pl_agent_tool::ToolDefinition,
-    sources: SkillDiscoverySources,
+    catalog: ToolCatalog,
     kind: ThreadSkillKind,
+    mapping: Option<DirectoryMapper>,
 }
+
+#[derive(Debug)]
+enum ToolCatalog {
+    Dynamic(SkillDiscoverySources),
+    Fixed(Arc<FrozenSkillCatalog>),
+}
+
 impl ThreadSkillTool {
+    /// 每次调用重新发现同一组来源。
     pub fn new(
         sources: SkillDiscoverySources,
         kind: ThreadSkillKind,
@@ -54,84 +67,73 @@ impl ThreadSkillTool {
     ) -> Self {
         Self {
             definition,
-            sources,
+            catalog: ToolCatalog::Dynamic(sources),
             kind,
+            mapping: None,
         }
     }
-}
-#[derive(Debug, serde::Serialize)]
-#[serde(transparent)]
-struct CatalogResourceBase {
-    base: SkillResourceBase,
-    #[serde(skip)]
-    directory: Option<(&'static str, std::path::PathBuf)>,
-}
 
-#[derive(Debug)]
-struct CatalogReader(FrozenSkillCatalog);
-impl SkillReader for CatalogReader {
-    type Error = pl_protocol::PureError;
-    type Summary = SkillSummary;
-    type ResourceBase = CatalogResourceBase;
-    async fn load(
-        &self,
-        name: &str,
-        cancellation: CancellationToken,
-    ) -> Result<Document<SkillSummary, CatalogResourceBase>, Self::Error> {
-        let document = self
-            .0
-            .load(name, SkillLoadInvocation::Model, cancellation)
-            .await?;
-        Ok(Document {
-            name: document.summary.name.clone(),
-            resource_base: CatalogResourceBase {
-                base: document.summary.resource_base.clone(),
-                directory: self.0.directory_resource_location(&document.summary),
-            },
-            summary: document.summary,
-            content: document.content,
+    /// 绑定已完成发现的目录，不再扫描或改选胜出候选；不冻结提供方的文件字节。
+    ///
+    /// # Errors
+    /// 拒绝不完整的发现结果。
+    pub fn from_catalog(
+        catalog: Arc<FrozenSkillCatalog>,
+        kind: ThreadSkillKind,
+        definition: pl_agent_tool::ToolDefinition,
+    ) -> Result<Self, PureError> {
+        catalog.ensure_complete()?;
+        Ok(Self {
+            definition,
+            catalog: ToolCatalog::Fixed(catalog),
+            kind,
+            mapping: None,
         })
     }
-    fn resource_location<'a>(
-        &'a self,
-        document: &'a Document<SkillSummary, CatalogResourceBase>,
-    ) -> SkillResourceLocation<'a> {
-        if let Some((domain, directory)) = &document.resource_base.directory
-            && let Some(path) = directory.to_str()
-        {
-            return SkillResourceLocation::Directory { domain, path };
+
+    /// 以宿主确认的挂载位置显示技能目录。返回 `None` 表示保留该技能原有位置。
+    /// 映射仅用于结果及预览，不参与权限判断、读取或使用记录。
+    pub fn with_directory_mapping(
+        mut self,
+        mapping: impl Fn(&SkillSummary, &Path) -> Result<Option<SkillDirectoryMapping>, PureError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.mapping = Some(DirectoryMapper(Arc::new(mapping)));
+        self
+    }
+
+    /// 注册工具时可复用发现来源的撤销凭据，无论目录是否冻结。
+    pub fn authorization(&self) -> ToolAuthorization {
+        match &self.catalog {
+            ToolCatalog::Dynamic(sources) => sources.authorization(),
+            ToolCatalog::Fixed(catalog) => catalog.discovery_sources().authorization(),
         }
-        match &document.resource_base.base {
-            SkillResourceBase::Url { url } => SkillResourceLocation::Url { url },
-            _ => SkillResourceLocation::Provider,
+    }
+
+    async fn resolve_catalog(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<Arc<FrozenSkillCatalog>, ToolError> {
+        match &self.catalog {
+            ToolCatalog::Dynamic(sources) => sources
+                .discover(cancellation)
+                .await
+                .map(Arc::new)
+                .map_err(ToolError::new),
+            ToolCatalog::Fixed(catalog) => Ok(catalog.clone()),
         }
     }
-    async fn read_resource(
-        &self,
-        name: &str,
-        path: &str,
-        cancellation: CancellationToken,
-    ) -> Result<String, Self::Error> {
-        self.0
-            .read_resource(name, path, SkillLoadInvocation::Model, cancellation)
-            .await
-    }
-    async fn record_view(
-        &self,
-        name: &str,
-        cancellation: CancellationToken,
-    ) -> Result<(), Self::Error> {
-        self.0.record_model_view(name, cancellation).await
-    }
-}
-impl ThreadSkillTool {
-    /// Executes the shared author without committing Native extension state.
-    async fn execute_discovery(
+
+    /// 执行共享的技能工具，不在此处写入 Native 扩展。
+    async fn execute_skill(
         &self,
         input: OpaquePayload,
         cancellation: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        if !self.sources.authorization().is_active() {
+        let authorization = self.authorization();
+        if !authorization.is_active() {
             return Err(ToolError::new(
                 any_agent::thread::ThreadError::ToolPermissionRevoked,
             ));
@@ -140,14 +142,10 @@ impl ThreadSkillTool {
         if cancellation.is_cancelled() {
             return Err(error("skill operation cancelled"));
         }
-        match self.kind {
+        let output = match self.kind {
             ThreadSkillKind::List => {
                 let input = decode_json(input).map_err(ToolError::new)?;
-                let catalog = self
-                    .sources
-                    .discover(cancellation)
-                    .await
-                    .map_err(ToolError::new)?;
+                let catalog = self.resolve_catalog(cancellation.clone()).await?;
                 let rows = catalog
                     .snapshot()
                     .skills
@@ -168,29 +166,33 @@ impl ThreadSkillTool {
             }
             ThreadSkillKind::View => {
                 let input = decode_json(input).map_err(ToolError::new)?;
-                let catalog = self
-                    .sources
-                    .discover(cancellation.clone())
+                let reader = CatalogReader {
+                    catalog: self.resolve_catalog(cancellation.clone()).await?,
+                    mapping: self.mapping.clone(),
+                };
+                let result = match pl_tool_skill::tools::skill_view::SkillView::new(reader)
+                    .execute(input, cancellation.clone())
                     .await
-                    .map_err(ToolError::new)?;
-                let result =
-                    match pl_tool_skill::tools::skill_view::SkillView::new(CatalogReader(catalog))
-                        .execute(input, cancellation)
-                        .await
-                    {
-                        Ok(result) => result,
-                        Err(pl_tool_skill::tools::skill_view::ViewError::Record {
-                            source,
-                            output,
-                        }) => {
-                            return Err(ToolError::new(source)
-                                .with_output(text_output(&output.viewed, output.preview)?));
-                        }
-                        Err(error) => return Err(ToolError::new(error)),
-                    };
+                {
+                    Ok(result) => result,
+                    Err(pl_tool_skill::tools::skill_view::ViewError::Record { source, output }) => {
+                        return Err(ToolError::new(source)
+                            .with_output(text_output(&output.viewed, output.preview)?));
+                    }
+                    Err(error) => return Err(ToolError::new(error)),
+                };
                 text_output(&result.viewed, result.preview)
             }
+        }?;
+        if cancellation.is_cancelled() {
+            return Err(error("skill operation cancelled"));
         }
+        if !authorization.is_active() {
+            return Err(ToolError::new(
+                any_agent::thread::ThreadError::ToolPermissionRevoked,
+            ));
+        }
+        Ok(output)
     }
 }
 
@@ -207,7 +209,7 @@ impl pl_agent_tool::Tool for ThreadSkillTool {
         input: OpaquePayload,
         context: crate::invocation::WorkspaceInvocation,
     ) -> Result<ToolOutput, ToolError> {
-        self.execute_discovery(input, context.cancellation).await
+        self.execute_skill(input, context.cancellation).await
     }
 }
 
@@ -272,7 +274,7 @@ impl ThreadSkillManageTool {
                 path: skill.path.clone(),
                 read_only_source: match skill.source {
                     super::super::SkillSourceKind::Project => None,
-                    source => Some(super::super::provider::source_label(source).into()),
+                    source => Some(source.as_str().into()),
                 },
             })
             .collect();
@@ -330,39 +332,6 @@ fn text_output(value: &impl serde::Serialize, text: String) -> Result<ToolOutput
 }
 fn error(message: &str) -> ToolError {
     ToolError::new(crate::tool_error("skills", message))
-}
-
-pub fn native_skill_view_effect(
-    output: ToolOutput,
-    extensions: &std::collections::BTreeMap<String, any_agent::thread::extensions::ExtensionRecord>,
-) -> Result<ToolOutput, ToolError> {
-    let name = match crate::skill::saved_skill_name(output.data()) {
-        Ok(name) => name,
-        Err(error) => return Err(ToolError::new(error).with_output(output)),
-    };
-    let id = format!(
-        "pl.tool.skill-view:{}",
-        hex::encode(Sha256::digest(name.to_ascii_lowercase().as_bytes()))
-    );
-    let previous = extensions.get(&id);
-    let value = output.data().expect("Skill identity requires result data");
-    if previous.is_some_and(|record| {
-        record.payload.format() == "pl.tool.skill-view"
-            && record.payload.version() == 1
-            && serde_json::from_str::<serde_json::Value>(record.payload.content())
-                .is_ok_and(|saved| &saved == value)
-    }) {
-        return Ok(output);
-    }
-    let payload =
-        OpaquePayload::new("pl.tool.skill-view", 1, value.to_string()).map_err(ToolError::new)?;
-    Ok(
-        output.with_extension_mutations(vec![ExtensionMutation::Put {
-            id,
-            expected_revision: previous.map(|record| record.revision),
-            payload,
-        }]),
-    )
 }
 
 #[cfg(all(test, target_os = "linux"))]
