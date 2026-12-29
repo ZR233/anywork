@@ -87,17 +87,12 @@ impl Response {
                 "Host MCP observation exceeded the bounded response size",
             )));
         }
-        // Some clients only render MCP text content. Mirror small replies, but keep
-        // larger data solely in structuredContent to avoid duplicate body and overflow.
-        if serialized.len() <= MAX_TEXT_COMPAT_BYTES {
-            media.insert(
-                0,
-                ContextContent::Text {
-                    text: serialized.into(),
-                },
-            );
+        // Mirror small replies for clients that only render MCP text. Never duplicate
+        // large event bodies from structuredContent in the bounded text receipt.
+        let text = if serialized.len() <= MAX_TEXT_COMPAT_BYTES {
+            serialized
         } else {
-            let receipt = json!({
+            let mut receipt = json!({
                 "id":data.get("id"),
                 "status":data.get("status"),
                 "reason":data["reason"],
@@ -105,15 +100,21 @@ impl Response {
                 "hasMore":data["hasMore"],
                 "parkId":data.get("parkId"),
                 "eventCount":data["events"].as_array().map(Vec::len),
-                "note":"The full observation is in structuredContent. Use anywork_task to read original Program results.",
+                "note":"Full observation in structuredContent. For Program results use anywork_task with op=read and id. For child reports pass target and reportRef to tools.read_agent_session.",
             });
-            media.insert(
-                0,
-                ContextContent::Text {
-                    text: receipt.to_string().into(),
-                },
-            );
-        }
+            // Text-only clients need the exact reportRef even when the event body is large.
+            // Keep the batch intact: a partial list could imply other targets are still running.
+            let mut text = receipt.to_string();
+            if let Some(targets) = data.get("settledTargets") {
+                receipt["settledTargets"] = targets.clone();
+                let with_targets = receipt.to_string();
+                if with_targets.len() <= MAX_TEXT_COMPAT_BYTES {
+                    text = with_targets;
+                }
+            }
+            text
+        };
+        media.insert(0, ContextContent::Text { text: text.into() });
         Ok(ToolOutput::from_data(data, media))
     }
 }
@@ -223,6 +224,36 @@ fn append_prefix(target: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_only_wait_can_fetch_the_exact_child_report_after_a_large_event() -> Result<(), ToolError>
+    {
+        let settled = json!([{"runRef":"run-1","status":"succeeded","reportRef":"report-1"}]);
+        let response = Response {
+            reason: Reason::ConditionMet,
+            events: vec![json!({"body":"雨".repeat(1024)})],
+            cursor: "cursor-1".into(),
+            has_more: false,
+            settled_targets: settled.as_array().unwrap().clone(),
+            target_states: Vec::new(),
+            program: None,
+            park: None,
+        };
+        let output = response.into_output(Vec::new())?;
+        let [ContextContent::Text { text }] = output.content() else {
+            panic!("wait must return a text receipt");
+        };
+        let receipt: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(receipt["settledTargets"], settled);
+        assert_eq!(receipt["cursor"], "cursor-1");
+        assert!(text.len() <= MAX_TEXT_COMPAT_BYTES);
+        assert_eq!(output.data().unwrap()["settledTargets"], settled);
+        assert_eq!(
+            output.data().unwrap()["events"][0]["body"],
+            "雨".repeat(1024)
+        );
+        Ok(())
+    }
 
     #[test]
     fn original_json_is_structured_or_available_by_task_reference() -> Result<(), ToolError> {

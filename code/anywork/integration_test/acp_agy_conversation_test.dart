@@ -550,7 +550,9 @@ void main() {
               ThreadWorkspaceMode.worktree,
           'draft worktree intent saved',
         );
-        final current = await draftTransport.openSessionDraft();
+        final current = await draftTransport.openSessionDraft(
+          workspaceId: project.id,
+        );
         expect(current.threadId, savedDraft.threadId);
         expect(
           graph.client.acpSessions.conversationForThread(current.threadId),
