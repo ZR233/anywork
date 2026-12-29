@@ -4,26 +4,17 @@
 
 ## 协作与变更原则
 
-- 将“帮我”“修复”“实现”等明确请求视为任务执行授权：遵循既有设计的确定缺陷修复、维护操作和已授权 Git 拉取等直接推进，在授权范围内连贯完成读取、修改、验证与失败修复，不在步骤间反复询问。
-- 不确定改动是否涉及设计边界时，先只读核对相关设计、实现与测试，再决定直接实施还是进入方案确认；委派核实时只授权调查，摸清事实后再决定是否续派实施。
-- 需要调整方向、架构、接口、行为约定或 `design/` 文档时，先与用户讨论思路和关键取舍，再通过 Plan 确认交互取得同意后实施（修复实现使其符合既有设计不属于设计变更）。获批范围内的同步更新和常规修复直接推进，新增设计变化单独沟通。
-- 局部信息缺失先从上下文、代码和文档查证；仍需用户拍板时用询问用户工具说明建议与影响，拿到答复后继续，等待期间可推进不依赖该答案的工作。用户明确要求先看方案时，仍先确认再实施。
-- 与用户讨论需求或方案时（包括任务模式规划），任何已有文档、规约、技能约定和项目记忆，包括本文件，都只是待核实、可质疑的材料，不因“权威”或“唯一来源”的称谓假定其全部正确，也不以旧约定直接否定新需求。代码反映当前实现，不自动证明设计合理；发现不合理、过时或冲突之处，说明事实、原约定、用户目标与修改建议及影响。质疑不等于擅自实施，实际权限、安全限制与审批仍须遵守。
-- 面向用户的交流默认用户没有读过任何项目代码；涉及概念先说明含义、作用及相互关系，再解释现状、问题和取舍。路径、符号与文档引用只作证据，不能代替完整的因果说明；解释深度与问题相称，不用术语堆砌代替清晰表达。
-- 只读审查不隐含修改授权；本地修改不自动授权提交、推送、合并或部署。用户要求“修复并提 PR”时，可连续完成修改、验证、提交、推送和创建 PR；未授权的外部写入或用户数据删除等破坏性操作须先完成可独立准备的工作，再就具体动作询问，并遵守实际工具权限限制。
-- 用户明确指令优先于本文件和技能中的工作流建议；技能补充领域要求，不重复设置审批步骤。组件与依赖路线按下述自研决策门槛执行，技能不得绕过或弱化该门槛。若规则确实阻塞任务，引用具体文件与条款并说明原因，区分明确要求和自身推断。
-- 不回滚用户或其他 agent 的未提交改动；同一文件存在相关改动时，先读懂再叠加。
-- 架构、接口、协议、运行时行为和长期约定的文档与实现保持一致；旧文档不撤销用户已明确的新需求，用户限定范围外的工作仍是未授权范围。设计文档写作规则见 [设计索引](design/README.md)。
-- 新增用户配置文件或配置项，以及修改配置格式、版本、字段、默认值、存放路径、作用域优先级或保存／重载方式时，必须在同一提交同步更新内置 [studio-config](code/pl-studio-runtime/assets/skills/studio-config/SKILL.md) 的对应说明与示例。按当前代码的解析、校验和实际生效行为核对；技能只保留当前支持的格式，删除失效描述，不追加历史版本流水账。架构与迁移背景留在设计文档，技能负责可直接操作的路径、格式和验证指南。
-- 提 PR 或创建分支时，优先推送到用户账号 fork，并优先向 fork 源仓库的默认分支提 PR。
+- “帮我”“修复”“实现”等请求授权对应任务。遵循既有设计的确定修复、维护和已授权 Git 拉取直接推进，连贯完成读取、修改、验证与失败修复。保留用户和其他 agent 的未提交改动，读懂后叠加。
+- 不确定边界时先只读核对设计、实现与测试，委派核实只授权调查。调整方向、架构、接口、行为约定或 `design/` 文档，须先讨论取舍并通过 Plan 确认交互取得用户同意。修复实现以符合既有设计、获批范围内的同步和常规修复直接做，新增设计变化单独确认。用户要求先看方案时先确认。
+- 先查上下文、代码和文档。仍需用户决定时，用询问用户工具说明建议与影响，等待期间可做独立工作。用户明确指令优先于工作流建议，技能不重复审批，也不得绕过下文自研决策门槛。规则确实阻塞时指出文件、条款和原因，区分要求与推断。
+- 讨论需求和方案时核实已有规约、技能、记忆与代码，包括本文件。发现冲突时说清事实、旧约定、用户目标、建议与影响，不用现状否定新需求，也不擅自扩权。默认用户未读源码，用浅显语言解释概念、因果与取舍，路径和符号只作证据。
+- 只读审查不授权修改，本地修改不自动授权提交、推送、合并或部署。要求“修复并提 PR”可连续完成修改、验证、提交、推送和建 PR。优先推送到用户 fork，向上游默认分支提 PR。未授权的外部写入、删除用户数据等破坏性操作，先完成独立准备再就具体动作询问。始终遵守实际权限、安全限制和审批。
+- 架构、接口、协议、运行时行为和长期约定与[设计文档](design/README.md)同步。新增配置文件或选项，改动格式、版本、字段、默认值、路径、作用域优先级、保存或重载，必须在同一提交更新内置 [studio-config](code/pl-studio-runtime/assets/skills/studio-config/SKILL.md) 的说明和示例。核对解析、校验和实际生效行为，只保留现行路径、格式和验证方法。迁移背景留在设计文档。
 
 ## UI 表达与文案
 
-- 通过布局、视觉层级、分组和交互传达意图，不依赖解释性文字补救界面设计。
-- 避免重复标题、标签、控件或布局已经表达的信息的二级描述、副标题和辅助文字；不要在 UI 中解释 UI 本身。
-- 使用符合用户习惯的交互模式和渐进式信息披露：常用操作直接可达，低频但必要的信息按需展开，不用常驻教学文案引导显而易见的操作。
-- 每一处可见文案都必须具有独立的功能价值。删除重复信息，不将其机械搬入 Tooltip、弹层或详情；副标题等样式本身不是删除依据。
-- 保留完成任务所需的识别信息、输入约束、真实状态、错误原因、恢复动作及操作后果；必要信息应在用户需要时可达，不能为精简而隐藏阻塞或破坏无障碍名称与语义。此规则适用于产品界面及其设计文档、原型和技能示例，不限制面向开发者的架构说明。
+- 用布局、层级、分组和熟悉的交互表达意图。常用操作直接可达，低频信息按需展开。删除重复标题、控件或布局的教学文案，不挪到 Tooltip 或弹层，也不按样式一概删除副标题。
+- 产品界面、设计文档、原型和技能示例须保留识别信息、输入约束、真实状态、错误原因、恢复动作、操作后果及无障碍名称与语义，不隐藏阻塞。开发者架构说明不受此文案规则限制。
 
 ## 组件与依赖选型
 
@@ -51,50 +42,17 @@
 
 ## Git 提交与 PR
 
-- commit subject 和 PR 标题必须使用 Conventional Commit：`<type>(<scope>): <description>`。
-- `type` 仅使用 `build`、`chore`、`ci`、`docs`、`feat`、`fix`、`perf`、`refactor`、`revert`、`test`。
-- `scope` 可省略，但优先使用稳定范围，如 `studio`、`agent-runtime`、`release`。
-- 中文描述可以使用，但必须保留英文冒号，例如 `fix(studio): 修复项目清理确认无效`。
-- 用户可见缺陷优先使用 `fix`，新能力优先使用 `feat`；破坏性变更使用 `!` 或 `BREAKING CHANGE` footer。
-- squash 合并前同时检查 PR 标题和实际 commit subject，确保最终提交可被 Release Please 解析。
+- commit subject 和 PR 标题遵循 Conventional Commits，格式 `<type>(<scope>): <description>`。保留英文冒号，scope 可省略，优先用稳定范围，如 `fix(studio): 修复项目清理确认无效`。
+- type 限 `build`、`chore`、`ci`、`docs`、`feat`、`fix`、`perf`、`refactor`、`revert`、`test`。用户可见缺陷用 `fix`，新能力用 `feat`，破坏性变更标记 `!` 或 `BREAKING CHANGE` footer。squash 前检查 PR 标题和实际提交标题可供 Release Please 解析。
 
 ### PR 截图证据与附件
 
-- 使用截图作为 PR 证据时，正文中的图片应来自本次相关运行，并说明场景、平台及实际覆盖范围；可以提供同窗口尺寸的前后对照。截图不是每次修改的必备产物，不为凑截图运行无关 GUI 或测试。
-- 截图必须通过 GitHub 附件等已授权渠道上传，不能只放本地路径、文字日志或 PR 评论来替代正文中的图片；不得用示意图、生成图或其他版本的截图冒充本次验证。上传前检查并遮蔽凭据、个人信息等敏感内容，必要遮蔽须说明，不能改动验证结果。
-- 截图、预览文件和上传中间产物遵循下文“会话文件与交付位置”，不得放入源码、Git 提交或长期 Skill 资产；已有工具的固定产物入口保持不变。提交前检查暂存区与 PR 差异，不为隐藏截图修改仓库或全局忽略规则。
-
-#### 使用 GitHub CLI 添加附件
-
-`gh --version`、`gh pr create --help` 和 `gh pr edit --help` 可用于核对当前版本的 `--attach` 能力与行为，不凭旧版本经验断言 CLI 无法上传。以下示例在本会话 `artifacts` 目录执行；`OWNER/REPO`、`BASE`、`BRANCH`、`PR_NUMBER`、标题与文件名均替换为实际值。
-
-```sh
-# 创建 PR，同时上传截图；重复 --attach 可添加多张图片。
-gh pr create --repo OWNER/REPO --base BASE --head BRANCH --title "fix(studio): 描述本次改动" --body-file pr-body.md --attach "./after.png#改动后"
-
-# 给已有 PR 追加截图；不传正文参数时保留原正文。
-gh pr edit PR_NUMBER --repo OWNER/REPO --attach "./after.png#改动后"
-
-# 上传后回读实际正文，确认图片引用已替换为附件 URL。
-gh pr view PR_NUMBER --repo OWNER/REPO --json body --jq .body
-```
-
-- 需要指定图片位置时，在 `pr-body.md` 中写入 `![改动后](./after.png)`，并通过 `--attach` 上传同一文件；CLI 会把对应本地引用改为上传后的附件 URL，保留正文中的替代文本。未在正文引用的附件会追加到正文末尾；`#改动后` 是附件未被正文引用时的图片替代文本，不是文件名的一部分。
-- `--body-file` 内的相对图片路径优先相对于正文文件所在目录解析，再回退到命令工作目录；`--attach` 的相对文件路径相对于命令工作目录。不要把本机绝对路径或尚未上传的相对路径当作可交付图片链接。
-- 更新已有 PR 的正文前，先读取最新远端正文，保留其已有修改和附件 URL，再使用 `--body-file` 提交；不要用上传前还带本地图片路径的旧正文覆盖已上传版本。
-- 部分附件上传失败时，PR 仍可能已创建或更新，CLI 会输出 PR URL 并以非零状态退出。先核对该 PR 和已成功附件，再对缺失部分用 `gh pr edit --attach` 补传，不因退出码非零直接重复创建 PR。
-- 若当前 CLI 不支持附件，按环境权限升级到支持版本，或在 GitHub 网页 PR 正文编辑器中拖拽、粘贴、选择图片上传并保存。额外图床、图片仓库或 Release 需要单独授权，不以提交图片到源码或伪造附件 URL 绕过限制；无法上传时如实报告阻塞。
-- 上传成功后，回读 PR 正文并打开或下载实际图片，确认可访问、内容与本次截图一致，且无遗漏或重复。仅命令退出成功不足以证明证据交付完成；截图也不能替代正文中的验证命令、结果与未覆盖项。
-
-命令行为以当前 CLI 帮助及官方手册 [gh pr create](https://cli.github.com/manual/gh_pr_create)、[gh pr edit](https://cli.github.com/manual/gh_pr_edit) 为准。
+- 仅使用本次实际运行并检查过的截图，注明平台、工况、覆盖范围和必要脱敏。附件通过已授权的 GitHub 渠道放入 PR 正文，回读并核验图片。保留已有正文和附件，禁止将截图提交进源码、修改忽略规则或未经授权改用其他图床。上传或恢复前查阅[附件操作](.github/pr-attachments.md)。
+- 截图不替代验证结果，不为凑截图运行无关 GUI。
 
 ### Studio 发版决策
 
-- 版本计算、提交分类与发布机制见 [发布与更新](design/23-release-update.md#231-版本与发布流)，本文件不重复维护政策。
-- major 只能在维护者明确决定后，用最终落入 `main` 的提交正文 `Release-As: x.y.z`
-  指定目标稳定版本。例如 subject 为 `chore(studio): release 7.0.0`，正文为
-  `Release-As: 7.0.0`；这只是操作示例，不授权 agent 自行提交或选择大版本。
-- `Release-As` 由最终提交正文消费，仅修改 PR 标题或描述不会改变发布版本。版本文件由 Release Please 管理，不手改版本文件、覆盖 tag 或在配置中长期保留 `release-as`。提交和提 PR 不包含发布授权。
+- 按[发布与更新](design/23-release-update.md#231-版本与发布流)执行。提交和提 PR 不包含发布授权。major 须由维护者明确决定，在最终落入 `main` 的提交正文写 `Release-As: x.y.z`，仅改 PR 标题或描述无效。版本文件由 Release Please 管理，不手改版本、覆盖 tag 或长期配置 `release-as`。
 
 ## 项目目录与命令入口
 
@@ -115,72 +73,14 @@ gh pr view PR_NUMBER --repo OWNER/REPO --json body --jq .body
 - 宿主内部会话数据库、归属清单、可靠资源与传输暂存不供模型手工维护；不要将 helper 资产目录、系统 Skill 安装目录或其他 Thread 的临时目录当作可写工作区。directory 的自身临时目录许可不扩大业务 `writablePaths`，也不放宽只读或 confined 边界。
 - 一次性截图、日志与脚本不提交到源码或 Skill 支持目录；确需沉淀时只保留泛化知识。运行池自带忽略文件，已有用户忽略规则不覆盖；不要为隐藏运行产物改全局 Git 配置或清理未知文件。
 
-### Flutter 与 Dart 命令
+### Flutter、Dart 与桌面应用
 
-- 禁止在 Flutter 或 Dart SDK 安装目录执行项目命令。仓库根优先使用 `cargo flutter <args...>` 和 `cargo dart <args...>`，参数原样透传并切到 `code/anywork`；直接执行应用命令也先进入该目录。预览包依赖准备后可在 `code/anywork_previews` 使用官方 Flutter CLI；纯 Client 由 `verify-client` 切到 `code/anywork_client`。
-- CI 的 Linux 前端作业为避免引入 Cargo/FRB，可在 `code/anywork` 直接运行官方 Flutter/Dart 静态检查和无 bridge 测试，在 `code/anywork_client` 执行 SDK-only Client 检查；依赖安装使用 `--enforce-lockfile`，不绕过 Client/UI 边界或另行生成源码。该例外不放宽原生 GUI 构建入口。
-- Linux CI（包括前端）统一消费同次解析、校验的项目 Docker 构建镜像。系统开发依赖在 `docker/linux/Dockerfile` 维护并由镜像 smoke 验证，消费作业不执行 `apt-get` 补装；与本次源码绑定的 helper 仍在作业内构建。
-- 常用命令：
+- 在仓库根使用 `cargo flutter` / `cargo dart`，直接执行应用命令须先进入 `code/anywork`，禁止从 SDK 目录执行。SDK-only Client 用 `cargo xtask verify-client`。通用框架方法按需用官方 Flutter / Dart 技能，项目命令和跨层职责优先。
+- 原生桌面构建、运行、测试统一从根目录执行 `cargo xtask build-gui`、`run-gui`、`test-project --suite desktop|native`。禁止直接用 Flutter 构建或运行桌面应用，不新增 PowerShell wrapper。构建用已提交锁文件和 `--locked` / `--enforce-lockfile`。Linux CI 依赖由项目 Docker 镜像提供，消费作业不补装。
+- 组件预览用 `cargo xtask preview-gui --headless --no-devtools`，无桥接测试在应用目录执行 `flutter test --no-pub test/ui`。原生交互用隔离的 `manual-gui` 或桌面集成测试。调试复用当前实例热更新，核验画面、错误与正常退出，回收所属进程树。真实供应商需有具体授权。
+- 生成 Riverpod、Freezed、l10n、FRB 只能用 `cargo xtask generate-gui`。禁止手改或单独生成。`check-gui-generated`、`verify-gui`、`build-gui --check-generated` 会重写跟踪文件，只读任务禁用。
+- 平台、CI、生成和验收的专有要求见 [flutter-studio-build](.agents/skills/flutter-studio-build/SKILL.md) 与[桌面约束](.agents/skills/flutter-studio-build/references/desktop.md)。按当前操作查对应章节，不能凭通用框架经验猜测。
 
-  ```powershell
-  cargo flutter analyze
-  cargo dart format lib test tool integration_test
-  ```
-
-### 官方 Flutter / Dart 技能与快速迭代
-
-- 通用 Flutter / Dart 技能从用户级 `~/.agents/skills/` 发现，官方来源为 `flutter/agent-plugins` 和 `dart-lang/skills`；项目不复制或维护这些技能。缺少时读取对应官方文档，安装或更新按用户授权进行。本仓库技能只补充项目架构、构建和验收约定。
-- 组件预览、布局诊断、响应式布局和测试编写分别优先使用官方 `flutter-add-widget-preview`、`flutter-fix-layout-issues`、`flutter-build-responsive-layout`、`flutter-add-widget-test`、`flutter-add-integration-test`；Dart 通用任务按已发现的 `dart-*` 技能选择。跨层所有权仍由 `flutter-frb-rust-design` 约束。
-- 上游技能中的 CLI 示例映射到本项目入口：应用命令使用 `cargo flutter` / `cargo dart`，纯 Client 使用 `verify-client`，生成使用 `generate-gui`，原生启动使用 `run-gui`，桌面测试使用 `test-project`。保留 Riverpod、typed GoRouter、Client/FRB 和既有生成模型；通用示例不要求换状态库、手改锁文件或绑定、增加依赖、开启实验语法或全仓应用自动修复。
-- 人工实验按 `flutter-studio-build` 的[无头实验指南](.agents/skills/flutter-studio-build/references/experiments.md)选择入口。纯界面优先 `cargo xtask preview-gui --headless --no-devtools`，**不编译 Rust bridge**；预览仅扫描独立预览包，不复制 UI、不手改 SDK 或缓存 manifest。可重复断言用 `test/ui`，真实路由、保存或原生资源用隔离应用。
-- Dart MCP 可连接预览或原生 debug 实例。stdio 直接使用 SDK 的 `dart mcp-server`，不用会向 stdout 打印日志的 Cargo 包装；不使用 MCP `launch_app` 绕过 xtask。复用当前载体的热更新，检查实际画面和错误。宿主与容器不要同时改写同一 checkout 的 Pub/生成缓存，切换前结束原运行或使用独立 checkout。
-
-### 桌面 GUI
-
-- GUI 构建和运行必须从仓库根目录通过 xtask（按当前 OS 选择目标平台：Windows / Linux / macOS）：
-
-  ```powershell
-  cargo xtask run-gui [--capture] [--inspect]
-  cargo xtask run-gui --release
-  cargo xtask build-gui [--debug] [--no-clean] [--check-generated]
-  cargo xtask test-project --suite desktop|native [--set smoke|full]
-  ```
-
-- `build-gui` 基于已提交的 `Cargo.lock` 与 `code/anywork/pubspec.lock` 确定性构建。它允许同步缺失的远程包，但 Flutter 使用 `pub get --enforce-lockfile`，Cargo 使用 `--locked`，不会更新 lockfile 或重新解析版本；`cargo xtask`、`cargo flutter` 和 `cargo dart` 包装命令本身也使用 `--locked`。开发依赖升级遵循前文“Rust 依赖维护”；构建入口不隐式更新依赖。
-- `build-gui` 默认构建 release 并收集到 `dist/anywork-release`；`--debug` 同时选择 Flutter 与 Rust bridge 的 debug 配置，只保留 Flutter 原始 build 输出，用于日常平台编译检查，不作为发布输入。RC 与稳定发布继续使用默认 release 构建。
-- CI 可直接执行同次源码预编译并已核验摘要、平台/环境与编译工作区身份的 xtask，继续使用其原生构建、生成与测试子命令；缺失或身份错误必须失败，不以重新编译或旧缓存掩盖交接失败。普通本地命令仍使用上述 Cargo 入口。
-- Windows 稳定发布先用 `cargo xtask build-gui` 生成 bundle，再用 `release-gui stage --version <x.y.z> --bundle <路径>` 显式打包已校验的预构建输入；`stage` 不再隐式编译。CI 下游直接执行同次构建归档且已核验身份的发布工具，不重新编译工具。仅重跑失败或指定的下游作业可复用该次 run 的构件；完整重跑与过期构件不属于断点续跑保证，见 [发布与更新](design/23-release-update.md#231-版本与发布流)。
-
-- 不支持直接执行 `flutter build windows|linux|macos` 或 `flutter run -d windows|linux|macos`，也不新增 PowerShell GUI wrapper。
-- `run-gui --release` 直接启动已有 `dist/anywork-release` 原生程序，不执行构建或依赖解析；缺失时提示先执行 `build-gui`。它与 `--capture`、`--inspect`、`--profile` 互斥，并沿用平台进程树管理。
-- macOS 使用完整 Xcode 与 Flutter 官方 Swift Package Manager 集成，构建当前宿主架构的 `.app`；Rust bridge 由 xtask 预构建后放入 `Contents/Frameworks/`，SSH helper 放入 `Contents/Resources/data/remote-helper/`。构建收集保留 framework 符号链接，`run-gui --release` 启动 `dist/anywork-release/anywork.app/Contents/MacOS/anywork`。本地使用 ad-hoc 签名，不包含 Developer ID、公证或稳定发布授权。
-- Linux 原生 GUI 需要 Clang/C++ 标准库、CMake、Ninja、pkg-config 与 GTK 3 开发文件，由项目 Docker 镜像提供。宿主原生运行时，xtask 仍须用当前 PATH 和真实最小 GTK/C++ 工程预检，缺失时透传实际命令与原始错误；不得写死编译器版本、系统库路径或注入机器专用 include/library 环境。Rust 桥以 `libpl_studio_bridge.so` 预构建并经 `ANYWORK_BRIDGE_LIBRARY` 环境变量注入 CMake，与 Windows 的 DLL 契约一致。
-- `cargo xtask test-project --suite desktop` 复用 bridge/helper 构建与进程树管理，运行官方桌面 `integration_test`；与 demo、capture、profile/native-launch 和 release 模式互斥。测试用 `WidgetTester` 操作真实生产组件。`wait_events` 的隔离 provider 由 `manual-gui --preset wait-events` 持有；`conversation_read_work` 的关闭 SQLite 预置由 `--preset conversation-read-work` 持有。`test-project` 在对应环境变量未齐时调用这些 preset。
-- `cargo xtask test-project --suite native` 在一次真实关闭后核对原生退出码与所属进程无残留；准备入口是 `tool/native_shutdown_main.dart`，不编排界面、持久化核对或多阶段故障注入。
-- 人工截图使用 Widget Previewer/成熟浏览器工具或原生官方 Dart MCP；自定义内容捕获只保留自动化及原生测量的内部职责，不作为平行人工入口。
-- 原生 MCP 观察使用独立 debug Driver 入口；隔离模拟环境用 `cargo xtask manual-gui --preset gui --inspect`，复用已有 native launcher 和真实退出报告，不改变正式入口或 `integration_test` binding。Linux 无桌面时由系统 `xvfb-run` 提供显示，不需要伪终端；管道 stdin 的 `done` 请求退出后须等待并校验真实退出与后代回收，不重复录入 UI 动作。验收载体不提供 resident 热重载；确需跨层开发热重载才用普通 `run-gui --inspect`，其工具退出码不能代证产品正常退出。
-- UI 自动化在 `code/anywork` 执行 `flutter test --no-pub test/ui`，不加 `-d`，不准备 Rust/bridge。
-- 无显示环境的 widget 测试仍会运行依赖包的官方 native-assets hooks。当前 `cnativeapi` 在 Linux 需要 C++ 编译器、pkg-config 以及 GTK 3 / X11 / Xi 开发文件；缺少时按 hook 原始错误补齐宿主依赖，不禁用 hooks 或用额外 UI 实现代替。
-- `cargo xtask manual-gui` 启动隔离的原生 Studio 和本地模拟供应商，持有环境、请求及日志供观察；场景参数是 `--preset`，截图和操作遵循统一实验指南。真实供应商观察须有具体授权，读取已有配置，不修改凭据。
-  此命令仅按需编译并调用独立的 `pl-studio-acceptance`，参数由验收工具解析；普通 xtask、
-  Flutter/Dart 包装命令不链接该工具及其 Studio/数据库依赖。全 workspace 检查仍覆盖验收工具。
-- 本地原生验收默认使用当前受支持宿主平台，报告中明确平台与覆盖范围，不把单平台结果外推为跨平台通过；跨平台任务按实际影响说明其他平台的验证结果或缺口。
-- 纯界面调试使用官方 Widget Previewer（`code/anywork_previews`），业务验证使用隔离真实产品（`manual-gui` / `test-project`）；人工结论独立记录，默认为待评审。
-- `test-project` 与 `manual-gui` 在正常完成、失败或取消后都必须等待并回收所属 Flutter、GUI 及其子进程，不得残留；Windows 使用 Job Object 管理进程树，Linux 使用项目的进程树生命周期机制；macOS 使用现有 `process-wrap` 的 Unix 进程组管理，正常退出报告若发现必须由 harness 强制回收的残留组则明确失败，不将其报告为应用已自行收束。显式阻塞隔离层并触发应用强制退出的故障场景按统一执行器契约记录后代及裁判介入，不把该阶段的裁判回收列为产品保证。
-- AI 运行时观察优先通过官方 Dart/Flutter MCP / Inspector 操作 Flutter 层，重复功能验证使用 `WidgetTester` / `integration_test`。Windows、Linux 共用这些接口；Linux 没有显示服务时用 Xvfb 提供原生启动环境，Windows 原生验证仍需可运行桌面应用的会话。平台窗口、IME、托盘等边界按需使用真实键盘/指针或系统工具；不把 Flutter 层截图外推为系统行为验证。专用工具可覆盖时不使用 Computer Use。截图来源与覆盖边界见 [测试与人工验收](design/24-testing.md#2413-时间线呈现与官方集成测试)。
-
-### GUI 生成文件
-
-- Riverpod、Freezed、l10n 和 FRB 文件属于生成边界，只能从仓库根目录统一生成：
-
-  ```powershell
-  cargo xtask generate-gui
-  ```
-
-- 不得手工修改生成文件，也不得直接调用单个生成器。
-- `cargo xtask check-gui-generated` 会重新生成并检查 canonical 输出；它不是只读命令。已授权的代码修改或生成一致性验证包含必要生成操作，但用户明确限定只读时，不能运行会改写跟踪文件的命令。
-- 普通 `run-gui` 和 `build-gui` 只消费当前源码，不运行生成器或可写格式化；更新生成物使用 `cargo xtask generate-gui`，生成输入与产物保持一致。
-- `check-gui-generated`、`verify-gui` 和 `build-gui --check-generated` 均包含生成检查，可以按目标选择，不是需要依次执行的清单。稳定发布与 RC 构建、预构建打包的行为见 [发布与更新](design/23-release-update.md)。
 - Git 索引与普通源码统一使用 LF；PowerShell、RC 和 Inno Setup 文件使用 CRLF，`.gitattributes` 与 `.editorconfig` 必须保持一致。不得通过全局 Git 配置、构建后索引刷新或全仓 renormalize 修复行尾。
 
 ### 预置系统技能
@@ -193,15 +93,13 @@ gh pr view PR_NUMBER --repo OWNER/REPO --json body --jq .body
 
 ## 工程边界
 
-### 质量技能入口
+### 编码与知识查阅
 
-涉及功能开发中的测试取舍、缺陷回归、测试编写/修改/审查/清理，以及测试准备或执行成本优化时，必须先读取并使用内置 [test-quality](code/pl-studio-runtime/assets/skills/test-quality/SKILL.md)。该技能适用于任何编程语言，统一维护开发轨道、行为边界、失败判定和清理方法；本仓库直接使用这一份，项目技能不重复声明或引用，不保留同名副本或转发技能。
-
-具体语言、框架、命令和运行前提由当前项目约定提供。本仓库的执行入口见本文件、`flutter-studio-build` 和 [测试与人工验收](design/24-testing.md)；领域技能只补充对应协议、安全、所有权与迁移风险，不复制通用测试政策。
-
-通用设计、实现与测试规则由以下技能维护，本文件只规定项目约束。按任务语义选择，不以文件名或改动规模代替判断；多个边界同时涉及时组合使用，不把普通改动扩展为无关专项审计。
-
-新增或修改内容涉及 Flutter／FRB／Rust 的跨层分工、状态与资源所有权、数据交付或页面路由时，必须先加载并使用 `flutter-frb-rust-design` 技能。
+- 新增或修改函数遵循 Top-Level Orchestration + Stepdown Rule。调用者在前，直接被调函数按首次调用顺序排在后面，每层保持同一抽象层次。必要时重排相关旧函数。共享、递归、语言限制等拿不准时查 [downstep-rule](code/pl-studio-runtime/assets/skills/downstep-rule/SKILL.md)。
+- 已掌握的通用方法直接应用。无法确定做法、存在反例或需要项目专有信息时，先查对应技能或契约，再按问题读取参考文件。用户明确点名的技能须遵循。复用已读且仍适用的资料，避免递归加载整套技能。宿主无法发现内置技能时可直接读仓内原文，不建同名副本。
+- 测试遵循黑箱验证和分阶段验收。开发期轻量自检，缺陷用同一确定性用例证明修前失败和修后通过，整合后验证实际行为与调用方。禁止放宽断言、静默跳过或把零用例当通过。取舍与反例见 [test-quality](code/pl-studio-runtime/assets/skills/test-quality/SKILL.md)。
+- Flutter／FRB／Rust 跨层保持单一写入者、明确的资源释放和一致的数据交付。项目状态、生命周期或路由细节查 [flutter-frb-rust-design](.agents/skills/flutter-frb-rust-design/SKILL.md)。
+- 技能主文档写判断条件和关键约束，详细操作与示例放在本技能的 `references/`。引用其他技能时说明具体知识缺口。不要因命中关键词强制加载。
 
 | 任务语义 | 技能 |
 | --- | --- |
@@ -219,7 +117,7 @@ Rust 质量技能以 TGOSKits `4713bfc98f` 为迁移基线，经泛化后在本�
 
 ### 核心 crate
 
-crate 职责、依赖方向与禁止依赖的唯一权威源是 [Crate 边界](design/02-crates.md)。Studio 原运行时中独立子域已按单向 DAG 拆分为独立 crate：`pl-studio-protocol`（传输无关协议、DTO 与纯状态值对象）、`pl-acp-install`（受管 ACP 安装与准备）、`pl-studio-connectors`（渠道输出、平台端口与飞书协议/长连接）与 `pl-studio-migration`（现役 TOML 编解码与版本化格式迁移）。修改前按该边界确认契约所有者；需要调整边界时遵循前文架构演进规则。
+依赖方向与禁止依赖查[Crate 边界](design/02-crates.md)。产品逻辑归 Studio，`any-agent` 保持产品无关。
 
 ### 前端工程边界
 
@@ -235,7 +133,7 @@ crate 职责、依赖方向与禁止依赖的唯一权威源是 [Crate 边界](d
 
   ```powershell
   cargo fmt --all --check
-  cargo clippy --workspace --all-targets -- -D warnings
+  cargo clippy --locked --workspace --all-targets -- -D warnings
   cargo test --locked --workspace
   cargo xtask verify-client
   cargo xtask verify-gui
@@ -244,11 +142,6 @@ crate 职责、依赖方向与禁止依赖的唯一权威源是 [Crate 边界](d
 
 - 本地命令、MCP、LSP 与 ACP 通过 `pl-remote-helper` library 的 native Executor 创建业务进程，不要求 PATH 中存在监督 worker。SSH 使用与源码匹配的前台 `pl-remote-helper --stdio` server；桌面 xtask 将远端 server 资产作为 Flutter bundle 资源分发，不嵌入 bridge，不使用其他传输后备路径。
 
-- 不默认启用 `--all-features`。性能与真实外部服务观察按明确目标和授权显式选择，不将费用、凭据或机器敏感采样带入普通检查；不保留专项实验 example、永久截图脚本或第二套业务运行时。
-- 真实模型与 GUI 观察遵循统一实验方法，按边界选择载体；模拟通过不等于真实供应商兼容，人工结论独立记录，默认为待评审。
-- CI 的触发条件与作业以 [PR Quality Gate](.github/workflows/pr-quality.yml) 为准；它描述远端实际检查，不构成本地重复执行要求。GUI 人工观察与 live 模型观察是独立入口，模拟、单平台和真实供应商结果各有覆盖边界。
-- `cargo doc --workspace --all-features --no-deps` 为按需检查项，CI 不执行。
-
-- Flutter、Dart、GUI 和生成文件检查统一使用前文定义的项目命令入口；验收时结合 widget tree、窗口截图和日志判断结果。
-- `git diff --check` 可检查差异空白问题，不能代替内容、行为或权限范围的判断。
-- 检索本仓库源码时，不把 `.anywork/` 下的会话文件和其他工作树副本当作当前工作树的源码证据。
+- 按 [PR Quality Gate](.github/workflows/pr-quality.yml) 核对远端检查，本地按需选择。默认不开 `--all-features`，`cargo doc --locked --workspace --all-features --no-deps` 仅按需运行。`git diff --check` 只查空白。源码证据排除 `.anywork/` 会话文件与其他工作树副本。
+- 性能和真实外部服务观察须有明确目标和授权。普通检查不引入费用、凭据或机器敏感采样，不留专项实验 example、永久截图脚本或第二套运行时。
+- 模型与 GUI 分别按统一实验方法验收。前端沿用上文命令，结合 widget tree、窗口截图和日志。区分模拟、真实供应商与平台覆盖，单独记录人工结论，默认待评审。

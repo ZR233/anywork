@@ -17,9 +17,9 @@ Flutter／FRB／Rust 跨层分工与客户端写入责任使用 `flutter-frb-rus
 - 模块、可见性、依赖、feature 或宏问题可参考[模块与依赖](references/modules-and-dependencies.md)。
 - 设计与受影响消费者保持一致，不创建第二套登记表、错误体系或配置来源。这些关注点不是固定实施顺序。
 
-允许有意采用语义合适的公共依赖类型，并精确重导出、明确版本与类型身份责任；内部实现依赖继续隔离。这不改变 `pl-core` 的产品无关性和项目规定的禁止依赖。
+允许有意采用语义合适的公共依赖类型，并精确重导出、明确版本与类型身份责任；内部实现依赖继续隔离。这不改变 `any-agent` 的产品无关性和项目规定的禁止依赖。
 
-跨执行上下文的接口同时使用 `rust-concurrency-safety`；要求调用方维护内存安全前置条件的接口同时使用 `rust-unsafe-safety`。
+跨执行上下文的接口可查阅 `rust-concurrency-safety`；要求调用方维护内存安全前置条件的接口可查阅 `rust-unsafe-safety`。
 
 ## 验收
 

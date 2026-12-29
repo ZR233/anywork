@@ -40,7 +40,7 @@ pub use agent::definition::{
 pub use builtin_resources::{BuiltinResourceError, BuiltinResourcePolicy, BuiltinResources};
 pub use instruction::{
     AcpHostToolSlot, BackendKind, BuiltinRoleKey, ExplicitBaseOverride, InstructionCapabilities,
-    InstructionCatalog, InstructionDocument, RoleGuidanceSlot, StandalonePurpose,
+    InstructionCatalog, InstructionDocument, StandalonePurpose,
 };
 pub use studio::ComputerUseDetection;
 pub use studio::HostAttachmentAuthorization;

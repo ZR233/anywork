@@ -1,4 +1,4 @@
-schema_version = 1
+schema_version = 2
 
 [base]
 required = ["host-contract"]
@@ -14,8 +14,11 @@ chat-completions = ["tagged-channels"]
 gemini = ["tagged-channels"]
 
 [capability]
-delegation = ["delegation"]
 skills = ["skills-usage"]
+
+[capability.delegation]
+native = ["delegation", "native-delegation"]
+acp = ["delegation", "acp-delegation"]
 
 [role]
 "root:main" = ["role-main"]
@@ -25,10 +28,30 @@ explorer = ["role-explorer"]
 reviewer = ["role-reviewer"]
 worktree_executor = ["role-worktree-executor"]
 
-[role_guidance]
-main-native-skill = ["role-main-native-skill"]
-main-subagent-skill = ["role-main-subagent-skill"]
-main-communication-skill = ["role-main-communication-skill"]
+[[skill_guidance]]
+name = "downstep-rule"
+document = "skill-stepdown"
+scope = "default-base"
+
+[[skill_guidance]]
+name = "lsp-code-navigation"
+document = "skill-navigation"
+scope = "all"
+
+[[skill_guidance]]
+name = "test-quality"
+document = "skill-testing"
+scope = "all"
+
+[[skill_guidance]]
+name = "subagent-workflow"
+document = "role-main-subagent-skill"
+scope = "delegating-main"
+
+[[skill_guidance]]
+name = "project-communication"
+document = "role-main-communication-skill"
+scope = "main"
 
 [delegation]
 fast = ["delegation-common", "delegation-fast"]

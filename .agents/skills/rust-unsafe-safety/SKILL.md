@@ -11,7 +11,7 @@ description: 编写、修改、封装或审查 Rust unsafe、unsafe trait/impl�
 
 - 非安全边界可参考[契约与证明](references/contracts-and-proofs.md)。
 - FFI、FRB、系统 API、外部缓冲区、回调或资源句柄可参考[FFI 与外部边界](references/ffi-and-foreign-boundaries.md)。
-- 证明涉及同步、取消或跨线程共享：同时使用 `rust-concurrency-safety`。
+- 证明涉及同步、取消或跨线程共享：可查阅 `rust-concurrency-safety`。
 
 ## 责任与证明
 

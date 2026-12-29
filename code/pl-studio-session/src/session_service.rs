@@ -32,7 +32,7 @@ use pl_studio_storage::{
 };
 pub use prompt_submit::{
     NativeAttachmentBatch, NativeAttachmentPart, NativeAttachmentPreparation,
-    NativeAttachmentPublication, NativeAttachmentWrite, NativePromptHost,
+    NativeAttachmentPublication, NativeAttachmentWrite, NativePromptHost, PromptSkills,
 };
 use std::{future::Future, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;

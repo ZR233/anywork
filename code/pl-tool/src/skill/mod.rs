@@ -24,7 +24,7 @@ pub use provider::{
     SkillProvider, SkillProviderId, SkillProviderInvalidator, SkillProviderObservation,
     SkillProviderRegistration, SkillProviderRequest, SkillRegistry, SkillResourceBase,
     SkillSummary, SkillUserInvocationLoad, SkillWinnerSummary, discover_local_skills,
-    local_skill_registry,
+    local_skill_registry, user_skill_instruction,
 };
 pub use raw::{
     RawDocument, content_revision, read_raw_document_at, scan_raw_document_dirs,

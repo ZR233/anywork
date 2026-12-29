@@ -27,7 +27,7 @@ platforms: ["windows", "linux", "macos"]
 
 ## Project Writes
 
-糊来帮 self-learning and `skill_manage` write only to the current project skills directory:
+Runtime skill management writes only to the configured project skills directory, by default:
 
 ```text
 <workspace_root>/.agents/skills/
@@ -35,7 +35,7 @@ platforms: ["windows", "linux", "macos"]
 
 System, user, and external skills are read-only. To customize one, create a project skill with the same name or create a project-specific companion skill.
 
-This restriction concerns installed skill sources and runtime self-learning.
+This restriction concerns installed skill sources.
 When explicitly developing anywork's bundled skills in its source repository,
 edit the canonical `code/pl-studio-runtime/assets/skills/` assets through the
 repository workflow, not the installed system cache or `skill_manage`. Preserve
@@ -58,15 +58,19 @@ Use the current `studio.session-files` host fact for temporary scripts, intermed
 
 ## Editing Workflow
 
-1. Use `skills_list` to inspect existing skills.
-2. Use `skill_view` before editing a relevant existing skill.
+1. Discover candidates only when the exact name is unknown.
+2. Inspect the current target before editing. Reuse an up-to-date document already in context.
 3. Prefer `skill_manage` patch for small updates.
 4. Use full edit only when the skill needs substantial restructuring.
 5. Validate that frontmatter still has the same target name after any patch/edit.
 
 ## Quality Bar
 
-- Keep instructions operational and short.
+- Start with the established term, the expected outcome and what to check if uncertain.
+  Keep permissions, safety limits and mandatory outcomes visible. Link details by
+  decision or failure mode. Require lookup of missing project facts, never a blanket
+  prerequisite to read every related skill. Distinguish a recommendation from an
+  explicit user request.
 - Store project-specific lessons in project skills, not in system/user skills.
 - Do not capture one-off tasks, transient provider/tool failures, or private user preferences.
 - Mention related support files from `SKILL.md` so future agents know what to load.

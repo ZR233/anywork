@@ -172,7 +172,7 @@ mod tests {
     use crate::agent::catalog::BuiltinAgentCatalog;
     use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
     use crate::instruction::InstructionCapabilities;
-    use crate::instruction::{ModeInstructionProfile, RoleGuidanceSlot, load_builtin_catalog};
+    use crate::instruction::{ModeInstructionProfile, load_builtin_catalog};
     use pl_model::model::CatalogModel;
     use pl_tool::skill::{
         SkillCatalog, SkillInvocationPolicy, SkillMetadata, SkillProviderId, SkillResourceBase,
@@ -210,7 +210,13 @@ mod tests {
             .unwrap()
             .trusted_text()
         };
-        let names = ["project-communication", "subagent-workflow"];
+        let names = [
+            "project-communication",
+            "subagent-workflow",
+            "downstep-rule",
+            "lsp-code-navigation",
+            "test-quality",
+        ];
         let catalog = |model_invocable| SkillCatalog {
             project_dir: dir.path().join(".agents/skills"),
             skills: names
@@ -245,6 +251,8 @@ mod tests {
         assert!(!solo.contains(&preference));
         assert!(!solo.contains("`subagent-workflow`"));
         assert!(solo.contains("`project-communication`"));
+        assert!(solo.contains("Stepdown Rule"));
+        assert!(!solo.contains("A skill with explicit invocation policy"));
         for name in names {
             assert!(!user_only.contains(&format!("`{name}`")));
             assert!(model_invocable.contains(&format!("`{name}`")));
@@ -356,12 +364,10 @@ mod tests {
         let first = assemble(&empty);
         let second = assemble(&with_unrelated_skill);
         assert_eq!(first.trusted_text(), second.trusted_text());
-        assert!(
-            first
-                .base
-                .content
-                .ends_with(instructions.document("delegation").unwrap().body.as_ref())
-        );
+        let delegation = ["delegation", "native-delegation"]
+            .map(|name| instructions.document(name).unwrap().body.as_ref())
+            .join("\n\n");
+        assert!(first.base.content.ends_with(&delegation));
         let skill_block = first
             .developer
             .iter()
@@ -500,7 +506,6 @@ mod tests {
                 instructions: Some(config),
                 capabilities: InstructionCapabilities {
                     skills_enabled: true,
-                    main_native_skill: true,
                     non_interactive: true,
                     delegation_available: true,
                     ..Default::default()
@@ -532,6 +537,7 @@ mod tests {
                 channel,
                 general,
                 body("delegation"),
+                body("native-delegation"),
             ]
             .join("\n\n")
         };
@@ -556,7 +562,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 Kind::AgentDefinition,
-                Kind::RoleGuidance,
                 Kind::ModeDefinition,
                 Kind::DelegationPreference,
                 Kind::SessionInteractivity,
@@ -565,10 +570,6 @@ mod tests {
             ]
         );
         assert_eq!(configured.developer[0].content, agent.instructions());
-        assert_eq!(
-            configured.developer[1].content,
-            instructions.role_guidance_body(RoleGuidanceSlot::MainNativeSkill)
-        );
         let frozen = configured.developer.clone();
         assert!(configured.rebind_model_base(
             &instructions,

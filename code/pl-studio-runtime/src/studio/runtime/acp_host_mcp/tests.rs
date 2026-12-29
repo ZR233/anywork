@@ -21,18 +21,87 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         ..Default::default()
     };
     let catalog = crate::config::test_instructions();
-    let root_text = instruction_base(&catalog, &config, &root, ".", None, false);
-    let child_text = instruction_base(&catalog, &config, &child, ".", None, false);
+    let root_text = instruction_base(&catalog, &config, &root, ".", None, None);
+    let child_text = instruction_base(&catalog, &config, &child, ".", None, None);
     let root_role = "你是主智能体，担任架构师和项目负责人";
     assert!(root_text.contains(root_role));
     assert!(!child_text.contains(root_role));
     for text in [root_text, child_text] {
+        assert!(!text.contains("spawn_agent"));
+        assert!(!text.contains("## Automatic delegation"));
         assert!(text.contains("## 方案讨论、确认与执行"));
         assert!(text.contains("## ACP 协议差异"));
         assert!(!text.contains("## 工作过程与沟通"));
         assert!(text.contains("base override fixture"));
         assert!(text.ends_with("\n\ndeveloper fixture\n\nuser fixture"));
     }
+    let provider_id = pl_tool::skill::SkillProviderId::new("fixture")?;
+    let skills = pl_tool::skill::SkillCatalog {
+        project_dir: ".agents/skills".into(),
+        skills: [
+            "downstep-rule",
+            "project-communication",
+            "subagent-workflow",
+            "test-quality",
+        ]
+        .into_iter()
+        .map(|name| pl_tool::skill::SkillMetadata {
+            name: name.into(),
+            description: "untrusted project description".into(),
+            category: None,
+            platforms: Vec::new(),
+            source: pl_tool::skill::SkillSourceKind::Project,
+            path: name.into(),
+            provider_id: provider_id.clone(),
+            invocation: Default::default(),
+            resource_base: pl_tool::skill::SkillResourceBase::Directory { path: name.into() },
+        })
+        .collect(),
+        warnings: Vec::new(),
+        complete: true,
+    };
+    let automatic = crate::DelegationSettings {
+        mode: crate::DelegationMode::Automatic,
+        ..Default::default()
+    };
+    let with_override = instruction_base(
+        &catalog,
+        &config,
+        &root,
+        ".",
+        Some(&skills),
+        Some(automatic),
+    );
+    assert!(with_override.contains("## Automatic delegation"));
+    assert!(with_override.contains("spawn_agent"));
+    let fixed = instruction_base(
+        &catalog,
+        &config,
+        &root,
+        ".",
+        Some(&skills),
+        Some(Default::default()),
+    );
+    assert!(fixed.contains("spawn_agent"));
+    assert!(!fixed.contains("## Automatic delegation"));
+    assert!(!with_override.contains("Stepdown Rule"));
+    assert!(!with_override.contains("`downstep-rule`"));
+    assert!(with_override.contains("`project-communication`"));
+    assert!(with_override.contains("`subagent-workflow`"));
+    assert!(!with_override.contains("untrusted project description"));
+    let default_child = instruction_base(
+        &catalog,
+        &Default::default(),
+        &child,
+        ".",
+        Some(&skills),
+        None,
+    );
+    assert!(default_child.contains("Stepdown Rule"));
+    assert!(default_child.contains("`downstep-rule`"));
+    assert!(default_child.contains("`test-quality`"));
+    assert!(!default_child.contains("`project-communication`"));
+    assert!(!default_child.contains("`subagent-workflow`"));
     Ok(())
 }
 

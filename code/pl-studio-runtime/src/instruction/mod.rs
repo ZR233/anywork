@@ -17,7 +17,7 @@ mod types;
 pub use assembler::InstructionAssembler;
 pub use catalog::{
     AcpHostToolSlot, BackendKind, BuiltinRoleKey, InstructionCapabilities, InstructionCatalog,
-    InstructionDocument, RoleGuidanceSlot, StandalonePurpose,
+    InstructionDocument, StandalonePurpose,
 };
 #[cfg(test)]
 pub(crate) use catalog_tests::load_builtin_catalog;

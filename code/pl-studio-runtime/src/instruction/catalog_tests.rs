@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 
 use pl_model::protocol::WireApi;
 
-use super::{
-    BackendKind, BuiltinRoleKey, InstructionCapabilities, InstructionCatalog, StandalonePurpose,
-};
+use super::{BackendKind, InstructionCatalog, StandalonePurpose};
 
 fn builtin_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/instructions")
@@ -49,7 +47,8 @@ fn renders_base_and_standalone_from_the_validated_catalog_only() {
             body("native"),
             body("native-channels"),
             body("system"),
-            body("delegation")
+            body("delegation"),
+            body("native-delegation")
         ]
         .join("\n\n"),
     );
@@ -83,6 +82,29 @@ fn renders_base_and_standalone_from_the_validated_catalog_only() {
 }
 
 #[test]
+fn delegation_instructions_require_the_capability_and_match_the_backend() {
+    let catalog = load_builtin_catalog();
+    for (backend, expected, other) in [
+        (BackendKind::Native, "native-delegation", "acp-delegation"),
+        (BackendKind::Acp, "acp-delegation", "native-delegation"),
+    ] {
+        let solo = catalog.render_base(backend, None, None, false);
+        assert!(!solo.contains("spawn_agent"));
+        assert!(!solo.contains("agent_once"));
+        assert!(!solo.contains("mcp__server__tool"));
+        assert!(solo.contains("Stepdown Rule"));
+        let delegated = catalog.render_base(backend, None, None, true);
+        for name in ["delegation", expected] {
+            let block = catalog.document(name).unwrap().body.as_ref();
+            assert_eq!(delegated.matches(block).count(), 1);
+            assert!(!solo.contains(block));
+        }
+        assert!(delegated.contains("spawn_agent"));
+        assert!(!delegated.contains(catalog.document(other).unwrap().body.as_ref()));
+    }
+}
+
+#[test]
 fn automatic_delegation_keeps_the_same_workflow_before_each_model_preference() {
     use crate::DelegationPreference::{Balanced, Economy, Fast};
 
@@ -98,53 +120,6 @@ fn automatic_delegation_keeps_the_same_workflow_before_each_model_preference() {
             [body("delegation-common"), body(goal)].join("\n\n"),
         );
     }
-}
-
-#[test]
-fn role_guidance_follows_applicable_slots_in_order() {
-    let catalog = load_builtin_catalog();
-    let root = BuiltinRoleKey::RootMain.as_str();
-    let slots = [
-        "role-main-native-skill",
-        "role-main-subagent-skill",
-        "role-main-communication-skill",
-    ]
-    .map(|name| catalog.document(name).unwrap().body.as_ref());
-    let caps = InstructionCapabilities {
-        skills_enabled: true,
-        delegation_available: true,
-        main_native_skill: true,
-        main_subagent_skill: true,
-        main_communication_skill: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        catalog.render_role_guidance(BackendKind::Native, root, caps),
-        Some(slots.join("\n\n"))
-    );
-    assert_eq!(
-        catalog.render_role_guidance(BackendKind::Acp, root, caps),
-        Some(slots[1..].join("\n\n")),
-    );
-    assert_eq!(
-        catalog.render_role_guidance(
-            BackendKind::Native,
-            root,
-            InstructionCapabilities {
-                delegation_available: false,
-                ..caps
-            },
-        ),
-        Some([slots[0], slots[2]].join("\n\n")),
-    );
-    assert_eq!(
-        catalog.render_role_guidance(
-            BackendKind::Native,
-            BuiltinRoleKey::RootFeishu.as_str(),
-            caps
-        ),
-        None,
-    );
 }
 
 #[test]
@@ -188,7 +163,22 @@ fn rejects_invalid_manifests_before_rendering() {
     let manifest = dir.path().join("manifest.toml");
     let original = fs::read_to_string(&manifest).unwrap();
     for (old, new, diagnostic) in [
-        ("schema_version = 1", "schema_version = 2", "schema_version"),
+        ("schema_version = 2", "schema_version = 3", "schema_version"),
+        (
+            "name = \"downstep-rule\"",
+            "name = \"test-quality\"",
+            "duplicate skill guidance",
+        ),
+        (
+            "document = \"skill-stepdown\"",
+            "document = \"system\"",
+            "duplicate guidance document",
+        ),
+        (
+            r#"acp = ["delegation", "acp-delegation"]"#,
+            "acp = []",
+            "capability.delegation.acp must not be empty",
+        ),
         ("[base]", "[base]\nunknown = []", "unknown field"),
         ("\nacp = [\"acp\"]", "", "missing field"),
         (

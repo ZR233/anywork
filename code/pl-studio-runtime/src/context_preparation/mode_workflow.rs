@@ -43,7 +43,12 @@ pub(super) fn freeze_mode_for_turn(
         .turn_input
         .as_ref()
         .filter(|input| input.payload.format() == "pl.studio.prompt");
-    if root_prompt.is_some_and(|input| !matches!(input.payload.version(), 1..=3)) {
+    if root_prompt.is_some_and(|input| {
+        !matches!(
+            input.payload.version(),
+            1..=pl_studio_session::prompt_input::PROMPT_WITH_SKILLS_VERSION
+        )
+    }) {
         return Err(receipt_error(std::io::Error::other(
             "unsupported root prompt payload",
         )));

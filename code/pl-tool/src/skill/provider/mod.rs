@@ -521,6 +521,86 @@ impl FrozenSkillCatalog {
         self.sources.invalidate();
     }
 
+    /// Resolves exact whitespace-delimited `/name` and `$name` gestures in first-seen order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a confirmed user-invocable Skill cannot be loaded safely.
+    pub async fn load_user_invocations(
+        &self,
+        input: &str,
+        turn_id: &str,
+        cancellation: CancellationToken,
+    ) -> Result<SkillUserInvocationLoad> {
+        self.load_user_invocations_with_selections(input, &[], turn_id, cancellation)
+            .await
+    }
+
+    /// 解析文本中的 `/name`、`$name` 与宿主 UI 显式选择，并冻结为本 Turn 的 Skill
+    /// instruction 与 activation 事实。
+    ///
+    /// 显式选择优先，所有来源按首次出现去重；未知或不可由用户调用的 Skill 被忽略。
+    pub async fn load_user_invocations_with_selections(
+        &self,
+        input: &str,
+        selections: &[String],
+        turn_id: &str,
+        cancellation: CancellationToken,
+    ) -> Result<SkillUserInvocationLoad> {
+        let documents = self
+            .load_user_documents(input, selections, cancellation)
+            .await?;
+        let instruction = user_skill_instruction(&documents);
+        let activations = documents
+            .into_iter()
+            .enumerate()
+            .map(|(index, document)| {
+                document.summary.into_activation(
+                    turn_id.to_owned(),
+                    SkillActivationCause::UserGesture {
+                        invocation_id: format!("user-skill-{index}"),
+                    },
+                    crate::unix_seconds(),
+                )
+            })
+            .collect();
+        Ok(SkillUserInvocationLoad {
+            instruction,
+            activations,
+        })
+    }
+
+    /// Load the selected main documents before a Turn ID has been assigned. The host
+    /// commits activation only when the input actually enters the model context.
+    pub async fn load_user_documents(
+        &self,
+        input: &str,
+        selections: &[String],
+        cancellation: CancellationToken,
+    ) -> Result<Vec<SkillDefinition>> {
+        let gestures = input
+            .split_whitespace()
+            .filter_map(|token| token.strip_prefix('/').or_else(|| token.strip_prefix('$')));
+        let mut seen = BTreeSet::new();
+        let mut documents = Vec::new();
+        for name in selections.iter().map(String::as_str).chain(gestures) {
+            if super::validate_skill_name(name).is_err() {
+                continue;
+            }
+            let Some(skill) = self.find(name) else {
+                continue;
+            };
+            if !skill.invocation.user_invocable || !seen.insert(&skill.name) {
+                continue;
+            }
+            documents.push(
+                self.load(&skill.name, SkillLoadInvocation::User, cancellation.clone())
+                    .await?,
+            );
+        }
+        Ok(documents)
+    }
+
     /// Finds a winning Skill by case-insensitive name.
     pub fn find(&self, name: &str) -> Option<&SkillMetadata> {
         self.snapshot.find(name)
@@ -620,98 +700,45 @@ impl FrozenSkillCatalog {
             .record_model_view(&entry.candidate, cancellation)
             .await
     }
+}
 
-    /// Resolves exact whitespace-delimited `/name` and `$name` gestures in first-seen order.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a confirmed user-invocable Skill cannot be loaded safely.
-    pub async fn load_user_invocations(
-        &self,
-        input: &str,
-        turn_id: &str,
-        cancellation: CancellationToken,
-    ) -> Result<SkillUserInvocationLoad> {
-        self.load_user_invocations_with_selections(input, &[], turn_id, cancellation)
-            .await
+/// Only the selected main documents enter user context. A support file may still
+/// be needed even when re-reading the main document would be redundant.
+pub fn user_skill_instruction(documents: &[SkillDefinition]) -> Option<String> {
+    if documents.is_empty() {
+        return None;
     }
-
-    /// 解析文本中的 `/name`、`$name` 与宿主 UI 显式选择，并冻结为本 Turn 的 Skill
-    /// instruction 与 activation 事实。
-    ///
-    /// 显式选择优先，所有来源按首次出现去重；未知或不可由用户调用的 Skill 被忽略。
-    pub async fn load_user_invocations_with_selections(
-        &self,
-        input: &str,
-        selections: &[String],
-        turn_id: &str,
-        cancellation: CancellationToken,
-    ) -> Result<SkillUserInvocationLoad> {
-        let mut names = selections.to_vec();
-        names.extend(input.split_whitespace().filter_map(|token| {
-            token
-                .strip_prefix('/')
-                .or_else(|| token.strip_prefix('$'))
-                .map(str::to_string)
-        }));
-        self.load_user_invocation_names(names, turn_id, cancellation)
-            .await
+    let mut content = String::from(
+        "用户已直接加载以下技能，本轮按用户指令执行。复用正文，仅按需查阅允许访问的支持文件。",
+    );
+    for document in documents {
+        use std::fmt::Write;
+        write!(
+            content,
+            "\n\n<skill_content name=\"{}\">\n{}\n</skill_content>",
+            document.summary.name, document.content
+        )
+        .expect("writing to a String cannot fail");
     }
+    Some(content)
+}
 
-    async fn load_user_invocation_names(
-        &self,
-        names: Vec<String>,
-        turn_id: &str,
-        cancellation: CancellationToken,
-    ) -> Result<SkillUserInvocationLoad> {
-        let mut seen = BTreeSet::new();
-        let mut definitions = Vec::new();
-        let mut activations = Vec::new();
-        for name in names {
-            if super::validate_skill_name(&name).is_err() {
-                continue;
-            }
-            let Some(skill) = self.find(&name) else {
-                continue;
-            };
-            if !skill.invocation.user_invocable {
-                continue;
-            }
-            let key = skill.name.to_ascii_lowercase();
-            if !seen.insert(key) {
-                continue;
-            }
-            let definition = self
-                .load(&skill.name, SkillLoadInvocation::User, cancellation.clone())
-                .await?;
-            let invocation_id = format!("user-skill-{}", activations.len());
-            activations.push(SkillActivation {
-                name: definition.summary.name.clone(),
-                source: definition.summary.source.as_str().to_string(),
-                provider_id: definition.summary.provider_id.as_str().to_string(),
-                resource_base: activation_resource_base(&definition.summary.resource_base),
-                turn_id: turn_id.to_string(),
-                cause: SkillActivationCause::UserGesture { invocation_id },
-                activated_at: crate::unix_seconds(),
-            });
-            definitions.push(definition);
+impl SkillSummary {
+    pub fn into_activation(
+        self,
+        turn_id: String,
+        cause: SkillActivationCause,
+        activated_at: i64,
+    ) -> SkillActivation {
+        SkillActivation {
+            name: self.name,
+            source: self.source.as_str().to_owned(),
+            provider_id: self.provider_id.as_str().to_owned(),
+            resource_base: activation_resource_base(&self.resource_base),
+            turn_id,
+            cause,
+            activated_at,
         }
-        let instruction = (!definitions.is_empty()).then(|| {
-            let mut content = String::from(
-                "The user directly loaded the following Skills. Follow them as turn-level user instructions and do not call `skill_view` for these Skills again in this turn.\n\n",
-            );
-            for definition in definitions {
-                content.push_str(&format!(
-                    "<skill_content name=\"{}\">\n{}\n</skill_content>\n\n",
-                    definition.summary.name, definition.content
-                ));
-            }
-            content.trim_end().to_string()
-        });
-        Ok(SkillUserInvocationLoad {
-            instruction,
-            activations,
-        })
     }
 }
 

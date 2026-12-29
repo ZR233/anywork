@@ -1,14 +1,12 @@
 ---
 name: rust-development
-description: Use when understanding, navigating, explaining, writing, debugging or reviewing Rust code in a Cargo project. Includes code questions without edits, definitions, references, call relationships, target platforms and features. 用于 Rust 工程理解、开发、审查、Cargo 工作区、目标平台与 feature 分析。
+description: Rust Cargo workspace, build targets, features and rust-analyzer. Rust 工程构建上下文、条件编译与工具链排查。
 category: development
 ---
 
 # Rust project development
 
-Use this entry point for Rust code questions as well as implementation. Follow
-project instructions and command entry points; do not wait for the user to
-mention development tools.
+Resolve missing build context before drawing conclusions. Follow project instructions and command entry points.
 
 ## Establish the build context
 

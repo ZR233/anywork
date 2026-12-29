@@ -19,6 +19,8 @@ use pl_model::{
     },
 };
 
+use pl_tool::skill::SKILL_VIEW_EXTENSION_FORMAT as SKILL_VIEW_FORMAT;
+
 use crate::instruction::{InstructionCatalog, StandalonePurpose};
 
 use super::checkpoint_recovery::{
@@ -41,12 +43,6 @@ fn policy(instructions: &InstructionCatalog) -> ThreadCompactionOptions {
         max_output_tokens: None,
     }
 }
-
-/// Thread-scoped activation record format written by the Skill tool's main-document load.
-///
-/// The runtime snapshot derives `activeSkills` from exactly the extensions carrying this format,
-/// so clearing that set is the only way to empty the current Skill collection.
-const SKILL_VIEW_FORMAT: &str = "pl.tool.skill-view";
 
 #[cfg(test)]
 pub(crate) fn preparer(
@@ -113,14 +109,31 @@ impl ContextPreparationHook for StudioCompaction {
         inputs: &[&any_agent::thread::input::InputRecord],
         extensions: &BTreeMap<String, ExtensionRecord>,
     ) -> Result<Vec<ExtensionMutation>, ModelError> {
-        crate::studio::runtime::session_references::consume_grants(
+        let mut writes = crate::studio::runtime::session_references::consume_grants(
             turn_id,
             inputs,
             extensions,
             self.modes.is_some()
                 && !extensions.contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
         )
-        .map_err(|error| receipt_error(std::io::Error::other(error)))
+        .map_err(|error| receipt_error(std::io::Error::other(error)))?;
+        // Inputs arrive in admission order. A single commit may consume several
+        // messages; stage only the latest receipt for each extension key.
+        let mut loaded = BTreeMap::new();
+        for input in inputs {
+            for skill in pl_studio_session::prompt_input::decode_user_skills(&input.input.payload)
+                .map_err(|error| receipt_error(std::io::Error::other(error)))?
+            {
+                loaded.insert(skill.name.to_ascii_lowercase(), skill);
+            }
+        }
+        for skill in loaded.into_values() {
+            writes.push(
+                pl_tool::skill::skill_activation_write(&skill, extensions)
+                    .map_err(receipt_error)?,
+            );
+        }
+        Ok(writes)
     }
 
     fn rebase_compaction(

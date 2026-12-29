@@ -1,6 +1,6 @@
 ---
 name: lsp-code-navigation
-description: Use for complex project development, code understanding, review, architecture analysis, symbol definitions, references, inferred types, implementations, call relationships and diagnostics; prepare and verify language servers when needed. 用于大型项目开发、代码理解与审查、架构分析、符号定位、类型查询、调用链分析、语言服务配置及故障排查。
+description: LSP server setup, semantic queries and incomplete results. 语言服务配置、定义与引用、调用链和诊断结果排查。
 category: development
 ---
 
@@ -18,19 +18,19 @@ demonstration query.
 2. Reuse known tools and healthy servers. If needed, discover tools by the ID
    fragment `lsp` and inspect `lsp_status`. An empty server list may mean setup
    is needed.
-3. If configuration is missing, failed or mismatched, read
-   [setup](references/setup.md). Verify project loading and the installed
-   execution-side server, read the `studio-config` skill and its LSP reference,
-   and prepare the minimal authorized workspace configuration. If a suitable
-   server is already initializing, observe it instead of restarting it.
+3. For absent, broken or mismatched setup, verify project loading and the
+   execution-side server. For unfamiliar setup steps see [setup](references/setup.md).
+   Before editing, obtain missing anywork-specific fields and scope rules from
+   `studio-config`, file `references/lsp.md`. Reuse valid configuration
+   evidence. Observe a suitable initializing server instead of restarting it.
 4. If only status was available, discover `lsp` tools again after readiness.
    Check the advertised capabilities and query schema. Operations like
    `hover` are not tool IDs. If discovery lags, continue independent work
    before retrying.
 5. Perform a meaningful query (definition, hover/type, references,
    implementation, call hierarchy or diagnostics) at the intended symbol or file.
-   Verify the result against the project, build context and source. Read
-   [query](references/query.md) for exact-position and diagnostic workflows.
+   Verify the result against the project, build context and source. If positions
+   or diagnostic timing are unclear, see [query](references/query.md).
    Configuration, readiness, discovery and a meaningful result are distinct
    evidence; none of the first three proves semantic success.
 

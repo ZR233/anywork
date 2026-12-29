@@ -18,54 +18,50 @@ use crate::{
     },
 };
 
-async fn discover(
-    workspace: &Path,
-    sources: Vec<SkillDirectorySource>,
-) -> anyhow::Result<Arc<FrozenSkillCatalog>> {
-    let registry = SkillRegistry::new();
-    let _provider = registry.register(Arc::new(FileSystemSkillProvider::from_directories(
-        "fixture-files",
-        sources,
-    )?))?;
-    let catalog = registry
-        .discover(SkillProviderRequest {
-            workspace_root: workspace.to_path_buf(),
-            config: SkillsConfig::default(),
-            system_dir: None,
-            cancellation: CancellationToken::new(),
-        })
-        .await?;
-    Ok(Arc::new(catalog))
-}
-
-fn write_skill(dir: &Path, name: &str, description: &str, extra: &str) -> anyhow::Result<()> {
-    fs::create_dir_all(dir)?;
-    fs::write(
-        dir.join("SKILL.md"),
-        format!(
-            "---\nname: {name}\ndescription: {description}\n{extra}---\n{text}\n",
-            text = description
-        ),
+#[tokio::test]
+async fn explicit_load_respects_token_boundaries_policy_and_frozen_winner() -> anyhow::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path().join("project-skills");
+    let system = workspace.path().join("system-skills");
+    write_skill(
+        &root.join("alpha"),
+        "alpha",
+        "project body",
+        "disable-model-invocation: true\n",
     )?;
-    Ok(())
-}
-
-async fn call(
-    tool: &ThreadSkillTool,
-    input: Value,
-    cancellation: CancellationToken,
-) -> Result<ToolOutput, ToolError> {
-    tool.execute(
-        OpaquePayload::new("application/json", 1, input.to_string()).unwrap(),
-        WorkspaceInvocation {
-            owner_id: "skill-tool-fixture".into(),
-            call_id: "skill-tool-call".into(),
-            cancellation,
-            grant: Default::default(),
-            tasks: None,
-        },
+    write_skill(&system.join("alpha"), "alpha", "shadowed body", "")?;
+    write_skill(&root.join("beta"), "beta", "second body", "")?;
+    write_skill(
+        &root.join("blocked"),
+        "blocked",
+        "blocked body",
+        "user-invocable: false\n",
+    )?;
+    let catalog = discover(
+        workspace.path(),
+        vec![
+            SkillDirectorySource::new(&root, SkillSourceKind::Project),
+            SkillDirectorySource::new(&system, SkillSourceKind::System),
+        ],
     )
-    .await
+    .await?;
+    let load = |text| catalog.load_user_invocations(text, "turn", CancellationToken::new());
+    let plain = load("alpha x$alpha /alpha/ $alpha, `$alpha` $missing /blocked").await?;
+    assert!(plain.instruction.is_none() && plain.activations.is_empty());
+    let direct = load("use $beta\n/alpha\t$alpha /beta").await?;
+    let names: Vec<_> = direct.activations.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["beta", "alpha"]);
+    let body = direct.instruction.expect("explicit documents");
+    assert_eq!(body.matches("<skill_content ").count(), 2);
+    assert_eq!(body.matches("\nproject body\n").count(), 1);
+    assert_eq!(body.matches("\nsecond body\n").count(), 1);
+    assert!(!body.contains("shadowed body"));
+    fs::remove_file(root.join("alpha/SKILL.md"))?;
+    assert!(
+        load("$beta $alpha").await.is_err(),
+        "do not fall back or submit a partial load"
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -228,6 +224,13 @@ async fn mapped_outputs_use_visible_location_but_reads_use_frozen_provider() -> 
             path: visible.into()
         }
     );
+    let legacy = OpaquePayload::new(payload.format(), 1, loaded.data().unwrap().to_string())?;
+    assert_eq!(saved_skill_document(&legacy)?, Some(restored));
+    assert!(
+        serde_json::from_str::<Value>(payload.content())?
+            .get("content")
+            .is_none()
+    );
     let unknown_version =
         OpaquePayload::new(payload.format(), payload.version() + 1, payload.content())?;
     assert!(saved_skill_document(&unknown_version).is_err());
@@ -323,4 +326,54 @@ async fn incomplete_discovery_never_admits_fixed_or_dynamic_calls() -> anyhow::R
         );
     }
     Ok(())
+}
+
+async fn discover(
+    workspace: &Path,
+    sources: Vec<SkillDirectorySource>,
+) -> anyhow::Result<Arc<FrozenSkillCatalog>> {
+    let registry = SkillRegistry::new();
+    let _provider = registry.register(Arc::new(FileSystemSkillProvider::from_directories(
+        "fixture-files",
+        sources,
+    )?))?;
+    let catalog = registry
+        .discover(SkillProviderRequest {
+            workspace_root: workspace.to_path_buf(),
+            config: SkillsConfig::default(),
+            system_dir: None,
+            cancellation: CancellationToken::new(),
+        })
+        .await?;
+    Ok(Arc::new(catalog))
+}
+
+fn write_skill(dir: &Path, name: &str, description: &str, extra: &str) -> anyhow::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\nname: {name}\ndescription: {description}\n{extra}---\n{text}\n",
+            text = description
+        ),
+    )?;
+    Ok(())
+}
+
+async fn call(
+    tool: &ThreadSkillTool,
+    input: Value,
+    cancellation: CancellationToken,
+) -> Result<ToolOutput, ToolError> {
+    tool.execute(
+        OpaquePayload::new("application/json", 1, input.to_string()).unwrap(),
+        WorkspaceInvocation {
+            owner_id: "skill-tool-fixture".into(),
+            call_id: "skill-tool-call".into(),
+            cancellation,
+            grant: Default::default(),
+            tasks: None,
+        },
+    )
+    .await
 }

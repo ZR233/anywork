@@ -1,0 +1,8 @@
+{
+  "id": "stepdown-orders",
+  "title": "订单导入与汇总",
+  "description": "在单文件订单导入中区分业务验收与函数排列，观察默认编码规则是否生效。",
+  "language": "rust",
+  "seedCheckCommand": ["cargo", "test", "--offline"],
+  "oracleCommand": ["cargo", "test", "--offline", "--test", "orders"]
+}

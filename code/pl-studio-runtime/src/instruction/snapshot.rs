@@ -3,9 +3,9 @@ use any_agent::context::OpaquePayload;
 use pl_model::protocol::WireApi;
 
 use super::{
-    AgentInstructionShape, BackendKind, InstructionBlock, InstructionCapabilities,
-    InstructionCatalog, InstructionSnapshot, InstructionSource, InstructionSourceKind,
-    SNAPSHOT_FORMAT, SNAPSHOT_VERSION,
+    AgentInstructionShape, InstructionBlock, InstructionCapabilities, InstructionCatalog,
+    InstructionSnapshot, InstructionSource, InstructionSourceKind, SNAPSHOT_FORMAT,
+    SNAPSHOT_VERSION,
 };
 use crate::agent::definition::{
     AgentDefinitionOrigin, AgentDefinitionScope, AgentUsageBinding, usage_binding_matches_scope,
@@ -45,6 +45,28 @@ pub(crate) fn encode_snapshot(snapshot: &InstructionSnapshot) -> Result<OpaquePa
 }
 
 impl InstructionSnapshot {
+    pub(crate) fn reconcile_native_tools(
+        &mut self,
+        catalog: &InstructionCatalog,
+        model_template: &str,
+        protocol: WireApi,
+        capabilities: InstructionCapabilities<'_>,
+        delegation: Option<crate::DelegationSettings>,
+    ) {
+        self.rebind_model_base(
+            catalog,
+            model_template,
+            protocol,
+            capabilities.delegation_available,
+        );
+        let preference = delegation.and_then(|selection| {
+            crate::studio::delegation::preference_prompt(selection, |preference| {
+                catalog.delegation_preference(preference)
+            })
+        });
+        self.apply_capability_instructions(catalog, capabilities, preference.as_deref());
+    }
+
     /// Re-renders the Native base using the frozen host settings and the current model binding.
     /// The return value tracks changes to the base block, not metadata-only changes.
     pub(crate) fn rebind_model_base(
@@ -75,7 +97,7 @@ impl InstructionSnapshot {
     pub(super) fn apply_capability_instructions(
         &mut self,
         catalog: &InstructionCatalog,
-        capabilities: InstructionCapabilities,
+        capabilities: InstructionCapabilities<'_>,
         delegation_preference: Option<&str>,
     ) {
         use InstructionSourceKind::*;
@@ -87,8 +109,7 @@ impl InstructionSnapshot {
         });
         if !self.base_meta.legacy_role_guidance
             && self.agent.origin == AgentDefinitionOrigin::Builtin
-            && let Some(body) =
-                catalog.render_role_guidance(BackendKind::Native, &self.agent.id, capabilities)
+            && let Some(body) = catalog.render_role_guidance(&self.agent.id, capabilities)
         {
             self.insert_after(&[AgentDefinition], RoleGuidance, "role guidance", body);
         }
@@ -113,7 +134,7 @@ impl InstructionSnapshot {
                 ],
                 Skills,
                 "skills",
-                catalog.skills_usage(),
+                catalog.render_skills(capabilities, self.base.source.kind == BuiltInBase),
             );
         }
     }
@@ -137,28 +158,6 @@ impl InstructionSnapshot {
                 content: body,
             },
         );
-    }
-
-    pub(crate) fn reconcile_native_tools(
-        &mut self,
-        catalog: &InstructionCatalog,
-        model_template: &str,
-        protocol: WireApi,
-        capabilities: InstructionCapabilities,
-        delegation: Option<crate::DelegationSettings>,
-    ) {
-        self.rebind_model_base(
-            catalog,
-            model_template,
-            protocol,
-            capabilities.delegation_available,
-        );
-        let preference = delegation.and_then(|selection| {
-            crate::studio::delegation::preference_prompt(selection, |preference| {
-                catalog.delegation_preference(preference)
-            })
-        });
-        self.apply_capability_instructions(catalog, capabilities, preference.as_deref());
     }
 }
 

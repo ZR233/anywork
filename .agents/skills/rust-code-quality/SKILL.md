@@ -11,9 +11,9 @@ description: 编写、修改、重构、调试或审查 Rust 代码时使用。�
 
 - 实现与表达问题可参考[实现与表达](references/implementation.md)。
 - 运行时失败、错误传播与验证证据可参考[错误与验证](references/errors-and-validation.md)。
-- 公共或共享接口、类型、错误、模块、依赖或宏：使用 `rust-api-design`。
-- 锁、原子、异步任务、回调、共享状态或资源关闭：使用 `rust-concurrency-safety`。
-- `unsafe`、裸指针、FFI 或手工线程安全实现：使用 `rust-unsafe-safety`。
+- 公共或共享接口、类型、错误、模块、依赖或宏：可查阅 `rust-api-design`。
+- 锁、原子、异步任务、回调、共享状态或资源关闭：可查阅 `rust-concurrency-safety`。
+- `unsafe`、裸指针、FFI 或手工线程安全实现：可查阅 `rust-unsafe-safety`。
 
 ## 工作方式
 

@@ -9,7 +9,7 @@ use pl_studio_session::{
     composer_staging::Operation,
     session_service::{
         NativeAttachmentBatch, NativeAttachmentPart, NativeAttachmentPreparation,
-        NativeAttachmentPublication, NativeAttachmentWrite, NativePromptHost,
+        NativeAttachmentPublication, NativeAttachmentWrite, NativePromptHost, PromptSkills,
     },
 };
 use pl_studio_storage::{
@@ -73,13 +73,40 @@ impl NativePromptHost for NativePromptAdapter {
         }))
     }
 
-    fn skill_suggestions(
-        &self,
-        thread_id: &str,
-        text: &str,
-        thread: &ThreadSnapshot,
-    ) -> Option<String> {
-        self.factory.skill_suggestions(thread_id, text, thread)
+    fn prepare_prompt_skills<'a>(
+        &'a self,
+        thread_id: &'a str,
+        text: &'a str,
+        thread: &'a ThreadSnapshot,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<PromptSkills>> {
+        Box::pin(async move {
+            let Some(catalog) = self
+                .factory
+                .binding_snapshot(thread_id)
+                .and_then(|b| b.catalog)
+            else {
+                return Ok(PromptSkills::default());
+            };
+            let documents = catalog.load_user_documents(text, &[], cancel).await?;
+            let mut loaded: Vec<_> = documents.iter().map(|d| d.summary.name.clone()).collect();
+            for record in thread.extensions.values().filter(|record| {
+                record.payload.format() == pl_tool::skill::SKILL_VIEW_EXTENSION_FORMAT
+            }) {
+                if let Some(skill) = pl_tool::skill::saved_skill_document(&record.payload)? {
+                    loaded.push(skill.name);
+                }
+            }
+            let suggestions = pl_tool::skill::build_skill_suggestions_from_catalog(
+                catalog.snapshot(),
+                text,
+                &loaded,
+            );
+            Ok(PromptSkills {
+                documents,
+                suggestions,
+            })
+        })
     }
 }
 

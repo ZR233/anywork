@@ -118,9 +118,9 @@ are sources for particular servers, not the product's supported-language list:
 
 Do not transpose one server's arguments, project markers or settings onto another.
 The product does not automatically install servers. Install components only within
-authorization. For the common project-loading and semantic acceptance workflow,
-follow `lsp-code-navigation` (reuse it if already loaded); a saved document and
-a successful handshake are separate from resolving the target project.
+authorization. Verify a semantic query against the intended project even after a
+successful handshake. Consult `lsp-code-navigation` if project loading, symbol
+positions or the meaning of a result are unclear.
 
 ## Initialization options and settings
 

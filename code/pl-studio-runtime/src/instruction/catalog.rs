@@ -54,13 +54,6 @@ impl BuiltinRoleKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RoleGuidanceSlot {
-    MainNativeSkill,
-    MainSubagentSkill,
-    MainCommunicationSkill,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StandalonePurpose {
     Compaction,
     PermissionReview,
@@ -75,34 +68,25 @@ pub enum AcpHostToolSlot {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InstructionCapabilities {
+pub struct InstructionCapabilities<'a> {
     pub delegation_available: bool,
     pub skills_enabled: bool,
-    pub main_native_skill: bool,
-    pub main_subagent_skill: bool,
-    pub main_communication_skill: bool,
+    /// Only lookup eligibility by exact name. No catalog text is trusted guidance.
+    pub skills: Option<&'a pl_tool::skill::SkillCatalog>,
     pub non_interactive: bool,
 }
 
-impl InstructionCapabilities {
+impl<'a> InstructionCapabilities<'a> {
     pub(crate) fn for_native(
         has_tool: impl Fn(&str) -> bool,
-        catalog: Option<&pl_tool::skill::SkillCatalog>,
+        catalog: Option<&'a pl_tool::skill::SkillCatalog>,
         non_interactive: bool,
     ) -> Self {
         let skills_enabled = has_tool("skill_view") && has_tool("skills_list");
-        let model_can_invoke = |name: &str| {
-            skills_enabled
-                && catalog
-                    .and_then(|catalog| catalog.find(name))
-                    .is_some_and(|skill| skill.invocation.model_invocable)
-        };
         Self {
             delegation_available: has_tool("spawn_agent"),
             skills_enabled,
-            main_native_skill: skills_enabled,
-            main_subagent_skill: model_can_invoke("subagent-workflow"),
-            main_communication_skill: model_can_invoke("project-communication"),
+            skills: catalog,
             non_interactive,
         }
     }
@@ -137,11 +121,11 @@ impl InstructionCatalog {
             .map_err(|error| load_error(&manifest_path, error))?;
         let manifest: InstructionManifest =
             toml::from_str(&raw).map_err(|error| load_error(&manifest_path, error))?;
-        if manifest.schema_version != 1 {
+        if manifest.schema_version != 2 {
             return Err(load_error(
                 &manifest_path,
                 format_args!(
-                    "unsupported schema_version {}; expected 1",
+                    "unsupported schema_version {}; expected 2",
                     manifest.schema_version
                 ),
             ));
@@ -232,7 +216,7 @@ impl InstructionCatalog {
             &[]
         };
         let delegation: &[String] = if delegation_available {
-            &manifest.capability.delegation
+            manifest.capability.delegation.for_backend(backend)
         } else {
             &[]
         };
@@ -242,10 +226,7 @@ impl InstructionCatalog {
             .base
             .required
             .iter()
-            .chain(match backend {
-                BackendKind::Native => &manifest.backend.native,
-                BackendKind::Acp => &manifest.backend.acp,
-            })
+            .chain(manifest.backend.for_backend(backend))
             .chain(protocol)
             .chain(default)
             .filter(|name| seen.insert(name.as_str()))
@@ -277,48 +258,64 @@ impl InstructionCatalog {
         })
     }
 
-    pub fn role_guidance_body(&self, slot: RoleGuidanceSlot) -> String {
-        self.render(self.role_guidance_documents(slot))
-    }
-
-    pub fn render_role_guidance(
+    pub(crate) fn render_role_guidance(
         &self,
-        backend: BackendKind,
         role_id: &str,
-        caps: InstructionCapabilities,
+        caps: InstructionCapabilities<'_>,
     ) -> Option<String> {
         if BuiltinRoleKey::from_agent_id(role_id) != Some(BuiltinRoleKey::RootMain) {
             return None;
         }
-        let slots = [
-            (
-                backend == BackendKind::Native && caps.main_native_skill,
-                RoleGuidanceSlot::MainNativeSkill,
-            ),
-            (
-                caps.delegation_available && caps.skills_enabled && caps.main_subagent_skill,
-                RoleGuidanceSlot::MainSubagentSkill,
-            ),
-            (
-                caps.skills_enabled && caps.main_communication_skill,
-                RoleGuidanceSlot::MainCommunicationSkill,
-            ),
-        ];
-        let documents: Vec<_> = slots
-            .into_iter()
-            .filter(|(enabled, _)| *enabled)
-            .flat_map(|(_, slot)| self.role_guidance_documents(slot))
-            .collect();
-        (!documents.is_empty()).then(|| self.render(documents))
+        let text = self.skill_hints(caps, |scope| match scope {
+            HintScope::Main => true,
+            HintScope::DelegatingMain => caps.delegation_available,
+            _ => false,
+        });
+        (!text.is_empty()).then_some(text)
     }
 
-    fn role_guidance_documents(&self, slot: RoleGuidanceSlot) -> &[String] {
-        let guidance = &self.manifest.role_guidance;
-        match slot {
-            RoleGuidanceSlot::MainNativeSkill => &guidance.main_native_skill,
-            RoleGuidanceSlot::MainSubagentSkill => &guidance.main_subagent_skill,
-            RoleGuidanceSlot::MainCommunicationSkill => &guidance.main_communication_skill,
+    pub(crate) fn render_skills(
+        &self,
+        caps: InstructionCapabilities<'_>,
+        default_base: bool,
+    ) -> String {
+        if !caps.skills_enabled {
+            return String::new();
         }
+        let mut text = self.skills_usage();
+        let hints = self.skill_hints(caps, |scope| match scope {
+            HintScope::All => true,
+            HintScope::DefaultBase => default_base,
+            _ => false,
+        });
+        super::append_instruction(&mut text, &hints);
+        text
+    }
+
+    pub fn skills_usage(&self) -> String {
+        self.render(&self.manifest.capability.skills)
+    }
+
+    fn skill_hints(
+        &self,
+        caps: InstructionCapabilities<'_>,
+        applies: impl Fn(HintScope) -> bool,
+    ) -> String {
+        let Some(skills) = caps.skills.filter(|_| caps.skills_enabled) else {
+            return String::new();
+        };
+        self.render(
+            self.manifest
+                .skill_guidance
+                .iter()
+                .filter(|hint| {
+                    applies(hint.scope)
+                        && skills
+                            .find(&hint.name)
+                            .is_some_and(|skill| skill.invocation.model_invocable)
+                })
+                .map(|hint| &hint.document),
+        )
     }
 
     pub fn delegation_preference(&self, pref: DelegationPreference) -> String {
@@ -336,10 +333,6 @@ impl InstructionCatalog {
 
     pub fn session_non_interactive(&self) -> String {
         self.render(&self.manifest.session.non_interactive)
-    }
-
-    pub fn skills_usage(&self) -> String {
-        self.render(&self.manifest.capability.skills)
     }
 
     pub fn acp_host_tool(&self, slot: AcpHostToolSlot) -> String {
@@ -413,7 +406,7 @@ struct InstructionManifest {
     protocol: ProtocolSlots,
     capability: CapabilitySlots,
     role: RoleSlots,
-    role_guidance: RoleGuidanceSlots,
+    skill_guidance: Vec<SkillHint>,
     delegation: DelegationSlots,
     mode: ModeSlots,
     session: SessionSlots,
@@ -428,20 +421,7 @@ impl InstructionManifest {
         let base = [
             ("base.required", &self.base.required),
             ("base.default", &self.base.default),
-            ("capability.delegation", &self.capability.delegation),
             ("capability.skills", &self.capability.skills),
-            (
-                "role_guidance.main-native-skill",
-                &self.role_guidance.main_native_skill,
-            ),
-            (
-                "role_guidance.main-subagent-skill",
-                &self.role_guidance.main_subagent_skill,
-            ),
-            (
-                "role_guidance.main-communication-skill",
-                &self.role_guidance.main_communication_skill,
-            ),
             ("mode.mode.auto", &self.mode.auto),
             ("session.non-interactive", &self.session.non_interactive),
             ("acp_host.run-code", &self.acp_host.run_code),
@@ -456,6 +436,16 @@ impl InstructionManifest {
                     ("backend.native", &self.backend.native),
                     ("backend.acp", &self.backend.acp),
                 ][..],
+            ),
+            (
+                "capability.delegation",
+                &[
+                    (
+                        "capability.delegation.native",
+                        &self.capability.delegation.native,
+                    ),
+                    ("capability.delegation.acp", &self.capability.delegation.acp),
+                ],
             ),
             (
                 "protocol",
@@ -522,6 +512,19 @@ impl InstructionManifest {
                 }
             }
         }
+        let mut skills = BTreeSet::new();
+        for hint in &self.skill_guidance {
+            pl_tool::skill::validate_skill_name(&hint.name).map_err(|error| error.to_string())?;
+            if !skills.insert(hint.name.to_ascii_lowercase()) {
+                return Err(format!("duplicate skill guidance for {}", hint.name));
+            }
+            if references
+                .insert(hint.document.as_str(), ("skill_guidance", "skill_guidance"))
+                .is_some()
+            {
+                return Err(format!("duplicate guidance document {}", hint.document));
+            }
+        }
         Ok(references.into_keys().collect())
     }
 }
@@ -540,6 +543,15 @@ struct BackendSlots {
     acp: Vec<String>,
 }
 
+impl BackendSlots {
+    fn for_backend(&self, backend: BackendKind) -> &[String] {
+        match backend {
+            BackendKind::Native => &self.native,
+            BackendKind::Acp => &self.acp,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct ProtocolSlots {
@@ -551,7 +563,7 @@ struct ProtocolSlots {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CapabilitySlots {
-    delegation: Vec<String>,
+    delegation: BackendSlots,
     skills: Vec<String>,
 }
 
@@ -569,11 +581,20 @@ struct RoleSlots {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct RoleGuidanceSlots {
-    main_native_skill: Vec<String>,
-    main_subagent_skill: Vec<String>,
-    main_communication_skill: Vec<String>,
+#[serde(deny_unknown_fields)]
+struct SkillHint {
+    name: String,
+    document: String,
+    scope: HintScope,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum HintScope {
+    All,
+    DefaultBase,
+    Main,
+    DelegatingMain,
 }
 
 #[derive(Debug, Clone, Deserialize)]

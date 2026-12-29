@@ -1,13 +1,12 @@
 ---
 name: dart-development
-description: Use when understanding, navigating, explaining, writing, debugging or reviewing Dart code, including Flutter projects. Includes code questions without edits, definitions, inferred types, references and cross-file call relationships. 用于 Dart 与 Flutter 工程理解、开发、审查、SDK 和包依赖分析。
+description: Dart and Flutter SDK, package context and analyzer. Dart 包边界、依赖、SDK 与分析器排查。
 category: development
 ---
 
 # Dart project development
 
-Use this entry point for Dart code questions as well as implementation. Preserve
-the project's chosen architecture, SDK constraints and command entry points.
+Preserve the project's chosen architecture, SDK constraints and command entry points.
 
 ## Establish the package context
 
@@ -25,9 +24,9 @@ the project's chosen architecture, SDK constraints and command entry points.
 
 ## Understand the code
 
-When semantic queries are useful (including explanation-only tasks), use the
-independent `lsp-code-navigation` skill. Supply the SDK and package context above;
-reuse the skill if already loaded.
+For semantic questions, use the ready language server with the correct SDK
+and package context. Consult `lsp-code-navigation` if setup, symbol positions
+or incomplete results need investigation.
 Select the official language server's invocation and options from the installed
 SDK's help and [official LSP documentation](https://github.com/dart-lang/sdk/blob/main/pkg/analysis_server/tool/lsp_spec/README.md),
 not a fixed command or parameter list from this skill.

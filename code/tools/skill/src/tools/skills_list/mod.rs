@@ -41,8 +41,7 @@ impl SkillsList {
 }
 impl TypedTool for SkillsList {
     const NAME: &'static str = "skills_list";
-    const DESCRIPTION: &'static str =
-        "List or search available skill names and descriptions before loading one by exact name.";
+    const DESCRIPTION: &'static str = "Find skill names and descriptions when the name is unknown. For a known name, use skill_view directly.";
     type Args = Args;
     type Context = ();
     type Output = Output;

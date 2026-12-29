@@ -85,7 +85,8 @@ pub(crate) async fn prepare_open(
     let snapshot = config.read()?;
     let profiles = config.agent_profiles_snapshot()?;
     let host = owner.acp_agent_host(identity, resources, &profiles, selection)?;
-    let delegation_available = host.spawn_enabled()? && !host.spawn_profiles().is_empty();
+    let delegation =
+        (host.spawn_enabled()? && !host.spawn_profiles().is_empty()).then_some(selection);
     let instructions = if let Some(tools) = resources.workspace_tools.get() {
         workspace_instructions(
             &catalog,
@@ -93,7 +94,7 @@ pub(crate) async fn prepare_open(
             identity,
             cwd,
             tools,
-            delegation_available,
+            delegation,
         )
         .await?
     } else {
@@ -102,7 +103,7 @@ pub(crate) async fn prepare_open(
             &snapshot.config.instructions,
             identity,
             cwd,
-            delegation_available,
+            delegation,
         )?
     };
     let caller = identity.agent_id.clone();
@@ -492,13 +493,6 @@ impl HostMcp {
                     .instructions
                     .acp_host_tool(AcpHostToolSlot::PlanInteraction),
             );
-        }
-        if let Some(preference) =
-            crate::studio::delegation::preference_prompt(self.host.delegation(), |preference| {
-                self.instructions.delegation_preference(preference)
-            })
-        {
-            append_instruction(instructions, &preference);
         }
     }
 

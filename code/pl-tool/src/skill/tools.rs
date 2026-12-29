@@ -8,7 +8,7 @@ mod thread;
 pub use reader::SkillDirectoryMapping;
 pub use receipt::{
     SKILL_VIEW_EXTENSION_FORMAT, native_skill_view_effect, saved_skill_activation,
-    saved_skill_document,
+    saved_skill_document, skill_activation_write,
 };
 pub use thread::{ThreadSkillKind, ThreadSkillManageTool, ThreadSkillTool};
 type SkillViewOutput = pl_tool_skill::support::ViewedSkill<SkillSummary, SkillResourceBase>;

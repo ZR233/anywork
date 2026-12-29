@@ -56,15 +56,13 @@ pub(super) async fn capture(
     let mode = seed
         .mode
         .map(|mode| (mode.label.to_owned(), mode.instructions.to_owned()));
+    let catalog = seed.resources.catalog.clone();
     let capabilities = crate::instruction::InstructionCapabilities::for_native(
         |id| match id {
             "spawn_agent" => seed.delegation_available,
             id => seed.resources.tools.has_tool(id),
         },
-        seed.resources
-            .catalog
-            .as_ref()
-            .map(|catalog| catalog.snapshot()),
+        None,
         seed.non_interactive,
     );
     let instructions = seed.instructions;
@@ -83,7 +81,10 @@ pub(super) async fn capture(
         InstructionAssembler::assemble(InstructionAssemblyRequest {
             catalog: &instructions,
             instructions: Some(&config),
-            capabilities,
+            capabilities: crate::instruction::InstructionCapabilities {
+                skills: catalog.as_ref().map(|catalog| catalog.snapshot()),
+                ..capabilities
+            },
             agent: &agent,
             mode,
             model: &model,

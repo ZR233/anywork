@@ -12,9 +12,9 @@ pub(super) fn instructions(
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
-    delegation_available: bool,
+    delegation: Option<crate::DelegationSettings>,
 ) -> Result<String> {
-    let mut text = instruction_base(catalog, config, identity, cwd, None, delegation_available);
+    let mut text = instruction_base(catalog, config, identity, cwd, None, delegation);
     let path = std::path::Path::new(cwd);
     let documents = pl_tool::workspace::load_workspace_instruction_documents(
         path,
@@ -26,91 +26,20 @@ pub(super) fn instructions(
     Ok(text)
 }
 
-pub(super) fn instruction_base(
-    catalog: &InstructionCatalog,
-    config: &crate::config::InstructionsConfig,
-    identity: &crate::AgentThreadIdentity,
-    cwd: &str,
-    skill_catalog: Option<&pl_tool::skill::SkillCatalog>,
-    delegation_available: bool,
-) -> String {
-    let mut text = format!(
-        "ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\n",
-        identity.agent_id,
-        if identity.parent_agent_id.is_some() {
-            "child"
-        } else {
-            "root"
-        },
-    );
-    // ACP 只尊重非空 config.base_override > base.default；绝不注入 Native 模型模板。
-    let base_override =
-        (!config.base_override.trim().is_empty()).then_some(config.base_override.as_str());
-    append_instruction(
-        &mut text,
-        &catalog.render_base(BackendKind::Acp, None, base_override, delegation_available),
-    );
-    if identity.parent_agent_id.is_none() {
-        append_instruction(&mut text, &catalog.role_body(BuiltinRoleKey::RootMain));
-        let model_can_invoke = |name: &str| {
-            skill_catalog
-                .and_then(|catalog| catalog.find(name))
-                .is_some_and(|skill| skill.invocation.model_invocable)
-        };
-        let caps = InstructionCapabilities {
-            delegation_available,
-            skills_enabled: skill_catalog.is_some(),
-            // ACP 没有 Native 根会话的 skill_view 指引。
-            main_native_skill: false,
-            main_subagent_skill: model_can_invoke("subagent-workflow"),
-            main_communication_skill: model_can_invoke("project-communication"),
-            non_interactive: false,
-        };
-        if let Some(guidance) = catalog.render_role_guidance(BackendKind::Acp, STUDIO_ROOT_ID, caps)
-        {
-            append_instruction(&mut text, &guidance);
-        }
-    }
-    for block in [&config.developer, &config.user] {
-        append_instruction(&mut text, block);
-    }
-    text
-}
-
-fn append_documents(text: &mut String, documents: pl_tool::workspace::WorkspaceInstructions) {
-    for document in documents.documents {
-        append_instruction(
-            text,
-            &format!(
-                "Project instructions · domain=workspace · {}:\n{}",
-                document.path.display(),
-                document.content
-            ),
-        );
-    }
-}
-
 pub(super) async fn workspace_instructions(
     catalog: &InstructionCatalog,
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
     tools: &super::super::acp_workspace_tools::WorkspaceTools,
-    delegation_available: bool,
+    delegation: Option<crate::DelegationSettings>,
 ) -> Result<String> {
     let binding = &tools.binding;
     let skill_catalog = binding
         .skills
         .as_ref()
         .map(|(catalog, _)| catalog.snapshot());
-    let mut text = instruction_base(
-        catalog,
-        config,
-        identity,
-        cwd,
-        skill_catalog,
-        delegation_available,
-    );
+    let mut text = instruction_base(catalog, config, identity, cwd, skill_catalog, delegation);
     let environment = &binding.environment;
     let files = binding
         .workspace
@@ -165,13 +94,72 @@ pub(super) async fn workspace_instructions(
     )
     .await?;
     append_documents(&mut text, documents);
-    if skill_catalog.is_some() {
-        append_instruction(
-            &mut text,
-            "Discover skills_list and skill_view for host skills, including support files. \
-            Use skill_manage in Lua only when present.\n",
-        );
-        append_instruction(&mut text, &catalog.skills_usage());
-    }
     Ok(text)
+}
+
+pub(super) fn instruction_base(
+    catalog: &InstructionCatalog,
+    config: &crate::config::InstructionsConfig,
+    identity: &crate::AgentThreadIdentity,
+    cwd: &str,
+    skill_catalog: Option<&pl_tool::skill::SkillCatalog>,
+    delegation: Option<crate::DelegationSettings>,
+) -> String {
+    let mut text = format!(
+        "ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\n",
+        identity.agent_id,
+        if identity.parent_agent_id.is_some() {
+            "child"
+        } else {
+            "root"
+        },
+    );
+    let delegation_available = delegation.is_some();
+    // ACP 只尊重非空 config.base_override > base.default；绝不注入 Native 模型模板。
+    let base_override =
+        (!config.base_override.trim().is_empty()).then_some(config.base_override.as_str());
+    append_instruction(
+        &mut text,
+        &catalog.render_base(BackendKind::Acp, None, base_override, delegation_available),
+    );
+    let caps = InstructionCapabilities {
+        delegation_available,
+        skills_enabled: skill_catalog.is_some(),
+        skills: skill_catalog,
+        non_interactive: false,
+    };
+    if identity.parent_agent_id.is_none() {
+        append_instruction(&mut text, &catalog.role_body(BuiltinRoleKey::RootMain));
+        if let Some(guidance) = catalog.render_role_guidance(STUDIO_ROOT_ID, caps) {
+            append_instruction(&mut text, &guidance);
+        }
+    }
+    if let Some(selection) = delegation
+        && let Some(preference) = crate::studio::delegation::preference_prompt(selection, |pref| {
+            catalog.delegation_preference(pref)
+        })
+    {
+        append_instruction(&mut text, &preference);
+    }
+    append_instruction(
+        &mut text,
+        &catalog.render_skills(caps, base_override.is_none()),
+    );
+    for block in [&config.developer, &config.user] {
+        append_instruction(&mut text, block);
+    }
+    text
+}
+
+fn append_documents(text: &mut String, documents: pl_tool::workspace::WorkspaceInstructions) {
+    for document in documents.documents {
+        append_instruction(
+            text,
+            &format!(
+                "Project instructions · domain=workspace · {}:\n{}",
+                document.path.display(),
+                document.content
+            ),
+        );
+    }
 }

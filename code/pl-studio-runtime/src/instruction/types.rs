@@ -35,7 +35,7 @@ pub struct InstructionAssemblyRequest<'a> {
     /// 宿主若已完成读取，应通过此字段传入 canonical 文档集合。
     pub workspace_documents: Option<&'a WorkspaceInstructions>,
     pub delegation_preference: Option<&'a str>,
-    pub capabilities: super::InstructionCapabilities,
+    pub capabilities: super::InstructionCapabilities<'a>,
 }
 
 /// 产品层为一次 Turn 提供的 Mode 执行方式指令。

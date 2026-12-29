@@ -141,9 +141,7 @@ pub fn build_skill_suggestions_from_catalog(
         return None;
     }
 
-    let mut prompt = String::from(
-        "<skill_suggestions>\n以下 skills 与当前任务的 name 或 description 存在确定性词法匹配；这些只是摘要，不代表正文已经加载：\n",
-    );
+    let mut prompt = String::from("<skill_suggestions>\n相关技能摘要（按词匹配，未加载）：\n");
     for skill in selection.matches {
         prompt.push_str(&format!(
             "- `{}`: {}\n",
@@ -152,7 +150,7 @@ pub fn build_skill_suggestions_from_catalog(
         ));
     }
     prompt.push_str(
-        "如需使用其中某个 skill，必须先以精确 name 调用 `skill_view`。已由用户直接加载的 skill 不要重复调用。\n</skill_suggestions>",
+        "仅在需要细节时用精确名称调用 `skill_view`，已有正文直接复用。\n</skill_suggestions>",
     );
     Some(prompt)
 }
