@@ -215,7 +215,7 @@ pub(super) fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn verify_regular(path: &Path) -> io::Result<()> {
+pub(super) fn verify_regular(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata)
             if metadata.is_file()
