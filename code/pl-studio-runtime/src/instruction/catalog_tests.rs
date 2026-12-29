@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 
 use pl_model::protocol::WireApi;
 
-use super::{
-    BackendKind, BuiltinRoleKey, InstructionCapabilities, InstructionCatalog, StandalonePurpose,
-};
+use super::{BackendKind, InstructionCatalog, StandalonePurpose};
 
 fn builtin_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/instructions")
@@ -101,53 +99,6 @@ fn automatic_delegation_keeps_the_same_workflow_before_each_model_preference() {
 }
 
 #[test]
-fn role_guidance_follows_applicable_slots_in_order() {
-    let catalog = load_builtin_catalog();
-    let root = BuiltinRoleKey::RootMain.as_str();
-    let slots = [
-        "role-main-native-skill",
-        "role-main-subagent-skill",
-        "role-main-communication-skill",
-    ]
-    .map(|name| catalog.document(name).unwrap().body.as_ref());
-    let caps = InstructionCapabilities {
-        skills_enabled: true,
-        delegation_available: true,
-        main_native_skill: true,
-        main_subagent_skill: true,
-        main_communication_skill: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        catalog.render_role_guidance(BackendKind::Native, root, caps),
-        Some(slots.join("\n\n"))
-    );
-    assert_eq!(
-        catalog.render_role_guidance(BackendKind::Acp, root, caps),
-        Some(slots[1..].join("\n\n")),
-    );
-    assert_eq!(
-        catalog.render_role_guidance(
-            BackendKind::Native,
-            root,
-            InstructionCapabilities {
-                delegation_available: false,
-                ..caps
-            },
-        ),
-        Some([slots[0], slots[2]].join("\n\n")),
-    );
-    assert_eq!(
-        catalog.render_role_guidance(
-            BackendKind::Native,
-            BuiltinRoleKey::RootFeishu.as_str(),
-            caps
-        ),
-        None,
-    );
-}
-
-#[test]
 fn revision_follows_manifest_and_document_bytes_but_not_directory() {
     let a = copy_assets();
     let b = copy_assets();
@@ -188,7 +139,17 @@ fn rejects_invalid_manifests_before_rendering() {
     let manifest = dir.path().join("manifest.toml");
     let original = fs::read_to_string(&manifest).unwrap();
     for (old, new, diagnostic) in [
-        ("schema_version = 1", "schema_version = 2", "schema_version"),
+        ("schema_version = 2", "schema_version = 3", "schema_version"),
+        (
+            "name = \"downstep-rule\"",
+            "name = \"test-quality\"",
+            "duplicate skill guidance",
+        ),
+        (
+            "document = \"skill-stepdown\"",
+            "document = \"system\"",
+            "duplicate guidance document",
+        ),
         ("[base]", "[base]\nunknown = []", "unknown field"),
         ("\nacp = [\"acp\"]", "", "missing field"),
         (

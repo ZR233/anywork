@@ -644,6 +644,13 @@ do not modify existing Threads.
 | `auto_learn_min_tool_calls` | `5` |
 | `system.enabled` (under `[skills.system]`) | `true` |
 
+`auto_learn` and `auto_learn_min_tool_calls` are reserved. Saving them does
+not start background review. With skills enabled, a standalone `$name` or
+`/name` in a Native user message loads a user-invocable skill once per message.
+A plain name or a project instruction can guide discovery without loading it.
+Disabling skills removes the shortcuts and recommendations. The built-in
+Stepdown Rule belongs to the replaceable `system` base.
+
 User skills are read-only at the platform user's `.agents/skills`, independent of
 Studio home. There is no configurable `user_dir`. For skill file structure and
 project instructions, see [other configuration](other-config.md).

@@ -12,53 +12,9 @@ the requested feature; do not copy another client's JSON configuration into anyw
 This main document is an index: load the selected support file through the skill
 reader, not a guessed installation path.
 
-`anywk acp-options` discovers real ACP session options without a prompt;
-`anywk exec-acp` applies explicit service options and executes one task. See the
-CLI section of the main configuration reference; Native model flags do not apply.
-
-ACP programs and authentication remain on the Studio host for SSH projects too.
-Enabled ACP accounts prepare one shared background instance and check existing
-authentication without interactive login. Disabling or deleting an account stops
-its sessions and pending reconnects; see the ACP account lifecycle in the reference.
-Remote workspace tools use the ordinary session execution binding through Host MCP;
-see the ACP section in the main configuration reference, not remote agent setup.
-
-A Native account defaults to enabled. Set `enabled = false` in its
-`[models.accounts.<id>]` table to prevent new model requests, including from open
-sessions. The account remains editable; credentials, model switches and saved
-routes stay in place. See the [Native account example](references/main-config.md#native-account-enablement).
-
-Use [Sign in with ChatGPT](references/main-config.md#chatgpt-subscription-sign-in)
-in Settings to connect an OpenAI subscription or reconnect a migrated account.
-The first successful plan enablement shows a one-time plan confirmation, remembered
-in the app-maintained `[ui].chat_gpt_plan_acknowledged_users` list; do not edit that
-list by hand. Responses accounts, including ChatGPT subscriptions, use the
-account-level `remote_compaction_policy`. See
-[Remote compaction policy](references/main-config.md#remote-compaction-policy).
-Any Native account can also override its LLM response idle timeout with
-`response_idle_timeout_secs` (`15..=3600`, default `300`). See
-[Response idle timeout](references/main-config.md#response-idle-timeout).
-
-账号按 `catalog.models."<型号>"` 保存显式字段，示例见[模型目录与账号补充资料](references/main-config.md#模型目录与账号补充资料)。只补价格或公开参考资料时省略 `manual`，
-新增手填型号时设 `manual = true`。使用 `supports_parallel_tool_calls` 声明并行工具能力。
-通过[模型启用设置](references/main-config.md#native-account-enablement)调整已有成员，
-ChatGPT 订阅仍要求当前官方目录授予访问资格。
-
-Gemini 的对象参数、单候选、输出上限及系统指令保留字段见
-[Gemini 请求限制](references/main-config.md#gemini-请求限制)，原生请求配置不能绕过这些边界。
-
-在账号列表按计费方式筛选，在账号详情选择自动、订阅、按量、不计费或未知。
-ChatGPT 订阅默认按订阅处理，手动设置优先；ACP 账号在自己的定义文件中使用相同的 `billing_policy`。
-恢复自动需清除覆盖，显式未知不是自动。模型公开参考价不代表实际扣费，组合模型按角色查看。
-配置示例、超额规则与合同价格的时区、时段及有效期见
-[Account billing policy](references/main-config.md#account-billing-policy)。
-已保存路由的型号被移出目录后，不会自动改成后继型号；应主动选择有效型号。
-
-使用 [MiniMax 账号模板](references/main-config.md#minimax-账号模板)时，按 Key 的地区
-和计费方式选择模板。按量 Key 查余额，M Plan／Token Plan Key 查订阅额度。该节也列出
-内置模型的默认自动压缩阈值和账号覆盖方式。
-
-When editing a Mode, Agent Profile or ACP account through Studio, open its current document before saving. Another editor can save a different document independently. If the same document changed, keep your draft and reopen the current version to reconcile the edits. A new document requires an unused ID. Ordinary settings switches and sidebar pins save individual changes. Saving an Agent Profile with the same effective contents preserves the file, including its comments. Repair malformed Profile TOML in the file before reloading settings. Reloading an MCP scope also applies its current configuration to open sessions in that scope. On Windows and macOS the desktop app detects an installed DeepSeek Harness automatically. Manage Computer Use under Host MCP. Turn it off there to keep it off across restarts. See the [managed document and probe checks](references/mcp.md#deepseek-computer-use).
+For account choices, billing, catalog overrides, sign-in, ACP lifecycle or
+concurrent edits, see [account setup](references/account-setup.md). Use the
+table below to locate the exact format for the affected scope.
 
 ## Find the correct location
 
@@ -95,32 +51,8 @@ configuration are different locations:
 | Custom work modes | `<studio-home>/modes/<id>.json`, JSON editing document | [Profiles and work modes](references/agents-and-modes.md) |
 | SSH connections, project instructions, skill files | Standard user/project locations, independent of Studio home | [Other configuration and storage](references/other-config.md) |
 
-## Diagnose failed native HTTP SSE requests
-
-Only with explicit consent, set `ANYWORK_HTTP_FAILURE_DIR` to a private **absolute local directory** in the environment of the process that sends model requests, then start that process. This is not a TOML field. For example, in PowerShell before starting the desktop app:
-
-```powershell
-$env:ANYWORK_HTTP_FAILURE_DIR = Join-Path $env:LOCALAPPDATA 'anywork-private-diagnostics'
-```
-
-Look under `http-failures/` in that directory for failed attempts, including failures followed by a successful retry. Successful attempts and deliberate cancellations do not retain bodies. Check completeness before using a record: the client cannot recover unread bytes. Limits are 64 MiB per attempt, 512 MiB total and 48 hours of retention, cleaned on use. Even after redaction, files can contain prompts, private code, attachments and tool output. Do not attach them to issues or PRs.
-
-Unset the variable (`Remove-Item Env:ANYWORK_HTTP_FAILURE_DIR` in PowerShell) and restart to stop capture. Remove sensitive records locally when done; disabling capture does not erase them.
-
-## Read-only SSH network drives
-
-In `<studio-home>/config.toml`, set the optional boolean in the
-existing runtime table. The default is true. To disable mounts, use
-
-~~~toml
-[runtime]
-remote_mount_enabled = false
-~~~
-
-Save and reload settings, or toggle network drives in SSH settings. Disabling
-retires active mounts. Enabling is lazy. Check the workspace menu of an active
-SSH session. A missing Rclone or driver still allows ordinary downloads and
-local copies. Do not install drivers or change system settings automatically.
+For [HTTP SSE capture or SSH drive setup](references/diagnostics.md), check
+the prerequisites first. Capture requests only with explicit consent.
 
 ## Edit and verify
 

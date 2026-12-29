@@ -46,6 +46,43 @@ pub(super) fn project_input(
     )))
 }
 
+/// Only the consuming transition has a permanent Turn and a committed activation.
+pub(super) fn project_user_skills(
+    thread_id: &str,
+    input: &any_agent::thread::input::InputRecord,
+    revision: u64,
+    timestamp: i64,
+) -> Result<Vec<ExecutionItem>, ProjectionError> {
+    let InputState::Consumed { turn_id, .. } = &input.state else {
+        return Ok(Vec::new());
+    };
+    let skills = crate::prompt_input::decode_user_skills(&input.input.payload)
+        .map_err(|error| ProjectionError::UserInput(error.to_string()))?;
+    let mut items = Vec::with_capacity(skills.len());
+    for (index, skill) in skills.into_iter().enumerate() {
+        let invocation_id = format!("{}:{index}", input.ordinal);
+        let id = format!("user-skill:{invocation_id}");
+        let activation = skill.into_activation(
+            turn_id.clone(),
+            crate::SkillActivationCause::UserGesture { invocation_id },
+            timestamp,
+        );
+        items.push(ExecutionItem::new(
+            id,
+            crate::ItemStamp {
+                thread_id: std::borrow::Cow::Owned(thread_id.to_owned()),
+                turn_id: std::borrow::Cow::Owned(turn_id.clone()),
+                ordinal: revision,
+                revision,
+                created_at: timestamp,
+                updated_at: timestamp,
+            },
+            ExecutionShape::Skill(crate::ThreadSkillItem::new(activation)),
+        ));
+    }
+    Ok(items)
+}
+
 /// Admission freezes the original public input. Placement also carries runtime notices and
 /// preserves invalid resident payloads for diagnostics.
 pub enum InputProjection {

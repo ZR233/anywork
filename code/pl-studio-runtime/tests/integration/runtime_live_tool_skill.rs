@@ -24,6 +24,92 @@ const SKILL: &str = "visible-skill";
 const SKILL_CONTENT: &str = "# Visible skill\n\nKeep this guidance in context.";
 const STAGE_DEADLINE: Duration = Duration::from_secs(20);
 
+#[tokio::test]
+async fn explicit_skill_gesture_loads_once_and_survives_reopen() -> Result<()> {
+    const PLAIN: &str = "Explain visible-skill and $unknown-skill";
+    const DIRECT: &str = "Use $visible-skill /visible-skill $blocked-skill";
+    let mut env = Box::pin(Environment::new(
+        vec![
+            prompt_step(PLAIN, 0, support::text_reply("ordinary", "plain")),
+            prompt_step(DIRECT, 1, support::text_reply("loaded", "direct")),
+        ],
+        vec![],
+    ))
+    .await?;
+    let result = Box::pin(async {
+        for (name, policy, body) in [
+            (SKILL, "disable-model-invocation: true", SKILL_CONTENT),
+            ("blocked-skill", "user-invocable: false", "blocked sentinel"),
+        ] {
+            let path = env.repo.join(".agents/skills").join(name);
+            std::fs::create_dir_all(&path)?;
+            std::fs::write(
+                path.join("SKILL.md"),
+                format!(
+                    "---\nname: {name}\ndescription: Explicit fixture\n{policy}\n---\n{body}\n"
+                ),
+            )?;
+        }
+        std::fs::write(
+            env.repo.join("AGENTS.md"),
+            "If necessary consult $visible-skill",
+        )?;
+        let id = Box::pin(env.start(ThreadWorkspaceMode::Local, PLAIN))
+            .await?
+            .thread
+            .id;
+        support::completed(&env, &id, PLAIN).await?;
+        let turn = support::submit_turn(&env, &id, DIRECT).await?;
+        let calls = env.root_provider.recorded();
+        ensure!(calls.len() == 2 && calls.iter().all(|c| c.accepted));
+        ensure!(!calls[0].body.to_string().contains("# Visible skill"));
+        let wire = calls[1].body["input"].to_string();
+        ensure!(wire.contains(DIRECT));
+        ensure!(
+            wire.matches("# Visible skill").count() == 1,
+            "explicit user skill missing or duplicated"
+        );
+        ensure!(!wire.contains("blocked sentinel"));
+        Box::pin(visible_skill(&env.runtime, &id, false)).await?;
+        Box::pin(env.runtime.synchronize_thread_observation(&id)).await?;
+        Box::pin(env.restart()).await?;
+        Box::pin(visible_skill(&env.runtime, &id, false)).await?;
+        let reader = env
+            .runtime
+            .sessions()
+            .open_history_reader(&id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
+            .await?;
+        let page = reader
+            .events_page(
+                HistoryEventsQuery::Originals {
+                    scope: ChatScope::conversation(None),
+                },
+                None,
+                None,
+                HistoryDemand {
+                    max_rows: 128,
+                    max_bytes: 256 * 1024,
+                },
+            )
+            .await;
+        reader.close().await;
+        let page = page?;
+        ensure!(page.next.is_none());
+        let mut skills = page.entries.iter().filter(|event| {
+            event
+                .original
+                .as_ref()
+                .is_some_and(|o| o.original_kind == ChatAtomKind::Skill)
+        });
+        let activation = skills.next().context("missing user skill timeline item")?;
+        ensure!(activation.turn_id.as_deref() == Some(turn.id.as_str()));
+        ensure!(activation.payload_json.contains(SKILL) && skills.next().is_none());
+        Ok(())
+    })
+    .await;
+    Box::pin(env.finish(result)).await
+}
+
 fn gated_skill_call(stage: &ReplyStage, call: &str, args: Value) -> Reply {
     let Reply::Sse(mut events) = program_reply("skill_view", call, args) else {
         panic!("技能 Program 夹具必须返回 SSE");

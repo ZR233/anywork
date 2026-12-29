@@ -11,7 +11,7 @@ description: 设计、修改或审查 Rust 锁、原子操作、异步任务、�
 
 - 锁、等待、通知、回调与关闭：参考[锁与生命周期](references/locking-and-lifecycle.md)。
 - 原子、内存顺序、无锁状态、异步执行、超时与取消：参考[原子与异步](references/atomics-and-async.md)。
-- `unsafe impl Send/Sync`、裸指针或 FFI 共享内存：同时使用 `rust-unsafe-safety`。
+- `unsafe impl Send/Sync`、裸指针或 FFI 共享内存：可查阅 `rust-unsafe-safety`。
 
 优先考虑不共享、消息转移所有权、共享不可变值、保护明确不变量的锁，再考虑可独立证明的原子状态。不能用 `Arc`、更强的内存顺序或“更快的锁”代替同步与生命周期证明。
 

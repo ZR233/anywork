@@ -1,6 +1,6 @@
 ---
 name: lsp-code-navigation
-description: Use for complex project development, code understanding, review, architecture analysis, symbol definitions, references, inferred types, implementations, call relationships and diagnostics; prepare and verify language servers when needed. 用于大型项目开发、代码理解与审查、架构分析、符号定位、类型查询、调用链分析、语言服务配置及故障排查。
+description: LSP server setup, semantic queries and incomplete results. 语言服务配置、定义与引用、调用链和诊断结果排查。
 category: development
 ---
 

@@ -331,26 +331,6 @@ impl StudioThreadFactory {
         facts
     }
 
-    pub(in crate::studio) fn skill_suggestions(
-        &self,
-        id: &str,
-        query: &str,
-        snapshot: &ThreadSnapshot,
-    ) -> Option<String> {
-        let catalog = self.binding_snapshot(id)?.catalog?;
-        let loaded = snapshot
-            .extensions
-            .values()
-            .filter_map(|record| {
-                pl_tool::skill::saved_skill_document(&record.payload)
-                    .ok()
-                    .flatten()
-                    .map(|skill| skill.name)
-            })
-            .collect::<Vec<_>>();
-        pl_tool::skill::build_skill_suggestions_from_catalog(catalog.snapshot(), query, &loaded)
-    }
-
     pub(in crate::studio) fn invalidate_ssh_bindings(&self, server_id: &str) {
         for scope in self.resource_scopes() {
             if let Some(binding) = scope.binding()

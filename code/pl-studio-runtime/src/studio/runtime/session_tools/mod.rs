@@ -793,7 +793,7 @@ impl SessionCommandOwner {
             return output(&receipt(duplicate));
         }
         self.domain
-            .submit_owned_prompt(
+            .submit_relayed_prompt(
                 super::super::StudioSubmitPromptRequest {
                     thread_id: args.session_id.clone(),
                     input: crate::StudioPromptInput {
@@ -804,8 +804,7 @@ impl SessionCommandOwner {
                     },
                     options: Default::default(),
                 },
-                Some(&context.cancellation),
-                None,
+                &context.cancellation,
             )
             .await?;
         output(&receipt(false))

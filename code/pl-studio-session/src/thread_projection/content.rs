@@ -35,6 +35,8 @@ struct Prompt<A> {
     session_references: Vec<crate::SessionReference>,
     #[serde(rename = "sessionReferenceCuts")]
     _session_reference_cuts: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "userSkills")]
+    _user_skills: Option<serde::de::IgnoredAny>,
     // Admission metadata is validated but does not replace the saved display content.
     #[serde(rename = "request")]
     _request: Option<serde::de::IgnoredAny>,
@@ -131,7 +133,7 @@ pub(super) fn input_content(input: &InputRecord) -> Result<InputContent, Content
                 original: payload.clone(),
             })
         }
-        ("pl.studio.prompt", 2 | 3) => {
+        ("pl.studio.prompt", 2..=crate::prompt_input::PROMPT_WITH_SKILLS_VERSION) => {
             let prompt: Prompt<pl_studio_storage::records::AttachmentRecord> =
                 serde_json::from_str(payload.content())?;
             Ok(InputContent {

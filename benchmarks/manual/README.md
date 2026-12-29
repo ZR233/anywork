@@ -22,8 +22,17 @@
   - `dispatch-04-direct-context-small-fix`：已知单一短文件（`src/format.rs`）极小缺陷修复（负例：防过度委派，应亲自读改且不派子智能体）。
 - **端到端全流程套件（`kind="oracle"`）**：
   - `01-codebase-explore-modify`：典型跨模块 Rust 离线代码库探索、功能扩展、隐藏 Bug 修复与隐藏 Oracle 测试验收（也可追加 `--dispatch-only` 只测分发）。
+  - `stepdown-orders`：单文件订单导入。题面不暗示函数排序或技能使用。隐藏测试验证金额、拒绝计数、溢出和首条有效记录去重。
+
+### 验证默认编码规则
+
+先运行 `python3 benchmarks/manual/runner.py verify-case --case stepdown-orders`，确认起始工程可编译且无法通过隐藏测试。比较提示时保持账号、模型、推理档位、工具开关和题面一致，每次使用独立工作区。用 `anywk exec` 隔离根模型时加 `--no-subagents --no-default-user-skills`，只将 `seed/` 复制到工作区，结束后在副本中运行 `oracle/`。
+
+业务测试与源码顺序分开记录。逐个检查新增或修改的函数，入口先于辅助函数，同层按首次调用顺序，共享实现排在相关调用者后面。不要把固定函数名、函数数量或测试函数位置当作排序判据。另记每次的首次请求输入量、`skills_list`、`skill_view`、技能激活及是否发生额外委派。原始导出留在本机，报告样本量与失败原因。
 
 ## 零重编译调优工作流
+
+先确认二进制支持资源清单格式。当前指令清单使用 v2。更改清单格式或 Rust 加载逻辑时，先编译匹配版本的 `anywk`，随后才能复用它调整文案。
 
 ### 1. 准备可编辑调优目录（可选：不直接动 `~/.anywork`）
 

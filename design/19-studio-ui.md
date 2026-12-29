@@ -228,7 +228,7 @@ Native 新会话与已建会话共用 **`$` 技能补全**。在文本开头或�
 
 仅当可编辑的 Native 输入框聚焦、光标位于有效技能词且未取消补全时，输入框才观察当前工作区的技能目录。退出补全即释放这份观察，不影响设置页的独立订阅。
 
-列表打开时，↑ / ↓ 移动高亮，高亮项右侧显示 `Tab` 提示。Tab 或点击只补全光标所在的技能词，保留周围文本与空白，必要时补一个分隔空格，焦点留在输入框。Esc 收起列表。无候选时 Tab 保持默认焦点遍历。Enter 和小键盘 Enter 始终沿用正常发送逻辑，不替换草稿；输入法组词和 Shift+Enter 换行不受影响。补全结果是可编辑的纯文本，发送时按[技能调用规则](./10-skills.md)解析。ACP 不使用 Native 技能补全。
+列表打开时，↑ / ↓ 移动高亮，高亮项右侧显示 `Tab` 提示。Tab 或点击只补全光标所在的技能词，保留周围文本与空白，必要时补一个分隔空格，焦点留在输入框。Esc 收起列表。无候选时 Tab 保持默认焦点遍历。Enter 和小键盘 Enter 始终沿用正常发送逻辑，不替换草稿；输入法组词和 Shift+Enter 换行不受影响。补全结果是可编辑的纯文本，发送时由宿主按[技能调用规则](./10-skills.md#106-技能激活上下文压缩重置与界面投影)解析独立的 `$name` 或 `/name`，补全动作本身不加载正文。ACP 不使用 Native 技能补全。
 
 **引用其他会话**。新建和已有的 Native 主会话共用两种入口。用户可从侧栏拖入，也可在输入框输入 `@` 后选取。来源范围见 [4.3.1](./04-security.md#431-native-主会话的显式引用)。鼠标直接拖动会话行，触控长按后拖动；原行留位，轻量标题预览随指针移动，仅可接收的输入框突出落点。放下添加引用并聚焦，不移动或切换会话；移出或取消不修改草稿。保留点击、菜单、滚动及系统文件拖放行为。抬起和落入反馈遵循系统减少动效设置。
 
@@ -459,7 +459,7 @@ Plan 当前态、确认决定、文档版本与历史快照遵循 [13](./13-plan
 
 Markdown 渲染器通过共享层 `StudioMarkdown`、`StudioMarkdownScope` 与语义预设（`conversation`、`document`、`compact`、`singleLineSummary`）统一消费所在子树的既有主题与安全交互策略，不在各业务特征内各自复制渲染配置、重置标题字号或分散外链／图片门控。常规正文沿用基准主题与组件公开默认值；Plan 与 `.md` 文档的紧凑标题和无 H1 分隔线仅由 `document` 预设及 `MarkdownDocumentBody` 局部特化，智能体信息与紧凑面板复用 `compact` 预设，不能改变普通 Markdown，也不能被更内层通用渲染覆盖。
 
-列表复用已有 timeline controller 的公开能力，一条 canonical row 含正文和附件时仍是一行，内部复用媒体，不扩展附件兄弟拓扑。Set、Prepend 与最新 head replace 的唯一接纳语义见 [26.8](./26-timeline-content.md#268-flutter-唯一窗口与串行-apply)，不追加旧历史 tail；Current overlay 保留独立读取与展开意图。不自写 controller、通用列表、像素修复或全历史 diff。不兼容/Deferred 是可读且非零高度的独立卡片，不消失、不伪造作者/时间。
+列表复用已有 timeline controller 的公开能力，一条 canonical row 含正文和附件时仍是一行，内部复用媒体，不扩展附件兄弟拓扑。Set、Prepend 与最新 head replace 的唯一接纳语义见 [26.5](./26-timeline-content.md#265-flyer-chat-增量接入与零整表重刷约束)，不追加旧历史 tail；Current overlay 保留独立读取与展开意图。不自写 controller、通用列表、像素修复或全历史 diff。不兼容/Deferred 是可读且非零高度的独立卡片，不消失、不伪造作者/时间。
 
 所有生产正文入口——消息、实时栏、问答、Plan、展开详情——由父布局提供有限宽度。优先用 Flutter Text/RichText softWrap、Expanded/Flexible、LayoutBuilder 及现有 Markdown 的公开配置/builder；段落、长中文、长英文/URL、行内代码与表格按可用宽度自然换行，围栏代码块在自身容器内 LTR 横向滚动，均不横向撑破阅读列、不用 clip/ellipsis 隐藏完整正文。只有明确的摘要行可省略，展开内容完整可读。
 

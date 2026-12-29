@@ -33,6 +33,50 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         assert!(text.contains("base override fixture"));
         assert!(text.ends_with("\n\ndeveloper fixture\n\nuser fixture"));
     }
+    let provider_id = pl_tool::skill::SkillProviderId::new("fixture")?;
+    let skills = pl_tool::skill::SkillCatalog {
+        project_dir: ".agents/skills".into(),
+        skills: [
+            "downstep-rule",
+            "project-communication",
+            "subagent-workflow",
+            "test-quality",
+        ]
+        .into_iter()
+        .map(|name| pl_tool::skill::SkillMetadata {
+            name: name.into(),
+            description: "untrusted project description".into(),
+            category: None,
+            platforms: Vec::new(),
+            source: pl_tool::skill::SkillSourceKind::Project,
+            path: name.into(),
+            provider_id: provider_id.clone(),
+            invocation: Default::default(),
+            resource_base: pl_tool::skill::SkillResourceBase::Directory { path: name.into() },
+        })
+        .collect(),
+        warnings: Vec::new(),
+        complete: true,
+    };
+    let with_override = instruction_base(&catalog, &config, &root, ".", Some(&skills), true);
+    assert!(!with_override.contains("Stepdown Rule"));
+    assert!(!with_override.contains("`downstep-rule`"));
+    assert!(with_override.contains("`project-communication`"));
+    assert!(with_override.contains("`subagent-workflow`"));
+    assert!(!with_override.contains("untrusted project description"));
+    let default_child = instruction_base(
+        &catalog,
+        &Default::default(),
+        &child,
+        ".",
+        Some(&skills),
+        false,
+    );
+    assert!(default_child.contains("Stepdown Rule"));
+    assert!(default_child.contains("`downstep-rule`"));
+    assert!(default_child.contains("`test-quality`"));
+    assert!(!default_child.contains("`project-communication`"));
+    assert!(!default_child.contains("`subagent-workflow`"));
     Ok(())
 }
 

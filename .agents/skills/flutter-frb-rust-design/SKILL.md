@@ -55,7 +55,7 @@ SSH 项目中的 ACP 仍在宿主运行，业务工具经 Host MCP 复用普通�
 只读镜像、有界在途数据和局部 UI 状态不是第二事实源。必要的身份检查、取消与背压不能因
 “简化”直接删除；应在原 owner 内实现一次，避免逐页复制。
 
-按风险读取 rust-code-quality、rust-api-design、rust-concurrency-safety 与 rust-unsafe-safety。
+Rust 方法拿不准时按具体风险查 rust-code-quality、rust-api-design、rust-concurrency-safety 或 rust-unsafe-safety。
 交付时说明改变的边界、删除的重复职责、保留的协议限制与实际验证范围。
 
 Native `ConversationFeed` 交付主时间线补丁、实时状态快照和会话元数据。Rust 用同一事件分类

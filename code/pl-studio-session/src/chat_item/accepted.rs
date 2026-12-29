@@ -150,16 +150,29 @@ fn freeze_accepted(
     // The visible original has display metadata only. The cut is a separate private
     // admission fact, never an exported body or a history resource capability.
     let mut public_prompt = None;
+    let mut public_version = original.version();
     let mut private_input_cut = None;
-    if original.format() == "pl.studio.prompt" && original.version() == 3 {
+    if original.format() == "pl.studio.prompt"
+        && matches!(
+            original.version(),
+            3 | crate::prompt_input::PROMPT_WITH_SKILLS_VERSION
+        )
+    {
         let mut input: serde_json::Value = serde_json::from_str(original.content())
             .map_err(|error| ProjectionError::History(error.to_string()))?;
         let fields = input
             .as_object_mut()
             .ok_or_else(|| ProjectionError::History("invalid referenced prompt".into()))?;
-        private_input_cut = fields.remove("sessionReferenceCuts");
-        descriptor["data"]["referenceInputFingerprint"] = fields["inputFingerprint"].clone();
-        descriptor["data"]["presentation"] = fields["presentation"].clone();
+        fields.remove("userSkills");
+        let cuts = fields.remove("sessionReferenceCuts");
+        if fields.contains_key("sessionReferences") {
+            private_input_cut = cuts;
+            descriptor["data"]["referenceInputFingerprint"] = fields["inputFingerprint"].clone();
+            descriptor["data"]["presentation"] = fields["presentation"].clone();
+            public_version = 3;
+        } else {
+            public_version = 2;
+        }
         public_prompt = Some(input.to_string());
     }
     let original_block =
@@ -174,7 +187,7 @@ fn freeze_accepted(
         .unwrap_or_else(|| BodyKey::host("accepted.payload"));
     bodies.entry(original_key.clone()).or_insert(original_block);
     descriptor["data"]["acceptedPayload"] = serde_json::json!({
-        "format": original.format(), "version": original.version(), "bodyKey": original_key.as_key(),
+        "format": original.format(), "version": public_version, "bodyKey": original_key.as_key(),
     });
     if matches!(source, ChatSourceId::Input { .. }) {
         descriptor["data"]["acceptedSequence"] = accepted_at.effect_seq.into();
@@ -250,6 +263,45 @@ mod tests {
         assert!(public.payload_json.contains("sessionReferences"));
         Ok(())
     }
+    #[test]
+    fn user_skill_admission_keeps_private_metadata_out_of_the_visible_input() -> Result<()> {
+        let thread = crate::Thread::placeholder("thread");
+        let mut record = input("explicit");
+        record.input.payload = OpaquePayload::new(
+            "pl.studio.prompt",
+            4,
+            serde_json::json!({
+                "text": "$sample", "presentation": "visible",
+                "inputFingerprint": "fingerprint", "attachments": [],
+                "sessionReferenceCuts": [],
+                "userSkills": [{"name": "sample", "providerId": "private-provider"}],
+            })
+            .to_string(),
+        )?;
+        let visible = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+            .expect("visible input")
+            .to_legacy_draft("database")?;
+        let envelope: serde_json::Value = serde_json::from_slice(&visible.payload)?;
+        let data = &envelope["data"];
+        assert_eq!(data["acceptedPayload"]["version"], 2);
+        assert!(data.get("referenceInputFingerprint").is_none());
+        let content = &visible.contents[&ChatContentKey {
+            owner: crate::chat::content_owner_key(&ContentOwner::Item {
+                item_id: visible.item_id.clone(),
+            })?,
+            key: data["acceptedPayload"]["bodyKey"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        }];
+        let public: serde_json::Value =
+            serde_json::from_slice(content.data.range(0, 4096)?.as_bytes())?;
+        assert_eq!(public["text"], "$sample");
+        assert!(public.get("userSkills").is_none());
+        assert!(public.get("sessionReferenceCuts").is_none());
+        Ok(())
+    }
+
     fn at() -> ChatFactPosition {
         ChatFactPosition {
             effect_seq: 7,

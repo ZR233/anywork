@@ -46,12 +46,27 @@ pub trait NativePromptHost: Send + Sync {
         has_attachments: bool,
         cancel: CancellationToken,
     ) -> Result<Box<dyn NativeAttachmentPreparation>>;
-    fn skill_suggestions(
-        &self,
-        thread_id: &str,
-        text: &str,
-        thread: &ThreadSnapshot,
-    ) -> Option<String>;
+
+    /// Read only explicit user selections from the current binding before publication.
+    fn prepare_prompt_skills<'a>(
+        &'a self,
+        thread_id: &'a str,
+        text: &'a str,
+        thread: &'a ThreadSnapshot,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<PromptSkills>>;
+}
+
+#[derive(Default)]
+pub struct PromptSkills {
+    pub documents: Vec<pl_tool::skill::SkillDefinition>,
+    pub suggestions: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum PromptSource {
+    User,
+    Relay,
 }
 
 /// One submission's frozen physical destination and source authorities.
@@ -97,38 +112,6 @@ pub trait NativeAttachmentPublication<'a>: Send {
     fn rollback(self: Box<Self>) -> BoxFuture<'a, Result<()>>;
 }
 
-async fn retain_direct_native_input(
-    start: &Arc<DraftStart>,
-    preparation: &dyn NativeAttachmentPreparation,
-) -> Result<()> {
-    let draft_reader = start.clone();
-    let Some(mut draft) = tokio::task::spawn_blocking(move || {
-        if draft_reader.direct_request()?.is_none() {
-            return Ok::<_, anyhow::Error>(None);
-        }
-        Ok(Some(draft_reader.read_draft()?))
-    })
-    .await??
-    else {
-        return Ok(());
-    };
-    draft.attachments = preparation
-        .retain_retry_sources(start.paths(), start.target().join("resources"))
-        .await?;
-    let start = start.clone();
-    tokio::task::spawn_blocking(move || {
-        write_draft_at(start.paths(), &start.target().join("draft.json"), &draft)
-    })
-    .await?
-}
-
-fn ensure_live(cancel: Option<&CancellationToken>) -> Result<()> {
-    if cancel.is_some_and(CancellationToken::is_cancelled) {
-        return Err(any_agent::thread::ThreadError::Cancelled.into());
-    }
-    Ok(())
-}
-
 impl<G: SessionGeneration> SessionService<G> {
     pub async fn submit_prompt_command(
         &self,
@@ -150,7 +133,8 @@ impl<G: SessionGeneration> SessionService<G> {
         &self,
         request: StudioSubmitPromptRequest,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, None, None).await
+        self.submit_owned_prompt(request, None, None, PromptSource::User)
+            .await
     }
 
     pub async fn submit_native_draft_input(
@@ -158,15 +142,31 @@ impl<G: SessionGeneration> SessionService<G> {
         request: StudioSubmitPromptRequest,
         start: &Arc<DraftStart>,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, Some(start.cancellation()), Some(start))
+        self.submit_owned_prompt(
+            request,
+            Some(start.cancellation()),
+            Some(start),
+            PromptSource::User,
+        )
+        .await
+    }
+
+    /// A bot can relay plain text, never a user-only skill invocation.
+    pub async fn submit_relayed_prompt(
+        &self,
+        request: StudioSubmitPromptRequest,
+        cancel: &CancellationToken,
+    ) -> Result<StudioSubmitPromptResponse> {
+        self.submit_owned_prompt(request, Some(cancel), None, PromptSource::Relay)
             .await
     }
 
-    pub fn submit_owned_prompt<'a>(
+    fn submit_owned_prompt<'a>(
         &'a self,
         request: StudioSubmitPromptRequest,
         cancel: Option<&'a CancellationToken>,
         first: Option<&'a Arc<DraftStart>>,
+        source: PromptSource,
     ) -> impl std::future::Future<Output = Result<StudioSubmitPromptResponse>> + Send + 'a {
         Box::pin(async move {
             let StudioSubmitPromptRequest {
@@ -297,10 +297,29 @@ impl<G: SessionGeneration> SessionService<G> {
                     .filter(|choice| adapters.ordered()[choice.method_index].is_location())
                     .map(|choice| choice.slot)
                     .collect();
+                // Read from the bound provider outside the member permit and before
+                // publishing attachments. Recheck owner and configuration on return.
+                let skills = if matches!(source, PromptSource::User)
+                    && fence.options.presentation
+                        == pl_studio_protocol::MessagePresentation::Visible
+                {
+                    self.prompt_host
+                        .prepare_prompt_skills(
+                            &fence.thread_id,
+                            fence.identity.text(),
+                            &fence.thread.snapshot(),
+                            operation.cancellation().clone(),
+                        )
+                        .await?
+                } else {
+                    PromptSkills::default()
+                };
                 let batch = preparation.prepare_batch(locations).await?;
                 self.drafts
                     .composer_staging
-                    .spawn_publication(async move { publication.publish(fence, batch).await })?
+                    .spawn_publication(
+                        async move { publication.publish(fence, batch, skills).await },
+                    )?
                     .await
                     .context("Native Composer publication worker failed")?
             };
@@ -317,6 +336,31 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 }
 
+async fn retain_direct_native_input(
+    start: &Arc<DraftStart>,
+    preparation: &dyn NativeAttachmentPreparation,
+) -> Result<()> {
+    let draft_reader = start.clone();
+    let Some(mut draft) = tokio::task::spawn_blocking(move || {
+        if draft_reader.direct_request()?.is_none() {
+            return Ok::<_, anyhow::Error>(None);
+        }
+        Ok(Some(draft_reader.read_draft()?))
+    })
+    .await??
+    else {
+        return Ok(());
+    };
+    draft.attachments = preparation
+        .retain_retry_sources(start.paths(), start.target().join("resources"))
+        .await?;
+    let start = start.clone();
+    tokio::task::spawn_blocking(move || {
+        write_draft_at(start.paths(), &start.target().join("draft.json"), &draft)
+    })
+    .await?
+}
+
 struct NativePromptPublication<G: SessionGeneration> {
     // Keep the original table alive if the caller leaves during publication. The
     // read lease intentionally only holds it weakly, and the fence owns one member.
@@ -330,35 +374,11 @@ struct NativePromptPublication<G: SessionGeneration> {
 }
 
 impl<G: SessionGeneration> NativePromptPublication<G> {
-    fn validate_fence(&self, fence: &NativeFence<G>) -> Result<ThreadRecord> {
-        anyhow::ensure!(
-            self.native.runtime_is_ready(),
-            "Studio runtime is not ready"
-        );
-        anyhow::ensure!(!self.shutdown.is_committed(), "Studio is shutting down");
-        ensure_live(fence.caller_cancel.as_ref())?;
-        ensure_live(Some(&fence.operation_cancel))?;
-        let thread_id = &fence.thread_id;
-        self.reads
-            .validate_prompt_owner(thread_id, &fence.session, &fence.thread)?;
-        let record = self.reads.canonical().require_directory_thread(thread_id)?;
-        ensure_user_root_target(&record, UserThreadAction::Submit)?;
-        ensure_thread_not_archived(&record, UserThreadAction::Submit)?;
-        validate_route_revision(
-            fence.route_revision,
-            route_revision(&fence.thread, &record)?,
-        )?;
-        validate_route_revision(
-            fence.config_revision,
-            self.config.native_runtime_revision()?,
-        )?;
-        Ok(record)
-    }
-
     async fn publish(
         &self,
         fence: NativeFence<G>,
         batch: NativeAttachmentBatch,
+        skills: PromptSkills,
     ) -> Result<StudioSubmitPromptResponse> {
         let thread_id = &fence.thread_id;
         let _permit = tokio::select! {
@@ -398,10 +418,15 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
             context.push(part.content);
             attachments.push(part.record);
         }
-        if let Some(suggestions) =
-            self.prompt_host
-                .skill_suggestions(thread_id, prompt, &fence.thread.snapshot())
-        {
+        if let Some(body) = pl_tool::skill::user_skill_instruction(&skills.documents) {
+            context.push(ContextContent::Text { text: body.into() });
+        }
+        let receipts: Vec<_> = skills
+            .documents
+            .into_iter()
+            .map(|doc| doc.summary)
+            .collect();
+        if let Some(suggestions) = skills.suggestions {
             context.push(ContextContent::Text {
                 text: suggestions.into(),
             });
@@ -411,7 +436,14 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
         ensure_live(Some(&fence.operation_cancel))?;
         anyhow::ensure!(!self.shutdown.is_committed(), "Studio is shutting down");
         let (plain_payload, reference_attachments) = if fence.identity.references().is_empty() {
-            (Some(fence.identity.payload(&attachments)?), Vec::new())
+            (
+                Some(
+                    fence
+                        .identity
+                        .prepared_payload(&attachments, &[], &receipts)?,
+                ),
+                Vec::new(),
+            )
         } else {
             (None, attachments.clone())
         };
@@ -443,7 +475,7 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
                     self.validate_fence(&fence)?;
                     fence
                         .identity
-                        .payload_with_references(&reference_attachments, &cuts)?
+                        .prepared_payload(&reference_attachments, &cuts, &receipts)?
                 }
             };
             let input = any_agent::thread::input::ThreadInput {
@@ -495,6 +527,38 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
             cursor: accepted.accepted_sequence,
         })
     }
+
+    fn validate_fence(&self, fence: &NativeFence<G>) -> Result<ThreadRecord> {
+        anyhow::ensure!(
+            self.native.runtime_is_ready(),
+            "Studio runtime is not ready"
+        );
+        anyhow::ensure!(!self.shutdown.is_committed(), "Studio is shutting down");
+        ensure_live(fence.caller_cancel.as_ref())?;
+        ensure_live(Some(&fence.operation_cancel))?;
+        let thread_id = &fence.thread_id;
+        self.reads
+            .validate_prompt_owner(thread_id, &fence.session, &fence.thread)?;
+        let record = self.reads.canonical().require_directory_thread(thread_id)?;
+        ensure_user_root_target(&record, UserThreadAction::Submit)?;
+        ensure_thread_not_archived(&record, UserThreadAction::Submit)?;
+        validate_route_revision(
+            fence.route_revision,
+            route_revision(&fence.thread, &record)?,
+        )?;
+        validate_route_revision(
+            fence.config_revision,
+            self.config.native_runtime_revision()?,
+        )?;
+        Ok(record)
+    }
+}
+
+fn ensure_live(cancel: Option<&CancellationToken>) -> Result<()> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(any_agent::thread::ThreadError::Cancelled.into());
+    }
+    Ok(())
 }
 
 async fn accepted_prompt<G: SessionGeneration>(

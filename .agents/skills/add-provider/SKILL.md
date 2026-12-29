@@ -50,7 +50,7 @@ metadata:
 
 ## 3. 验收与交付
 
-按 `test-quality` 选择最小真实边界。清单/价格从公开账号目录核对；协议通过已注册 `Adapter`
+选择能暴露具体错误的最小真实边界，拿不准时查 `test-quality`。清单/价格从公开账号目录核对；协议通过已注册 `Adapter`
 发起 loopback 请求，断言 URL、头、正文、流、错误与下一轮回放。复用现有模型/文件测试证明
 未改动的通用契约；有跨端变化才用 Rust 生产投影核对 Client 与 Flutter 的消费。
 真实线上验收另有授权才运行；先看[协议示例](../../../code/model-protocols/README.md)是否有

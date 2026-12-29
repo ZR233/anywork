@@ -117,6 +117,16 @@ pub fn project_effect_items(
             effect.committed_at,
         )? {
             items.push(item);
+            if changed_inputs.contains(id) {
+                let mut skills = super::inputs::project_user_skills(
+                    thread.id,
+                    input,
+                    effect.sequence,
+                    effect.committed_at,
+                )?;
+                canonicalize(&mut skills, existing, reserved, effect.committed_at);
+                items.extend(skills);
+            }
         }
     }
 
