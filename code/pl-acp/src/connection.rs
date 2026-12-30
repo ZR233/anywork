@@ -373,7 +373,15 @@ impl Driver {
                 }
             }
         };
-        if result.is_ok() && peer_closed.load(Ordering::Relaxed) {
+        // 写端可能先于读端 EOF 断开；只信任 SDK 本地记录的终止原因。
+        let transport_failed = matches!(
+            self.result.borrow().as_ref(),
+            Some(Ok(ready)) if matches!(
+                ready.sdk.termination(),
+                Some(agent_client_protocol::ConnectionTermination::TransportError(_))
+            )
+        );
+        if transport_failed || (result.is_ok() && peer_closed.load(Ordering::Relaxed)) {
             result = Err(Error::Closed);
         }
         if self.result.borrow().is_none() {
@@ -774,6 +782,50 @@ mod tests {
         })
         .await
         .expect("all shared session owners settled");
+    }
+
+    #[tokio::test]
+    async fn broken_write_after_initialize_is_transport_even_before_incoming_eof() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let peer = Agent.v1().on_receive_request(
+                async |_: InitializeRequest,
+                       reply: Responder<InitializeResponse>,
+                       _: ConnectionTo<Client>| {
+                    reply.respond(InitializeResponse::new(ProtocolVersion::V1))
+                },
+                agent_client_protocol::on_receive_request!(),
+            );
+            let (outgoing, peer_read) = tokio::io::duplex(4096);
+            let (peer_write, incoming) = tokio::io::duplex(4096);
+            // Keep the peer's output alive after its request reader disappears.
+            let (_keep_open, writer) = tokio::io::split(peer_write);
+            let peer = tokio::spawn(peer.connect_with(
+                ByteStreams::new(writer.compat_write(), peer_read.compat()),
+                async |cx| {
+                    cx.incoming_closed().await;
+                    Ok(())
+                },
+            ));
+            let (connection, driver) = channel(None, CleanupBudget::new(Duration::from_secs(1)));
+            let sdk = tokio::spawn(driver.run(outgoing, incoming));
+            let ready = connection.ready().await.unwrap();
+            peer.abort();
+            assert!(peer.await.unwrap_err().is_cancelled());
+            let close = CloseSessionRequest::new(SessionId::new("gone"));
+            assert!(ready.sdk.send_request(close).block_task().await.is_err());
+            let exit = sdk.await.unwrap();
+            assert!(exit.sdk_finished && !exit.cleanup_timed_out);
+            assert!(matches!(
+                ready.sdk.termination(),
+                Some(agent_client_protocol::ConnectionTermination::TransportError(_))
+            ));
+            assert_eq!(
+                auth::AuthError::from_connection(exit.result.unwrap_err()).kind(),
+                auth::AuthFailureKind::Transport
+            );
+        })
+        .await
+        .expect("the failed write settles without waiting for EOF");
     }
 
     #[tokio::test]
