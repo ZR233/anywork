@@ -3,8 +3,8 @@ use futures::FutureExt;
 use tracing_subscriber::prelude::*;
 
 #[derive(Clone, Default)]
-struct PublicationWork {
-    compared: Arc<Mutex<Vec<u64>>>,
+pub(super) struct PublicationWork {
+    pub(super) compared: Arc<Mutex<Vec<u64>>>,
     materialized: Arc<Mutex<Vec<u64>>>,
 }
 
@@ -45,10 +45,6 @@ fn patch_summary(
         )?
         .expect("current observation");
     Ok(())
-}
-
-fn capture(work: &PublicationWork, operation: impl FnOnce() -> Result<()>) -> Result<()> {
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(work.clone()), operation)
 }
 
 #[tokio::test]
@@ -110,6 +106,12 @@ async fn owner_signal_publishes_without_materializing_the_directory() -> Result<
     let token = events.begin_native_observation("row-00000").unwrap();
     let work = PublicationWork::default();
     capture(&work, || {
+        // 模拟并行用例先在没有订阅器的线程上触发同一比较点。
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                events.begin_native_observation("row-00001").unwrap();
+            });
+        });
         patch_summary(&events, &token, 1, "first", 0)?;
         patch_summary(&events, &token, 2, "second", 0)?;
         patch_summary(&events, &token, 2, "second", 0)
@@ -134,4 +136,14 @@ async fn owner_signal_publishes_without_materializing_the_directory() -> Result<
     assert_eq!(before.state.value().unwrap().agents[0].summary, None);
     events.writer.shutdown().await?;
     Ok(())
+}
+
+pub(super) fn capture(
+    work: &PublicationWork,
+    operation: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // tracing-core 的单订阅器快路径按首次触发线程缓存兴趣。保留独立的空
+    // dispatcher，让注册时同时考虑本测试的订阅器，不改其他线程的默认值。
+    let _unsubscribed = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(work.clone()), operation)
 }
