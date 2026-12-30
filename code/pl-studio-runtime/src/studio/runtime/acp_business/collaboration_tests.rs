@@ -3853,6 +3853,22 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
             .await?;
         assert_eq!(root_candidates.accounts.len(), 1);
         let root_probes = peer_probe_calls(&fixture)?;
+        let excluded = host
+            .list_delegation_models(
+                call(&host, &caller, "filter-cold-account"),
+                crate::ListDelegationModelsRequest {
+                    account_id: Some("acp:delegate-peer".into()),
+                    min_context_window: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(excluded.accounts.is_empty());
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            root_probes,
+            "ordinary filtering must skip even a cold account"
+        );
         let listed = host
             .list_delegation_models(call(&host, &caller, "model-list"), Default::default())
             .await?;
@@ -4299,6 +4315,18 @@ async fn explicit_acp_model_refresh_probes_the_named_account_before_applying_fil
         save_profile(&fixture)?;
         change_delegation_defaults(&fixture)?;
         let (_, caller, host) = Box::pin(host(&fixture, false)).await?;
+        // The peer logs session/close before the startup probe publishes its
+        // generation. A refresh can join that probe until the result is visible.
+        let initial = host
+            .list_delegation_models(
+                call(&host, &caller, "await-initial-models"),
+                crate::ListDelegationModelsRequest {
+                    account_id: Some("acp:business-peer".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(initial.accounts.len(), 1);
         let mut expected_calls = peer_probe_calls(&fixture)?;
         let filters = [
             crate::ListDelegationModelsRequest {
