@@ -400,7 +400,7 @@ impl AgentControlKind {
                 .expect("static send message schema"),
             Self::List => pl_agent_tool::ToolDefinition::json(
                 "list_agents",
-                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nUse id and parentId for identity and relationships. residency=preparing|resident|cold; lifecycle.kind=preparing|open|closing|closed|closeRequested|closeFailed|unknown; activity.kind=idle|queued|running|waitingInteraction|cancelling|faulted|unknown. actions is a list of strings (send/interrupt/close) the caller may currently try, not a guarantee. Never use diagnostic fields for decisions. Track accepted runs by runRef, not by polling this list.") },
+                const { pl_agent_tool::checked_tool_description("List visible members as a top-level array. Iterate ipairs(tools.list_agents({})), not result.agents.\n\nUse id and parentId for identity and relationships. residency=preparing|resident|cold; lifecycle.kind=preparing|open|closing|closed|closeRequested|closeFailed|unknown; activity.kind=idle|queued|running|waitingInteraction|cancelling|faulted|unknown. actions is a list of strings (send/interrupt/close) the caller may currently try, not a guarantee. Never use diagnostic fields for decisions. Track accepted runs by runRef, not by polling this list.") },
                 pl_agent_tool::typed::input_schema_for::<Empty>(),
             ).expect("valid tool definition"),
             Self::Interrupt => pl_agent_tool::ToolDefinition::json(

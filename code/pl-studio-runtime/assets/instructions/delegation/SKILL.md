@@ -15,7 +15,7 @@ description: "具备委派能力时的分工、授权、交接与验收责任"
 
 创建用 `spawn_agent`，续派用 `send_message`。按 `agentId` 操作成员，保留每次受理的完整 `runRef`。`messageAccepted=false` 时核对已保留成员，不静默重建；`observationError` 不撤销受理。结果未知不自动重放。
 
-需要核对成员时读 `list_agents` 的 `id`、`parentId`、`residency`、`lifecycle.kind`、`activity.kind` 和 `actions`。未知不表示空闲，操作提示不替代授权。普通报告按 `outcome` 和 `contentState` 分别核对执行结果与正文完整性；逐个匹配 `runRef`，仅缺失证据时查原 `reportRef`。
+`list_agents` 直接返回成员数组。用 `ipairs(tools.list_agents({}))` 遍历，按行的 `id` 匹配派发回执的 `agentId`，再读 `parentId`、`residency`、`lifecycle.kind`、`activity.kind` 和 `actions`。未知不表示空闲，操作提示不替代授权。普通报告按 `outcome` 和 `contentState` 分别核对执行结果与正文完整性；逐个匹配 `runRef`，仅缺失证据时查原 `reportRef`。
 
 执行者同步改动与测试代码。派发和返修都须明确验证人。共享目录写入期间不得自行或间接启动构建、测试或单个用例，确需提前检查接口时只指定一人做定向类型或编译检查。整合并停写后，由一人独立统一验收，无法委派时主智能体负责。独立工作树从干净 HEAD 派生，隔离构建和测试资源后可自验。核实实际版本、关键反例、受影响调用方和干净环境重建能力，区分自检与整体验收。复用有效证据，说明未验证项。
 

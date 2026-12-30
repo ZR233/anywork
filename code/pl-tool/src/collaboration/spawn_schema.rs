@@ -197,6 +197,8 @@ mod tests {
             .unwrap()
             .unwrap();
         for token in [
+            "top-level array",
+            "ipairs(tools.list_agents({}))",
             "id and parentId",
             "residency=preparing|resident|cold",
             "lifecycle.kind=preparing|open|closing|closed|closeRequested|closeFailed|unknown",
