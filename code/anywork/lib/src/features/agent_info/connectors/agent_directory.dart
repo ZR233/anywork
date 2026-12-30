@@ -81,13 +81,15 @@ class _AgentDirectoryState extends ConsumerState<AgentDirectory> {
   /// elapsed 来自命令板 `startedAtMs`（跨重建稳定）；`_stopUnconfirmedFired` 只把
   /// 「计时器已到点」的时刻保留到下一次命令板更新。
   bool _stopUnconfirmedFor(StudioAgentView agent) {
-    if (_nativeExecution(agent)?.phase.isStopping ?? false) return false;
+    if (agent.memberProjection.status == AgentMemberStatus.stopping) {
+      return false;
+    }
     final command = _stopCommands[agent.threadId];
     if (command == null ||
         !command.isPending ||
         command.accepted ||
         command.startedAtMs == 0 ||
-        command.target.label != _nativeExecution(agent)?.id) {
+        command.target.label != agent.memberProjection.observedExecutionId) {
       return false;
     }
     // 用户已重试且被 Client 排队：按「请求在途」渲染，不显示未确认。
@@ -115,7 +117,9 @@ class _AgentDirectoryState extends ConsumerState<AgentDirectory> {
   StudioFailure? _stopFailureFor(StudioAgentView agent) {
     final command = _stopCommands[agent.threadId];
     if (command == null || command.phase != CommandPhase.failed) return null;
-    if (command.target.label != _nativeExecution(agent)?.id) return null;
+    if (command.target.label != agent.memberProjection.observedExecutionId) {
+      return null;
+    }
     return command.error;
   }
 
@@ -131,8 +135,8 @@ class _AgentDirectoryState extends ConsumerState<AgentDirectory> {
           command != null &&
           command.isPending &&
           !command.accepted &&
-          !(_nativeExecution(agent)?.phase.isStopping ?? false) &&
-          command.target.label == _nativeExecution(agent)?.id;
+          agent.memberProjection.status != AgentMemberStatus.stopping &&
+          command.target.label == agent.memberProjection.observedExecutionId;
       _stopTimers.remove(threadId)?.cancel();
       if (!awaitingReceipt || command.startedAtMs == 0) {
         _stopUnconfirmedFired.remove(threadId);
@@ -432,12 +436,6 @@ String _stopFailureText(BuildContext context, Object error) {
   final failure = error is StudioFailure ? error : null;
   return failure?.message ?? error.toString();
 }
-
-AgentExecutionView? _nativeExecution(StudioAgentView agent) =>
-    switch (agent.activity) {
-      NativeStudioAgentActivity(:final execution) => execution,
-      AcpStudioAgentActivity() => null,
-    };
 
 /// 行级订阅 ACP 成员的对端上报模型。
 ///

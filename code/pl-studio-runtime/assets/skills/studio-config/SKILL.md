@@ -40,7 +40,7 @@ configuration are different locations:
 | MCP, including Dart MCP and DeepSeek Computer Use | `<studio-home>/mcp/host/<key>.toml` or `mcp/ssh/<ssh-key>/<key>.toml`, TOML schema 1; both directories are on the Studio host | [MCP formats and setup](references/mcp.md) |
 | Feishu connectors | `<studio-home>/data/bots/<id>/config.toml`, TOML schema 5; manage through the connector console | [Connector configuration](references/other-config.md#feishu-connectors) |
 | Language servers | `<workspace>/.anywork/lsp/<id>.toml`, TOML schema 1; local defaults at `<studio-home>/lsp/host/<id>.toml` | [LSP formats and setup](references/lsp.md) |
-| User child Agent Profiles | `<studio-home>/agents/<id>.toml`, TOML schema 3 | [Profiles and work modes](references/agents-and-modes.md) |
+| User child Agent Profiles | `<studio-home>/agents/<id>.toml`, TOML schema 3. Automatic dispatch can use the shared `executor` role without a user file. | [Profiles, model selection and work modes](references/agents-and-modes.md) |
 | Custom work modes | `<studio-home>/modes/<id>.json`, JSON editing document | [Profiles and work modes](references/agents-and-modes.md) |
 | SSH connections, project instructions, skill files | Standard user/project locations, independent of Studio home | [Other configuration and storage](references/other-config.md) |
 

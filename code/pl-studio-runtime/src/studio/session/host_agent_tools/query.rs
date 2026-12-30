@@ -112,7 +112,7 @@ impl SessionRuntime {
         }
         // An instance-frozen catalog cannot add evaluate after a later spawn. The
         // live Native catalog is rebuilt as member admission changes.
-        let can_later_spawn_native = catalog_frozen
+        let can_later_evaluate = catalog_frozen
             && host
                 .spawn_enabled()
                 .map_err(|source| ThreadAssemblyError::Resource {
@@ -122,8 +122,8 @@ impl SessionRuntime {
             && host
                 .spawn_profiles()
                 .iter()
-                .any(|profile| profile.backend == crate::AgentBackendKind::Native);
-        (has_native_child || can_later_spawn_native)
+                .any(|profile| profile.capabilities.evaluation);
+        (has_native_child || can_later_evaluate)
             .then(|| self.evaluate_agent_tool(host))
             .transpose()
     }

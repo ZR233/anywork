@@ -910,11 +910,7 @@ impl<'a> Flow<'a> {
     }
 
     pub fn close(&self, label: &str, child: &Spawn) -> Progress<Closed> {
-        let receipt: Closed = self.read(
-            label,
-            "close_agent",
-            json!({"target":child.agent_id,"skipEvaluation":true}),
-        )?;
+        let receipt: Closed = self.read(label, "close_agent", json!({"target":child.agent_id}))?;
         if let Some(error) = &receipt.error {
             return Err(anyhow::anyhow!(
                 "close returned partial failure {} (retryable={}): {}",

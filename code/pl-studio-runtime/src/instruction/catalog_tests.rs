@@ -99,7 +99,18 @@ fn delegation_instructions_require_the_capability_and_match_the_backend() {
             assert_eq!(delegated.matches(block).count(), 1);
             assert!(!solo.contains(block));
         }
-        assert!(delegated.contains("spawn_agent"));
+        for common in [
+            "spawn_agent",
+            "send_message",
+            "sessionOptions",
+            "messageAccepted=false",
+            "close_agent{target=agentId}",
+        ] {
+            assert!(delegated.contains(common), "{expected} lacks {common}");
+        }
+        for obsolete in ["按 `backend` 区分回执", "acpConfig", "skipEvaluation"] {
+            assert!(!delegated.contains(obsolete), "{expected} uses {obsolete}");
+        }
         assert!(!delegated.contains(catalog.document(other).unwrap().body.as_ref()));
     }
 }

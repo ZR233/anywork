@@ -67,12 +67,15 @@ async fn profile_tool_reports_frozen_mode_without_automatic_preset_routes() -> R
             let profiles = catalog["profiles"].as_array().unwrap();
             assert!(!profiles.is_empty());
             for profile in profiles {
-                if profile["binding"]["kind"] == "native" {
-                    assert_eq!(
-                        profile["binding"].get("route").is_none(),
-                        mode == DelegationMode::Automatic
-                    );
-                }
+                assert!(profile["definition"]["definitionId"].is_string());
+                assert!(profile["workspaceMode"].is_string());
+                assert!(profile.get("binding").is_none());
+            }
+            if mode == DelegationMode::Automatic {
+                assert!(profiles.iter().any(|profile| {
+                    profile["definition"]["definitionId"] == "executor"
+                        && profile["workspaceMode"] == "directory"
+                }));
             }
             Ok(())
         }

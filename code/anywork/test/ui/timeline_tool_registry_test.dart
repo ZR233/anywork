@@ -314,7 +314,7 @@ void main() {
               'taskSummary': 'Check report',
               'profileId': 'reviewer',
               'message': 'Review the attached report',
-              'acpConfig': [
+              'sessionOptions': [
                 {'id': 'requested-model-option', 'value': longValue},
                 {'id': 'verbose-option', 'value': true},
                 for (var i = 2; i <= 6; i++)
@@ -334,7 +334,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(_row(tester).label, 'Check report · ACP');
-    final summary = find.text('7 requested ACP options');
+    final summary = find.text('Options (7)');
     expect(summary, findsNothing);
     await tester.tap(
       find.byKey(const ValueKey('timeline-tool-details:semantic-tool')),
@@ -353,6 +353,64 @@ void main() {
     expect(rendered, contains('option-5'));
     expect(rendered, isNot(contains('option-6')));
     expect(rendered, contains('+1 more'));
+  });
+
+  testWidgets('spawn history still reads the retired acpConfig field', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        TimelineToolItemView(
+          item: _tool(
+            'builtin.spawn_agent@1',
+            jsonEncode({
+              'taskSummary': 'Historical task',
+              'acpConfig': [
+                {'id': 'mode', 'value': 'review'},
+              ],
+            }),
+            '',
+            name: 'spawn_agent',
+          ),
+        ),
+        locale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('timeline-tool-details:semantic-tool')),
+    );
+    await tester.pumpAndSettle();
+    final summary = find.text('Options (1)');
+    expect(summary, findsOneWidget);
+    await tester.ensureVisible(summary);
+    await tester.tap(summary);
+    await tester.pumpAndSettle();
+    expect(_visible(tester), contains('review'));
+  });
+
+  testWidgets('close_agent without evaluation displays the default opt-out', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        TimelineToolItemView(
+          item: _tool(
+            'builtin.close_agent@1',
+            '{"target":"worker"}',
+            '',
+            name: 'close_agent',
+          ),
+        ),
+        locale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('timeline-tool-details:semantic-tool')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('None'), findsOneWidget);
   });
 
   testWidgets(

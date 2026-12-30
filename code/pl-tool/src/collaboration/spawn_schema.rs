@@ -1,7 +1,7 @@
 //! Profile-specific argument declarations; Studio owns catalog selection and generation.
 use super::thread::{
-    AgentSpawn, AgentSpawnProfile, AgentSpawnSchemaError, AgentWorkspaceMode, DelegationMode,
-    NewThreadModelRoute, ToolDefinition,
+    AgentSpawn, AgentSpawnProfile, AgentSpawnSchemaError, DelegationMode, NewThreadModelRoute,
+    ToolDefinition,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -25,24 +25,23 @@ pub(super) fn declaration(
             ));
         }
     }
-    let input_schema = spawn_schema(profiles, mode, modes.keys().copied())?;
+    let input_schema = spawn_schema(profiles, modes.keys().copied())?;
     let routing = match mode {
         DelegationMode::Automatic => {
-            "当前分发模式为 automatic（自动）。使用 list_delegation_models：从同一组复制 accountId 与 modelId，并从该组 profileIds 选择 profileId。若声明 reasoningEfforts，必须选其中一个 effort；否则省略。宿主派生的 ACP 入口必须显式选模；不提供模型选项的 ACP 服务仅可通过用户预设按自身默认值启动。自动模式禁止 acpConfig。跨模型或账号时省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发 Native 子任务的回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
+            "当前分发模式为 automatic（自动）。使用 list_delegation_models：从同一组复制 accountId 与 modelId，并从该组 profileIds 选择 profileId。若声明 reasoningEfforts，必须选其中一个 effort；否则省略。自动模式统一通过 modelSelection 选择路由，禁止 sessionOptions。跨模型或账号时省略 handoff.context，直接交接任务和证据。有独立工作可设 parallel=true 立即继续。"
         }
         DelegationMode::Profile => {
-            "当前分发模式为 profile（固定）。使用 Profile 配置的路由或账号，禁止 modelSelection。仅 ACP Profile 可提供有序 acpConfig 条目 {id,value}，值必须是服务声明的字符串 ID 或布尔值。"
+            "当前分发模式为 profile（固定）。使用 Profile 配置的路由或账号，禁止 modelSelection。仅支持 sessionOptions 的 Profile 可提供有序条目 {id,value}，值必须是服务声明的字符串 ID 或布尔值。"
         }
     };
     const SUMMARY: &str =
         pl_agent_tool::checked_tool_description("创建具有独立上下文的直接子智能体。");
     let description = format!(
         "{SUMMARY}\n\n仅支持直接子智能体，不支持递归派发。按 profileId 选择 oneOf 分支。{routing}\
-         ACP Profile 在两种模式下均使用绑定账号，禁止 writablePaths、parallel 和结构化审查。\
-         新建同账号 ACP 子智能体时尽力继承父会话已保存的配置。仅在目录发布并逐项回读、全量复核显式配置后才提交首条 prompt。首配失败保留已创建成员，messageAccepted=false。\
-         writablePaths 仅对 Native directory Profile 可选：省略表示整个工作区可写，[] 表示业务目录只读，但本 Thread 的 scratch/artifacts 仍可写。reviewTargetAgentId 仅对 Native review Profile 必填，必须为被审查的直接子智能体 agentId，宿主采用该成员的冻结工作区。\
-         \nspawn_agent 成功仅代表任务已受理，不代表完成。保留回执中的 backend、agentId 和精确 runRef；observationError 表示父级观察登记失败，不撤销受理。失败或结果未知时禁止自动重放。\
-         ACP 父会话用 anywork_wait 和收到的游标观察 runRef；需要全部完成时传入 until=all 和这些 runRefs，不轮询成员列表。Native 父会话由宿主在终态报告到达时自动唤醒，无需调用 wait。派发后按需重新发现 send_message、close_agent、evaluate_agent；没有子智能体时缺少 close_agent 不阻止派发。\
+         首轮选项核验通过后才提交任务；首配失败保留已创建成员，messageAccepted=false。\
+         只填写所选 Profile 分支允许的字段；list_delegation_models 的每个账号组按 profileCapabilities 列出各角色实际能力，不要跨组拼接角色与能力。writablePaths 省略表示工作区默认可写，[] 表示业务目录只读，但本 Thread 的 scratch/artifacts 仍可写。reviewTargetAgentId 必须为被审查的直接子智能体 agentId。\
+         \nspawn_agent 成功仅代表任务已受理，不代表完成。保留回执中的 agentId 和精确 runRef；observationError 表示父级观察登记失败，不撤销受理。失败或结果未知时禁止自动重放。\
+         按父宿主提供的通知或等待机制接收终态，不轮询成员列表。派发后按需重新发现 send_message、close_agent、evaluate_agent；没有子智能体时缺少 close_agent 不阻止派发。\
          容量包含主代理及未关闭和准备中的成员，容量不足时先关闭已完成成员。Profile 工作区模式：{}。",
         serde_json::to_string(&modes)?
     );
@@ -61,37 +60,29 @@ enum Field {
     Required,
 }
 
-fn field(profile: &AgentSpawnProfile, mode: DelegationMode, name: &str) -> Field {
+fn field(profile: &AgentSpawnProfile, name: &str) -> Field {
     use Field::{Forbidden, Optional, Required};
-    let native = profile.backend == pl_protocol::AgentBackendKind::Native;
-    let review = native && profile.workspace_mode == AgentWorkspaceMode::Review;
+    let capabilities = profile.capabilities;
     match name {
-        "parallel" if !native || mode != DelegationMode::Automatic => Forbidden,
-        "modelSelection"
-            if (native || profile.requires_model_selection)
-                && mode == DelegationMode::Automatic =>
-        {
-            Required
-        }
-        "modelSelection" if mode == DelegationMode::Automatic => Optional,
-        "reviewTargetAgentId" if review => Required,
-        "reviewFeedback" if review => Optional,
-        "writablePaths" if native && profile.workspace_mode == AgentWorkspaceMode::Directory => {
-            Optional
-        }
-        "acpConfig" if !native && mode == DelegationMode::Profile => Optional,
+        "parallel" if capabilities.parallel => Optional,
+        "modelSelection" if capabilities.model_selection_required => Required,
+        "modelSelection" if capabilities.model_selection => Optional,
+        "reviewTargetAgentId" if capabilities.review => Required,
+        "reviewFeedback" if capabilities.review => Optional,
+        "writablePaths" if capabilities.writable_paths => Optional,
+        "sessionOptions" if capabilities.session_options => Optional,
         "modelSelection"
         | "reviewTargetAgentId"
         | "reviewFeedback"
         | "writablePaths"
-        | "acpConfig" => Forbidden,
+        | "sessionOptions"
+        | "parallel" => Forbidden,
         _ => Optional,
     }
 }
 
 fn spawn_schema<'a>(
     profiles: &[AgentSpawnProfile],
-    mode: DelegationMode,
     ids: impl Iterator<Item = &'a String>,
 ) -> Result<Value, AgentSpawnSchemaError> {
     let mut generator = schemars::generate::SchemaSettings::default()
@@ -121,7 +112,7 @@ fn spawn_schema<'a>(
     fields.retain(|name, _| {
         profiles
             .iter()
-            .any(|profile| field(profile, mode, name) != Field::Forbidden)
+            .any(|profile| field(profile, name) != Field::Forbidden)
     });
     fields
         .get_mut("profileId")
@@ -134,7 +125,7 @@ fn spawn_schema<'a>(
         let mut properties = serde_json::Map::new();
         let mut branch_required = required.clone();
         for name in fields.keys() {
-            let rule = field(profile, mode, name);
+            let rule = field(profile, name);
             let schema = if name == "profileId" {
                 serde_json::json!({"type":"string", "const":profile.profile_id})
             } else {
@@ -144,11 +135,6 @@ fn spawn_schema<'a>(
             if rule == Field::Required {
                 branch_required.insert(name.clone());
             }
-        }
-        // In profile mode or an ACP-only catalog the closed envelope omits
-        // parallel entirely. Keep the ACP branch explicit even in that case.
-        if profile.backend == pl_protocol::AgentBackendKind::Acp {
-            properties.insert("parallel".into(), Value::Bool(false));
         }
         common.retain(|name| branch_required.contains(*name));
         branches.push(serde_json::json!({
@@ -168,6 +154,7 @@ fn spawn_schema<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::thread::{AgentSpawnCapabilities, AgentWorkspaceMode};
     use super::*;
 
     #[test]
@@ -175,9 +162,14 @@ mod tests {
         let definition = declaration(
             &[AgentSpawnProfile {
                 profile_id: "review".into(),
-                backend: pl_protocol::AgentBackendKind::Native,
                 workspace_mode: AgentWorkspaceMode::Review,
-                requires_model_selection: false,
+                capabilities: AgentSpawnCapabilities {
+                    model_selection: true,
+                    parallel: true,
+                    model_selection_required: true,
+                    review: true,
+                    ..Default::default()
+                },
             }],
             DelegationMode::Automatic,
         )
@@ -195,7 +187,7 @@ mod tests {
             "string"
         );
         assert!(schema["properties"].get("writablePaths").is_none());
-        assert!(schema["properties"].get("acpConfig").is_none());
+        assert!(schema["properties"].get("sessionOptions").is_none());
     }
 
     #[test]
@@ -205,33 +197,55 @@ mod tests {
                 &[
                     AgentSpawnProfile {
                         profile_id: "native".into(),
-                        backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Directory,
-                        requires_model_selection: false,
+                        capabilities: AgentSpawnCapabilities {
+                            model_selection: mode == DelegationMode::Automatic,
+                            parallel: mode == DelegationMode::Automatic,
+                            model_selection_required: mode == DelegationMode::Automatic,
+                            writable_paths: true,
+                            ..Default::default()
+                        },
                     },
                     AgentSpawnProfile {
                         profile_id: "acp".into(),
-                        backend: pl_protocol::AgentBackendKind::Acp,
                         workspace_mode: AgentWorkspaceMode::Directory,
-                        requires_model_selection: false,
+                        capabilities: AgentSpawnCapabilities {
+                            model_selection: mode == DelegationMode::Automatic,
+                            parallel: mode == DelegationMode::Automatic,
+                            session_options: mode == DelegationMode::Profile,
+                            ..Default::default()
+                        },
                     },
                     AgentSpawnProfile {
                         profile_id: "review".into(),
-                        backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Review,
-                        requires_model_selection: false,
+                        capabilities: AgentSpawnCapabilities {
+                            model_selection: mode == DelegationMode::Automatic,
+                            parallel: mode == DelegationMode::Automatic,
+                            model_selection_required: mode == DelegationMode::Automatic,
+                            review: true,
+                            ..Default::default()
+                        },
                     },
                     AgentSpawnProfile {
                         profile_id: "worktree".into(),
-                        backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Worktree,
-                        requires_model_selection: false,
+                        capabilities: AgentSpawnCapabilities {
+                            model_selection: mode == DelegationMode::Automatic,
+                            parallel: mode == DelegationMode::Automatic,
+                            model_selection_required: mode == DelegationMode::Automatic,
+                            ..Default::default()
+                        },
                     },
                     AgentSpawnProfile {
                         profile_id: "unrestricted".into(),
-                        backend: pl_protocol::AgentBackendKind::Native,
                         workspace_mode: AgentWorkspaceMode::Unrestricted,
-                        requires_model_selection: false,
+                        capabilities: AgentSpawnCapabilities {
+                            model_selection: mode == DelegationMode::Automatic,
+                            parallel: mode == DelegationMode::Automatic,
+                            model_selection_required: mode == DelegationMode::Automatic,
+                            ..Default::default()
+                        },
                     },
                 ],
                 mode,
@@ -253,10 +267,8 @@ mod tests {
                 let fields = branch["properties"].as_object().unwrap();
                 let id = fields["profileId"]["const"].as_str().unwrap();
                 let mut expected = envelope.keys().map(String::as_str).collect::<BTreeSet<_>>();
-                if id == "acp" {
+                if mode == DelegationMode::Automatic {
                     expected.insert("parallel");
-                    assert_eq!(fields["parallel"], false);
-                } else if mode == DelegationMode::Automatic {
                     assert_eq!(fields["parallel"], true);
                 } else {
                     assert!(!fields.contains_key("parallel"));
@@ -287,7 +299,7 @@ mod tests {
                 }
             }
             if mode == DelegationMode::Automatic {
-                assert!(!envelope.contains_key("acpConfig"));
+                assert!(!envelope.contains_key("sessionOptions"));
                 assert_eq!(acp["properties"]["modelSelection"], true);
                 assert!(
                     !acp["required"]
@@ -298,8 +310,8 @@ mod tests {
                 );
             } else {
                 assert!(!envelope.contains_key("modelSelection"));
-                assert_eq!(acp["properties"]["acpConfig"], true);
-                assert_eq!(native["properties"]["acpConfig"], false);
+                assert_eq!(acp["properties"]["sessionOptions"], true);
+                assert_eq!(native["properties"]["sessionOptions"], false);
             }
             assert!(native["properties"].get("writablePaths").is_some());
             assert_eq!(
@@ -319,9 +331,12 @@ mod tests {
         let definition = declaration(
             &[AgentSpawnProfile {
                 profile_id: "external".into(),
-                backend: pl_protocol::AgentBackendKind::Acp,
                 workspace_mode: AgentWorkspaceMode::Unrestricted,
-                requires_model_selection: false,
+                capabilities: AgentSpawnCapabilities {
+                    model_selection: true,
+                    parallel: true,
+                    ..Default::default()
+                },
             }],
             DelegationMode::Automatic,
         )
@@ -335,7 +350,7 @@ mod tests {
             serde_json::json!(["external"])
         );
         assert_eq!(schema["properties"]["modelSelection"]["type"], "object");
-        assert!(schema["properties"].get("acpConfig").is_none());
+        assert!(schema["properties"].get("sessionOptions").is_none());
         assert!(
             !schema["required"]
                 .as_array()
@@ -346,22 +361,18 @@ mod tests {
     }
 
     #[test]
-    fn automatic_acp_entries_require_selection_without_granting_native_arguments() {
+    fn shared_executor_does_not_advertise_a_protocol_or_raw_options() {
         let definition = declaration(
-            &[
-                AgentSpawnProfile {
-                    profile_id: "from-host".into(),
-                    backend: pl_protocol::AgentBackendKind::Acp,
-                    workspace_mode: AgentWorkspaceMode::Directory,
-                    requires_model_selection: true,
+            &[AgentSpawnProfile {
+                profile_id: "executor".into(),
+                workspace_mode: AgentWorkspaceMode::Directory,
+                capabilities: AgentSpawnCapabilities {
+                    parallel: true,
+                    model_selection: true,
+                    model_selection_required: true,
+                    ..Default::default()
                 },
-                AgentSpawnProfile {
-                    profile_id: "user-preset".into(),
-                    backend: pl_protocol::AgentBackendKind::Acp,
-                    workspace_mode: AgentWorkspaceMode::Directory,
-                    requires_model_selection: false,
-                },
-            ],
+            }],
             DelegationMode::Automatic,
         )
         .unwrap()
@@ -369,25 +380,27 @@ mod tests {
         let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
             panic!("spawn must declare JSON input");
         };
-        for (branch, expected) in [(0, true), (1, false)] {
-            assert_eq!(
-                schema["oneOf"][branch]["required"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|name| name == "modelSelection"),
-                expected,
-            );
-            assert_eq!(schema["oneOf"][branch]["properties"]["parallel"], false);
-        }
-        let fields = schema["properties"].as_object().unwrap();
-        for forbidden in [
+        let properties = &schema["properties"];
+        assert_eq!(
+            properties["profileId"]["enum"],
+            serde_json::json!(["executor"])
+        );
+        assert_eq!(properties["parallel"]["type"], "boolean");
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("modelSelection"))
+        );
+        for name in [
+            "backend",
             "writablePaths",
+            "acpConfig",
+            "sessionOptions",
             "reviewTargetAgentId",
             "reviewFeedback",
-            "acpConfig",
         ] {
-            assert!(!fields.contains_key(forbidden));
+            assert!(properties.get(name).is_none());
         }
     }
 }

@@ -145,6 +145,11 @@ SubagentListData subagentListData({
     final title = row?.title.trim() ?? '';
     final task = title.isEmpty ? agent.task.trim() : title;
     final isAcp = agent.activity is AcpStudioAgentActivity;
+    final member = projectAgentMember(
+      agent,
+      directoryRow: row,
+      isCurrent: current,
+    );
     final route = isAcp ? null : agent.frozenModel ?? row?.frozenModel;
     final summary = agent.summary?.trim();
     rows.add(
@@ -171,32 +176,41 @@ SubagentListData subagentListData({
         parentTask: parent?.isRootAgent == true ? null : parent?.task.trim(),
         summary: summary == task || summary == '' ? null : summary,
         updatedAt: agent.updatedAt,
-        status: switch (agent.activity) {
-          // A durable close request bars execution but does not confirm cleanup.
-          AcpStudioAgentActivity(explicitlyClosed: true) =>
-            SubagentStatus.closeRequested,
-          AcpStudioAgentActivity() => _acpStatus(current ? row : null),
-          NativeStudioAgentActivity activity => _nativeStatus(
-            activity,
-            agent.threadId,
-            current,
-            pending,
-          ),
-        },
+        status: _subagentStatus(member, agent.threadId, pending),
       ),
     );
   }
   return SubagentListData(rows);
 }
 
-SubagentStatus _acpStatus(SessionDirectoryRow? row) {
-  if (row?.backend is! AcpAgentBackendView) return SubagentStatus.unknown;
-  return switch (row!.acpActivity) {
-    AcpDirectoryActivity.running => SubagentStatus.running,
-    AcpDirectoryActivity.waitingInteraction => SubagentStatus.waiting,
-    AcpDirectoryActivity.parked => SubagentStatus.parked,
-    AcpDirectoryActivity.cancelling => SubagentStatus.stopping,
-    null => SubagentStatus.idle,
+SubagentStatus _subagentStatus(
+  AgentMemberProjection member,
+  String threadId,
+  Map<(String, String), InteractionKind> pending,
+) {
+  if (member.status == AgentMemberStatus.waitingInteraction) {
+    return switch (member.interactionId == null
+        ? null
+        : pending[(threadId, member.interactionId!)]) {
+      InteractionKind.toolApproval => SubagentStatus.approval,
+      InteractionKind.userInput => SubagentStatus.input,
+      null => SubagentStatus.waiting,
+    };
+  }
+  return switch (member.status) {
+    AgentMemberStatus.unknown => SubagentStatus.unknown,
+    AgentMemberStatus.preparing => SubagentStatus.preparing,
+    AgentMemberStatus.awaitingStorage => SubagentStatus.awaitingStorage,
+    AgentMemberStatus.running => SubagentStatus.running,
+    AgentMemberStatus.waitingInteraction => SubagentStatus.waiting,
+    AgentMemberStatus.scheduled => SubagentStatus.scheduled,
+    AgentMemberStatus.stopping => SubagentStatus.stopping,
+    AgentMemberStatus.parked => SubagentStatus.parked,
+    AgentMemberStatus.closing => SubagentStatus.closing,
+    AgentMemberStatus.closeFailed => SubagentStatus.closeFailed,
+    AgentMemberStatus.closeRequested => SubagentStatus.closeRequested,
+    AgentMemberStatus.idle => SubagentStatus.idle,
+    AgentMemberStatus.closed => SubagentStatus.closed,
   };
 }
 
@@ -212,40 +226,4 @@ String? _modelName(NewThreadModelRoute? route, ModelDirectoryState? models) {
       ?.displayName
       .trim();
   return name == null || name.isEmpty ? route.modelId.trim() : name;
-}
-
-SubagentStatus _nativeStatus(
-  NativeStudioAgentActivity native,
-  String threadId,
-  bool current,
-  Map<(String, String), InteractionKind> pending,
-) {
-  final phase = native.execution?.phase;
-  // A closed member stays closed. Transport gaps must not animate old work.
-  return switch (native.state) {
-    ClosedStudioAgent() => SubagentStatus.closed,
-    _ when !current => SubagentStatus.unknown,
-    CloseFailedStudioAgent() => SubagentStatus.closeFailed,
-    ClosingStudioAgent() => SubagentStatus.closing,
-    _ when phase == AgentExecutionPhase.stopping => SubagentStatus.stopping,
-    WaitingInteractionStudioAgent(:final interactionId) => switch (pending[(
-      threadId,
-      interactionId,
-    )]) {
-      InteractionKind.toolApproval => SubagentStatus.approval,
-      InteractionKind.userInput => SubagentStatus.input,
-      null => SubagentStatus.waiting,
-    },
-    _ when native.awaitingScheduling => SubagentStatus.scheduled,
-    RunningStudioAgent() || IdleStudioAgent() => switch (phase) {
-      AgentExecutionPhase.preparing => SubagentStatus.preparing,
-      AgentExecutionPhase.awaitingStorage => SubagentStatus.awaitingStorage,
-      AgentExecutionPhase.stopping => SubagentStatus.stopping,
-      AgentExecutionPhase.running => SubagentStatus.running,
-      null =>
-        native.state is RunningStudioAgent
-            ? SubagentStatus.running
-            : SubagentStatus.idle,
-    },
-  };
 }

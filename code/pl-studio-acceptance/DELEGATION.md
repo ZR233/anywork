@@ -378,7 +378,7 @@ CAS 冲突/快速开关必须由 UI canonical 观察或允许的真实 settings 
    复用 harness 已创建初始 commit 的干净合成项目，不传 directory 专用 `writablePaths`。
    记录真实 spawn、completed/no-pending 报告，reviewTargetAgentId 绑定 executor。
 2. fresh reviewer 完整独立审查通过后，两者各创建自己的最终评价 revision 1；再真实
-   `close_agent` reviewer，显式传 `skipEvaluation: true`，取得 `executionClosed=true` 且 `worktreeCleanup.kind=notApplicable` 的收据，executor **不显式关闭**。
+   `close_agent` reviewer，只传 `target`（关闭默认免评），取得 `executionClosed=true` 且 `worktreeCleanup.kind=notApplicable` 的收据，executor **不显式关闭**。
 3. `recovery_first_complete.receipt` 保存 `rootAgentId`、`executor` / `reviewer` 两份事实：
    `agentId/profileId/model/messageSequence/turnId/commitSequence/reportHistorySeq/evaluation`，以及
    `reviewerClose` 的真实 `target/agents/error`，并核对该 reviewer 的 `executionClosed/worktreeCleanup`。executor 此时必须 Open、

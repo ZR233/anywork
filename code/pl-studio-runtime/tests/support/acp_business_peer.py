@@ -237,6 +237,7 @@ return json.encode({acp, native})
     refs = [receipt['runRef'] for receipt in receipts]
     assert len(set(refs)) == 2 and refs[0].startswith('run.acp.v1.')
     assert all(receipt['messageAccepted'] and 'observationError' not in receipt for receipt in receipts)
+    assert all('receiptWake' not in receipt for receipt in receipts)
     assert 'model' not in receipts[0] and 'messageSequence' not in receipts[0]
     assert 'model' in receipts[1] and 'messageSequence' in receipts[1]
     # Start without ACKing even if auto returned a ready report. The exact join

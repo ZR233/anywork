@@ -551,10 +551,9 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
   }) {
     _ensureOpen();
     final agent = _agentEntry(threadId);
-    final activity = agent?.activity;
     final frozen = expectedExecutionId;
     if (frozen != null) {
-      if (activity is! NativeStudioAgentActivity || !activity.canStop) {
+      if (agent?.memberProjection.canSubmitFrozenStop != true) {
         return Future<ThreadStopOutcome>.value(
           StopNotQualified(threadId: threadId),
         );
@@ -566,19 +565,15 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
         requireCurrentCanonical: false,
       );
     }
-    final execution = activity is NativeStudioAgentActivity
-        ? activity.execution
-        : null;
-    if (activity is! NativeStudioAgentActivity ||
-        !activity.canStop ||
-        execution == null) {
+    final target = agent?.memberProjection.stopTarget;
+    if (target == null) {
       return Future<ThreadStopOutcome>.value(
         StopNotQualified(threadId: threadId),
       );
     }
     return _stopExecution(
       threadId: threadId,
-      executionId: execution.id,
+      executionId: target.executionId,
       fromDirectory: true,
     );
   }

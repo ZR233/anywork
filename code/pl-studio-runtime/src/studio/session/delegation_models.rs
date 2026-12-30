@@ -65,11 +65,15 @@ impl<'a> SelectionAccount<'a> {
     }
 }
 
+// Account eligibility and its advertised capabilities must never drift apart.
+// The sorted role keys are also the wire `profileIds`.
+type RoleCapabilities = BTreeMap<String, Vec<String>>;
+
 #[derive(Clone)]
 pub(crate) struct SelectionScope {
-    native_profiles: Vec<String>,
+    native_profiles: RoleCapabilities,
     acp: Option<AcpAccountRuntime>,
-    acp_accounts: BTreeMap<String, (AcpDefinitionEntry, Vec<String>)>,
+    acp_accounts: BTreeMap<String, (AcpDefinitionEntry, RoleCapabilities)>,
 }
 
 impl SelectionScope {
@@ -78,6 +82,7 @@ impl SelectionScope {
         frozen: &AgentProfileCatalog,
         automatic_acp: &BTreeMap<String, u64>,
         acp: Option<AcpAccountRuntime>,
+        parent_backend: crate::AgentBackendKind,
     ) -> Result<Self> {
         // The caller's catalog reflects its real dispatch permissions (e.g. no
         // review under an ACP parent). Do not add profiles enabled after assembly.
@@ -92,6 +97,7 @@ impl SelectionScope {
                 automatic_acp,
                 accounts,
                 acp,
+                parent_backend,
             ))
         })?
     }
@@ -102,51 +108,85 @@ impl SelectionScope {
         automatic_acp: &BTreeMap<String, u64>,
         accounts: &crate::config::AcpDefinitionsSnapshot,
         acp: Option<AcpAccountRuntime>,
+        parent_backend: crate::AgentBackendKind,
     ) -> Self {
         let mut scope = Self {
-            native_profiles: Vec::new(),
+            native_profiles: BTreeMap::new(),
             acp,
             acp_accounts: BTreeMap::new(),
         };
         for profile in &frozen.profiles {
             let id = &profile.definition.definition_id;
-            let candidate = current.profiles.iter().find(|candidate| {
+            let Some(candidate) = current.profiles.iter().find(|candidate| {
                 candidate.definition.definition_id == *id
                     && candidate.workspace_mode == profile.workspace_mode
-            });
-            match &profile.binding {
-                crate::AgentBinding::Native(_)
-                    if candidate.is_some_and(|candidate| matches!(candidate.binding, crate::AgentBinding::Native(_))) =>
-                {
-                    scope.native_profiles.push(id.clone());
-                }
-                crate::AgentBinding::Acp(binding) if scope.acp.is_some() => {
-                    if let Some(entry) = accounts.definitions.get(&binding.account_id)
-                        && entry.definition.enabled
-                        && match automatic_acp.get(id) {
-                            Some(revision) => *revision == entry.connection_revision,
-                            None => candidate.is_some_and(|candidate| {
-                                matches!(&candidate.binding, crate::AgentBinding::Acp(current) if current.account_id == binding.account_id)
-                            }),
-                        }
+                    && candidate.enabled
+            }) else {
+                continue;
+            };
+            let capabilities = |backend| {
+                super::agents::dispatch_capabilities(
+                    profile,
+                    backend,
+                    crate::DelegationMode::Automatic,
+                    parent_backend,
+                )
+                .labels()
+            };
+            match (&profile.binding, &candidate.binding) {
+                (crate::AgentBinding::Native(_), crate::AgentBinding::Native(_)) => {
+                    scope
+                        .native_profiles
+                        .insert(id.clone(), capabilities(crate::AgentBackendKind::Native));
+                    if super::agents::shared_executor(profile)
+                        && super::agents::shared_executor(candidate)
+                        && scope.acp.is_some()
                     {
-                        scope
-                            .acp_accounts
-                            .entry(binding.account_id.clone())
-                            .or_insert_with(|| (entry.clone(), Vec::new()))
-                            .1
-                            .push(id.clone());
+                        for (account, revision) in automatic_acp {
+                            if let Some(entry) = accounts.definitions.get(account)
+                                && entry.connection_revision == *revision
+                            {
+                                scope.add_external_role(
+                                    entry,
+                                    id,
+                                    capabilities(crate::AgentBackendKind::Acp),
+                                );
+                            }
+                        }
+                    }
+                }
+                (crate::AgentBinding::Acp(binding), crate::AgentBinding::Acp(current))
+                    if scope.acp.is_some()
+                        && binding.account_id == current.account_id
+                        && profile.workspace_mode != crate::AgentWorkspaceMode::Review =>
+                {
+                    if let Some(entry) = accounts.definitions.get(&binding.account_id) {
+                        scope.add_external_role(
+                            entry,
+                            id,
+                            capabilities(crate::AgentBackendKind::Acp),
+                        );
                     }
                 }
                 _ => {}
             }
         }
-        scope.native_profiles.sort();
-        for (_, profiles) in scope.acp_accounts.values_mut() {
-            profiles.sort();
-            profiles.dedup();
-        }
         scope
+    }
+
+    fn add_external_role(
+        &mut self,
+        entry: &AcpDefinitionEntry,
+        id: &str,
+        capabilities: Vec<String>,
+    ) {
+        if entry.definition.enabled {
+            self.acp_accounts
+                .entry(entry.definition.id.clone())
+                .or_insert_with(|| (entry.clone(), BTreeMap::new()))
+                .1
+                .insert(id.to_owned(), capabilities);
+        }
     }
 }
 
@@ -275,14 +315,16 @@ impl DelegationModels {
                 continue;
             }
             models.sort_by(|a, b| a.model_id.cmp(&b.model_id));
+            let profile_capabilities = self
+                .selection
+                .as_ref()
+                .map(|scope| scope.native_profiles.clone())
+                .unwrap_or_default();
             accounts.push(crate::DelegationAccountCandidates {
                 account_id: tool_id,
                 account_name: account.name.clone(),
-                profile_ids: self
-                    .selection
-                    .as_ref()
-                    .map(|scope| scope.native_profiles.clone())
-                    .unwrap_or_default(),
+                profile_ids: profile_capabilities.keys().cloned().collect(),
+                profile_capabilities,
                 billing_kind: billing,
                 billing_policy_explicit: account.billing_policy.is_some(),
                 metered_overage: metered_overage(&policy),
@@ -295,8 +337,8 @@ impl DelegationModels {
             let pending = scope
                 .acp_accounts
                 .iter()
-                .filter_map(|(id, (entry, profiles))| {
-                    let tool_id = SelectionAccount::Acp(id).tool_id();
+                .filter_map(|(account_id, (entry, profiles))| {
+                    let tool_id = SelectionAccount::Acp(account_id).tool_id();
                     // An explicit refresh always rechecks the authorized named account.
                     // Ordinary reads can avoid probing accounts that cannot match.
                     if account_matches(&tool_id)
@@ -311,7 +353,7 @@ impl DelegationModels {
             let config = self.config.clone();
             let acp = acp.clone();
             let mut external = stream::iter(pending)
-                .map(move |(tool_id, entry, profiles)| {
+                .map(move |(tool_id, entry, profile_capabilities)| {
                     let config = config.clone();
                     let acp = acp.clone();
                     let filter = filter.clone();
@@ -322,7 +364,7 @@ impl DelegationModels {
                             Ok(choices) => Ok(acp_candidates(
                                 tool_id,
                                 definition,
-                                &profiles,
+                                profile_capabilities,
                                 choices,
                                 &filter,
                                 at,
@@ -640,7 +682,7 @@ fn acp_may_match_filters(
 fn acp_candidates(
     account_id: String,
     definition: &AcpServiceDefinition,
-    profiles: &[String],
+    profile_capabilities: RoleCapabilities,
     choices: Vec<AcpModelChoice>,
     filter: &ListDelegationModelsRequest,
     at: i64,
@@ -697,7 +739,8 @@ fn acp_candidates(
     Some(crate::DelegationAccountCandidates {
         account_id,
         account_name: definition.display_name.clone(),
-        profile_ids: profiles.to_vec(),
+        profile_ids: profile_capabilities.keys().cloned().collect(),
+        profile_capabilities,
         billing_kind: policy.billing_kind(),
         billing_policy_explicit: definition.billing_policy.is_some(),
         metered_overage: metered_overage(policy),
@@ -1001,6 +1044,7 @@ mod quota_tests {
                 &profiles,
                 &automatic_acp,
                 None,
+                crate::AgentBackendKind::Native,
             )?),
         };
         let selected = selection_models

@@ -62,38 +62,29 @@ final class AgentListStopState {
     if (isRetiredAgentRow(agent)) {
       return const AgentListStopState(action: AgentListStopAction.none);
     }
-    final activity = agent.activity;
-    if (activity is! NativeStudioAgentActivity) {
+    final member = agent.memberProjection;
+    if (member.closeState != AgentMemberCloseState.open) {
       return const AgentListStopState(action: AgentListStopAction.none);
     }
-    // 永久关闭是终态：可靠保存的关闭意图优先于任何遗留执行或调度摘要。
-    if (activity.state is ClosedStudioAgent) {
-      return const AgentListStopState(action: AgentListStopAction.none);
-    }
-    // 正在关闭或关闭失败的成员没有当前工作：关闭由关闭流程推进或等待强制重试；即使仍带
-    // 遗留执行与停止资格，也不提供可点停止或「正在停止」。
-    if (activity.state is ClosingStudioAgent ||
-        activity.state is CloseFailedStudioAgent) {
-      return const AgentListStopState(action: AgentListStopAction.none);
-    }
-    final execution = activity.execution;
-    if (execution != null &&
-        (execution.phase.isStopping || execution.id == acceptedExecutionId)) {
+    final executionId = member.observedExecutionId;
+    if (member.status == AgentMemberStatus.stopping ||
+        (executionId != null && executionId == acceptedExecutionId)) {
       // 停止已受理但清理未结束：目标仍是同一执行，禁止重复点击。
       return AgentListStopState(
         action: AgentListStopAction.stopping,
-        executionId: execution.id,
+        executionId: executionId,
       );
     }
-    if (execution != null && activity.canStop) {
+    final stopTarget = member.stopTarget;
+    if (stopTarget != null) {
       return AgentListStopState(
         action: AgentListStopAction.stop,
-        executionId: execution.id,
+        executionId: stopTarget.executionId,
       );
     }
     // 「等待主智能体调度」只覆盖没有可停止执行的成员；准备期与清理中的同一成员已在
     // 上面处理。
-    if (activity.awaitingScheduling) {
+    if (member.awaitingScheduling) {
       return const AgentListStopState(
         action: AgentListStopAction.stoppedWaitingScheduling,
       );

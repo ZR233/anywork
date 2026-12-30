@@ -56,7 +56,7 @@ class CloseAgentToolItem extends StructuredTimelineToolAdapter {
     final data = toolArguments(l10n, text);
     return [
       ...toolField(l10n, data, 'target', l10n.timelineToolDetailTarget),
-      if (data['skipEvaluation'] == true)
+      if (data['skipEvaluation'] == true || data['evaluation'] == null)
         ToolDetailText(l10n.accountsEvaluations, l10n.timelineToolDetailNone)
       else
         ...evaluationDetails(l10n, jsonObject(data['evaluation'])),

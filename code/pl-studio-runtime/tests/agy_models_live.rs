@@ -12,9 +12,8 @@ use anyhow::{Context, Result, ensure};
 use pl_model::config::ModelUsdRates;
 use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
-    AcpAccountUpdate, AgentBinding, AgentProfile, AgentWorkspaceMode, DelegationMode,
-    DelegationModelDetails, DelegationModelList, DelegationModelResult, ThreadWorkspaceMode,
-    UpdateAcpAccountRequest,
+    AcpAccountUpdate, DelegationMode, DelegationModelDetails, DelegationModelList,
+    DelegationModelResult, ThreadWorkspaceMode, UpdateAcpAccountRequest,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -80,20 +79,18 @@ fn check(provider: &pl_provider_fixture::FixtureServer, call: &str) -> Result<De
         .iter()
         .find(|a| a.account_name == NAME)
         .context("agy account missing from tool result")?;
-    let [profile_id] = account.profile_ids.as_slice() else {
-        anyhow::bail!("expected one agy execution entry without a user preset");
-    };
-    let profiles: Vec<AgentProfile> =
-        serde_json::from_value(receipt["profiles"]["profiles"].clone())?;
+    ensure!(
+        account.profile_ids == ["executor"],
+        "agy model group must advertise the shared executor profile"
+    );
+    let profiles: Vec<Value> = serde_json::from_value(receipt["profiles"]["profiles"].clone())?;
     let profile = profiles
         .iter()
-        .find(|profile| &profile.definition.definition_id == profile_id)
+        .find(|profile| profile["definition"]["definitionId"] == "executor")
         .context("agy execution entry is missing from list_agent_profiles")?;
     ensure!(
-        profile.enabled
-            && profile.workspace_mode == AgentWorkspaceMode::Directory
-            && matches!(&profile.binding, AgentBinding::Acp(binding) if binding.account_id == ACCOUNT),
-        "agy execution entry must be a directory bound to the configured account"
+        profile["workspaceMode"] == "directory" && profile.get("binding").is_none(),
+        "agy execution entry must be an unbound directory executor"
     );
     ensure!(
         account

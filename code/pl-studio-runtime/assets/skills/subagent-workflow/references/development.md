@@ -17,7 +17,7 @@
   - 共享目录复用索引和构建缓存。需提前做定向类型或编译检查时，父代理指定一人串行执行；汇总暂停写入后由一名验收者统一构建和测试。
   - 独立工作树的执行者先核对基线，确认构建产物和测试资源隔离后可自行编译和测试，合入后按实际差异和风险复验。
 
-## Native 自动选模的精简候选示例
+## 自动选模的精简候选示例
 
 仅在当前工具声明支持时参考。
 
@@ -29,7 +29,7 @@ for _, a in ipairs(r.accounts or {}) do
   for _, m in ipairs(a.models or {}) do
     ms[#ms+1] = {id=m.modelId, efforts=m.reasoningEfforts, usd=m.officialUsdPerMtok or m.referenceUsdPerMtok, perf=m.performance, summary=m.summary}
   end
-  out[#out+1] = {accountId=a.accountId, profileIds=a.profileIds, billing=a.billingKind, models=ms}
+  out[#out+1] = {accountId=a.accountId, profileIds=a.profileIds, profileCapabilities=a.profileCapabilities, billing=a.billingKind, models=ms}
 end
 return {accounts=out, profiles=tools.list_agent_profiles{}}
 ```

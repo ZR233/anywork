@@ -73,9 +73,40 @@ impl AgentToolContext for AgentCallContext {
 pub struct AgentSpawnProfile {
     pub profile_id: String,
     pub workspace_mode: AgentWorkspaceMode,
-    pub backend: pl_protocol::AgentBackendKind,
-    /// This ACP entry has no default launch path. Native selection is mode-driven.
-    pub requires_model_selection: bool,
+    pub capabilities: AgentSpawnCapabilities,
+}
+
+/// Typed capabilities for one concrete parent/role/backend/workspace/mode combination.
+/// This is the shared source for schema projection, model discovery and runtime admission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentSpawnCapabilities {
+    pub model_selection: bool,
+    pub model_selection_required: bool,
+    pub parallel: bool,
+    pub writable_paths: bool,
+    pub review: bool,
+    pub fork: bool,
+    pub evaluation: bool,
+    pub session_options: bool,
+    pub one_shot: bool,
+}
+
+impl AgentSpawnCapabilities {
+    pub fn labels(self) -> Vec<String> {
+        [
+            (self.writable_paths, "writablePaths"),
+            (self.review, "review"),
+            (self.fork, "fork"),
+            (self.evaluation, "evaluation"),
+            (self.session_options, "sessionOptions"),
+            (self.one_shot, "oneShot"),
+            (self.parallel, "parallel"),
+        ]
+        .into_iter()
+        .filter(|(enabled, _)| *enabled)
+        .map(|(_, label)| label.to_owned())
+        .collect()
+    }
 }
 
 /// A malformed declaration is a catalog failure, never permission to expose a generic schema.
@@ -101,15 +132,15 @@ pub struct AgentMessage {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSpawn {
-    /// Native automatic: set true to continue independent work immediately after dispatch.
+    /// Automatic mode: set true to schedule the parent independently of this child's receipt.
     #[serde(default)]
     pub parallel: bool,
     pub profile_id: String,
-    /// ACP 固定模式的有序会话选项，在首条消息前应用。
+    /// 固定模式支持的有序会话选项，在首条消息前应用。
     /// 使用服务声明的选项 ID，以及字符串值 ID 或布尔值。
-    #[serde(default, deserialize_with = "deserialize_acp_config")]
-    #[schemars(with = "Vec<AcpSessionConfig>")]
-    pub acp_config: Option<Vec<AcpSessionConfig>>,
+    #[serde(default, deserialize_with = "deserialize_session_options")]
+    #[schemars(with = "Vec<AgentSessionOption>")]
+    pub session_options: Option<Vec<AgentSessionOption>>,
     /// 自动分发使用候选目录中的同组账号、模型和档位。固定模式禁用。
     #[serde(default)]
     pub model_selection: Option<NewThreadModelRoute>,
@@ -120,7 +151,7 @@ pub struct AgentSpawn {
     /// Optional observations and response format. Omit for an isolated task.
     #[serde(default)]
     pub handoff: super::handoff::AgentHandoff,
-    /// 可选的工作区相对可写目录，仅 Native directory Profile 接受。
+    /// 可选的工作区相对可写目录，仅具备 writablePaths 能力的 Profile 接受。
     pub writable_paths: Option<Vec<String>>,
     /// 被审查的直接子智能体 agentId；review Profile 必填，其他 Profile 拒绝。宿主采用该成员的冻结工作区。
     pub review_target_agent_id: Option<String>,
@@ -133,25 +164,25 @@ pub struct AgentSpawn {
     pub metadata: serde_json::Value,
 }
 
-fn deserialize_acp_config<'de, D>(
+fn deserialize_session_options<'de, D>(
     deserializer: D,
-) -> Result<Option<Vec<AcpSessionConfig>>, D::Error>
+) -> Result<Option<Vec<AgentSessionOption>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    <Vec<AcpSessionConfig> as serde::Deserialize>::deserialize(deserializer).map(Some)
+    <Vec<AgentSessionOption> as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AcpSessionConfig {
+pub struct AgentSessionOption {
     pub id: String,
-    pub value: AcpSessionConfigValue,
+    pub value: AgentSessionOptionValue,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
-pub enum AcpSessionConfigValue {
+pub enum AgentSessionOptionValue {
     Select(String),
     Boolean(bool),
 }
@@ -304,16 +335,13 @@ struct CloseInput {
     force: bool,
     /// Final evaluation for the target's latest terminal report.
     evaluation: Option<pl_protocol::AgentEvaluationInput>,
-    /// Explicitly close without writing an evaluation. Mutually exclusive with evaluation.
-    #[serde(default)]
-    skip_evaluation: bool,
 }
 
 impl CloseInput {
     fn into_options(self) -> Result<(String, AgentCloseOptions), ToolError> {
         use pl_agent_tool::ToolDiagnostic;
-        let evaluation = match (self.evaluation, self.skip_evaluation) {
-            (Some(evaluation), false) => {
+        let evaluation = match self.evaluation {
+            Some(evaluation) => {
                 evaluation.validate().map_err(|error| {
                     let mut diagnostic = ToolDiagnostic::new("invalid_argument", error.to_string());
                     diagnostic.path = Some("evaluation".into());
@@ -325,26 +353,7 @@ impl CloseInput {
                 })?;
                 CloseEvaluation::Record(evaluation)
             }
-            (None, true) => CloseEvaluation::Skip,
-            (evaluation, _) => {
-                let (code, message) = if evaluation.is_none() {
-                    (
-                        "missing_evaluation",
-                        "Closing a child requires a final evaluation or an explicit choice to skip evaluation.",
-                    )
-                } else {
-                    (
-                        "invalid_argument",
-                        "evaluation and skipEvaluation are mutually exclusive.",
-                    )
-                };
-                let mut diagnostic = ToolDiagnostic::new(code, message);
-                diagnostic.path = Some("evaluation".into());
-                diagnostic.suggestion = Some(
-                    "Provide evaluation for the accepted terminal report, or set skipEvaluation to true.".into(),
-                );
-                return Err(ToolError::new(diagnostic));
-            }
+            None => CloseEvaluation::Skip,
         };
         Ok((
             self.target,
@@ -359,7 +368,7 @@ impl CloseInput {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SendInput {
-    /// Native automatic: set true to continue independent work immediately after dispatch.
+    /// Schedule the parent independently of this child's receipt.
     #[serde(default)]
     parallel: bool,
     target: String,
@@ -383,26 +392,26 @@ impl AgentControlKind {
             Self::Spawn => return super::spawn_schema::declaration(profiles, mode),
             Self::Send => pl_agent_tool::ToolDefinition::json(
                 "send_message",
-                const { pl_agent_tool::checked_tool_description("Send a prompt to a direct child.\n\nNative can interrupt an active turn and continue after tool cleanup. ACP may reject a busy child and omits sequence. runRef identifies acceptance, not completion. ACP parents observe runRef with anywork_wait. An observationError does not undo acceptance. Never automatically replay a failed or uncertain send.") },
+                const { pl_agent_tool::checked_tool_description("Send a prompt to a direct child. A busy child may reject the send.\n\nrunRef identifies acceptance, not completion; sequence may be absent. An observationError does not undo acceptance. Never replay a failed or uncertain send.") },
                 pl_agent_tool::typed::input_schema_for::<SendInput>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentSendResult>())
                 .expect("static send message schema"),
             Self::List => pl_agent_tool::ToolDefinition::json(
                 "list_agents",
-                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nPublished members include backend (native or acp); preparing rows may omit it. ACP members have no Native model or turn history. Use runRef, not this list, to track a specific accepted run. In Lua, guard optional fields before indexing, for example: if agent.lastTurn then print(agent.lastTurn.state.kind) end.") },
+                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nPublished members include backend diagnostics; preparing rows may omit them. Use runRef, not this list, to track a specific accepted run. In Lua, guard optional fields before indexing, for example: if agent.lastTurn then print(agent.lastTurn.state.kind) end.") },
                 pl_agent_tool::typed::input_schema_for::<Empty>(),
             ).expect("valid tool definition"),
             Self::Interrupt => pl_agent_tool::ToolDefinition::json(
                 "interrupt_agent",
-                const { pl_agent_tool::checked_tool_description("Interrupt a descendant agent's active turn.\n\nNative also pauses queued execution. ACP interrupts the current run only; it does not close the child or retract its accepted runRef.") },
+                const { pl_agent_tool::checked_tool_description("Interrupt a descendant agent's active work. This does not close the child or retract an accepted runRef.") },
                 pl_agent_tool::typed::input_schema_for::<Target>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentInterruptResult>())
                 .expect("static interrupt result schema"),
             Self::Close => pl_agent_tool::ToolDefinition::json(
                 "close_agent",
-                const { pl_agent_tool::checked_tool_description("Close a child agent after its work is settled.\n\nACP children require skipEvaluation=true. For a direct Native child, provide the final evaluation from the accepted terminal report. Use skipEvaluation when intentionally closing without a rating or when the target cannot be evaluated. The evaluation receipt is retained if later cleanup fails. Closing waits for execution and saved results, then removes owned worktrees. History and evaluation records remain available. Finish follow-up work before closing.") },
+                const { pl_agent_tool::checked_tool_description("Close a child agent after its work is settled.\n\nClosing without evaluation is the default. Provide evaluation only when the target has a real evaluation capability and an accepted terminal report. The evaluation receipt is retained if later cleanup fails. Closing waits for execution and saved results, then removes owned worktrees. History and evaluation records remain available. Finish follow-up work before closing.") },
                 pl_agent_tool::typed::input_schema_for::<CloseInput>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentCloseOutcome>())
