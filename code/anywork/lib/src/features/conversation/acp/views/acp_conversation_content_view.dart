@@ -60,7 +60,7 @@ class AcpConversationContentView extends StatefulWidget {
     this.onLoadEarlier,
     this.onReadEarlier,
     this.replaying = false,
-    this.showEmptySessionPrompt = true,
+    this.sessionClosed = false,
   });
 
   final String threadId;
@@ -72,7 +72,7 @@ class AcpConversationContentView extends StatefulWidget {
   final Future<void> Function()? onLoadEarlier;
   final VoidCallback? onReadEarlier;
   final bool replaying;
-  final bool showEmptySessionPrompt;
+  final bool sessionClosed;
 
   @override
   State<AcpConversationContentView> createState() =>
@@ -450,8 +450,15 @@ class _AcpConversationContentViewState
                     provenanceStrip,
                     const SizedBox(height: 16),
                   ],
-                  if (widget.showEmptySessionPrompt && runtimeNotices.isEmpty)
-                    welcome,
+                  if (runtimeNotices.isEmpty)
+                    if (widget.sessionClosed)
+                      StudioEmptyState(
+                        icon: Icons.history_toggle_off_rounded,
+                        title: context.l10n.acpClosedHistoryTitle,
+                        message: context.l10n.acpClosedHistoryUnavailable,
+                      )
+                    else
+                      welcome,
                 ],
               ),
             ),
@@ -467,7 +474,7 @@ class _AcpConversationContentViewState
 
     final Widget? bottomSliver;
     if (!isEmpty &&
-        widget.showEmptySessionPrompt &&
+        !widget.sessionClosed &&
         !widget.header.hasConversationalContent &&
         runtimeNotices.isEmpty) {
       bottomSliver = SliverToBoxAdapter(

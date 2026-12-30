@@ -73,9 +73,7 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
       threadId: threadId,
       header: header,
       rows: _window.rows,
-      showEmptySessionPrompt: !ref.watch(
-        acpConversationClosedProvider(threadId),
-      ),
+      sessionClosed: ref.watch(acpConversationClosedProvider(threadId)),
       onReconnect: header.canRecover
           ? () => unawaited(
               ref

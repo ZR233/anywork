@@ -13380,6 +13380,18 @@ abstract class AppLocalizations {
   /// **'Disconnected'**
   String get acpStatusDisconnected;
 
+  /// No description provided for @acpClosedHistoryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Session history unavailable'**
+  String get acpClosedHistoryTitle;
+
+  /// No description provided for @acpClosedHistoryUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages are not stored locally. After a close request, the app does not reopen this ACP session.'**
+  String get acpClosedHistoryUnavailable;
+
   /// No description provided for @acpStatusObservationEnded.
   ///
   /// In en, this message translates to:
