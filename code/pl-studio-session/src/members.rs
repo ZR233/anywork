@@ -228,6 +228,19 @@ impl<B: SessionBackends> EntryRegistry<B> {
         &mut self,
         entry: AgentInstance<B>,
     ) -> Result<(), Box<(AgentInstance<B>, ThreadAssemblyError)>> {
+        // All publication paths, including storage-only owners, converge here. Reject
+        // before changing either index and return the physical owner for caller cleanup.
+        let backend = entry.binding.backend();
+        let runtime_backend = match &entry.runtime {
+            AgentRuntime::Native(_) => AgentBackendKind::Native,
+            AgentRuntime::Acp(_) => AgentBackendKind::Acp,
+        };
+        if backend != runtime_backend {
+            return Err(Box::new((
+                entry,
+                ThreadAssemblyError::UnsupportedBackend { backend },
+            )));
+        }
         let agent = entry.identity.agent_id.clone();
         let thread_id = entry.identity.thread_id.clone();
         match self.slots.get(&agent) {
@@ -649,24 +662,62 @@ mod tests {
         type AcpThread = TestAcp;
     }
 
-    fn acp_instance(
-        agent: &str,
-        parent: Option<&str>,
-        thread: &str,
-        id: u64,
-    ) -> AgentInstance<TestBackends> {
-        AgentInstance::new(
-            AgentThreadIdentity {
-                session_id: SessionId::new("sess-1").unwrap(),
-                agent_id: AgentId::new(agent).unwrap(),
-                parent_agent_id: parent.map(|p| AgentId::new(p).unwrap()),
-                thread_id: ThreadId::new(thread).unwrap(),
-            },
-            AgentBinding::Acp(pl_studio_protocol::AcpAgentConfig {
-                account_id: "acp-1".into(),
-            }),
-            AgentRuntime::Acp(Arc::new(TestAcp { id })),
-        )
+    #[test]
+    fn registry_rejects_native_binding_on_acp_without_claiming_address() {
+        let mut reg = EntryRegistry::<TestBackends>::default();
+        let activation = ThreadActivation::native_test("root", None);
+        let host = Arc::new(TestAcp { id: 42 });
+        let (rejected, error) = *reg
+            .register_acp(activation.agent, activation.binding, host.clone())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ThreadAssemblyError::UnsupportedBackend {
+                backend: AgentBackendKind::Native
+            }
+        ));
+        assert!(Arc::ptr_eq(rejected.acp().unwrap(), &host));
+        assert!(!reg.retains_address_of("root"));
+        assert!(reg.thread_of(&AgentId::new("root").unwrap()).is_none());
+    }
+
+    #[tokio::test]
+    async fn registry_rejects_acp_binding_on_native_without_promoting_cold_slot() {
+        let mut reg = EntryRegistry::<TestBackends>::default();
+        let mut activation = ThreadActivation::native_test("root", None);
+        activation.binding = AgentBinding::Acp(pl_studio_protocol::AcpAgentConfig {
+            account_id: "acp-1".into(),
+        });
+        let agent = activation.agent.agent_id.clone();
+        reg.reserve_address(&agent, &activation.agent.thread_id)
+            .unwrap();
+        let resources = Arc::new(TestNativeCtx);
+        let (rejected, error) = *reg
+            .register_paused_native(
+                activation,
+                AgentHost::start_current("root".into(), None).unwrap(),
+                any_agent::thread::input::InputDriverOptions {
+                    max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
+                },
+                None,
+                NativeMemberAttachment {
+                    resources: resources.clone(),
+                    workspace_usage: None,
+                    close_storage: None,
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ThreadAssemblyError::UnsupportedBackend {
+                backend: AgentBackendKind::Acp
+            }
+        ));
+        assert!(Arc::ptr_eq(rejected.native().unwrap().ctx(), &resources));
+        rejected.cancel();
+        assert_eq!(reg.thread_of(&agent), Some("root"));
+        assert!(reg.retains_address_of("root"));
+        assert!(reg.get("root").is_none());
     }
 
     #[test]
@@ -742,5 +793,25 @@ mod tests {
             reg.membership_parent(reg.get("thread-child").unwrap()),
             Some("thread-root")
         );
+    }
+
+    fn acp_instance(
+        agent: &str,
+        parent: Option<&str>,
+        thread: &str,
+        id: u64,
+    ) -> AgentInstance<TestBackends> {
+        AgentInstance::new(
+            AgentThreadIdentity {
+                session_id: SessionId::new("sess-1").unwrap(),
+                agent_id: AgentId::new(agent).unwrap(),
+                parent_agent_id: parent.map(|p| AgentId::new(p).unwrap()),
+                thread_id: ThreadId::new(thread).unwrap(),
+            },
+            AgentBinding::Acp(pl_studio_protocol::AcpAgentConfig {
+                account_id: "acp-1".into(),
+            }),
+            AgentRuntime::Acp(Arc::new(TestAcp { id })),
+        )
     }
 }

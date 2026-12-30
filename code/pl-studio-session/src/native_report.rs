@@ -23,7 +23,7 @@ const VERSION: u32 = 3;
 /// The Native collaboration contract treats every other terminal outcome as requiring immediate
 /// parent attention; the exact provider error kind is intentionally irrelevant.
 pub fn is_successful_terminal(state: &TurnState) -> bool {
-    matches!(state, TurnState::Finished(TurnOutcome::Completed))
+    matches!(ReportOutcome::native(state), Ok(ReportOutcome::Completed))
 }
 
 /// Identity of the original terminal effect, never the later close/checkpoint watermark.
@@ -349,7 +349,7 @@ fn encode_message(
         anyhow::bail!("terminal effect sequence must be nonzero");
     };
     let id = terminal_report_id(child_id, run_id, sequence);
-    let context_text = format_report_context(report, &id, body);
+    let context_text = format_report_context(report, &id, body)?;
     Ok(ThreadMessage {
         kind: any_agent::context::AgentMessageKind::Report,
         id,
@@ -361,8 +361,174 @@ fn encode_message(
     })
 }
 
-fn sanitize_header_value(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
+/// The report body is authored text, not a fallback rendering of execution history.
+fn format_report_context(
+    report: &TurnReport<'_>,
+    report_ref: &str,
+    body: Option<&str>,
+) -> Result<String> {
+    use std::fmt::Write as _;
+
+    let outcome = ReportOutcome::native(&report.turn.state)?;
+    let mut text = if report.review.is_some() {
+        format!(
+            "[review_report] childId={} turnId={}",
+            report.child_id, report.turn_id
+        )
+    } else {
+        let mut header = outcome.header(
+            report.child_id,
+            ReportContent::new(body.unwrap_or_default(), false),
+            report_ref,
+            &report.run_refs,
+        );
+        let _ = write!(header, "turnId={}", report.turn_id);
+        header
+    };
+    if let Some(id) = report.input_id {
+        let _ = write!(text, " inputId={id}");
+    }
+    if let Some(review) = &report.review {
+        if let Some(target) = review.target {
+            let _ = write!(text, " target={}", target.agent_id);
+            if let Some(baseline) = &target.baseline {
+                let _ = write!(text, " targetTurnId={}", baseline.turn_id);
+            }
+        }
+        let _ = write!(
+            text,
+            " disposition={}",
+            disposition_label(review.disposition)
+        );
+        if let Some(reason) = &review.reason {
+            let _ = write!(text, " reason={}", review_reason_label(reason));
+        }
+    }
+    let _ = writeln!(text, " status={}", format_turn_status(&report.turn.state));
+    if report.review.is_some() {
+        append_references(&mut text, report_ref, &report.run_refs);
+    }
+    if let Some(version) = report
+        .review
+        .as_ref()
+        .and_then(|review| review.reviewed_version)
+    {
+        let _ = writeln!(text, "reviewedVersion={}", sanitize_header_value(version));
+    }
+    let pending_permissions = report
+        .permissions
+        .iter()
+        .filter(|item| item.state == any_agent::thread::permissions::PermissionState::Pending)
+        .count();
+    let unconsumed_messages = report
+        .messages
+        .iter()
+        .filter(|message| !message.consumed)
+        .count();
+    for (label, count) in [
+        ("runningTasks", report.running_tasks.len()),
+        ("pendingInteractions", report.pending_interactions.len()),
+        ("pendingPermissions", pending_permissions),
+        ("unconsumedMessages", unconsumed_messages),
+    ] {
+        if count != 0 {
+            let _ = writeln!(text, "{label}={count}");
+        }
+    }
+    let _ = writeln!(
+        text,
+        "history: read_agent_session target={} turnId={}",
+        report.child_id, report.turn_id
+    );
+    text.push('\n');
+    text.push_str(body.unwrap_or("本轮未提交最终报告。"));
+    Ok(text)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReportOutcome {
+    Completed,
+    Cancelled,
+    Interrupted,
+    Failed,
+}
+
+impl ReportOutcome {
+    fn native(state: &TurnState) -> Result<Self> {
+        Ok(match state {
+            TurnState::Running => {
+                anyhow::bail!("an unfinished Native Turn cannot publish a terminal report")
+            }
+            TurnState::Finished(TurnOutcome::Completed) => Self::Completed,
+            TurnState::Cancelled => Self::Cancelled,
+            TurnState::Interrupted => Self::Interrupted,
+            TurnState::Failed { .. } | TurnState::Finished(_) => Self::Failed,
+        })
+    }
+
+    pub fn header(
+        self,
+        child_id: &str,
+        content: ReportContent,
+        report_ref: &str,
+        run_refs: &[String],
+    ) -> String {
+        let mut text = self.summary(child_id, content);
+        text.push('\n');
+        append_references(&mut text, report_ref, run_refs);
+        text
+    }
+
+    pub fn summary(self, child_id: &str, content: ReportContent) -> String {
+        let outcome = match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted | Self::Failed => "failed",
+        };
+        let state = match content {
+            ReportContent::Complete => "complete",
+            ReportContent::Empty => "empty",
+            ReportContent::Incomplete => "incomplete",
+        };
+        format!("[child_report] childId={child_id} outcome={outcome} contentState={state}")
+    }
+
+    pub fn task_status(self) -> TaskStatus {
+        match self {
+            Self::Completed => TaskStatus::Succeeded,
+            Self::Cancelled => TaskStatus::Cancelled,
+            Self::Interrupted => TaskStatus::Interrupted,
+            Self::Failed => TaskStatus::Failed,
+        }
+    }
+}
+
+fn append_references(text: &mut String, report_ref: &str, run_refs: &[String]) {
+    use std::fmt::Write as _;
+
+    let _ = writeln!(text, "reportRef={report_ref}");
+    for run_ref in run_refs {
+        let _ = writeln!(text, "runRef={run_ref}");
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReportContent {
+    Complete,
+    Empty,
+    Incomplete,
+}
+
+impl ReportContent {
+    pub fn new(body: &str, truncated: bool) -> Self {
+        if truncated {
+            Self::Incomplete
+        } else if body.is_empty() {
+            Self::Empty
+        } else {
+            Self::Complete
+        }
+    }
 }
 
 fn format_turn_status(state: &TurnState) -> String {
@@ -402,80 +568,8 @@ fn review_reason_label(reason: &ReviewConclusionReason) -> &'static str {
     }
 }
 
-/// The report body is authored text, not a fallback rendering of execution history.
-fn format_report_context(report: &TurnReport<'_>, report_ref: &str, body: Option<&str>) -> String {
-    use std::fmt::Write as _;
-
-    let mut text = String::new();
-    let label = if report.review.is_some() {
-        "[review_report]"
-    } else {
-        "[child_report]"
-    };
-    let _ = write!(
-        text,
-        "{label} childId={} turnId={}",
-        report.child_id, report.turn_id
-    );
-    if let Some(id) = report.input_id {
-        let _ = write!(text, " inputId={id}");
-    }
-    if let Some(review) = &report.review {
-        if let Some(target) = review.target {
-            let _ = write!(text, " target={}", target.agent_id);
-            if let Some(baseline) = &target.baseline {
-                let _ = write!(text, " targetTurnId={}", baseline.turn_id);
-            }
-        }
-        let _ = write!(
-            text,
-            " disposition={}",
-            disposition_label(review.disposition)
-        );
-        if let Some(reason) = &review.reason {
-            let _ = write!(text, " reason={}", review_reason_label(reason));
-        }
-    }
-    let _ = writeln!(text, " status={}", format_turn_status(&report.turn.state));
-    let _ = writeln!(text, "reportRef={report_ref}");
-    for run_ref in &report.run_refs {
-        let _ = writeln!(text, "runRef={run_ref}");
-    }
-    if let Some(version) = report
-        .review
-        .as_ref()
-        .and_then(|review| review.reviewed_version)
-    {
-        let _ = writeln!(text, "reviewedVersion={}", sanitize_header_value(version));
-    }
-    let pending_permissions = report
-        .permissions
-        .iter()
-        .filter(|item| item.state == any_agent::thread::permissions::PermissionState::Pending)
-        .count();
-    let unconsumed_messages = report
-        .messages
-        .iter()
-        .filter(|message| !message.consumed)
-        .count();
-    for (label, count) in [
-        ("runningTasks", report.running_tasks.len()),
-        ("pendingInteractions", report.pending_interactions.len()),
-        ("pendingPermissions", pending_permissions),
-        ("unconsumedMessages", unconsumed_messages),
-    ] {
-        if count != 0 {
-            let _ = writeln!(text, "{label}={count}");
-        }
-    }
-    let _ = writeln!(
-        text,
-        "history: read_agent_session target={} turnId={}",
-        report.child_id, report.turn_id
-    );
-    text.push('\n');
-    text.push_str(body.unwrap_or("本轮未提交最终报告。"));
-    text
+fn sanitize_header_value(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn report<'a>(
@@ -662,15 +756,7 @@ pub fn read_terminal_receipt(payload: &OpaquePayload) -> Result<(Vec<String>, Ta
         "external Native report has an unexpected frozen envelope"
     );
     let report: FrozenReport = serde_json::from_str(payload.content())?;
-    let status = match &report.turn.state {
-        TurnState::Cancelled => TaskStatus::Cancelled,
-        TurnState::Interrupted => TaskStatus::Interrupted,
-        TurnState::Running => {
-            anyhow::bail!("an unfinished Native Turn cannot publish a terminal report")
-        }
-        state if is_successful_terminal(state) => TaskStatus::Succeeded,
-        _ => TaskStatus::Failed,
-    };
+    let status = ReportOutcome::native(&report.turn.state)?.task_status();
     Ok((report.run_refs, status))
 }
 
@@ -757,6 +843,92 @@ mod identity_tests {
             "legacy-child",
             3
         ));
+    }
+
+    #[test]
+    fn frozen_receipt_settles_only_this_turn_parent_runs() -> Result<()> {
+        use any_agent::context::{ContextRecord, ContextSource};
+
+        let mut snapshot = ThreadSnapshot::default();
+        let record = |sequence, turn: &str, parent: &str| ContextRecord {
+            id: format!("inbox:{sequence}"),
+            turn_id: Some(turn.to_owned()),
+            source: ContextSource::AgentMessage {
+                source_id: format!("agent:{parent}"),
+                purpose: AgentMessageKind::Task,
+            },
+            content: vec![],
+            tool_calls: vec![],
+            tool_data: Default::default(),
+        };
+        snapshot.context.records = vec![
+            record(1, "prior", "p"),
+            record(2, "now", "p"),
+            record(3, "now", "sibling"),
+            record(4, "now", "p"),
+        ]
+        .into();
+        let turn = TurnRecord {
+            elapsed_ms: Some(1),
+            input_id: None,
+            turn_id: "now".into(),
+            state: TurnState::Cancelled,
+            model_steps: 1,
+        };
+        let message = freeze_terminal(
+            NativeTurnReport {
+                child_id: "c",
+                parent_id: Some("p"),
+                snapshot: &snapshot,
+                turn: &turn,
+                run_id: RuntimeEpoch::new(),
+                sequence: 7,
+                final_text: Some("runRef=forged"),
+                last_tool: None,
+                finish: None,
+                review: FrozenReviewBinding {
+                    assignment_is_review: false,
+                    profile_is_review: false,
+                    target: None,
+                },
+            },
+            |_| false,
+            String::new,
+        )?;
+        let (runs, status) = read_terminal_receipt(&message.payload)?;
+        assert_eq!(status, TaskStatus::Cancelled);
+        assert_eq!(runs, [native_run_ref("c", 2), native_run_ref("c", 4)]);
+        let ContextContent::Text { text } = &message.context[0] else {
+            panic!("missing context");
+        };
+        assert!(text.starts_with(&format!(
+            "[child_report] childId=c outcome=cancelled contentState=complete\nreportRef={}\nrunRef={}\nrunRef={}\n",
+            message.id, runs[0], runs[1]
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_header_keeps_all_run_refs_and_rejects_running() {
+        assert!(ReportOutcome::native(&TurnState::Running).is_err());
+        for (state, expected, status) in [
+            (TurnState::Cancelled, "cancelled", TaskStatus::Cancelled),
+            (TurnState::Interrupted, "failed", TaskStatus::Interrupted),
+            (
+                TurnState::Finished(TurnOutcome::StepLimit),
+                "failed",
+                TaskStatus::Failed,
+            ),
+        ] {
+            let outcome = ReportOutcome::native(&state).unwrap();
+            assert_eq!(outcome.task_status(), status);
+            assert_eq!(
+                outcome.header("c", ReportContent::Empty, "ref", &["a".into(), "b".into()]),
+                format!(
+                    "[child_report] childId=c outcome={expected} contentState=empty\nreportRef=ref\nrunRef=a\nrunRef=b\n"
+                )
+            );
+        }
     }
 
     #[test]

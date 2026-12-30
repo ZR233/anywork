@@ -1,7 +1,5 @@
 import 'package:anywork_client/models.dart';
 
-import 'agent_membership.dart';
-
 /// 智能体列表某一行的停止入口语义。
 ///
 /// 用户对子智能体的运行控制只有停止，入口在列表行而不是子会话详情；目标固定为该行
@@ -38,7 +36,7 @@ final class AgentListStopState {
   /// 按目录行的 canonical 轻状态与本次运行已观察到的停止意图推导。
   ///
   /// 优先级（全部以 canonical 事实为准）：
-  /// 1. 退役成员 → `none`（与角色标签共用 [isRetiredAgentRow]）；
+  /// 1. 退役成员 → `none`；
   /// 2. 永久关闭 → `none`（可靠保存的关闭意图高于任何执行或调度摘要）；
   /// 3. 正在关闭或故障 → `none`（关闭由关闭流程推进、故障成员没有当前工作，都不该
   ///    提供用户停止，即使目录行仍带遗留执行与停止资格）；
@@ -56,19 +54,19 @@ final class AgentListStopState {
   /// 清理期保持禁用的「正在停止」，不能被第二次点击取代。
   factory AgentListStopState.resolve({
     required StudioAgentView agent,
+    AgentMemberProjection? projection,
     String? acceptedExecutionId,
   }) {
-    // 退役成员不提供任何运行控制，与角色标签共用同一判据。
-    if (isRetiredAgentRow(agent)) {
-      return const AgentListStopState(action: AgentListStopAction.none);
-    }
-    final member = agent.memberProjection;
-    if (member.closeState != AgentMemberCloseState.open) {
+    final member = projection ?? agent.memberProjection;
+    if (member.retired ||
+        member.blocksExecution ||
+        member.identity == AgentMemberIdentity.unknown) {
       return const AgentListStopState(action: AgentListStopAction.none);
     }
     final executionId = member.observedExecutionId;
-    if (member.status == AgentMemberStatus.stopping ||
-        (executionId != null && executionId == acceptedExecutionId)) {
+    if (executionId != null &&
+        (member.status == AgentMemberStatus.stopping ||
+            executionId == acceptedExecutionId)) {
       // 停止已受理但清理未结束：目标仍是同一执行，禁止重复点击。
       return AgentListStopState(
         action: AgentListStopAction.stopping,

@@ -162,26 +162,6 @@ impl<G: SessionGeneration> SessionReadLease<G> {
             .await
     }
 
-    fn validate_prompt_owner(
-        &self,
-        id: &str,
-        session: &G,
-        thread: &any_agent::thread::AgentHost,
-    ) -> Result<()> {
-        let current = self
-            .resident_for_thread(id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        if session.incarnation() != current.incarnation()
-            || !session
-                .native_thread(id)
-                .is_some_and(|owner| owner.same_instance(thread))
-        {
-            return Err(ThreadAssemblyError::Closed.into());
-        }
-        session.require_member_execution_open(id)?;
-        Ok(())
-    }
-
     pub fn weak_table(&self) -> &WeakSessionTable<G> {
         &self.sessions
     }
@@ -357,6 +337,57 @@ impl<G: SessionGeneration> SessionService<G> {
         .await;
     }
 
+    /// Restore the owner without global lifecycle admission, then take its own input permit.
+    pub async fn prepare_prompt_admission(
+        &self,
+        id: &str,
+        action: UserThreadAction,
+        input_id: &str,
+    ) -> Result<(
+        ThreadRecord,
+        any_agent::thread::AgentHost,
+        G,
+        tokio::sync::OwnedMutexGuard<()>,
+    )> {
+        self.require_prompt_runtime_ready()?;
+        let started = std::time::Instant::now();
+        let thread = tokio::select! {
+            biased;
+            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
+            thread = self.ensure_thread_owner(id) => thread?,
+        };
+        let operation_started = std::time::Instant::now();
+        let session = self
+            .reads
+            .resident_for_thread(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
+        let permit = tokio::select! {
+            biased;
+            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
+            permit = session.member_operation(id) => permit,
+        };
+        tracing::debug!(
+            target: "prompt_submission",
+            thread_id = id,
+            input_id,
+            ?action,
+            owner_ready_us = operation_started.duration_since(started).as_micros() as u64,
+            operation_wait_us = operation_started.elapsed().as_micros() as u64,
+            "prompt thread admission acquired"
+        );
+        let record = self.reads.require_user_root(id, action)?;
+        self.validate_prompt_owner(id, &session, &thread)?;
+        Ok((record, thread, session, permit))
+    }
+
+    pub fn require_prompt_runtime_ready(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.native.runtime_is_ready(),
+            "Studio runtime is not ready"
+        );
+        Ok(())
+    }
+
     /// Product activation follows saved ancestry and shares the single Thread assembler.
     #[tracing::instrument(target = "thread_preparation", level = "debug", skip_all, fields(thread_id = id))]
     pub async fn ensure_thread_owner(&self, id: &str) -> Result<any_agent::thread::AgentHost> {
@@ -369,11 +400,7 @@ impl<G: SessionGeneration> SessionService<G> {
         if let Some(session) = self.reads.resident_for_thread(id)
             && let Some(thread) = session.native_thread(id)
         {
-            let thread_record = self.reads.canonical().require_directory_thread(id)?;
-            self.reads
-                .canonical()
-                .require_member_execution(&thread_record.id, &thread_record.workspace_id)?;
-            session.require_member_execution_open(id)?;
+            self.require_execution_owner(id, &session)?;
             self.residency.touch(id);
             return Ok(thread);
         }
@@ -429,62 +456,17 @@ impl<G: SessionGeneration> SessionService<G> {
         let thread = session
             .native_thread(id)
             .context("Thread activation did not publish its owner")?;
-        let thread_record = self.reads.canonical().require_directory_thread(id)?;
-        self.reads
-            .canonical()
-            .require_member_execution(&thread_record.id, &thread_record.workspace_id)?;
-        session.require_member_execution_open(id)?;
+        self.require_execution_owner(id, &session)?;
         Ok(thread)
     }
 
-    /// Restore the owner without global lifecycle admission, then take its own input permit.
-    pub async fn prepare_prompt_admission(
-        &self,
-        id: &str,
-        action: UserThreadAction,
-        input_id: &str,
-    ) -> Result<(
-        ThreadRecord,
-        any_agent::thread::AgentHost,
-        G,
-        tokio::sync::OwnedMutexGuard<()>,
-    )> {
-        let started = std::time::Instant::now();
-        let thread = tokio::select! {
-            biased;
-            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
-            thread = self.ensure_thread_owner(id) => thread?,
-        };
-        let operation_started = std::time::Instant::now();
-        let session = self
-            .reads
-            .resident_for_thread(id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        let permit = tokio::select! {
-            biased;
-            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
-            permit = session.member_operation(id) => permit,
-        };
-        tracing::debug!(
-            target: "prompt_submission",
-            thread_id = id,
-            input_id,
-            ?action,
-            owner_ready_us = operation_started.duration_since(started).as_micros() as u64,
-            operation_wait_us = operation_started.elapsed().as_micros() as u64,
-            "prompt thread admission acquired"
-        );
-        let record = self.reads.canonical().require_directory_thread(id)?;
-        ensure_user_root_target(&record, action)?;
-        self.validate_prompt_owner(id, &session, &thread)?;
-        Ok((record, thread, session, permit))
-    }
-
-    pub fn require_prompt_runtime_ready(&self) -> Result<()> {
-        anyhow::ensure!(
-            self.native.runtime_is_ready(),
-            "Studio runtime is not ready"
-        );
+    // Both hot and newly published owners must still be executable. Internal
+    // activation may target children, unlike user input admission below.
+    fn require_execution_owner(&self, id: &str, session: &G) -> Result<()> {
+        let reads = self.reads.canonical();
+        let record = reads.require_directory_thread(id)?;
+        reads.require_member_execution(&record.id, &record.workspace_id)?;
+        session.require_member_execution_open(id)?;
         Ok(())
     }
 
@@ -883,4 +865,97 @@ fn stale_identity(
     anyhow::Error::new(
         StudioError::new(StudioErrorCode::Conflict, message, false).with_reason(reason, extra),
     )
+}
+
+impl<G: SessionGeneration> SessionReadLease<G> {
+    // Always reread: preparation can span a directory change. The root check
+    // also rejects archived Threads with the action-specific typed reason.
+    fn require_user_root(&self, id: &str, action: UserThreadAction) -> Result<ThreadRecord> {
+        let record = self.canonical().require_directory_thread(id)?;
+        ensure_user_root_target(&record, action)?;
+        Ok(record)
+    }
+
+    fn validate_prompt_owner(
+        &self,
+        id: &str,
+        session: &G,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<()> {
+        let current = self
+            .resident_for_thread(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
+        if session.incarnation() != current.incarnation()
+            || !session
+                .native_thread(id)
+                .is_some_and(|owner| owner.same_instance(thread))
+        {
+            return Err(ThreadAssemblyError::Closed.into());
+        }
+        session.require_member_execution_open(id)?;
+        Ok(())
+    }
+}
+
+/// Only user roots reach this check. Read the saved selector, never the live provider.
+fn root_route_revision(
+    snapshot: &any_agent::thread::ThreadSnapshot,
+    expected: Option<u64>,
+) -> Result<u64> {
+    let route = crate::model_route::saved(snapshot)?.context("Thread has no saved model route")?;
+    if let Some(expected) = expected {
+        validate_revision(expected, route.revision)?;
+    }
+    Ok(route.revision)
+}
+
+fn validate_revision(expected: u64, actual: u64) -> Result<()> {
+    if expected != actual {
+        return Err(
+            pl_studio_config::ConfigRuntimeError::StaleRevision { expected, actual }.into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::root_route_revision;
+    use crate::model_route::{MODEL_ROUTE_EXTENSION, encode};
+    use any_agent::thread::{ThreadSnapshot, extensions::ExtensionRecord};
+    use pl_model::config::{AccountId, ModelRouteConfig};
+
+    #[test]
+    fn root_route_revision_requires_saved_route_and_rechecks_frozen_revision() {
+        let mut snapshot = ThreadSnapshot::default();
+        assert!(root_route_revision(&snapshot, None).is_err());
+        let model = ModelRouteConfig {
+            account_id: AccountId::new("saved").unwrap(),
+            model_id: "model".into(),
+            effort: None,
+        };
+        snapshot.extensions.insert(
+            MODEL_ROUTE_EXTENSION.into(),
+            ExtensionRecord {
+                revision: 7,
+                payload: encode(&model.into()).unwrap(),
+            },
+        );
+        let frozen = root_route_revision(&snapshot, None).unwrap();
+        assert_eq!(frozen, 7);
+        assert_eq!(root_route_revision(&snapshot, Some(frozen)).unwrap(), 7);
+        snapshot
+            .extensions
+            .get_mut(MODEL_ROUTE_EXTENSION)
+            .unwrap()
+            .revision = 8;
+        let error = root_route_revision(&snapshot, Some(frozen)).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<pl_studio_config::ConfigRuntimeError>(),
+            Some(pl_studio_config::ConfigRuntimeError::StaleRevision {
+                expected: 7,
+                actual: 8
+            })
+        ));
+    }
 }

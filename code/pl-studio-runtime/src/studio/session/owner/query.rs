@@ -1,63 +1,95 @@
 //! Session host adapters for authorized, read-only History and exact terminal reports.
 use super::StudioSessionOwner;
 use crate::history::HistoryEventKind;
-use any_agent::tool::opaque::ToolError;
 use anyhow::{Context, Result};
 use pl_studio_session::history_query::{
-    MAX_SLICE_MAX_BYTES, SessionInput, SessionQueryResult, SessionReport, read_history,
-    report_from_frozen_context, unavailable_report, validate_report_input,
+    MAX_SLICE_MAX_BYTES, SessionEvaluation, SessionInput, SessionQueryResult, SessionReport,
+    read_history, report_from_frozen_context, unavailable_report, validate_evaluation_input,
+    validate_report_input,
 };
+use pl_studio_session::native_report::ReportContent;
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 
 impl StudioSessionOwner {
-    pub(crate) async fn session_query(
+    pub(super) async fn session_query(
         &self,
+        owner: &super::SessionRuntime,
         input: SessionInput,
-        resolved_thread: String,
+        caller: &str,
+        thread: &str,
         path: Vec<crate::AgentId>,
-        cancellation: &CancellationToken,
     ) -> Result<SessionQueryResult> {
-        let read = async {
-            self.recovery
-                .ensure_thread_read_access(&self.product.record(&resolved_thread)?)?;
-            let agent_id = self
-                .events
-                .agent_execution_identity(&resolved_thread)
-                .map(|(identity, _, _)| identity.agent_id)
-                .context("agent directory identity is missing")?;
-
-            if input.report_ref.is_some() {
-                let (report_ref, offset, max_bytes) = validate_report_input(&input)?;
-                return read_native_report(
-                    &self.store,
-                    &resolved_thread,
-                    &report_ref,
-                    offset,
-                    max_bytes,
-                )
-                .await
-                .map(SessionQueryResult::Report);
-            }
-
-            read_history(
-                input,
-                &resolved_thread,
-                agent_id,
-                path,
-                || self.store.open_history_reader(&resolved_thread),
-                || self.store.product().session_resources(&resolved_thread),
-            )
-            .await
-        };
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => {
-                Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).into())
-            }
-            result = read => result,
+        let (target, binding, _) = self
+            .events
+            .agent_execution_identity(thread)
+            .context("agent directory identity is missing")?;
+        let native = matches!(binding, crate::AgentBinding::Native(_));
+        if input.evaluation_only {
+            validate_evaluation_input(&input)?;
+            anyhow::ensure!(
+                native && self.product.direct_child(caller, thread)?,
+                "evaluationOnly target must be the caller's direct Native child"
+            );
         }
+        if native {
+            self.recovery
+                .ensure_thread_read_access(&self.product.record(thread)?)?;
+        }
+        if input.evaluation_only {
+            let evaluation = self
+                .store
+                .product()
+                .evaluations()
+                .saved_child_evaluation(caller, thread)
+                .await?;
+            return Ok(SessionQueryResult::Evaluation(SessionEvaluation {
+                agent_id: target.agent_id,
+                evaluation,
+            }));
+        }
+        if !native || input.report_ref.is_some() {
+            let (reference, offset, max_bytes) = validate_report_input(&input)?;
+            let report = if native {
+                read_native_report(&self.store, thread, &reference, offset, max_bytes).await?
+            } else {
+                read_acp_report(owner, &target, &reference, offset, max_bytes).await?
+            };
+            return Ok(SessionQueryResult::Report(report));
+        }
+        read_history(
+            input,
+            thread,
+            target.agent_id,
+            path,
+            || self.store.open_history_reader(thread),
+            || self.store.product().session_resources(thread),
+        )
+        .await
     }
+}
+
+async fn read_acp_report(
+    owner: &super::SessionRuntime,
+    target: &crate::AgentThreadIdentity,
+    reference: &str,
+    offset: u64,
+    max_bytes: u32,
+) -> Result<SessionReport> {
+    use super::super::acp;
+
+    let Some(completed) = acp::read_resident_report(owner, target, reference).await? else {
+        return Ok(unavailable_report(reference, offset));
+    };
+    let content = ReportContent::new(&completed.summary, completed.truncated);
+    let header = acp::completion_outcome(&completed).summary(target.agent_id.as_str(), content);
+    report_from_frozen_context(
+        reference,
+        &header,
+        &completed.summary,
+        content,
+        offset,
+        max_bytes,
+    )
 }
 
 pub(in crate::studio::session) async fn read_native_report(
@@ -111,13 +143,15 @@ pub(in crate::studio::session) async fn read_native_report(
         "invalid frozen report envelope"
     );
     let resources = store.product().session_resources(thread_id)?;
-    let bytes = pl_studio_storage::thread_writer::resources::read_material(
+    let Some(bytes) = pl_studio_storage::thread_writer::resources::read_material(
         &resources,
         &payload["deliveryRef"],
         None,
     )
     .await?
-    .context("frozen report payload is missing")?;
+    else {
+        return Ok(unavailable_report(report_ref, offset));
+    };
     let opaque: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
         opaque.format() == "pl.studio.parent-report" && opaque.version() == 1,
@@ -149,27 +183,14 @@ pub(in crate::studio::session) async fn read_native_report(
         })
         .context("frozen report context is missing")?;
     let (header, body) = context.split_once("\n\n").unwrap_or((context, ""));
-    report_from_frozen_context(report_ref, header, body, offset, max_bytes)
-}
-
-/// 由 catalog 目录摘要构造只读 snapshot：仅承载 durable lifecycle，不含 Turn/Task 明细。
-pub(crate) fn directory_snapshot(status: crate::ThreadStatus) -> any_agent::thread::ThreadSnapshot {
-    use crate::ThreadStatus;
-    use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
-    ThreadSnapshot {
-        lifecycle: match status {
-            ThreadStatus::Closing => ThreadLifecycle::Closing,
-            ThreadStatus::Closed => ThreadLifecycle::Closed,
-            ThreadStatus::Idle
-            | ThreadStatus::Queued
-            | ThreadStatus::Running
-            | ThreadStatus::WaitingInteraction
-            | ThreadStatus::Cancelling
-            | ThreadStatus::CloseFailed
-            | ThreadStatus::Faulted => ThreadLifecycle::Open,
-        },
-        ..Default::default()
-    }
+    report_from_frozen_context(
+        report_ref,
+        header,
+        body,
+        ReportContent::new(body, false),
+        offset,
+        max_bytes,
+    )
 }
 
 #[cfg(test)]
@@ -181,6 +202,7 @@ mod report_tests {
             "durable-id",
             "[child_report] childId=child status=completed\nreportRef=header-id",
             body,
+            super::ReportContent::Complete,
             0,
             8,
         )

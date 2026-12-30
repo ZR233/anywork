@@ -458,6 +458,14 @@ void main() {
             name: 'list_agents',
             toolData: const ToolDataArtifactPresent({
               'agents': [
+                {
+                  'name': 'Current reviewer',
+                  'backend': 'acp',
+                  'residency': 'cold',
+                  'lifecycle': {'kind': 'open'},
+                  'activity': {'kind': 'unknown'},
+                  'actions': ['send', 'close'],
+                },
                 {'name': 'External reviewer', 'backend': 'acp'},
                 {'name': 'Native reviewer', 'backend': 'native'},
                 {'name': 'Legacy reviewer'},
@@ -470,6 +478,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Current reviewer'), findsOneWidget);
+    expect(find.textContaining('cold · '), findsOneWidget);
+    expect(find.text('send, close'), findsOneWidget);
     expect(find.text('External reviewer · ACP'), findsOneWidget);
     expect(find.text('Native reviewer'), findsOneWidget);
     expect(find.text('Legacy reviewer'), findsOneWidget);

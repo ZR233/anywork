@@ -334,9 +334,7 @@ fn enablement_directory(rows: Vec<AgentRow>) -> Result<EnablementDirectory> {
     require(!rows.is_empty(), "enablement lost its real agent directory")?;
     for row in rows {
         require(
-            !row.id.trim().is_empty()
-                && row.parent_id.is_none()
-                && !directory.contains_key(&row.id),
+            !row.id.trim().is_empty() && row.live_root() && !directory.contains_key(&row.id),
             "enablement spawned or retained an unexpected child/directory identity",
         )?;
         directory.insert(row.id, row.parent_id);

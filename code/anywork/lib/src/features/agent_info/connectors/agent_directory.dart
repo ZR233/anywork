@@ -306,6 +306,7 @@ class _AgentDirectoryState extends ConsumerState<AgentDirectory> {
     ).firstOrNull;
     final stop = AgentListStopState.resolve(
       agent: agent,
+      projection: row.member,
       acceptedExecutionId: _acceptedStopFor(agent),
     );
     final stopFailure = _stopFailureFor(agent);

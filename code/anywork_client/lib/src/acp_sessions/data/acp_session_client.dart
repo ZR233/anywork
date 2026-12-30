@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import '../../models/agent_info_models.dart';
+import '../../models/agent_models.dart';
 import '../../models/runtime_models.dart' show ActiveSkill;
 import '../../models/attachment_models.dart';
 import '../../observation/latest_value.dart';

@@ -670,7 +670,7 @@ final class ConversationWorkspaceProvider
 }
 
 String _$conversationWorkspaceHash() =>
-    r'a3c12e554bbb3b07503cfbef2a4a8247ee59f649';
+    r'85eb047f84f2c57d8468893c6e53538f04cc11f3';
 
 /// 目的地会话的输入区事实。草稿仍由 interaction 域覆盖；这里只提供 canonical 会话。
 ///

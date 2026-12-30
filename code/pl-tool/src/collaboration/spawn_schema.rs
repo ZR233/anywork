@@ -1,6 +1,6 @@
 //! Profile-specific argument declarations; Studio owns catalog selection and generation.
 use super::thread::{
-    AgentSpawn, AgentSpawnProfile, AgentSpawnSchemaError, DelegationMode, NewThreadModelRoute,
+    AgentSpawn, AgentSpawnCapabilities, AgentSpawnProfile, AgentSpawnSchemaError, DelegationMode,
     ToolDefinition,
 };
 use schemars::JsonSchema;
@@ -28,7 +28,7 @@ pub(super) fn declaration(
     let input_schema = spawn_schema(profiles, modes.keys().copied())?;
     let routing = match mode {
         DelegationMode::Automatic => {
-            "当前分发模式为 automatic（自动）。使用 list_delegation_models：从同一组复制 accountId 与 modelId，并从该组 profileIds 选择 profileId。若声明 reasoningEfforts，必须选其中一个 effort；否则省略。自动模式统一通过 modelSelection 选择路由，禁止 sessionOptions。跨模型或账号时省略 handoff.context，直接交接任务和证据。有独立工作可设 parallel=true 立即继续。"
+            "当前分发模式为 automatic（自动）。使用 list_delegation_models：从同一组复制 accountId 与 modelId，并从该组 profileIds 选择 profileId。若声明 reasoningEfforts，必须选其中一个 effort；否则省略。自动模式通过 modelSelection 选择路由，禁止 sessionOptions。仅当用户预设没有可选型号时可省略 modelSelection，使用服务默认值。跨模型或账号时省略 handoff.context，直接交接任务和证据。有独立工作可设 parallel=true 立即继续。"
         }
         DelegationMode::Profile => {
             "当前分发模式为 profile（固定）。使用 Profile 配置的路由或账号，禁止 modelSelection。仅支持 sessionOptions 的 Profile 可提供有序条目 {id,value}，值必须是服务声明的字符串 ID 或布尔值。"
@@ -51,36 +51,6 @@ pub(super) fn declaration(
     ))
 }
 
-/// The envelope owns every field type. Each profile only decides which of the
-/// mode-specific fields it allows, and which of those it requires.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Field {
-    Forbidden,
-    Optional,
-    Required,
-}
-
-fn field(profile: &AgentSpawnProfile, name: &str) -> Field {
-    use Field::{Forbidden, Optional, Required};
-    let capabilities = profile.capabilities;
-    match name {
-        "parallel" if capabilities.parallel => Optional,
-        "modelSelection" if capabilities.model_selection_required => Required,
-        "modelSelection" if capabilities.model_selection => Optional,
-        "reviewTargetAgentId" if capabilities.review => Required,
-        "reviewFeedback" if capabilities.review => Optional,
-        "writablePaths" if capabilities.writable_paths => Optional,
-        "sessionOptions" if capabilities.session_options => Optional,
-        "modelSelection"
-        | "reviewTargetAgentId"
-        | "reviewFeedback"
-        | "writablePaths"
-        | "sessionOptions"
-        | "parallel" => Forbidden,
-        _ => Optional,
-    }
-}
-
 fn spawn_schema<'a>(
     profiles: &[AgentSpawnProfile],
     ids: impl Iterator<Item = &'a String>,
@@ -95,24 +65,10 @@ fn spawn_schema<'a>(
         .ok_or(AgentSpawnSchemaError::Shape(
             "request properties are missing",
         ))?;
-    // Option fields represent the union when deserializing. For the profiles
-    // accepting them, null is never a valid route, review target or feedback.
-    fields.insert(
-        "modelSelection".into(),
-        NewThreadModelRoute::json_schema(&mut generator).to_value(),
-    );
-    fields.insert(
-        "reviewTargetAgentId".into(),
-        String::json_schema(&mut generator).to_value(),
-    );
-    fields.insert(
-        "reviewFeedback".into(),
-        super::thread::ReviewFeedback::json_schema(&mut generator).to_value(),
-    );
     fields.retain(|name, _| {
         profiles
             .iter()
-            .any(|profile| field(profile, name) != Field::Forbidden)
+            .any(|profile| profile.capabilities.field(name).allowed())
     });
     fields
         .get_mut("profileId")
@@ -125,23 +81,33 @@ fn spawn_schema<'a>(
         let mut properties = serde_json::Map::new();
         let mut branch_required = required.clone();
         for name in fields.keys() {
-            let rule = field(profile, name);
+            let rule = profile.capabilities.field(name);
             let schema = if name == "profileId" {
                 serde_json::json!({"type":"string", "const":profile.profile_id})
             } else {
-                Value::Bool(rule != Field::Forbidden)
+                Value::Bool(rule.allowed())
             };
             properties.insert(name.clone(), schema);
-            if rule == Field::Required {
+            if matches!(rule, Field::Required(_)) {
                 branch_required.insert(name.clone());
             }
         }
         common.retain(|name| branch_required.contains(*name));
-        branches.push(serde_json::json!({
+        let mut branch = serde_json::json!({
             "type": "object",
             "properties": properties,
             "required": branch_required,
-        }));
+        });
+        if !profile.capabilities.fork {
+            branch["not"] = serde_json::json!({
+                "required": ["handoff"],
+                "properties": {"handoff": {
+                    "required": ["context"],
+                    "properties": {"context": {"const": "fork"}}
+                }}
+            });
+        }
+        branches.push(branch);
     }
     Ok(serde_json::json!({
         "type": "object",
@@ -152,10 +118,160 @@ fn spawn_schema<'a>(
     }))
 }
 
+/// The envelope owns the types. Both declaration and dispatch use these rules.
+enum Field {
+    Forbidden(&'static str),
+    Optional,
+    Required(&'static str),
+}
+
+impl AgentSpawnCapabilities {
+    /// Validate the concrete account's capabilities, never the union advertised for a role.
+    ///
+    /// # Errors
+    /// Returns the first missing or unsupported dispatch field.
+    pub fn validate_fields(self, request: &AgentSpawn) -> Result<(), &'static str> {
+        for (name, supplied) in [
+            ("modelSelection", request.model_selection.is_some()),
+            ("parallel", request.parallel.is_some()),
+            ("writablePaths", request.writable_paths.is_some()),
+            (
+                "reviewTargetAgentId",
+                request.review_target_agent_id.is_some(),
+            ),
+            ("reviewFeedback", request.review_feedback.is_some()),
+            ("sessionOptions", request.session_options.is_some()),
+        ] {
+            match (self.field(name), supplied) {
+                (Field::Forbidden(error), true) | (Field::Required(error), false) => {
+                    return Err(error);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn field(self, name: &str) -> Field {
+        use Field::{Forbidden, Optional, Required};
+        match name {
+            "modelSelection" if self.model_selection_required => {
+                Required("this role requires modelSelection")
+            }
+            "modelSelection" if !self.model_selection => {
+                Forbidden("fixed Profile delegation forbids modelSelection")
+            }
+            "parallel" if !self.parallel => {
+                Forbidden("parallel is only available in automatic delegation")
+            }
+            "writablePaths" if !self.writable_paths => {
+                Forbidden("selected role does not support writablePaths")
+            }
+            "reviewTargetAgentId" if self.review => Required("review requires reviewTargetAgentId"),
+            "reviewTargetAgentId" | "reviewFeedback" if !self.review => {
+                Forbidden("selected role does not support review")
+            }
+            "sessionOptions" if !self.session_options => {
+                Forbidden("selected role does not support sessionOptions")
+            }
+            _ => Optional,
+        }
+    }
+}
+
+impl Field {
+    fn allowed(&self) -> bool {
+        !matches!(self, Self::Forbidden(_))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::thread::{AgentSpawnCapabilities, AgentWorkspaceMode};
+    use super::super::thread::{AgentControlKind, AgentWorkspaceMode};
     use super::*;
+
+    #[test]
+    fn list_description_uses_member_axes_and_action_hints() {
+        let definition = AgentControlKind::List
+            .declaration(&[], DelegationMode::Profile)
+            .unwrap()
+            .unwrap();
+        for token in [
+            "id and parentId",
+            "residency=preparing|resident|cold",
+            "lifecycle.kind=preparing|open|closing|closed|closeRequested|closeFailed|unknown",
+            "activity.kind=idle|queued|running|waitingInteraction|cancelling|faulted|unknown",
+            "send/interrupt/close",
+            "not a guarantee",
+            "Never use diagnostic fields for decisions",
+        ] {
+            assert!(definition.description().contains(token), "{token}");
+        }
+    }
+
+    #[test]
+    fn spawn_wire_rejects_explicit_nulls_and_private_metadata() {
+        let input = serde_json::json!({
+            "profileId":"worker", "taskSummary":"title", "message":"task"
+        });
+        let request = serde_json::from_value::<AgentSpawn>(input.clone()).unwrap();
+        assert!(request.metadata.is_null());
+        for field in [
+            "sessionOptions",
+            "modelSelection",
+            "writablePaths",
+            "reviewTargetAgentId",
+            "reviewFeedback",
+            "parallel",
+            "metadata",
+        ] {
+            let mut invalid = input.clone();
+            invalid[field] = Value::Null;
+            assert!(
+                serde_json::from_value::<AgentSpawn>(invalid).is_err(),
+                "{field}"
+            );
+        }
+        let mut injected = input;
+        injected["metadata"] = serde_json::json!({"trusted":true});
+        assert!(serde_json::from_value::<AgentSpawn>(injected).is_err());
+    }
+
+    #[test]
+    fn required_and_forbidden_fields_apply_to_typed_spawns_too() {
+        let mut request = serde_json::from_value::<AgentSpawn>(serde_json::json!({
+            "profileId":"worker", "taskSummary":"title", "message":"task"
+        }))
+        .unwrap();
+        let preset = AgentSpawnCapabilities {
+            model_selection: true,
+            parallel: true,
+            ..Default::default()
+        };
+        assert!(preset.validate_fields(&request).is_ok());
+        request.parallel = Some(false);
+        assert!(
+            AgentSpawnCapabilities::default()
+                .validate_fields(&request)
+                .is_err()
+        );
+        assert!(preset.validate_fields(&request).is_ok());
+        request.parallel = None;
+        let review = AgentSpawnCapabilities {
+            review: true,
+            ..preset
+        };
+        assert!(review.validate_fields(&request).is_err());
+        request.review_target_agent_id = Some("worker".into());
+        assert!(review.validate_fields(&request).is_ok());
+        assert!(preset.validate_fields(&request).is_err());
+        request.review_target_agent_id = None;
+        request.session_options = Some(Vec::new());
+        assert!(preset.validate_fields(&request).is_err());
+        request.session_options = None;
+        request.writable_paths = Some(Vec::new());
+        assert!(preset.validate_fields(&request).is_err());
+    }
 
     #[test]
     fn single_review_profile_requires_its_route_and_target_in_the_envelope() {
@@ -179,6 +295,10 @@ mod tests {
             panic!("spawn must declare JSON input");
         };
         assert_eq!(schema["required"], schema["oneOf"][0]["required"]);
+        assert_eq!(
+            schema["oneOf"][0]["not"]["properties"]["handoff"]["properties"]["context"]["const"],
+            "fork"
+        );
         let required = schema["required"].as_array().unwrap();
         assert!(required.iter().any(|name| name == "modelSelection"));
         assert!(required.iter().any(|name| name == "reviewTargetAgentId"));
@@ -258,6 +378,7 @@ mod tests {
             let branches = schema["oneOf"].as_array().unwrap();
             let envelope = schema["properties"].as_object().unwrap();
             assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(envelope["writablePaths"]["type"], "array");
             assert!(!envelope.contains_key("toolSummary"));
             assert!(!envelope.contains_key("metadata"));
             assert_eq!(envelope["handoff"]["additionalProperties"], false);

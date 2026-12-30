@@ -53,6 +53,7 @@ class AgentListButton extends StatelessWidget {
       AgentMemberStatus.stopping ||
       AgentMemberStatus.parked ||
       AgentMemberStatus.closing => _AgentTone.active,
+      AgentMemberStatus.faulted => _AgentTone.error,
       AgentMemberStatus.idle => _AgentTone.idle,
       AgentMemberStatus.unknown ||
       AgentMemberStatus.scheduled ||
@@ -104,6 +105,8 @@ class AgentListButton extends StatelessWidget {
     for (final agent in agents) {
       final row = byThreadId[agent.threadId];
       final closeState = _member(agent, row).closeState;
+      // Count open members, not historical rows. A requested close prevents
+      // new work without claiming that cleanup has already completed.
       if (closeState != AgentMemberCloseState.closed &&
           closeState != AgentMemberCloseState.requested) {
         count++;

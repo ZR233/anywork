@@ -102,8 +102,8 @@ struct ClosedChildState {
     model: Route,
     turn_id: String,
     lifecycle: Lifecycle,
-    pending_inputs: usize,
-    running_tasks: usize,
+    #[serde(flatten)]
+    facts: MemberFacts,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,7 +139,7 @@ pub(super) fn directory_root(rows: &[AgentRow]) -> Result<&str> {
     let mut roots = rows.iter().filter(|row| row.parent_id.is_none());
     let root = roots.next().context("missing root in agent directory")?;
     ensure!(
-        roots.next().is_none() && !root.id.trim().is_empty() && root.lifecycle == Lifecycle::Open,
+        roots.next().is_none() && !root.id.trim().is_empty() && root.live_root(),
         "expected one open root in agent directory"
     );
     Ok(&root.id)
@@ -786,9 +786,7 @@ impl<'a> Flow<'a> {
             .context("evaluation target missing from real agent directory")?;
         require(
             row.parent_id.as_deref() == Some(directory_root(&rows)?)
-                && row.lifecycle == Lifecycle::Open
-                && row.pending_inputs == 0
-                && row.running_tasks == 0
+                && row.idle_child()
                 && row.frozen_model.as_ref() == Some(&child.model),
             "evaluation target still has pending input/work or lost its frozen route",
         )?;
@@ -891,10 +889,7 @@ impl<'a> Flow<'a> {
             .find(|row| row.id == check.child.agent_id)
             .context("continuation child missing from real directory")?;
         require(
-            row.lifecycle == Lifecycle::Open
-                && row.pending_inputs == 0
-                && row.running_tasks == 0
-                && row.frozen_model.as_ref() == Some(&check.child.model),
+            row.idle_child() && row.frozen_model.as_ref() == Some(&check.child.model),
             "continuation report is not the current completed frozen child with no pending work",
         )?;
         self.latest_completed_turn(
@@ -1214,9 +1209,8 @@ impl<'a> Flow<'a> {
 
 fn closed_child_state(rows: &[AgentRow], check: &ClosedSendCheck<'_>) -> Result<ClosedChildState> {
     require(
-        rows.iter().any(|row| {
-            row.id == check.root && row.parent_id.is_none() && row.lifecycle == Lifecycle::Open
-        }),
+        rows.iter()
+            .any(|row| row.id == check.root && row.live_root()),
         "closed-send caller is not the live original root",
     )?;
     let row = rows
@@ -1225,10 +1219,8 @@ fn closed_child_state(rows: &[AgentRow], check: &ClosedSendCheck<'_>) -> Result<
         .context("closed-send target is missing from the real directory")?;
     require(
         row.parent_id.as_deref() == Some(check.root)
-            && row.lifecycle == Lifecycle::Closed
-            && row.frozen_model.as_ref() == Some(&check.child.model)
-            && row.pending_inputs == 0
-            && row.running_tasks == 0,
+            && row.closed_child()
+            && row.frozen_model.as_ref() == Some(&check.child.model),
         "closed-send target is not the unchanged closed direct child/frozen route/final Turn",
     )?;
     Ok(ClosedChildState {
@@ -1236,9 +1228,8 @@ fn closed_child_state(rows: &[AgentRow], check: &ClosedSendCheck<'_>) -> Result<
         parent_agent_id: check.root.into(),
         model: check.child.model.clone(),
         turn_id: check.turn_id.into(),
-        lifecycle: Lifecycle::Closed,
-        pending_inputs: row.pending_inputs,
-        running_tasks: row.running_tasks,
+        lifecycle: row.lifecycle.clone(),
+        facts: row.facts.clone(),
     })
 }
 

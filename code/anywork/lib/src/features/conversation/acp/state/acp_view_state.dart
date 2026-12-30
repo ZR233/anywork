@@ -437,6 +437,17 @@ enum AcpComposerPrimaryActionKind {
   send,
 }
 
+/// Identity captured by the displayed interrupt button. The product
+/// materialization and SDK run have independent instance counters.
+typedef AcpInterruptIdentity = ({
+  String sessionId,
+  String agentId,
+  String threadId,
+  BigInt targetInstance,
+  BigInt runInstance,
+  BigInt runSequence,
+});
+
 @freezed
 abstract class AcpComposerViewState with _$AcpComposerViewState {
   const AcpComposerViewState._();
@@ -449,6 +460,7 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
     @Default(false) bool canSend,
     @Default(false) bool isRunning,
     @Default(false) bool canInterrupt,
+    AcpInterruptIdentity? interruptTarget,
     @Default(false) bool interrupting,
     @Default(false) bool canAttach,
     @Default(false) bool submitting,

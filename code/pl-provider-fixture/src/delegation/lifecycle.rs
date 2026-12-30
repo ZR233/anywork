@@ -257,19 +257,10 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     let rows: Vec<AgentRow> = flow.read("frozen-directory", "list_agents", json!({}))?;
     check_rows(
         &rows,
-        &[
-            &executor,
-            &initial_reviewer,
-            &repair_reviewer,
-            &late_reviewer,
-        ],
-    )?;
-    check_lifecycle(
-        &rows,
         &[&initial_reviewer, &repair_reviewer],
-        Lifecycle::Closed,
+        AgentRow::closed_child,
     )?;
-    check_lifecycle(&rows, &[&executor, &late_reviewer], Lifecycle::Open)?;
+    check_rows(&rows, &[&executor, &late_reviewer], AgentRow::idle_child)?;
     *environment
         .foreign
         .lock()
@@ -308,37 +299,25 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     Ok(decision)
 }
 
-fn check_rows(rows: &[AgentRow], children: &[&Spawn]) -> anyhow::Result<()> {
+fn check_rows(
+    rows: &[AgentRow],
+    children: &[&Spawn],
+    expected: fn(&AgentRow) -> bool,
+) -> anyhow::Result<()> {
+    let root = directory_root(rows)?;
     for child in children {
         let row = rows
             .iter()
             .find(|row| row.id == child.agent_id)
             .context("child missing from real agent directory")?;
         require(
-            row.frozen_model.as_ref() == Some(&child.model)
-                && row.pending_inputs == 0
-                && row.running_tasks == 0,
-            "directory lost frozen route or reports pending work",
+            row.parent_id.as_deref() == Some(root)
+                && row.frozen_model.as_ref() == Some(&child.model)
+                && expected(row),
+            "directory changed expected parent, route, lifecycle, residency or work state",
         )?;
     }
     Ok(())
-}
-
-fn check_lifecycle(
-    rows: &[AgentRow],
-    children: &[&Spawn],
-    expected: Lifecycle,
-) -> anyhow::Result<()> {
-    require(
-        children.iter().all(|child| {
-            rows.iter().any(|row| {
-                row.id == child.agent_id
-                    && row.lifecycle == expected
-                    && row.frozen_model.as_ref() == Some(&child.model)
-            })
-        }),
-        "agent directory changed the expected lifecycle or frozen identity",
-    )
 }
 
 fn check_evaluations(detail: &Detail, expected: &[&Evaluation]) -> anyhow::Result<()> {
@@ -375,17 +354,13 @@ fn cold(flow: &Flow<'_>) -> Progress<Decision> {
     let rows: Vec<AgentRow> = flow.read("cold-list", "list_agents", json!({}))?;
     check_rows(
         &rows,
-        &[
-            &executor,
-            &initial_reviewer,
-            &repair_reviewer,
-            &late_reviewer,
-        ],
+        &[&executor, &late_reviewer],
+        AgentRow::restored_child,
     )?;
-    check_lifecycle(
+    check_rows(
         &rows,
         &[&initial_reviewer, &repair_reviewer],
-        Lifecycle::Closed,
+        AgentRow::closed_child,
     )?;
     flow.discover()?;
     let detail: Detail = flow.model(
@@ -420,7 +395,7 @@ fn cold(flow: &Flow<'_>) -> Progress<Decision> {
         marker: "[[delegation:child:sample]]",
     })?;
     let closed: Vec<AgentRow> = flow.read("closed-list", "list_agents", json!({}))?;
-    check_lifecycle(
+    check_rows(
         &closed,
         &[
             &executor,
@@ -428,7 +403,7 @@ fn cold(flow: &Flow<'_>) -> Progress<Decision> {
             &repair_reviewer,
             &late_reviewer,
         ],
-        Lifecycle::Closed,
+        AgentRow::closed_child,
     )?;
     let mut decision = Decision::answer("cold_close_complete", "delegation cold close complete");
     decision.receipt = Some(json!({

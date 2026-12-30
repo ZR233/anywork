@@ -6142,7 +6142,7 @@ as String?,
 /// @nodoc
 mixin _$AcpComposerViewState {
 
- String get threadId; String get draftText; List<AttachmentRef> get attachments; bool get supportsImagePaste; bool get canSend; bool get isRunning; bool get canInterrupt; bool get interrupting; bool get canAttach; bool get submitting; List<AcpSlashCommandPresentation> get availableCommands; AcpComposerBlocker? get blocker; String? get draftError;
+ String get threadId; String get draftText; List<AttachmentRef> get attachments; bool get supportsImagePaste; bool get canSend; bool get isRunning; bool get canInterrupt; AcpInterruptIdentity? get interruptTarget; bool get interrupting; bool get canAttach; bool get submitting; List<AcpSlashCommandPresentation> get availableCommands; AcpComposerBlocker? get blocker; String? get draftError;
 /// Create a copy of AcpComposerViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -6154,20 +6154,20 @@ $AcpComposerViewStateCopyWith<AcpComposerViewState> get copyWith => _$AcpCompose
 @override
 bool operator ==(Object other) {
   final _this = this as AcpComposerViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpComposerViewState&&(identical(other.threadId, _this.threadId) || other.threadId == _this.threadId)&&(identical(other.draftText, _this.draftText) || other.draftText == _this.draftText)&&const DeepCollectionEquality().equals(other.attachments, _this.attachments)&&(identical(other.supportsImagePaste, _this.supportsImagePaste) || other.supportsImagePaste == _this.supportsImagePaste)&&(identical(other.canSend, _this.canSend) || other.canSend == _this.canSend)&&(identical(other.isRunning, _this.isRunning) || other.isRunning == _this.isRunning)&&(identical(other.canInterrupt, _this.canInterrupt) || other.canInterrupt == _this.canInterrupt)&&(identical(other.interrupting, _this.interrupting) || other.interrupting == _this.interrupting)&&(identical(other.canAttach, _this.canAttach) || other.canAttach == _this.canAttach)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.blocker, _this.blocker) || other.blocker == _this.blocker)&&(identical(other.draftError, _this.draftError) || other.draftError == _this.draftError));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpComposerViewState&&(identical(other.threadId, _this.threadId) || other.threadId == _this.threadId)&&(identical(other.draftText, _this.draftText) || other.draftText == _this.draftText)&&const DeepCollectionEquality().equals(other.attachments, _this.attachments)&&(identical(other.supportsImagePaste, _this.supportsImagePaste) || other.supportsImagePaste == _this.supportsImagePaste)&&(identical(other.canSend, _this.canSend) || other.canSend == _this.canSend)&&(identical(other.isRunning, _this.isRunning) || other.isRunning == _this.isRunning)&&(identical(other.canInterrupt, _this.canInterrupt) || other.canInterrupt == _this.canInterrupt)&&(identical(other.interruptTarget, _this.interruptTarget) || other.interruptTarget == _this.interruptTarget)&&(identical(other.interrupting, _this.interrupting) || other.interrupting == _this.interrupting)&&(identical(other.canAttach, _this.canAttach) || other.canAttach == _this.canAttach)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.blocker, _this.blocker) || other.blocker == _this.blocker)&&(identical(other.draftError, _this.draftError) || other.draftError == _this.draftError));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpComposerViewState;
-  return Object.hash(runtimeType,_this.threadId,_this.draftText,const DeepCollectionEquality().hash(_this.attachments),_this.supportsImagePaste,_this.canSend,_this.isRunning,_this.canInterrupt,_this.interrupting,_this.canAttach,_this.submitting,const DeepCollectionEquality().hash(_this.availableCommands),_this.blocker,_this.draftError);
+  return Object.hash(runtimeType,_this.threadId,_this.draftText,const DeepCollectionEquality().hash(_this.attachments),_this.supportsImagePaste,_this.canSend,_this.isRunning,_this.canInterrupt,_this.interruptTarget,_this.interrupting,_this.canAttach,_this.submitting,const DeepCollectionEquality().hash(_this.availableCommands),_this.blocker,_this.draftError);
 }
 
 @override
 String toString() {
   final _this = this as AcpComposerViewState;
-  return 'AcpComposerViewState(threadId: ${_this.threadId}, draftText: ${_this.draftText}, attachments: ${_this.attachments}, supportsImagePaste: ${_this.supportsImagePaste}, canSend: ${_this.canSend}, isRunning: ${_this.isRunning}, canInterrupt: ${_this.canInterrupt}, interrupting: ${_this.interrupting}, canAttach: ${_this.canAttach}, submitting: ${_this.submitting}, availableCommands: ${_this.availableCommands}, blocker: ${_this.blocker}, draftError: ${_this.draftError})';
+  return 'AcpComposerViewState(threadId: ${_this.threadId}, draftText: ${_this.draftText}, attachments: ${_this.attachments}, supportsImagePaste: ${_this.supportsImagePaste}, canSend: ${_this.canSend}, isRunning: ${_this.isRunning}, canInterrupt: ${_this.canInterrupt}, interruptTarget: ${_this.interruptTarget}, interrupting: ${_this.interrupting}, canAttach: ${_this.canAttach}, submitting: ${_this.submitting}, availableCommands: ${_this.availableCommands}, blocker: ${_this.blocker}, draftError: ${_this.draftError})';
 }
 
 
@@ -6178,7 +6178,7 @@ abstract mixin class $AcpComposerViewStateCopyWith<$Res>  {
   factory $AcpComposerViewStateCopyWith(AcpComposerViewState value, $Res Function(AcpComposerViewState) _then) = _$AcpComposerViewStateCopyWithImpl;
 @useResult
 $Res call({
- String threadId, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
+ String threadId, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, AcpInterruptIdentity? interruptTarget, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
 });
 
 
@@ -6195,7 +6195,7 @@ class _$AcpComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? threadId = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? threadId = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interruptTarget = freezed,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
   return _then(AcpComposerViewState(
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
 as String,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
@@ -6204,7 +6204,8 @@ as List<AttachmentRef>,supportsImagePaste: null == supportsImagePaste ? _self.su
 as bool,canSend: null == canSend ? _self.canSend : canSend // ignore: cast_nullable_to_non_nullable
 as bool,isRunning: null == isRunning ? _self.isRunning : isRunning // ignore: cast_nullable_to_non_nullable
 as bool,canInterrupt: null == canInterrupt ? _self.canInterrupt : canInterrupt // ignore: cast_nullable_to_non_nullable
-as bool,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
+as bool,interruptTarget: freezed == interruptTarget ? _self.interruptTarget : interruptTarget // ignore: cast_nullable_to_non_nullable
+as AcpInterruptIdentity?,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
 as bool,canAttach: null == canAttach ? _self.canAttach : canAttach // ignore: cast_nullable_to_non_nullable
 as bool,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
 as bool,availableCommands: null == availableCommands ? _self.availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
@@ -6307,10 +6308,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  AcpInterruptIdentity? interruptTarget,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState() when $default != null:
-return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
+return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interruptTarget,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
   return orElse();
 
 }
@@ -6328,10 +6329,10 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsI
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  AcpInterruptIdentity? interruptTarget,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)  $default,) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState():
-return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
+return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interruptTarget,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -6348,10 +6349,10 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsI
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  AcpInterruptIdentity? interruptTarget,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState() when $default != null:
-return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
+return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interruptTarget,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
   return null;
 
 }
@@ -6363,7 +6364,7 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsI
 
 
 class _AcpComposerViewState extends AcpComposerViewState {
-  const _AcpComposerViewState({required this.threadId, this.draftText = '',  List<AttachmentRef> attachments = const <AttachmentRef>[], this.supportsImagePaste = false, this.canSend = false, this.isRunning = false, this.canInterrupt = false, this.interrupting = false, this.canAttach = false, this.submitting = false,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.blocker, this.draftError}): _attachments = attachments,_availableCommands = availableCommands,super._();
+  const _AcpComposerViewState({required this.threadId, this.draftText = '',  List<AttachmentRef> attachments = const <AttachmentRef>[], this.supportsImagePaste = false, this.canSend = false, this.isRunning = false, this.canInterrupt = false, this.interruptTarget, this.interrupting = false, this.canAttach = false, this.submitting = false,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.blocker, this.draftError}): _attachments = attachments,_availableCommands = availableCommands,super._();
 
 
 @override final  String threadId;
@@ -6379,6 +6380,7 @@ class _AcpComposerViewState extends AcpComposerViewState {
 @override@JsonKey() final  bool canSend;
 @override@JsonKey() final  bool isRunning;
 @override@JsonKey() final  bool canInterrupt;
+@override final  AcpInterruptIdentity? interruptTarget;
 @override@JsonKey() final  bool interrupting;
 @override@JsonKey() final  bool canAttach;
 @override@JsonKey() final  bool submitting;
@@ -6402,18 +6404,18 @@ _$AcpComposerViewStateCopyWith<_AcpComposerViewState> get copyWith => __$AcpComp
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpComposerViewState&&(identical(other.threadId, threadId) || other.threadId == threadId)&&(identical(other.draftText, draftText) || other.draftText == draftText)&&const DeepCollectionEquality().equals(other.attachments, _attachments)&&(identical(other.supportsImagePaste, supportsImagePaste) || other.supportsImagePaste == supportsImagePaste)&&(identical(other.canSend, canSend) || other.canSend == canSend)&&(identical(other.isRunning, isRunning) || other.isRunning == isRunning)&&(identical(other.canInterrupt, canInterrupt) || other.canInterrupt == canInterrupt)&&(identical(other.interrupting, interrupting) || other.interrupting == interrupting)&&(identical(other.canAttach, canAttach) || other.canAttach == canAttach)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.blocker, blocker) || other.blocker == blocker)&&(identical(other.draftError, draftError) || other.draftError == draftError));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpComposerViewState&&(identical(other.threadId, threadId) || other.threadId == threadId)&&(identical(other.draftText, draftText) || other.draftText == draftText)&&const DeepCollectionEquality().equals(other.attachments, _attachments)&&(identical(other.supportsImagePaste, supportsImagePaste) || other.supportsImagePaste == supportsImagePaste)&&(identical(other.canSend, canSend) || other.canSend == canSend)&&(identical(other.isRunning, isRunning) || other.isRunning == isRunning)&&(identical(other.canInterrupt, canInterrupt) || other.canInterrupt == canInterrupt)&&(identical(other.interruptTarget, interruptTarget) || other.interruptTarget == interruptTarget)&&(identical(other.interrupting, interrupting) || other.interrupting == interrupting)&&(identical(other.canAttach, canAttach) || other.canAttach == canAttach)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.blocker, blocker) || other.blocker == blocker)&&(identical(other.draftError, draftError) || other.draftError == draftError));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,threadId,draftText,const DeepCollectionEquality().hash(_attachments),supportsImagePaste,canSend,isRunning,canInterrupt,interrupting,canAttach,submitting,const DeepCollectionEquality().hash(_availableCommands),blocker,draftError);
+    return Object.hash(runtimeType,threadId,draftText,const DeepCollectionEquality().hash(_attachments),supportsImagePaste,canSend,isRunning,canInterrupt,interruptTarget,interrupting,canAttach,submitting,const DeepCollectionEquality().hash(_availableCommands),blocker,draftError);
 }
 
 @override
 String toString() {
-    return 'AcpComposerViewState(threadId: $threadId, draftText: $draftText, attachments: $attachments, supportsImagePaste: $supportsImagePaste, canSend: $canSend, isRunning: $isRunning, canInterrupt: $canInterrupt, interrupting: $interrupting, canAttach: $canAttach, submitting: $submitting, availableCommands: $availableCommands, blocker: $blocker, draftError: $draftError)';
+    return 'AcpComposerViewState(threadId: $threadId, draftText: $draftText, attachments: $attachments, supportsImagePaste: $supportsImagePaste, canSend: $canSend, isRunning: $isRunning, canInterrupt: $canInterrupt, interruptTarget: $interruptTarget, interrupting: $interrupting, canAttach: $canAttach, submitting: $submitting, availableCommands: $availableCommands, blocker: $blocker, draftError: $draftError)';
 }
 
 
@@ -6424,7 +6426,7 @@ abstract mixin class _$AcpComposerViewStateCopyWith<$Res> implements $AcpCompose
   factory _$AcpComposerViewStateCopyWith(_AcpComposerViewState value, $Res Function(_AcpComposerViewState) _then) = __$AcpComposerViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- String threadId, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
+ String threadId, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, AcpInterruptIdentity? interruptTarget, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
 });
 
 
@@ -6441,7 +6443,7 @@ class __$AcpComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? threadId = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? threadId = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interruptTarget = freezed,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
   return _then(_AcpComposerViewState(
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
 as String,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
@@ -6450,7 +6452,8 @@ as List<AttachmentRef>,supportsImagePaste: null == supportsImagePaste ? _self.su
 as bool,canSend: null == canSend ? _self.canSend : canSend // ignore: cast_nullable_to_non_nullable
 as bool,isRunning: null == isRunning ? _self.isRunning : isRunning // ignore: cast_nullable_to_non_nullable
 as bool,canInterrupt: null == canInterrupt ? _self.canInterrupt : canInterrupt // ignore: cast_nullable_to_non_nullable
-as bool,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
+as bool,interruptTarget: freezed == interruptTarget ? _self.interruptTarget : interruptTarget // ignore: cast_nullable_to_non_nullable
+as AcpInterruptIdentity?,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
 as bool,canAttach: null == canAttach ? _self.canAttach : canAttach // ignore: cast_nullable_to_non_nullable
 as bool,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
 as bool,availableCommands: null == availableCommands ? _self._availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable

@@ -133,16 +133,18 @@ pub struct AgentMessage {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSpawn {
     /// Automatic mode: set true to schedule the parent independently of this child's receipt.
-    #[serde(default)]
-    pub parallel: bool,
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "bool")]
+    pub parallel: Option<bool>,
     pub profile_id: String,
     /// 固定模式支持的有序会话选项，在首条消息前应用。
     /// 使用服务声明的选项 ID，以及字符串值 ID 或布尔值。
-    #[serde(default, deserialize_with = "deserialize_session_options")]
+    #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Vec<AgentSessionOption>")]
     pub session_options: Option<Vec<AgentSessionOption>>,
     /// 自动分发使用候选目录中的同组账号、模型和档位。固定模式禁用。
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "NewThreadModelRoute")]
     pub model_selection: Option<NewThreadModelRoute>,
     /// 子会话列表显示的简短任务说明；必填、非空，最多 80 个 Unicode 字符。
     pub task_summary: AgentTaskSummary,
@@ -152,25 +154,30 @@ pub struct AgentSpawn {
     #[serde(default)]
     pub handoff: super::handoff::AgentHandoff,
     /// 可选的工作区相对可写目录，仅具备 writablePaths 能力的 Profile 接受。
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<String>")]
     pub writable_paths: Option<Vec<String>>,
     /// 被审查的直接子智能体 agentId；review Profile 必填，其他 Profile 拒绝。宿主采用该成员的冻结工作区。
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "String")]
     pub review_target_agent_id: Option<String>,
     /// 可选的宿主绑定审查反馈，发给被审执行者；仅 review Profile 接受。
-    #[serde(default, deserialize_with = "review_feedback")]
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ReviewFeedback")]
     pub review_feedback: Option<ReviewFeedback>,
     /// 内部创建元数据，不暴露在模型参数中。
-    #[serde(default)]
+    #[serde(skip)]
     #[schemars(skip)]
     pub metadata: serde_json::Value,
 }
 
-fn deserialize_session_options<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<AgentSessionOption>>, D::Error>
+// Missing means omitted. An explicit null must never bypass a forbidden field.
+fn present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
+    T: serde::Deserialize<'de>,
     D: serde::Deserializer<'de>,
 {
-    <Vec<AgentSessionOption> as serde::Deserialize>::deserialize(deserializer).map(Some)
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -188,12 +195,6 @@ pub enum AgentSessionOptionValue {
 }
 
 pub use pl_protocol::AgentReviewFeedback as ReviewFeedback;
-
-fn review_feedback<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<ReviewFeedback>, D::Error> {
-    serde::Deserialize::deserialize(deserializer).map(Some)
-}
 
 /// Validated single-line task title, supplied by the caller before child resources are allocated.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -378,7 +379,7 @@ struct SendInput {
 
 impl AgentControlKind {
     /// Uses the product's same-generation executable Profile view and frozen delegation mode.
-    /// Automatic mode requires model selection; fixed mode omits it. An empty view omits spawn.
+    /// Automatic selection depends on the Profile; fixed mode omits it. An empty view omits spawn.
     /// Other controls never include current agents, statuses or execution identities.
     ///
     /// # Errors
@@ -399,7 +400,7 @@ impl AgentControlKind {
                 .expect("static send message schema"),
             Self::List => pl_agent_tool::ToolDefinition::json(
                 "list_agents",
-                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nPublished members include backend diagnostics; preparing rows may omit them. Use runRef, not this list, to track a specific accepted run. In Lua, guard optional fields before indexing, for example: if agent.lastTurn then print(agent.lastTurn.state.kind) end.") },
+                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nUse id and parentId for identity and relationships. residency=preparing|resident|cold; lifecycle.kind=preparing|open|closing|closed|closeRequested|closeFailed|unknown; activity.kind=idle|queued|running|waitingInteraction|cancelling|faulted|unknown. actions is a list of strings (send/interrupt/close) the caller may currently try, not a guarantee. Never use diagnostic fields for decisions. Track accepted runs by runRef, not by polling this list.") },
                 pl_agent_tool::typed::input_schema_for::<Empty>(),
             ).expect("valid tool definition"),
             Self::Interrupt => pl_agent_tool::ToolDefinition::json(
@@ -508,7 +509,7 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
             AgentControlKind::Spawn => {
                 let request: AgentSpawn =
                     pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;
-                let parallel = request.parallel;
+                let parallel = request.parallel.unwrap_or_default();
                 let result = self
                     .host
                     .spawn(call, request)

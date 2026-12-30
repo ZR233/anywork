@@ -648,8 +648,11 @@ mod agent_report_tests {
             .unwrap();
         assert_eq!(plain.status(), reqwest::StatusCode::BAD_REQUEST);
 
-        let report_context =
-            "[child_report] childId=child-1 turnId=turn-1 status=completed\n\nchild finished";
+        let report_context = concat!(
+            "[child_report] childId=child-1 outcome=completed contentState=complete\n",
+            "reportRef=exact\nrunRef=one\nturnId=turn-1 status=completed\n",
+            "history: read_agent_session target=child-1 turnId=turn-1\n\nchild finished",
+        );
         let compaction = client
             .post(&url)
             .json(&json!({

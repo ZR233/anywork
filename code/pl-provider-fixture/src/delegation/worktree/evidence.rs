@@ -263,6 +263,6 @@ struct ClosedIdentity {
     model: Route,
     turn_id: String,
     lifecycle: Lifecycle,
-    pending_inputs: usize,
-    running_tasks: usize,
+    #[serde(flatten)]
+    facts: MemberFacts,
 }

@@ -10,6 +10,39 @@ use crate::AcpSessionActivity;
 use crate::studio::runtime::acp_business::projection;
 
 impl AcpResources {
+    /// Read the physical SDK state and logical work at the same cut. Missing
+    /// sessions must stay unavailable, not become an idle, writable member.
+    pub(crate) fn collaboration_snapshot(&self) -> anyhow::Result<(Snapshot, AcpSessionActivity)> {
+        Ok(self
+            .session()?
+            .snapshot_with(|snapshot| self.activity_at(snapshot)))
+    }
+
+    /// A parked prompt can outlive its physical completion. Only its exact
+    /// origin qualifies; a live interaction prompt takes precedence.
+    pub(crate) fn interrupt_target(
+        activity: &AcpSessionActivity,
+    ) -> Option<pl_acp::session::RunId> {
+        use AcpSessionActivity as Activity;
+        let run = match activity {
+            Activity::Running { run } | Activity::Parked { run } => *run,
+            Activity::WaitingInteraction {
+                prompt_run,
+                parked_run,
+            } => (*prompt_run).or(*parked_run)?,
+            Activity::Idle
+            | Activity::Waking
+            | Activity::Stopping { .. }
+            | Activity::Completed { .. }
+            | Activity::Cancelled
+            | Activity::Failed { .. } => return None,
+        };
+        Some(pl_acp::session::RunId {
+            instance: run.instance,
+            sequence: run.sequence,
+        })
+    }
+
     pub(in crate::studio::runtime::acp_business) fn read_activity(&self) -> AcpSessionActivity {
         self.session().map_or_else(
             |_| AcpSessionActivity::Idle,
@@ -47,15 +80,8 @@ impl AcpResources {
         let session = self.session().ok()?;
         session
             .snapshot_with(|snapshot| {
-                let parked = match self.activity_at(snapshot) {
-                    AcpSessionActivity::Parked { run }
-                    | AcpSessionActivity::WaitingInteraction {
-                        prompt_run: None,
-                        parked_run: Some(run),
-                    } => run,
-                    _ => return None,
-                };
-                (parked == projection::run(run))
+                let activity = self.activity_at(snapshot);
+                (snapshot.active_run.is_none() && Self::interrupt_target(&activity) == Some(run))
                     .then(|| self.continuation.begin_stop(run))
                     .flatten()
             })

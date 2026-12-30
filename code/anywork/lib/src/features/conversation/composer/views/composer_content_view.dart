@@ -229,8 +229,9 @@ class _ComposerContentViewState extends State<ComposerContentView>
     if (thread == null || row == null || thread.executionClosed) {
       return const SizedBox.shrink();
     }
+    final member = thread.member;
     final interaction = thread.activeInteraction;
-    final items = row.isRootRow && (interaction != null || !state.input.enabled)
+    final items = member.isRoot && (interaction != null || !state.input.enabled)
         ? diagnostics.describe(
             context,
             state.input,
@@ -246,10 +247,10 @@ class _ComposerContentViewState extends State<ComposerContentView>
               ComposerException(summary: '$error', detail: '$error'),
             ],
           ),
-        if (row.isRootRow && interaction != null)
+        if (member.isRoot && interaction != null)
           ComposerExceptionStrip(exceptions: items),
       ],
-      childInteractions: row.isChildRow
+      childInteractions: member.isChild
           ? null
           : ChildInteractionConnector(
               key: ValueKey(row.threadId),
@@ -258,12 +259,12 @@ class _ComposerContentViewState extends State<ComposerContentView>
               sync: thread.childInteractionSync,
               sources: thread.childInteractionSources,
             ),
-      content: row.isChildRow && isRetiredAgentRole(row.role)
+      content: member.retired
           ? Text(
               context.l10n.agentRoleRetired,
               key: const ValueKey('retired-agent-notice'),
             )
-          : row.isChildRow
+          : member.isChild
           ? AgentReadOnlyDockView(view: thread)
           : interaction != null
           ? _interaction(
@@ -302,7 +303,7 @@ class _ComposerContentViewState extends State<ComposerContentView>
     }
     final view = widget.state.thread!;
     final row = view.row;
-    if (row == null || !row.isRootRow) return const SizedBox.shrink();
+    if (row == null || !view.member.isRoot) return const SizedBox.shrink();
     final backend = row.backend;
     if (backend is! NativeAgentBackendView) {
       throw StateError('Native prompt composer cannot consume an ACP session');
@@ -317,7 +318,7 @@ class _ComposerContentViewState extends State<ComposerContentView>
       snapshotDisplayName: view.workflow?.currentRun?.modeDisplayName,
       enabled:
           !view.hasActiveWorkflow &&
-          backend.status == ThreadStatusView.idle &&
+          view.member.canChangeMode &&
           view.activeInteraction == null,
       onExplain: showComposerNotice,
       onSelected: actions.setMode,

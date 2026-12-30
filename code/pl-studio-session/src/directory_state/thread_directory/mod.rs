@@ -528,6 +528,19 @@ impl StudioDirectoryState {
         session: &crate::SessionId,
         agent: &pl_studio_protocol::AgentId,
     ) -> Option<pl_studio_protocol::AgentThreadIdentity> {
+        self.member_execution(session, agent)
+            .map(|(identity, _)| identity)
+    }
+
+    /// Resolve the address and its frozen execution kind under one directory cut.
+    pub fn member_execution(
+        &self,
+        session: &crate::SessionId,
+        agent: &pl_studio_protocol::AgentId,
+    ) -> Option<(
+        pl_studio_protocol::AgentThreadIdentity,
+        pl_studio_protocol::AgentBackendKind,
+    )> {
         let index = self
             .thread_index
             .lock()
@@ -539,7 +552,7 @@ impl StudioDirectoryState {
             .get(agent.as_str())?;
         index
             .execution_identity(&member.thread_id)
-            .map(|(identity, _, _)| identity)
+            .map(|(identity, binding, _)| (identity, binding.backend()))
     }
 
     /// 当前摘要中一个 Thread 的会话/成员事实快照（目录 owner 提交切面）。

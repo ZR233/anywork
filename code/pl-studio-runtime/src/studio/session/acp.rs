@@ -1,5 +1,6 @@
 //! ACP materialization uses the original membership reservation and close owner.
 use pl_studio_session::members::AcpMemberHost;
+use pl_studio_session::native_report::{ReportContent, ReportOutcome};
 use std::sync::Arc;
 
 use crate::session::{AgentRuntime, PreparedResources};
@@ -360,15 +361,11 @@ impl SessionRuntime {
                 .agent_services
                 .as_ref()
                 .ok_or(ThreadAssemblyError::Closed)?;
-            let parent = services
+            let (parent, backend) = services
                 .events
-                .member_identity(&identity.session_id, parent_agent)
+                .member_execution(&identity.session_id, parent_agent)
                 .ok_or(ThreadAssemblyError::Closed)?;
-            let (_, binding, _) = services
-                .events
-                .agent_execution_identity(parent.thread_id.as_str())
-                .ok_or(ThreadAssemblyError::Closed)?;
-            (parent, matches!(binding, crate::AgentBinding::Native(_)))
+            (parent, backend == crate::AgentBackendKind::Native)
         };
         let registry = Arc::downgrade(&self.0);
         let child = identity.clone();
@@ -381,6 +378,7 @@ impl SessionRuntime {
             Box::pin(async move {
                 let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
                 let services = owner.0.state().host.agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
+                let outcome = completion_outcome(&completed);
                 let status_text = match &completed.result {
                     Ok(response) => serde_json::to_value(response.stop_reason)
                         .ok()
@@ -413,6 +411,7 @@ impl SessionRuntime {
                         completion_sequence: completed.completion_sequence,
                         report_ref: &report_ref,
                         status: &status_text,
+                        outcome,
                     },
                     AcpChildReportContent {
                         failed: completed.result.is_err(),
@@ -434,7 +433,7 @@ impl SessionRuntime {
                     let wake = owner.should_wake_parent_for_child(
                         parent.thread_id.as_str(),
                         child.thread_id.as_str(),
-                        completed.result.is_err(),
+                        outcome != ReportOutcome::Completed,
                     );
                     services
                         .deliver_parent_report(&owner, parent.thread_id.as_str(), message, wake)
@@ -445,19 +444,11 @@ impl SessionRuntime {
                 } else if let Some(resources) = owner.resident_acp(parent.thread_id.as_str())?
                     && let Some(core) = resources.program_owner.get()
                 {
-                    use any_agent::thread::task::TaskStatus;
-                    use pl_acp::session::schema::StopReason;
-
-                    let status = match &completed.result {
-                        Ok(response) if response.stop_reason == StopReason::EndTurn => TaskStatus::Succeeded,
-                        Ok(response) if response.stop_reason == StopReason::Cancelled => TaskStatus::Cancelled,
-                        _ => TaskStatus::Failed,
-                    };
                     match super::run_ref::publish_report(
                         core,
                         message,
                         [super::run_ref::acp(&generation, completed.run.instance, completed.run.sequence)],
-                        status,
+                        outcome.task_status(),
                     ).await {
                         Ok(()) => {}
                         // Account shutdown starts all member closes together. The parent's
@@ -503,7 +494,19 @@ impl SessionRuntime {
     }
 }
 
+pub(super) fn completion_outcome(completed: &pl_acp::session::Completed) -> ReportOutcome {
+    use pl_acp::session::schema::StopReason;
+
+    match &completed.result {
+        Ok(_) if completed.local_stop.is_some() => ReportOutcome::Cancelled,
+        Ok(response) if response.stop_reason == StopReason::EndTurn => ReportOutcome::Completed,
+        Ok(response) if response.stop_reason == StopReason::Cancelled => ReportOutcome::Cancelled,
+        _ => ReportOutcome::Failed,
+    }
+}
+
 struct AcpChildReportHeader<'a> {
+    outcome: ReportOutcome,
     child_id: &'a str,
     run_instance: u64,
     run_sequence: u64,
@@ -523,34 +526,28 @@ fn acp_child_report_context(
     header: AcpChildReportHeader<'_>,
     content: AcpChildReportContent<'_>,
 ) -> String {
-    let content_state = if content.truncated {
-        "incomplete"
-    } else if content.summary.is_empty() {
-        "empty"
-    } else {
-        "complete"
-    };
+    let content_state = ReportContent::new(content.summary, content.truncated);
     let body = match (content.failed, content_state) {
-        (true, "incomplete") if content.summary.is_empty() => {
+        (true, ReportContent::Incomplete) if content.summary.is_empty() => {
             "（ACP 终态错误；正文采集不完整，未能安全恢复全文）".to_owned()
         }
-        (true, "incomplete") => format!(
+        (true, ReportContent::Incomplete) => format!(
             "{}\n\n（ACP 终态错误；既有正文采集不完整，未能安全恢复全文）",
             content.summary
         ),
-        (true, "empty") => "（ACP 终态错误；无正文）".to_owned(),
+        (true, ReportContent::Empty) => "（ACP 终态错误；无正文）".to_owned(),
         (true, _) => format!(
             "{}\n\n（ACP 终态错误；以上为已完整采集正文）",
             content.summary
         ),
-        (false, "incomplete") if content.summary.is_empty() => {
+        (false, ReportContent::Incomplete) if content.summary.is_empty() => {
             "（ACP 终态采集不完整；未能安全恢复全文）".to_owned()
         }
-        (false, "incomplete") => format!(
+        (false, ReportContent::Incomplete) => format!(
             "{}\n\n（ACP 既有终态采集不完整；未能安全恢复全文）",
             content.summary
         ),
-        (false, "empty") => "（ACP 终态无文本内容）".to_owned(),
+        (false, ReportContent::Empty) => "（ACP 终态无文本内容）".to_owned(),
         (false, _) => content.summary.to_owned(),
     };
     let truncated_suffix = if content.truncated {
@@ -558,18 +555,24 @@ fn acp_child_report_context(
     } else {
         ""
     };
-    format!(
-        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{} runRef={}\n\n{}",
+    let prefix = header.outcome.header(
         header.child_id,
+        content_state,
+        header.report_ref,
+        &[super::run_ref::acp(
+            header.generation,
+            header.run_instance,
+            header.run_sequence,
+        )],
+    );
+    format!(
+        "{prefix}backend=acp runInstance={} runSequence={} generation={} completionSequence={} status={}{}\n\n{}",
         header.run_instance,
         header.run_sequence,
         header.generation,
         header.completion_sequence,
-        header.report_ref,
         header.status,
-        content_state,
         truncated_suffix,
-        super::run_ref::acp(header.generation, header.run_instance, header.run_sequence),
         body
     )
 }
@@ -585,30 +588,38 @@ mod acp_child_report_tests {
         assert_eq!(report_ref, format!("studio.acp.7:agent-x:{generation}:29"));
     }
 
-    fn render(failed: bool, summary: &str, truncated: bool) -> String {
-        acp_child_report_context(
-            AcpChildReportHeader {
-                child_id: "child-a",
-                run_instance: 17,
-                run_sequence: 23,
-                generation: "generation-z",
-                completion_sequence: 29,
-                report_ref: "studio.acp.child-a:generation-z:29",
-                status: if failed { "error" } else { "endTurn" },
+    #[test]
+    fn local_stop_and_refusal_are_not_successful_completions() {
+        use super::{ReportOutcome, completion_outcome};
+        use pl_acp::session::{Completed, LocalStop, RunId, schema};
+
+        let mut completed = Completed {
+            run: RunId {
+                instance: 1,
+                sequence: 2,
             },
-            AcpChildReportContent {
-                failed,
-                summary,
-                truncated,
-            },
-        )
+            completion_sequence: 3,
+            local_stop: Some(LocalStop::User),
+            result: Ok(schema::PromptResponse::new(schema::StopReason::EndTurn)),
+            summary: String::new(),
+            truncated: false,
+            text_performance: None,
+            successful_prompt_window: None,
+        };
+        assert_eq!(completion_outcome(&completed), ReportOutcome::Cancelled);
+        completed.local_stop = None;
+        assert_eq!(completion_outcome(&completed), ReportOutcome::Completed);
+        completed.result = Ok(schema::PromptResponse::new(schema::StopReason::Refusal));
+        assert_eq!(completion_outcome(&completed), ReportOutcome::Failed);
+        completed.result = Ok(schema::PromptResponse::new(schema::StopReason::Cancelled));
+        assert_eq!(completion_outcome(&completed), ReportOutcome::Cancelled);
     }
 
     #[test]
     fn report_header_preserves_acp_identity_and_complete_text() {
         let report = render(false, "complete answer", false);
-        assert!(report.contains(
-            "runInstance=17 runSequence=23 generation=generation-z completionSequence=29 reportRef=studio.acp.child-a:generation-z:29 status=endTurn contentState=complete"
+        assert!(report.starts_with(
+            "[child_report] childId=child-a outcome=completed contentState=complete\nreportRef=studio.acp.child-a:generation-z:29\nrunRef=run.acp.v1.12:generation-z:17:23\nbackend=acp runInstance=17 runSequence=23 generation=generation-z completionSequence=29 status=endTurn"
         ));
         assert_eq!(report.matches("complete answer").count(), 1);
     }
@@ -628,16 +639,43 @@ mod acp_child_report_tests {
     #[test]
     fn failed_report_does_not_expose_vendor_diagnostic_and_marks_body_state() {
         let complete = render(true, "captured text", false);
-        assert!(complete.contains("status=error contentState=complete"));
+        assert!(complete.contains("outcome=failed contentState=complete"));
+        assert!(complete.contains("status=error"));
         assert!(complete.contains("以上为已完整采集正文"));
         assert!(!complete.contains("vendor-internal-detail"));
 
         let empty = render(true, "", false);
-        assert!(empty.contains("status=error contentState=empty"));
+        assert!(empty.contains("outcome=failed contentState=empty"));
+        assert!(empty.contains("status=error"));
         assert!(empty.contains("ACP 终态错误；无正文"));
 
         let incomplete = render(true, "partial", true);
-        assert!(incomplete.contains("status=error contentState=incomplete"));
+        assert!(incomplete.contains("outcome=failed contentState=incomplete"));
+        assert!(incomplete.contains("status=error"));
         assert!(incomplete.contains("ACP 终态错误；既有正文采集不完整"));
+    }
+
+    fn render(failed: bool, summary: &str, truncated: bool) -> String {
+        acp_child_report_context(
+            AcpChildReportHeader {
+                outcome: if failed {
+                    super::ReportOutcome::Failed
+                } else {
+                    super::ReportOutcome::Completed
+                },
+                child_id: "child-a",
+                run_instance: 17,
+                run_sequence: 23,
+                generation: "generation-z",
+                completion_sequence: 29,
+                report_ref: "studio.acp.child-a:generation-z:29",
+                status: if failed { "error" } else { "endTurn" },
+            },
+            AcpChildReportContent {
+                failed,
+                summary,
+                truncated,
+            },
+        )
     }
 }

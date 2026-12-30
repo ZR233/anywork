@@ -206,11 +206,9 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
         throw failure;
       }
       if (row == null ||
-          !row.isRootRow ||
+          !_member(threadId, row).canChangeMode ||
           row.mode == null ||
           row.backend is! NativeAgentBackendView ||
-          (row.backend as NativeAgentBackendView).status !=
-              ThreadStatusView.idle ||
           (runtime?.hasActiveWorkflow ?? false)) {
         operation.reject(StateError('Thread mode change is unavailable'));
         if (_isLatest(operation)) _clear(key);
@@ -251,13 +249,24 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
       _ensureOpen();
       return await _lane.enqueue(() async {
         if (beforeDispatch != null) await beforeDispatch();
-        _throwIfExecutionClosed(threadId);
+        final row = _directoryRow(threadId) ?? await _readThread(threadId);
+        final member = _member(threadId, row);
+        if (member.blocksExecution) throw _closedReadOnlyFailure;
+        if (member.isChild) throw AgentMemberProjection.childRequiresParent;
+        if (!member.canSubmit ||
+            row == null ||
+            row.backend is! NativeAgentBackendView) {
+          throw StateError('Native prompt requires a current root');
+        }
         if (input.text.trim().isEmpty &&
             input.attachmentIds.toList().isEmpty &&
             input.sessionReferences.isEmpty) {
           throw ArgumentError('Prompt cannot be empty');
         }
-        final issue = _executionBlockerForThread(threadId);
+        final issue = _executionBlockerForThread(
+          threadId,
+          workspaceId: row.workspaceId,
+        );
         if (issue != null) throw issue.blockedFailure();
         final storage = _client.conversations.sessionState(threadId)?.storage;
         if (storage?.blocksContinuation == true) {
@@ -514,6 +523,15 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
   }) {
     _ensureOpen();
     final frozen = expectedExecutionId;
+    final row = _directoryRow(threadId);
+    final member = _member(threadId, row);
+    final frozenOnly =
+        frozen != null && row == null && _agentEntry(threadId) == null;
+    if ((row != null && row.backend is! NativeAgentBackendView) ||
+        (!frozenOnly && !member.canStopFromComposer) ||
+        frozen?.trim().isEmpty == true) {
+      return Future.value(StopNotQualified(threadId: threadId));
+    }
     if (frozen != null) {
       return _stopExecution(
         threadId: threadId,
@@ -526,7 +544,7 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
         .state
         .runtime
         ?.execution;
-    if (execution == null) {
+    if (execution == null || execution.id.trim().isEmpty) {
       return Future<ThreadStopOutcome>.value(
         StopNoExecution(threadId: threadId),
       );
@@ -550,10 +568,10 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     String? expectedExecutionId,
   }) {
     _ensureOpen();
-    final agent = _agentEntry(threadId);
+    final member = _stopMember(threadId);
     final frozen = expectedExecutionId;
     if (frozen != null) {
-      if (agent?.memberProjection.canSubmitFrozenStop != true) {
+      if (!member.canSubmitFrozenStop || frozen.trim().isEmpty) {
         return Future<ThreadStopOutcome>.value(
           StopNotQualified(threadId: threadId),
         );
@@ -565,7 +583,7 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
         requireCurrentCanonical: false,
       );
     }
-    final target = agent?.memberProjection.stopTarget;
+    final target = member.stopTarget;
     if (target == null) {
       return Future<ThreadStopOutcome>.value(
         StopNotQualified(threadId: threadId),
@@ -687,20 +705,17 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
       // Without a caller-frozen identity the captured one must still be canonical:
       // a stop may not degrade into "stop whatever runs now". With a frozen
       // identity the server owns that comparison and answers typed staleExecution.
-      final current = requireCurrentCanonical
-          ? (fromDirectory
-                ? switch (_agentEntry(threadId)?.activity) {
-                    NativeStudioAgentActivity(:final execution) => execution,
-                    _ => null,
-                  }
-                : _client.conversations
-                      .session(threadId)
-                      .state
-                      .runtime
-                      ?.execution)
-          : null;
-      if (requireCurrentCanonical &&
-          (current == null || current.id != executionId)) {
+      final current = !requireCurrentCanonical
+          ? null
+          : fromDirectory
+          ? _stopMember(threadId).stopTarget?.executionId
+          : _client.conversations
+                .session(threadId)
+                .state
+                .runtime
+                ?.execution
+                ?.id;
+      if (requireCurrentCanonical && current != executionId) {
         final stale = StudioFailure(
           code: StudioFailureCode.conflict,
           message: 'The observed execution is no longer current',
@@ -754,8 +769,8 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     required int expectedModelRouteRevision,
   }) {
     _ensureOpen();
-    if (_isChildThread(threadId)) {
-      throw _childRequiresParentScheduling(threadId);
+    if (_member(threadId).isChild) {
+      throw AgentMemberProjection.childRequiresParent;
     }
     final accessIssue = _accessBlockerForThread(threadId);
     if (accessIssue != null) {
@@ -866,15 +881,14 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     return _lane.enqueue(() async {
       try {
         final observedRow = await _readThread(intent.threadId);
-        if (observedRow != null && observedRow.isChildRow) {
-          throw _childRequiresParentScheduling(intent.threadId);
+        final member = _member(intent.threadId, observedRow);
+        if (member.isChild) {
+          throw AgentMemberProjection.childRequiresParent;
         }
-        if (observedRow?.backend is AcpAgentBackendView) {
-          throw StateError('Native continuation cannot target an ACP session');
-        }
-        if (observedRow?.backend case NativeAgentBackendView(:final status)
-            when status.blocksNewExecution) {
-          throw _closedReadOnlyFailure;
+        if (member.blocksExecution) throw _closedReadOnlyFailure;
+        if (observedRow?.backend is! NativeAgentBackendView ||
+            !member.canSubmit) {
+          throw StateError('Native continuation requires a current root');
         }
         if (resend) {
           _ensureOpen();
@@ -1005,7 +1019,7 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     }
     if (summary.childThreadId == hostThreadId ||
         summary.interaction.threadId != summary.childThreadId ||
-        _isChildThread(hostThreadId)) {
+        !_member(hostThreadId).isRoot) {
       final failure = StudioFailure(
         code: StudioFailureCode.invalidArgument,
         message: 'A child decision is submitted through the main session that hosts it',
@@ -1454,7 +1468,7 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
         state = await observation.state.waitFor((value) => !value.isLoading);
       }
       if (state.error case final error?) throw error;
-      return state.frame?.row;
+      return state.closed ? null : state.frame?.row;
     } finally {
       await observation.release();
     }
@@ -1464,22 +1478,27 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
   StudioAgentView? _agentEntry(String threadId) =>
       _client.observedAgent(threadId);
 
-  /// 子会话身份只读目录行/智能体目录的 `parentAgentId`，不从 Thread 快照或
-  /// 界面选择推导。
-  bool _isChildThread(String threadId) {
-    final row = _directoryRow(threadId);
-    if (row != null) return row.isChildRow;
-    return _agentEntry(threadId)?.isChildAgent ?? false;
+  AgentMemberProjection _stopMember(String threadId) {
+    final agent = _agentEntry(threadId);
+    final source = agent == null
+        ? null
+        : _client.sessionAgentSource(agent.sessionId);
+    return projectThreadMember(
+      threadId,
+      agent: agent,
+      directoryRow: _directoryRow(threadId),
+      isCurrent:
+          source == null ||
+          (source.value.sync.isReady &&
+              source.value.value?.values.contains(agent) == true),
+    );
   }
 
-  StudioFailure _childRequiresParentScheduling(String threadId) =>
-      StudioFailure(
-        code: StudioFailureCode.permissionDenied,
-        message:
-            'A child agent is continued and instructed by the main session',
-        retryable: false,
-        correlationId: 'client-child-requires-parent-scheduling',
-        reason: StudioFailureReason.childThreadRequiresParentScheduling,
+  AgentMemberProjection _member(String threadId, [SessionDirectoryRow? row]) =>
+      projectThreadMember(
+        threadId,
+        directoryRow: row ?? _directoryRow(threadId),
+        agent: _agentEntry(threadId),
       );
 
   /// 目录级停止观察：只在同一成员行确认目标执行已结束或被安全替代时成立。
@@ -1689,12 +1708,14 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     threadId: threadId,
   );
 
-  StudioRecoveryIssue? _executionBlockerForThread(String threadId) =>
-      recoveryIssueBlockingExecution(
-        _client.recoverySnapshot?.values ?? const [],
-        workspaceId: _workspaceIdForThread(threadId),
-        threadId: threadId,
-      );
+  StudioRecoveryIssue? _executionBlockerForThread(
+    String threadId, {
+    String? workspaceId,
+  }) => recoveryIssueBlockingExecution(
+    _client.recoverySnapshot?.values ?? const [],
+    workspaceId: workspaceId ?? _workspaceIdForThread(threadId),
+    threadId: threadId,
+  );
 
   StudioRecoveryIssue? _executionBlockerForProject(String workspaceId) =>
       recoveryIssueBlockingExecution(
@@ -1723,28 +1744,7 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
 
   // A read-only gate must not admit a cold child owner. Missing local facts
   // remain unknown; the backend still authoritatively rejects retired targets.
-  bool _isExecutionClosed(String threadId) =>
-      switch (_directoryRow(threadId)?.backend) {
-        NativeAgentBackendView(:final status) => status.blocksNewExecution,
-        AcpAgentBackendView() || null => false,
-      } ||
-      _client.conversations
-              .sessionState(threadId)
-              ?.workspace
-              ?.thread
-              .status
-              .blocksNewExecution ==
-          true ||
-      switch (_agentEntry(threadId)?.activity) {
-        NativeStudioAgentActivity(
-          state: ClosingStudioAgent() ||
-              ClosedStudioAgent() ||
-              CloseFailedStudioAgent(),
-        ) =>
-          true,
-        AcpStudioAgentActivity(:final explicitlyClosed) => explicitlyClosed,
-        _ => false,
-      };
+  bool _isExecutionClosed(String threadId) => _member(threadId).blocksExecution;
 
   void _rememberWarning(String threadId, String? warning) {
     final warnings = {...state.warnings};

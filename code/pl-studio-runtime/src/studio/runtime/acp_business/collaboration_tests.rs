@@ -145,25 +145,25 @@ async fn native_inbox_report(
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
     let context_text = format!(
-        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{} runRef={}\n\n{}",
+        "[child_report] childId={} outcome=completed contentState={}\nreportRef={}\nrunRef={}\nbackend=acp runInstance={} runSequence={} generation={} completionSequence={} status={}{}\n\n{}",
         child.agent_id,
-        completed.run.instance,
-        completed.run.sequence,
-        resources.generation,
-        completed.completion_sequence,
-        expected_id,
-        status_text,
         content_state,
-        if completed.truncated {
-            " truncated=true"
-        } else {
-            ""
-        },
+        expected_id,
         crate::session::run_ref::acp(
             &resources.generation,
             completed.run.instance,
             completed.run.sequence
         ),
+        completed.run.instance,
+        completed.run.sequence,
+        resources.generation,
+        completed.completion_sequence,
+        status_text,
+        if completed.truncated {
+            " truncated=true"
+        } else {
+            ""
+        },
         body
     );
     let expected = any_agent::thread::inbox::ThreadMessage {
@@ -1041,6 +1041,25 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                 assert_eq!(first_detail["reportRef"], first_ref);
                 assert_eq!(first_detail["status"], "available");
                 assert_eq!(first_detail["content"], first.summary);
+                assert_eq!(
+                    first_detail["summary"],
+                    format!(
+                        "[child_report] childId={agent} outcome=completed contentState=complete"
+                    )
+                );
+                let slice = host
+                    .read_agent_session(
+                        call(&host, &caller, "read-first-report-page"),
+                        serde_json::from_value(serde_json::json!({
+                            "target": agent, "reportRef": first_ref, "maxBytes": 6
+                        }))?,
+                    )
+                    .await?;
+                let slice = serde_json::to_value(slice)?;
+                assert_eq!(slice["content"], "actual");
+                assert_eq!(slice["nextOffset"], 6);
+                assert_eq!(slice["truncated"], true);
+                assert_eq!(slice["status"], "available");
                 let rows = host
                     .list(call(&host, &caller, "list"))
                     .await
@@ -1180,7 +1199,11 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
                 .iter()
                 .find(|row| row["id"] == agent.as_str())
                 .context("cold child")?;
-            assert_eq!(row["lifecycle"]["kind"], "cold");
+            assert_eq!(row["residency"], "cold");
+            assert_eq!(row["lifecycle"]["kind"], "open");
+            assert_eq!(row["activity"]["kind"], "unknown");
+            assert_eq!(row["actions"], serde_json::json!(["send", "close"]));
+            assert!(row.get("pendingInputs").is_none() && row.get("runningTasks").is_none());
             assert_eq!(row["backend"], "acp");
             hold_peer_open(fixture)?;
             let sending = host.send(
@@ -1475,7 +1498,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
     let detail = serde_json::to_value(exact)?;
     assert_eq!(detail["reportRef"], report_ref);
     assert_eq!(detail["status"], "available");
-    assert!(detail["summary"].as_str().is_some_and(|summary| summary.contains("status=failed")));
+    assert!(detail["summary"].as_str().is_some_and(|summary| summary.contains("outcome=failed")));
     assert_eq!(body["turn"]["state"]["kind"], "failed");
     assert!(body["review"].is_null(), "ordinary child must not create structured review");
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
@@ -1955,7 +1978,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
     })
     .to_string();
     let report_id = "studio.acp.12:acp-worker-1:gen-1:1";
-    let report_context = "[child_report] childId=acp-worker-1 backend=acp runInstance=7 runSequence=1 generation=gen-1 completionSequence=1 reportRef=studio.acp.12:acp-worker-1:gen-1:1 status=endTurn contentState=complete\n\nacp done";
+    let report_context = "[child_report] childId=acp-worker-1 outcome=completed contentState=complete\nreportRef=studio.acp.12:acp-worker-1:gen-1:1\nrunRef=run.acp.v1.5:gen-1:7:1\nbackend=acp runInstance=7 runSequence=1 generation=gen-1 completionSequence=1 status=endTurn\n\nacp done";
 
     let fixture = Fixture::new("replay").await?;
     let provider = FixtureServer::start(vec![
@@ -2954,7 +2977,7 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
         assert!(peer_prompt_sessions(&fixture)?.is_empty());
         assert_eq!(host.list(call(&host, &caller, "admission")).await?.len(), 1);
         let mut acp_request = request(1, "ACP sibling task")?;
-        acp_request.parallel = true;
+        acp_request.parallel = Some(true);
         let acp_spawned =
             Box::pin(host.spawn(call(&host, &caller, "acp-sibling"), acp_request)).await?;
         assert_eq!(acp_spawned.receipt.backend, crate::AgentBackendKind::Acp);
@@ -3309,6 +3332,21 @@ async fn installed_native_and_acp_root_tools_refresh_after_an_acp_account_is_add
         let native = owner
             .observed_thread(caller.thread_id.as_str())
             .context("original Native owner")?;
+        // The first parallel dispatch can return before the child-membership
+        // refresh. Inspect the installed generation before creating any child.
+        let initial = discovery_fixture::Probe::queue(
+            &mut provider,
+            &[
+                "spawn_agent",
+                "interrupt_agent",
+                "send_message",
+                "close_agent",
+            ],
+        )
+        .run(&native)
+        .await?;
+        assert!(initial.found("spawn_agent") && initial.found("interrupt_agent"));
+        assert!(!initial.found("send_message") && !initial.found("close_agent"));
         let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
         opened.completion.wait().await?;
@@ -5604,6 +5642,7 @@ async fn list_agents_prefers_resident_acp_during_preparation_handoff() -> Result
             .filter(|row| row["id"] == child.agent_id.as_str());
         let resident = matching.next().context("resident ACP row")?;
         assert_eq!(resident["backend"], "acp");
+        assert_eq!(resident["residency"], "resident");
         assert_eq!(resident["lifecycle"]["kind"], "open");
         assert!(
             matching.next().is_none(),

@@ -222,7 +222,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector>
             }
           }),
         ),
-        onInterrupt: () => unawaited(notifier.interrupt()),
+        onInterrupt: () => unawaited(notifier.interrupt(state.interruptTarget)),
         onCancelPreparation: () => unawaited(notifier.cancelPreparation()),
         onPickLocalAttachments: () => _pickLocalAttachments(threadId),
         onAddRemoteAttachment: notifier.addRemoteAttachment,

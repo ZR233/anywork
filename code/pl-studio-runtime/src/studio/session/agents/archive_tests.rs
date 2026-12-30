@@ -1,5 +1,6 @@
 //! Real spawn/assembly/retained-disposal interleavings; only the physical factory is a fixture.
 use super::*;
+use any_agent::thread::ThreadLifecycle;
 use any_agent::tool::{ToolOutput, opaque::ToolError};
 
 pub(super) fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
@@ -153,7 +154,7 @@ pub(crate) async fn spawn_failed_archive_fixture(
         cancellation: Default::default(),
     };
     let request = AgentSpawn {
-        parallel: false,
+        parallel: None,
         handoff: Default::default(),
         profile_id: "fixture".into(),
         session_options: None,
@@ -195,7 +196,7 @@ async fn unsupported_profile_fails_outer_spawn_before_reservation_or_review_work
         cancellation: Default::default(),
     };
     let request = AgentSpawn {
-        parallel: false,
+        parallel: None,
         handoff: Default::default(),
         profile_id: "review-fixture".into(),
         session_options: None,
@@ -280,7 +281,7 @@ async fn archive_spawn_publication_failure_releases_child_permit_and_joins_root_
         cancellation: Default::default(),
     };
     let request = AgentSpawn {
-        parallel: false,
+        parallel: None,
         handoff: Default::default(),
         profile_id: "fixture".into(),
         model_selection: None,

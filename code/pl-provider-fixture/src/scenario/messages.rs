@@ -145,20 +145,9 @@ pub(crate) fn runtime_event_name(item: &Value) -> Option<String> {
 /// Whether the request carries a child report with exact runtime identities in its header.
 pub(crate) fn agent_report_identity(body: &Value, child_id: &str, turn_id: &str) -> bool {
     prompt(body)
-        .and_then(|text| text.lines().next())
-        .and_then(|header| header.strip_prefix("[child_report] "))
-        .is_some_and(|fields| {
-            let mut observed_child = None;
-            let mut observed_turn = None;
-            for field in fields.split_whitespace() {
-                if let Some(value) = field.strip_prefix("childId=") {
-                    observed_child = Some(value);
-                } else if let Some(value) = field.strip_prefix("turnId=") {
-                    observed_turn = Some(value);
-                }
-            }
-            observed_child == Some(child_id) && observed_turn == Some(turn_id)
-        })
+        .filter(|text| text.starts_with("[child_report] "))
+        .and_then(|text| crate::delegation::parse_report_context(0, text.to_owned()).ok())
+        .is_some_and(|report| report.child_id == child_id && report.turn_id == turn_id)
 }
 
 /// Whether the request carries a formatted child-agent terminal report (`[child_report]` / `[review_report]`) for `marker`.
@@ -183,4 +172,28 @@ pub(crate) fn tool_delivery_contains(
     marker: &str,
 ) -> bool {
     call_tool_name(body, call_id) == Some("run_code") && tool_output_contains(body, call_id, marker)
+}
+
+#[cfg(test)]
+mod report_identity_tests {
+    use super::agent_report_identity;
+    use serde_json::json;
+
+    #[test]
+    fn exact_turn_comes_from_native_diagnostics_not_authored_text() {
+        let text = concat!(
+            "[child_report] childId=c outcome=completed contentState=complete\n",
+            "reportRef=exact\nrunRef=a\nrunRef=b\n",
+            "turnId=current status=completed\n",
+            "history: read_agent_session target=c turnId=current\n\n",
+            "turnId=prior status=completed\nchildId=another"
+        );
+        let request = json!({
+            "stream": true,
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": text}]}]
+        });
+        assert!(agent_report_identity(&request, "c", "current"));
+        assert!(!agent_report_identity(&request, "c", "prior"));
+        assert!(!agent_report_identity(&request, "another", "current"));
+    }
 }

@@ -51,7 +51,8 @@ impl<'a> SelectionAccount<'a> {
         } else {
             Self::Native(id)
         };
-        (account.tool_id() == id).then_some(account)
+        let (Self::Native(raw) | Self::Acp(raw)) = account;
+        (!raw.is_empty() && account.tool_id() == id).then_some(account)
     }
 
     fn tool_id(self) -> String {
@@ -62,6 +63,54 @@ impl<'a> SelectionAccount<'a> {
             }
             Self::Native(id) => id.to_owned(),
         }
+    }
+}
+
+/// A frozen profile may select Native accounts, its own preset, or (only for
+/// the shared executor) the published automatic accounts. Never union capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RoleAccounts<'a> {
+    Native { shared: bool },
+    Preset(&'a str),
+}
+
+impl<'a> RoleAccounts<'a> {
+    pub(super) fn for_profile(
+        profile: &'a crate::AgentProfile,
+        parent: crate::AgentBackendKind,
+    ) -> Option<Self> {
+        if !profile.enabled
+            || (profile.workspace_mode == crate::AgentWorkspaceMode::Review
+                && (parent != crate::AgentBackendKind::Native
+                    || profile.binding.backend() != crate::AgentBackendKind::Native))
+        {
+            return None;
+        }
+        Some(match &profile.binding {
+            crate::AgentBinding::Native(_) => Self::Native {
+                shared: super::agents::shared_executor(profile),
+            },
+            crate::AgentBinding::Acp(binding) => Self::Preset(&binding.account_id),
+        })
+    }
+
+    pub(super) fn accepts_native(self) -> bool {
+        matches!(self, Self::Native { .. })
+    }
+
+    pub(super) fn external(
+        self,
+        account: &str,
+        automatic_acp: &'a BTreeMap<String, u64>,
+    ) -> Option<(&'a str, u64)> {
+        match self {
+            Self::Native { shared: true } => {}
+            Self::Preset(id) if id == account => {}
+            _ => return None,
+        }
+        automatic_acp
+            .get_key_value(account)
+            .map(|(id, revision)| (id.as_str(), *revision))
     }
 }
 
@@ -117,13 +166,17 @@ impl SelectionScope {
         };
         for profile in &frozen.profiles {
             let id = &profile.definition.definition_id;
-            let Some(candidate) = current.profiles.iter().find(|candidate| {
-                candidate.definition.definition_id == *id
-                    && candidate.workspace_mode == profile.workspace_mode
-                    && candidate.enabled
-            }) else {
+            let Some(role) = RoleAccounts::for_profile(profile, parent_backend) else {
                 continue;
             };
+            if !current.profiles.iter().any(|candidate| {
+                candidate.definition.definition_id == *id
+                    && candidate.workspace_mode == profile.workspace_mode
+                    && candidate.system == profile.system
+                    && RoleAccounts::for_profile(candidate, parent_backend) == Some(role)
+            }) {
+                continue;
+            }
             let capabilities = |backend| {
                 super::agents::dispatch_capabilities(
                     profile,
@@ -133,60 +186,30 @@ impl SelectionScope {
                 )
                 .labels()
             };
-            match (&profile.binding, &candidate.binding) {
-                (crate::AgentBinding::Native(_), crate::AgentBinding::Native(_)) => {
-                    scope
-                        .native_profiles
-                        .insert(id.clone(), capabilities(crate::AgentBackendKind::Native));
-                    if super::agents::shared_executor(profile)
-                        && super::agents::shared_executor(candidate)
-                        && scope.acp.is_some()
-                    {
-                        for (account, revision) in automatic_acp {
-                            if let Some(entry) = accounts.definitions.get(account)
-                                && entry.connection_revision == *revision
-                            {
-                                scope.add_external_role(
-                                    entry,
-                                    id,
-                                    capabilities(crate::AgentBackendKind::Acp),
-                                );
-                            }
-                        }
-                    }
-                }
-                (crate::AgentBinding::Acp(binding), crate::AgentBinding::Acp(current))
-                    if scope.acp.is_some()
-                        && binding.account_id == current.account_id
-                        && profile.workspace_mode != crate::AgentWorkspaceMode::Review =>
+            if role.accepts_native() {
+                scope
+                    .native_profiles
+                    .insert(id.clone(), capabilities(crate::AgentBackendKind::Native));
+            }
+            if scope.acp.is_none() {
+                continue;
+            }
+            for entry in accounts.definitions.values() {
+                let account = &entry.definition.id;
+                if entry.definition.enabled
+                    && let Some((_, revision)) = role.external(account, automatic_acp)
+                    && revision == entry.connection_revision
                 {
-                    if let Some(entry) = accounts.definitions.get(&binding.account_id) {
-                        scope.add_external_role(
-                            entry,
-                            id,
-                            capabilities(crate::AgentBackendKind::Acp),
-                        );
-                    }
+                    scope
+                        .acp_accounts
+                        .entry(account.clone())
+                        .or_insert_with(|| (entry.clone(), BTreeMap::new()))
+                        .1
+                        .insert(id.clone(), capabilities(crate::AgentBackendKind::Acp));
                 }
-                _ => {}
             }
         }
         scope
-    }
-
-    fn add_external_role(
-        &mut self,
-        entry: &AcpDefinitionEntry,
-        id: &str,
-        capabilities: Vec<String>,
-    ) {
-        if entry.definition.enabled {
-            self.acp_accounts
-                .entry(entry.definition.id.clone())
-                .or_insert_with(|| (entry.clone(), BTreeMap::new()))
-                .1
-                .insert(id.to_owned(), capabilities);
-        }
     }
 }
 

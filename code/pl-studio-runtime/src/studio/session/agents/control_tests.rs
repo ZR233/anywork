@@ -71,6 +71,49 @@ async fn member(
 }
 
 #[tokio::test]
+async fn malformed_member_extension_does_not_hide_healthy_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = SessionRuntime::default();
+    member(&owner, dir.path(), "root", "parent", None).await;
+    member(
+        &owner,
+        dir.path(),
+        "healthy",
+        "sibling",
+        Some(("root", "parent")),
+    )
+    .await;
+    let mut activation = ThreadActivation::native_test("broken", Some("root"));
+    activation.agent.session_id = owner.id().clone();
+    activation.agent.agent_id = crate::AgentId::new("damaged").unwrap();
+    activation.agent.parent_agent_id = Some(crate::AgentId::new("parent").unwrap());
+    owner.install_explicit_activation(activation);
+    let mut spec = archive_tests::spec("broken".into(), Some("root".into()), dir.path());
+    spec.initial_extensions.insert(
+        crate::studio::model_route::AGENT_PROFILE_EXTENSION.into(),
+        OpaquePayload::text("invalid profile"),
+    );
+    owner.assemble(spec).await.unwrap();
+    let rows = host(&owner, "root").list(call("parent")).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    let broken = rows.iter().find(|row| row["id"] == "damaged").unwrap();
+    assert_eq!(broken["parentId"], "parent");
+    assert_eq!(broken["residency"], "resident");
+    assert_eq!(broken["lifecycle"]["kind"], "unknown");
+    assert_eq!(broken["activity"]["kind"], "unknown");
+    assert!(
+        broken["snapshotError"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+    );
+    assert_eq!(broken["actions"], serde_json::json!(["close"]));
+    let sibling = rows.iter().find(|row| row["id"] == "sibling").unwrap();
+    assert_eq!(sibling["activity"]["kind"], "idle");
+    assert_eq!(sibling["actions"], serde_json::json!(["send", "close"]));
+    assert!(owner.close_session().await.is_empty());
+}
+
+#[tokio::test]
 async fn automatic_account_refresh_freezes_revisions_without_inventing_roles() {
     let dir = tempfile::tempdir().unwrap();
     let owner = SessionRuntime::default();
@@ -207,6 +250,27 @@ async fn product_tree_controls_native_members_with_distinct_typed_ids() {
     assert!(rows.iter().all(|row| row["backend"] == "native"));
     let child = rows.iter().find(|row| row["id"] == "child-member").unwrap();
     assert_eq!(child["parentId"], "root-member");
+    assert_eq!(child["residency"], "resident");
+    assert_eq!(child["lifecycle"]["kind"], "open");
+    assert_eq!(child["activity"]["kind"], "idle");
+    assert!(
+        child["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "send")
+    );
+    assert!(
+        !child["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "interrupt")
+    );
+    assert_eq!(
+        rows.iter().find(|row| row["id"] == "root-member").unwrap()["actions"],
+        serde_json::json!([])
+    );
     assert!(matches!(
         root.interrupt(call("root-member"), "child-member").await,
         Err(ControlError::StaleExecution(_))
@@ -516,14 +580,22 @@ async fn preparing_capacity_and_root_policy_use_product_membership() {
         owner.reserve_child(&call("root-member")),
         Err(ThreadAssemblyError::ChildCapacity(16))
     ));
-    assert_eq!(
-        host(&owner, "native-root")
-            .list(call("root-member"))
-            .await
-            .unwrap()
-            .len(),
-        16
-    );
+    let rows = host(&owner, "native-root")
+        .list(call("root-member"))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 16);
+    let preparing = rows
+        .iter()
+        .filter(|row| row["residency"] == "preparing")
+        .collect::<Vec<_>>();
+    assert_eq!(preparing.len(), 14);
+    for row in preparing {
+        assert_eq!(row["parentId"], "root-member");
+        assert_eq!(row["activity"]["kind"], "unknown");
+        assert_eq!(row["actions"], serde_json::json!([]));
+        assert!(row.get("pendingInputs").is_none() && row.get("runningTasks").is_none());
+    }
     context.cancellation.cancel();
     assert!(
         !reservations[0].cancellation.is_cancelled(),

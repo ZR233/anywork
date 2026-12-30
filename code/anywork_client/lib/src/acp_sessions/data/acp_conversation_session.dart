@@ -230,6 +230,14 @@ final class AcpConversationState {
   final List<AcpPermissionEventView> pendingPermissions;
   final bool hostInteractionAnswerPending;
 
+  AcpInterruptRequestView? get interruptTarget =>
+      AgentMemberProjection.interruptTarget(
+        target: target,
+        activity: activity,
+        stoppingRun: stoppingRun,
+        current: ready && !openPending && !disconnected && !observationEnded,
+      );
+
   AcpPendingInteractionView? get pendingHostInteraction =>
       ready && !openPending && !disconnected && !observationEnded
       ? workflowState?.pendingInteraction
@@ -1465,15 +1473,27 @@ final class AcpConversationSession {
     }
   }
 
-  Future<void> interrupt() async {
-    final run = _activity.promptRun ?? _activity.parkedRun;
-    if (run == null) {
+  Future<void> interrupt({AcpInterruptRequestView? expected}) async {
+    // An explicit SDK cleanup retry may address the original stopping run.
+    // It must never replace a target frozen by the UI.
+    if (expected == null &&
+        _activity.kind == AcpSessionActivityKind.stopping &&
+        _activity.promptRun != null &&
+        _activity.promptRun == _stoppingRun) {
+      await _interruptRun(_activity.promptRun!);
+      return;
+    }
+    final current = state.interruptTarget;
+    if (current == null ||
+        (expected != null &&
+            (expected.target != current.target ||
+                expected.run != current.run))) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.notReady,
         message: 'No qualified ACP run is available to interrupt',
       );
     }
-    await _interruptRun(run);
+    await _interruptRun(current.run);
   }
 
   Future<void> _interruptRun(AcpRunIdView run) async {

@@ -79,7 +79,13 @@ impl ChildEvidence {
 struct DirectoryExpectation<'a> {
     child: &'a Spawn,
     report: &'a Report,
-    lifecycle: Option<Lifecycle>,
+    state: ExpectedChild,
+}
+
+enum ExpectedChild {
+    Idle,
+    Restored,
+    Closed,
 }
 
 pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> Progress<Decision> {
@@ -151,12 +157,12 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
             DirectoryExpectation {
                 child: &executor,
                 report: &delivery,
-                lifecycle: Some(Lifecycle::Open),
+                state: ExpectedChild::Idle,
             },
             DirectoryExpectation {
                 child: &reviewer,
                 report: &review,
-                lifecycle: Some(Lifecycle::Closed),
+                state: ExpectedChild::Closed,
             },
         ],
     )?;
@@ -213,8 +219,7 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         "restored recovery changed root",
     )?;
     let rows: Vec<AgentRow> = flow.read("recovery-restored-directory", "list_agents", json!({}))?;
-    // The previous owner may have persisted Core Closed during normal shutdown.
-    // Do not infer Studio explicit-close intent from that physical lifecycle.
+    // Normal owner shutdown leaves the completed executor cold and resumable.
     check_directory(
         flow,
         "recovery-restored",
@@ -224,12 +229,12 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
             DirectoryExpectation {
                 child: &executor,
                 report: &delivery,
-                lifecycle: None,
+                state: ExpectedChild::Restored,
             },
             DirectoryExpectation {
                 child: &old_reviewer,
                 report: &review,
-                lifecycle: Some(Lifecycle::Closed),
+                state: ExpectedChild::Closed,
             },
         ],
     )?;
@@ -359,17 +364,17 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
             DirectoryExpectation {
                 child: &executor,
                 report: &repaired,
-                lifecycle: Some(Lifecycle::Closed),
+                state: ExpectedChild::Closed,
             },
             DirectoryExpectation {
                 child: &old_reviewer,
                 report: &review,
-                lifecycle: Some(Lifecycle::Closed),
+                state: ExpectedChild::Closed,
             },
             DirectoryExpectation {
                 child: &reviewer,
                 report: &approval,
-                lifecycle: Some(Lifecycle::Closed),
+                state: ExpectedChild::Closed,
             },
         ],
     )?;
@@ -405,8 +410,7 @@ fn check_directory(
     expected: &[DirectoryExpectation<'_>],
 ) -> Progress<()> {
     require(
-        rows.iter()
-            .any(|row| row.id == root && row.parent_id.is_none()),
+        rows.iter().any(|row| row.id == root && row.live_root()),
         "recovery must reopen the original root, not create a substitute",
     )?;
     require(
@@ -424,12 +428,11 @@ fn check_directory(
         require(
             row.parent_id.as_deref() == Some(root)
                 && row.frozen_model.as_ref() == Some(&entry.child.model)
-                && row.pending_inputs == 0
-                && row.running_tasks == 0
-                && entry
-                    .lifecycle
-                    .as_ref()
-                    .is_none_or(|lifecycle| *lifecycle == row.lifecycle),
+                && match entry.state {
+                    ExpectedChild::Idle => row.idle_child(),
+                    ExpectedChild::Restored => row.restored_child(),
+                    ExpectedChild::Closed => row.closed_child(),
+                },
             "recovery directory changed frozen identity/latest completed Turn or has pending work",
         )?;
         flow.latest_completed_turn(

@@ -20,6 +20,7 @@ mod worktree;
 use super::*;
 use anyhow::ensure;
 use wire::Request;
+pub(crate) use wire::parse_report_context;
 
 /// Separate, bounded native journeys. Four preferences require four different
 /// roots; this fixture never changes a running root's frozen policy.

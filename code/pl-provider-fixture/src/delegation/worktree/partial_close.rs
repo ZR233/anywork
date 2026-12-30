@@ -9,8 +9,8 @@ struct ClosedState {
     model: Route,
     turn_id: String,
     lifecycle: Lifecycle,
-    pending_inputs: usize,
-    running_tasks: usize,
+    #[serde(flatten)]
+    facts: MemberFacts,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -168,9 +168,7 @@ fn state(
 ) -> Progress<ClosedState> {
     require(
         rows.iter().filter(|row| row.parent_id.is_none()).count() == 1
-            && rows.iter().any(|row| {
-                row.id == root && row.parent_id.is_none() && row.lifecycle == Lifecycle::Open
-            }),
+            && rows.iter().any(|row| row.id == root && row.live_root()),
         "partial-close probe is not in the original live caller tree",
     )?;
     let row = rows
@@ -179,11 +177,9 @@ fn state(
         .context("partial-close target disappeared")?;
     require(
         row.parent_id.as_deref() == Some(root)
-            && row.lifecycle == Lifecycle::Closed
-            && row.frozen_model.as_ref() == Some(&child.spawn.model)
-            && row.pending_inputs == 0
-            && row.running_tasks == 0,
-        "partial-close target is not the exact closed child/frozen route with no pending work",
+            && row.cleanup_failed_child()
+            && row.frozen_model.as_ref() == Some(&child.spawn.model),
+        "partial-close target must be cold, preserve its route and only offer close retry",
     )?;
     let spawn = child.spawn.as_spawn();
     flow.latest_completed_turn(
@@ -200,8 +196,7 @@ fn state(
         target: row.id.clone(),
         model: child.spawn.model.clone(),
         turn_id: child.report.turn.turn_id.clone(),
-        lifecycle: Lifecycle::Closed,
-        pending_inputs: row.pending_inputs,
-        running_tasks: row.running_tasks,
+        lifecycle: row.lifecycle.clone(),
+        facts: row.facts.clone(),
     })
 }

@@ -1,6 +1,7 @@
 import 'delegation_models.dart';
-import 'thread_directory_models.dart'
-    show AcpAgentBackendView, AcpDirectoryActivity, SessionDirectoryRow;
+import 'failure_models.dart';
+import 'thread_directory_models.dart';
+import '../acp_sessions/domain/acp_business_models.dart';
 
 /// 一个会话当前执行的生命周期阶段。
 ///
@@ -182,11 +183,18 @@ enum AgentMemberStatus {
   closing,
   closeFailed,
   closeRequested,
+  faulted,
   idle,
   closed,
 }
 
 enum AgentMemberCloseState { open, requested, closing, failed, closed }
+
+enum AgentMemberIdentity { unknown, root, child }
+
+enum AgentComposerMode { editable, runtimeDriven, unavailable }
+
+enum AgentMemberDenial { unknown, child, retired, closing, closed, closeFailed }
 
 /// Shared product projection for member display and operations.
 ///
@@ -195,7 +203,9 @@ enum AgentMemberCloseState { open, requested, closing, failed, closed }
 /// Native execution. Only a current, matching directory row can establish an idle external member.
 final class AgentMemberProjection {
   const AgentMemberProjection({
+    required this.identity,
     required this.status,
+    this.retired = false,
     required this.closeState,
     this.observedExecutionId,
     this.awaitingScheduling = false,
@@ -204,7 +214,71 @@ final class AgentMemberProjection {
     this.stopTarget,
   });
 
+  static const childRequiresParent = StudioFailure(
+    code: StudioFailureCode.permissionDenied,
+    message: 'A child agent is continued and instructed by the main session',
+    retryable: false,
+    correlationId: 'client-child-requires-parent-scheduling',
+    reason: StudioFailureReason.childThreadRequiresParentScheduling,
+  );
+
+  final AgentMemberIdentity identity;
+  final bool retired;
   final AgentMemberStatus status;
+
+  bool get isRoot => identity == AgentMemberIdentity.root;
+  bool get isChild => identity == AgentMemberIdentity.child;
+  bool get canSubmit => inputDenial == null;
+  bool get canStopFromComposer =>
+      isRoot && !blocksExecution && status != AgentMemberStatus.unknown;
+  bool get canChangeMode => canSubmit && status == AgentMemberStatus.idle;
+  bool get blocksExecution => closeState != AgentMemberCloseState.open;
+
+  AgentMemberDenial? get inputDenial {
+    if (identity == AgentMemberIdentity.unknown) {
+      return AgentMemberDenial.unknown;
+    }
+    return switch (closeState) {
+      AgentMemberCloseState.open when status == AgentMemberStatus.unknown =>
+        AgentMemberDenial.unknown,
+      AgentMemberCloseState.open when retired => AgentMemberDenial.retired,
+      AgentMemberCloseState.open when isChild => AgentMemberDenial.child,
+      AgentMemberCloseState.open => null,
+      AgentMemberCloseState.requested ||
+      AgentMemberCloseState.closing => AgentMemberDenial.closing,
+      AgentMemberCloseState.failed => AgentMemberDenial.closeFailed,
+      AgentMemberCloseState.closed => AgentMemberDenial.closed,
+    };
+  }
+
+  AgentComposerMode get composerMode => switch (inputDenial) {
+    null => AgentComposerMode.editable,
+    AgentMemberDenial.child => AgentComposerMode.runtimeDriven,
+    _ => AgentComposerMode.unavailable,
+  };
+
+  /// An open session qualifies both identities. Directory activity alone
+  /// never carries either the product instance or the SDK run.
+  static AcpInterruptRequestView? interruptTarget({
+    required AcpSessionTargetView? target,
+    required AcpSessionActivityView activity,
+    required AcpRunIdView? stoppingRun,
+    required bool current,
+  }) {
+    final run = activity.stoppableRun;
+    if (!current ||
+        target == null ||
+        target.instance <= BigInt.zero ||
+        target.sessionId.trim().isEmpty ||
+        target.agentId.trim().isEmpty ||
+        target.threadId.trim().isEmpty ||
+        run == null ||
+        run == stoppingRun) {
+      return null;
+    }
+    return AcpInterruptRequestView(target: target, run: run);
+  }
+
   final AgentMemberCloseState closeState;
   final String? observedExecutionId;
   final bool awaitingScheduling;
@@ -301,93 +375,146 @@ AgentMemberProjection projectAgentMember(
   SessionDirectoryRow? directoryRow,
   bool isCurrent = true,
 }) {
-  return switch (agent.activity) {
-    NativeStudioAgentActivity(
-      :final state,
-      :final execution,
-      :final canStop,
-      :final awaitingScheduling,
-    ) =>
-      _projectNativeMember(
-        state,
-        execution: execution,
-        canStop: canStop,
-        awaitingScheduling: awaitingScheduling,
-        isCurrent: isCurrent,
-      ),
-    AcpStudioAgentActivity(explicitlyClosed: true) =>
-      const AgentMemberProjection(
-        status: AgentMemberStatus.closeRequested,
-        closeState: AgentMemberCloseState.requested,
-      ),
-    AcpStudioAgentActivity() => _projectAcpMember(
-      agent,
-      isCurrent ? directoryRow : null,
-    ),
+  return projectThreadMember(
+    agent.threadId,
+    agent: agent,
+    directoryRow: directoryRow,
+    isCurrent: isCurrent,
+  );
+}
+
+AgentMemberProjection projectThreadMember(
+  String threadId, {
+  SessionDirectoryRow? directoryRow,
+  StudioAgentView? agent,
+  bool isCurrent = true,
+}) {
+  final row = directoryRow;
+  const unknown = AgentMemberProjection(
+    identity: AgentMemberIdentity.unknown,
+    status: AgentMemberStatus.unknown,
+    closeState: AgentMemberCloseState.open,
+  );
+  if (threadId.trim().isEmpty ||
+      (agent == null && row == null) ||
+      (agent != null && agent.threadId != threadId) ||
+      (row != null && row.threadId != threadId) ||
+      (row != null &&
+          agent != null &&
+          (row.sessionId != agent.sessionId ||
+              row.agentId != agent.agentId ||
+              row.parentAgentId != agent.parentAgentId ||
+              (row.backend is AcpAgentBackendView) !=
+                  (agent.activity is AcpStudioAgentActivity)))) {
+    return unknown;
+  }
+  final parent = row?.parentAgentId ?? agent?.parentAgentId;
+  final id = row?.agentId ?? agent!.agentId;
+  final session = row?.sessionId ?? agent!.sessionId;
+  if (session.trim().isEmpty ||
+      id.trim().isEmpty ||
+      parent == id ||
+      parent?.trim().isEmpty == true) {
+    return unknown;
+  }
+  final identity = !isCurrent
+      ? AgentMemberIdentity.unknown
+      : parent == null
+      ? AgentMemberIdentity.root
+      : AgentMemberIdentity.child;
+  final activity = agent?.activity;
+  final backend = row?.backend;
+  final rowStatus = backend is NativeAgentBackendView ? backend.status : null;
+  final native = activity is NativeStudioAgentActivity ? activity : null;
+  final state = native?.state;
+  final closing = switch (state) {
+    ClosedStudioAgent() => ThreadStatusView.closed,
+    ClosingStudioAgent() => ThreadStatusView.closing,
+    CloseFailedStudioAgent() => ThreadStatusView.closeFailed,
+    _ => null,
   };
+  final closed = rowStatus == ThreadStatusView.closed
+      ? rowStatus
+      : closing ?? (rowStatus?.blocksNewExecution == true ? rowStatus : null);
+  if (closed != null) {
+    return AgentMemberProjection(
+      identity: identity,
+      status: switch (closed) {
+        ThreadStatusView.closed => AgentMemberStatus.closed,
+        ThreadStatusView.closeFailed => AgentMemberStatus.closeFailed,
+        _ => AgentMemberStatus.closing,
+      },
+      closeState: switch (closed) {
+        ThreadStatusView.closed => AgentMemberCloseState.closed,
+        ThreadStatusView.closeFailed => AgentMemberCloseState.failed,
+        _ => AgentMemberCloseState.closing,
+      },
+    );
+  }
+  if (activity case AcpStudioAgentActivity(explicitlyClosed: true)) {
+    return AgentMemberProjection(
+      identity: identity,
+      status: AgentMemberStatus.closeRequested,
+      closeState: AgentMemberCloseState.requested,
+    );
+  }
+  if (!isCurrent) return unknown;
+  final retired =
+      parent != null && isRetiredAgentRole(agent?.role ?? row!.role);
+  if (native != null) {
+    return _projectNativeMember(native, identity, retired, rowStatus);
+  }
+  final status = row == null
+      ? AgentMemberStatus.unknown
+      : _directoryStatus(rowStatus, row.acpActivity);
+  return AgentMemberProjection(
+    identity: identity,
+    retired: retired,
+    status: status,
+    closeState: AgentMemberCloseState.open,
+  );
 }
 
 AgentMemberProjection _projectNativeMember(
-  StudioAgentState state, {
-  required AgentExecutionView? execution,
-  required bool canStop,
-  required bool awaitingScheduling,
-  required bool isCurrent,
-}) {
-  final canSubmitFrozenStop =
-      isCurrent &&
-      canStop &&
-      state is! ClosingStudioAgent &&
-      state is! ClosedStudioAgent &&
-      state is! CloseFailedStudioAgent;
+  NativeStudioAgentActivity activity,
+  AgentMemberIdentity identity,
+  bool retired,
+  ThreadStatusView? rowStatus,
+) {
+  final state = activity.state;
+  final execution = activity.execution;
+  final awaitingScheduling = activity.awaitingScheduling;
+  final stopping = execution?.isStopping == true;
+  final canSubmitFrozenStop = !retired && activity.canStop && !stopping;
   final stopTarget =
-      canSubmitFrozenStop &&
-          execution != null &&
-          execution.phase != AgentExecutionPhase.stopping
+      canSubmitFrozenStop && execution != null && execution.id.trim().isNotEmpty
       ? AgentStopTarget(execution.id)
       : null;
-  final status = !isCurrent && state is! ClosedStudioAgent
-      ? AgentMemberStatus.unknown
-      : switch (state) {
-          ClosedStudioAgent() => AgentMemberStatus.closed,
-          ClosingStudioAgent() => AgentMemberStatus.closing,
-          CloseFailedStudioAgent() => AgentMemberStatus.closeFailed,
-          _ when execution?.phase == AgentExecutionPhase.stopping =>
-            AgentMemberStatus.stopping,
-          WaitingInteractionStudioAgent() =>
-            AgentMemberStatus.waitingInteraction,
-          RunningStudioAgent() ||
-          IdleStudioAgent() => switch (execution?.phase) {
-            AgentExecutionPhase.preparing => AgentMemberStatus.preparing,
-            AgentExecutionPhase.awaitingStorage =>
-              AgentMemberStatus.awaitingStorage,
-            AgentExecutionPhase.running => AgentMemberStatus.running,
-            AgentExecutionPhase.stopping => AgentMemberStatus.stopping,
-            null =>
-              state is RunningStudioAgent
-                  ? AgentMemberStatus.running
-                  : AgentMemberStatus.idle,
-          },
-        };
-  final scheduled =
-      isCurrent &&
-      awaitingScheduling &&
-      switch (status) {
-        AgentMemberStatus.closed ||
-        AgentMemberStatus.closing ||
-        AgentMemberStatus.closeFailed ||
-        AgentMemberStatus.waitingInteraction ||
-        AgentMemberStatus.stopping => false,
-        _ => true,
-      };
-  return AgentMemberProjection(
-    status: scheduled ? AgentMemberStatus.scheduled : status,
-    closeState: switch (state) {
-      ClosedStudioAgent() => AgentMemberCloseState.closed,
-      ClosingStudioAgent() => AgentMemberCloseState.closing,
-      CloseFailedStudioAgent() => AgentMemberCloseState.failed,
-      _ => AgentMemberCloseState.open,
+  final status = switch (state) {
+    _ when stopping => AgentMemberStatus.stopping,
+    WaitingInteractionStudioAgent() => AgentMemberStatus.waitingInteraction,
+    _ when awaitingScheduling => AgentMemberStatus.scheduled,
+    // A row may retain the previous turn's activity. Only surface a
+    // recoverable fault when the member has no newer execution.
+    IdleStudioAgent()
+        when execution == null && rowStatus == ThreadStatusView.faulted =>
+      AgentMemberStatus.faulted,
+    _ => switch (execution?.phase) {
+      AgentExecutionPhase.preparing => AgentMemberStatus.preparing,
+      AgentExecutionPhase.awaitingStorage => AgentMemberStatus.awaitingStorage,
+      AgentExecutionPhase.running => AgentMemberStatus.running,
+      AgentExecutionPhase.stopping => AgentMemberStatus.stopping,
+      null =>
+        state is RunningStudioAgent
+            ? AgentMemberStatus.running
+            : AgentMemberStatus.idle,
     },
+  };
+  return AgentMemberProjection(
+    identity: identity,
+    retired: retired,
+    status: status,
+    closeState: AgentMemberCloseState.open,
     observedExecutionId: execution?.id,
     awaitingScheduling: awaitingScheduling,
     interactionId: state is WaitingInteractionStudioAgent
@@ -398,33 +525,26 @@ AgentMemberProjection _projectNativeMember(
   );
 }
 
-AgentMemberProjection _projectAcpMember(
-  StudioAgentView agent,
-  SessionDirectoryRow? row,
-) {
-  if (row == null ||
-      row.threadId != agent.threadId ||
-      row.agentId != agent.agentId ||
-      row.sessionId != agent.sessionId ||
-      row.backend is! AcpAgentBackendView) {
-    return const AgentMemberProjection(
-      status: AgentMemberStatus.unknown,
-      closeState: AgentMemberCloseState.open,
-    );
-  }
-  final status = switch (row.acpActivity) {
+AgentMemberStatus _directoryStatus(
+  ThreadStatusView? rowStatus,
+  AcpDirectoryActivity? acpActivity,
+) => switch (rowStatus) {
+  ThreadStatusView.idle => AgentMemberStatus.idle,
+  ThreadStatusView.faulted => AgentMemberStatus.faulted,
+  ThreadStatusView.queued => AgentMemberStatus.scheduled,
+  ThreadStatusView.running => AgentMemberStatus.running,
+  ThreadStatusView.waitingInteraction => AgentMemberStatus.waitingInteraction,
+  ThreadStatusView.cancelling => AgentMemberStatus.stopping,
+  null => switch (acpActivity) {
     AcpDirectoryActivity.running => AgentMemberStatus.running,
     AcpDirectoryActivity.waitingInteraction =>
       AgentMemberStatus.waitingInteraction,
     AcpDirectoryActivity.parked => AgentMemberStatus.parked,
     AcpDirectoryActivity.cancelling => AgentMemberStatus.stopping,
     null => AgentMemberStatus.idle,
-  };
-  return AgentMemberProjection(
-    status: status,
-    closeState: AgentMemberCloseState.open,
-  );
-}
+  },
+  _ => AgentMemberStatus.unknown,
+};
 
 extension StudioAgentMemberProjection on StudioAgentView {
   AgentMemberProjection get memberProjection => projectAgentMember(this);

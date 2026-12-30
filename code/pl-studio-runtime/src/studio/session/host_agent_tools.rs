@@ -104,6 +104,9 @@ pub(crate) fn register<S: AgentToolSink>(
     // Host MCP doesn't rebuild on child membership changes. Every generation
     // that admits new spawns must already support managing those children.
     let manage_children = has_children || (frozen_mcp && allow_spawn);
+    // A parallel receipt can wake the parent before the first membership
+    // refresh. The frozen program must already be able to stop that run.
+    let parallel_spawn = allow_spawn && profiles.iter().any(|role| role.capabilities.parallel);
     for kind in [
         AgentControlKind::Send,
         AgentControlKind::List,
@@ -114,7 +117,8 @@ pub(crate) fn register<S: AgentToolSink>(
         let available = match kind {
             AgentControlKind::Spawn => allow_spawn,
             AgentControlKind::List => manage_children || frozen_mcp,
-            _ => is_root && manage_children,
+            AgentControlKind::Interrupt => is_root && (manage_children || parallel_spawn),
+            AgentControlKind::Send | AgentControlKind::Close => is_root && manage_children,
         };
         if !available {
             continue;

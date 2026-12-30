@@ -6,22 +6,11 @@ use pl_studio_protocol::{
     StudioCommandReceipt, StudioError, StudioErrorCode, StudioErrorReason,
 };
 
-use super::{SessionGeneration, SessionService};
+use super::{SessionGeneration, SessionService, root_route_revision, stale_identity};
 use crate::{
     command_receipts::{command_receipt, validate_operation_id},
-    interaction_command::{UserThreadAction, ensure_thread_not_archived, ensure_user_root_target},
+    interaction_command::UserThreadAction,
 };
-
-/// Fails closed when a caller's frozen identity is not the one the Thread currently publishes.
-fn stale_identity(
-    reason: StudioErrorReason,
-    message: &'static str,
-    extra: serde_json::Value,
-) -> anyhow::Error {
-    anyhow::Error::new(
-        StudioError::new(StudioErrorCode::Conflict, message, false).with_reason(reason, extra),
-    )
-}
 
 impl<G: SessionGeneration> SessionService<G> {
     /// Resume is accepted in RAM; repeated requests read the original bounded owner receipt.
@@ -33,9 +22,8 @@ impl<G: SessionGeneration> SessionService<G> {
         validate_operation_id(&request.operation_id)?;
         let record = self
             .reads
-            .canonical()
-            .require_directory_thread(&thread_id)?;
-        ensure_user_root_target(&record, UserThreadAction::Continue)?;
+            .require_user_root(&thread_id, UserThreadAction::Continue)?;
+        let expected_route = Some(request.expected_model_route_revision);
         let core_request = any_agent::thread::ResumeRequest {
             operation_id: request.operation_id.clone(),
             expected_continuation_token: request.expected_continuation_token.clone(),
@@ -77,21 +65,16 @@ impl<G: SessionGeneration> SessionService<G> {
                         .is_some_and(|point| point.id == request.expected_continuation_token)
                 })
                 .ok_or_else(|| control_error(any_agent::thread::ThreadError::StaleContinuation))?;
-            check_route_revision(
-                &saved.state.to_paused_snapshot(),
-                request.expected_model_route_revision,
-            )?;
+            root_route_revision(&saved.state.to_paused_snapshot(), expected_route)?;
             Some(saved.saved_runtime_epoch)
         };
-        self.require_prompt_runtime_ready()?;
-        let (record, thread, session, agent_operation) = self
+        let (_, thread, session, agent_operation) = self
             .prepare_prompt_admission(
                 &thread_id,
                 UserThreadAction::Continue,
                 &request.operation_id,
             )
             .await?;
-        ensure_thread_not_archived(&record, UserThreadAction::Continue)?;
         // Activation precedes the per-agent operation permit. Recheck after acquiring that permit.
         match thread.read_resume(core_request.clone()).await {
             Ok(any_agent::thread::ContinuationRead::Known(operation)) => {
@@ -102,7 +85,7 @@ impl<G: SessionGeneration> SessionService<G> {
             Err(any_agent::thread::ThreadError::StaleContinuation) if saved_epoch.is_some() => {}
             Err(error) => return Err(control_error(error)),
         }
-        check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;
+        root_route_revision(&thread.snapshot(), expected_route)?;
         let config_revision = self.config.native_runtime_revision()?;
         tokio::select! {
             biased;
@@ -110,7 +93,7 @@ impl<G: SessionGeneration> SessionService<G> {
             prepared = self.native.prepare_input_model(&session, &thread_id, &thread) => { prepared?; }
         }
         self.validate_prompt_owner(&thread_id, &session, &thread)?;
-        check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;
+        root_route_revision(&thread.snapshot(), expected_route)?;
         anyhow::ensure!(
             config_revision == self.config.native_runtime_revision()?
                 && !self.shutdown.is_committed(),
@@ -262,18 +245,4 @@ fn control_error(error: any_agent::thread::ThreadError) -> anyhow::Error {
         )),
         error => anyhow::Error::new(error),
     }
-}
-
-/// Compares the caller's frozen route revision with the saved route extension.
-fn check_route_revision(state: &any_agent::thread::ThreadSnapshot, expected: u64) -> Result<()> {
-    let (record, _) = crate::model_route::route_record(state, false)?
-        .ok_or_else(|| anyhow::anyhow!("Thread has no saved model route"))?;
-    if record.revision != expected {
-        return Err(pl_studio_config::ConfigRuntimeError::StaleRevision {
-            expected,
-            actual: record.revision,
-        }
-        .into());
-    }
-    Ok(())
 }

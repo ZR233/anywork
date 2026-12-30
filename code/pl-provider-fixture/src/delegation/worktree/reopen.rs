@@ -101,9 +101,7 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, root: &str) -> Pro
             let rows: Vec<AgentRow> =
                 flow.read(&format!("{label}-directory"), "list_agents", json!({}))?;
             require(
-                rows.iter().any(|row| {
-                    row.id == root && row.parent_id.is_none() && row.lifecycle == Lifecycle::Open
-                }),
+                rows.iter().any(|row| row.id == root && row.live_root()),
                 "reopened caller identity changed",
             )?;
             let row = rows
@@ -112,9 +110,7 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, root: &str) -> Pro
                 .context("reopened closed child is absent")?;
             require(
                 row.parent_id.as_deref() == Some(root)
-                    && row.lifecycle == Lifecycle::Closed
-                    && row.pending_inputs == 0
-                    && row.running_tasks == 0
+                    && row.closed_child()
                     && row.frozen_model.as_ref() == Some(&child.spawn.model),
                 "reopened child lost closed identity/frozen route or acquired work",
             )?;

@@ -93,26 +93,14 @@ impl StudioThreadFactory {
         let saved_identity = VerifiedAgentIdentity::child(&profile).map_err(|error| {
             ThreadAssemblyError::Identity(format!("invalid child Agent: {error}"))
         })?;
-        // Instruction migration only rewrites the frozen extension payload. Keep the complete
-        // current state intact instead of round-tripping it through a legacy checkpoint.
-        //
-        // 新建 child 的装配固定不注入委派能力；恢复必须沿用同一判定，否则后续 base rebind 会把
-        // 委派正文注入一个从未拥有它的 child base。
-        let child_delegation_available = false;
-        crate::instruction::migrate_saved_representation(
+        // Like fresh children, restored children must never acquire recursive delegation.
+        super::recovery::restore_instructions(
+            &mut current,
             &mut restored,
             &saved_identity,
-            child_delegation_available,
-        )
-        .map_err(|error| resource_error("migrate saved child instructions", error))?;
-        if project.ssh_alias.is_some() {
-            crate::instruction::discard_frozen_remote_project_documents(&mut restored)
-                .map_err(|error| resource_error("migrate remote project instructions", error))?;
-        }
-        current.state.context = restored.context.clone();
-        current.state.runtime_facts = restored.runtime_facts.clone();
-        current.state.extensions = restored.extensions.clone();
-        current.state.extension_sequence = restored.extension_sequence;
+            false,
+            project.ssh_alias.is_some(),
+        )?;
         let route_selector = crate::studio::model_route::profile_route(&profile)
             .map_err(|error| resource_error("read saved child model route", error))?;
         let resolved =

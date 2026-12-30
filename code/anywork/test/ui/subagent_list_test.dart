@@ -108,6 +108,12 @@ void main() {
         'acp-running',
         activity: const AcpStudioAgentActivity(explicitlyClosed: false),
       );
+      final idle = projectAgentMember(
+        external,
+        directoryRow: _externalRow(external, null),
+      );
+      expect(idle.status, AgentMemberStatus.idle);
+      expect(idle.stopTarget, isNull);
       final active = _externalRow(external, AcpDirectoryActivity.running);
       final acpRunning = projectAgentMember(external, directoryRow: active);
       expect(acpRunning.status, AgentMemberStatus.running);

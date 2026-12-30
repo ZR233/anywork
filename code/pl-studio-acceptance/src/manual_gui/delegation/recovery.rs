@@ -153,15 +153,28 @@ enum BackgroundTaskStatus {
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedState {
     target: String,
     parent_agent_id: String,
     model: Route,
     turn_id: String,
     lifecycle: Lifecycle,
-    pending_inputs: usize,
-    running_tasks: usize,
+    residency: ClosedResidency,
+    activity: ClosedActivity,
+    actions: Vec<String>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum ClosedResidency {
+    Cold,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ClosedActivity {
+    Unknown,
 }
 
 #[derive(Deserialize)]
@@ -391,8 +404,9 @@ pub(super) fn check_reopened(first_state: &LiveState, state: &LiveState) -> Resu
             && closed.before.parent_agent_id == first.root_agent_id
             && closed.before.model == first.reviewer.model
             && closed.before.turn_id == first.reviewer.turn_id
-            && closed.before.pending_inputs == 0
-            && closed.before.running_tasks == 0,
+            && closed.before.residency == ClosedResidency::Cold
+            && closed.before.activity == ClosedActivity::Unknown
+            && closed.before.actions.is_empty(),
         "recovery explicit-close negative did not return a real error without new target provider requests"
     );
     ensure!(

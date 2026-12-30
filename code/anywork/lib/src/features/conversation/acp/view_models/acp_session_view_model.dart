@@ -15,8 +15,18 @@ part 'acp_session_view_model.g.dart';
 final acpChildReadOnlyViewModelProvider = Provider.autoDispose
     .family<bool?, String>((ref, threadId) {
       return ref.watch(
-        threadMetadataStoreProvider(threadId)
-            .select((state) => state.frame?.row?.isChildRow),
+        threadMetadataStoreProvider(threadId).select((state) {
+          final member = projectThreadMember(
+            threadId,
+            directoryRow: state.frame?.row,
+            isCurrent: !state.closed && state.error == null && !state.isLoading,
+          );
+          return switch (member.identity) {
+            AgentMemberIdentity.unknown => null,
+            AgentMemberIdentity.child => true,
+            AgentMemberIdentity.root => false,
+          };
+        }),
       );
     });
 
@@ -68,9 +78,16 @@ Future<AcpConversationSession> acpConversationOwner(
 
   final resident = client.acpSessions.conversationForThread(threadId);
   if (resident != null) return resident;
-  if (client.observedAgent(threadId)?.activity case AcpStudioAgentActivity(
-    explicitlyClosed: true,
-  )) {
+  final member = projectThreadMember(
+    threadId,
+    directoryRow: metadata.frame?.row,
+    agent: client.observedAgent(threadId),
+    isCurrent: !metadata.closed && metadata.frame?.row != null,
+  );
+  if (member.identity == AgentMemberIdentity.unknown) {
+    throw StateError('The ACP member identity is unavailable');
+  }
+  if (member.blocksExecution) {
     throw AcpBusinessFailureView(
       kind: AcpBusinessFailureKindView.closed,
       message: '',

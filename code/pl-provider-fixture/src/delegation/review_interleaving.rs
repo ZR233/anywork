@@ -50,9 +50,9 @@ struct Attempt {
     accepted_own_message: Option<String>,
     provider_requests_before: usize,
     target_gate_held_at_review_release: bool,
-    lifecycle: String,
-    pending_inputs: usize,
-    running_tasks: usize,
+    lifecycle: Lifecycle,
+    #[serde(flatten)]
+    facts: MemberFacts,
     observed_turn: Option<String>,
 }
 
@@ -208,7 +208,7 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
     )?;
     match case {
         "busy" => require(
-            row.lifecycle == Lifecycle::Open
+            row.busy_child()
                 && row
                     .last_turn
                     .as_ref()
@@ -218,10 +218,7 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
         "changed" => {
             let changed = changed.as_ref().context("changed completion absent")?;
             require(
-                changed.turn_id != initial.turn_id
-                    && row.lifecycle == Lifecycle::Open
-                    && row.pending_inputs == 0
-                    && row.running_tasks == 0,
+                changed.turn_id != initial.turn_id && row.idle_child(),
                 "changed input did not complete a new idle delivery",
             )?;
             flow.latest_completed_turn(
@@ -235,7 +232,7 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
             )?;
         }
         "closed" => require(
-            row.lifecycle == Lifecycle::Closed && row.pending_inputs == 0 && row.running_tasks == 0,
+            row.closed_child(),
             "successful close did not produce real closed state",
         )?,
         _ => return Err(anyhow::anyhow!("unknown fixed interleaving").into()),
@@ -255,9 +252,8 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
                 .map(|input| input.receipt.message_id.clone()),
             provider_requests_before: 0,
             target_gate_held_at_review_release: false,
-            lifecycle: format!("{:?}", row.lifecycle),
-            pending_inputs: row.pending_inputs,
-            running_tasks: row.running_tasks,
+            lifecycle: row.lifecycle.clone(),
+            facts: row.facts.clone(),
             observed_turn: row.last_turn.as_ref().map(|turn| turn.turn_id.clone()),
         });
         require(
@@ -416,15 +412,12 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
         .find(|row| row.id == executor.agent_id)
         .context("target absent after rejection")?;
     require(
-        target.pending_inputs == 0
-            && target.running_tasks == 0
-            && target.frozen_model.as_ref() == Some(&executor.model)
-            && target.lifecycle
-                == if case == "closed" {
-                    Lifecycle::Closed
-                } else {
-                    Lifecycle::Open
-                },
+        target.frozen_model.as_ref() == Some(&executor.model)
+            && if case == "closed" {
+                target.closed_child()
+            } else {
+                target.idle_child()
+            },
         "rejected feedback left new pending target work",
     )?;
     let expected = completed.as_ref().unwrap_or(&initial);

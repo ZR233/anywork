@@ -12,11 +12,7 @@ use any_agent::tool::opaque::{CallContext, ToolError};
 use anyhow::{Context, Result};
 #[cfg(test)]
 use pl_agent_tool::Tool;
-use pl_studio_session::history_query::{
-    ReportStatus, SessionEvaluation, SessionInput, SessionQueryResult, report_from_frozen_context,
-    unavailable_report, validate_evaluation_input, validate_report_input,
-};
-use query::directory_snapshot;
+use pl_studio_session::history_query::{SessionInput, SessionQueryResult};
 use serde::Serialize;
 #[cfg(test)]
 use tokio_util::sync::CancellationToken;
@@ -110,9 +106,7 @@ impl super::agents::StudioAgentHost {
         self.query_services(&context, false)?;
         let delegation_mode = self.delegation().mode;
         let profiles = self
-            .catalog
-            .profiles
-            .iter()
+            .eligible_profiles()
             .map(|profile| DelegationProfile {
                 definition: &profile.definition,
                 workspace_mode: profile.workspace_mode,
@@ -194,75 +188,15 @@ impl super::agents::StudioAgentHost {
                     .to_string()
             }
         };
-        let (target, target_binding, _) = services
-            .events
-            .agent_execution_identity(&resolved_thread)
-            .context("agent directory identity is missing")?;
-        let path = services
-            .product
-            .authorize(self.identity.thread_id.as_str(), &resolved_thread)?;
-        if input.evaluation_only {
-            validate_evaluation_input(&input)?;
-            let caller = self.identity.thread_id.as_str();
-            anyhow::ensure!(
-                matches!(target_binding, crate::AgentBinding::Native(_))
-                    && services.product.direct_child(caller, &resolved_thread)?,
-                "evaluationOnly target must be the caller's direct Native child"
-            );
-            let read = async {
-                services
-                    .recovery
-                    .ensure_thread_read_access(&services.product.record(&resolved_thread)?)?;
-                services
-                    .store
-                    .product()
-                    .evaluations()
-                    .saved_child_evaluation(caller, &resolved_thread)
-                    .await
-            };
-            let evaluation = tokio::select! {
-                biased;
-                _ = context.cancellation.cancelled() => anyhow::bail!("evaluation query cancelled"),
-                result = read => result?,
-            };
-            return Ok(SessionQueryResult::Evaluation(SessionEvaluation {
-                agent_id: target.agent_id,
-                evaluation,
-            }));
-        }
-        if matches!(target_binding, crate::AgentBinding::Acp(_)) {
-            let (reference, offset, max_bytes) = validate_report_input(&input)?;
-            let completed = tokio::select! {
-                biased;
-                _ = context.cancellation.cancelled() => anyhow::bail!("report query cancelled"),
-                result = super::acp::read_resident_report(&owner, &target, &reference) => result?,
-            };
-            let Some(completed) = completed else {
-                return Ok(SessionQueryResult::Report(unavailable_report(
-                    &reference, offset,
-                )));
-            };
-            let heading = if completed.result.is_err() {
-                "ACP terminal error"
-            } else {
-                "ACP terminal report"
-            };
-            let mut report = report_from_frozen_context(
-                &reference,
-                heading,
-                &completed.summary,
-                offset,
-                max_bytes,
-            )?;
-            if completed.truncated {
-                report.status = ReportStatus::Incomplete;
-                report.truncated = true;
+        let caller = self.identity.thread_id.as_str();
+        let path = services.product.authorize(caller, &resolved_thread)?;
+        tokio::select! {
+            biased;
+            () = context.cancellation.cancelled() => {
+                Err(any_agent::tool::opaque::ToolError::new(any_agent::thread::ThreadError::Cancelled).into())
             }
-            return Ok(SessionQueryResult::Report(report));
+            result = services.session_query(&owner, input, caller, &resolved_thread, path) => result,
         }
-        services
-            .session_query(input, resolved_thread, path, &context.cancellation)
-            .await
     }
 }
 
@@ -289,52 +223,6 @@ impl StudioSessionOwner {
                 parent_backend,
             )?),
         })
-    }
-
-    pub(crate) async fn saved_agents(
-        &self,
-        caller: &str,
-        loaded: &std::collections::BTreeSet<String>,
-    ) -> Result<Vec<serde_json::Value>> {
-        let caller_identity = self.product.identity(caller)?;
-        let mut rows = Vec::new();
-        // 冷成员查询只消费已保存的目录摘要，不逐个激活成员或读取 Current。
-        // 摘要只有 durable status，因此这里只投影 lifecycle，不虚构 Turn/Task 运行态计数。
-        for (member, closed) in self.product.directory_rows_for_root(caller)? {
-            if loaded.contains(&member.agent_id) {
-                continue;
-            }
-            if member.session_id != caller_identity.session_id.as_str() {
-                continue;
-            }
-            let mut row = match member.backend {
-                crate::AgentBackend::Native { config, status } => {
-                    let mut row = super::agents::agent_row(
-                        &member.agent_id,
-                        member.parent_agent_id.as_deref(),
-                        &directory_snapshot(status),
-                    )?;
-                    if let Some(route) = config.route {
-                        row["frozenModel"] = serde_json::to_value(route)?;
-                    }
-                    row
-                }
-                crate::AgentBackend::Acp { .. } => {
-                    let mut row = serde_json::json!({
-                        "id":member.agent_id,
-                        "backend":"acp", "lifecycle":{"kind":if closed {"closed"} else {"cold"}},
-                    });
-                    if let Some(parent_id) = member.parent_agent_id {
-                        row["parentId"] = serde_json::json!(parent_id);
-                    }
-                    row
-                }
-            };
-            row["delegationMode"] = serde_json::to_value(member.delegation_mode)?;
-            row["delegationPreference"] = serde_json::to_value(member.delegation_preference)?;
-            rows.push(row);
-        }
-        Ok(rows)
     }
 
     pub(crate) async fn activate_child(

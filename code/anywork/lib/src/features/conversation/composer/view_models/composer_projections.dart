@@ -62,13 +62,15 @@ final class ComposerProjections {
   ComposerDockViewState thread(String threadId) {
     final metadata = ref.watch(threadMetadataStoreProvider(threadId));
     final row = metadata.frame?.row;
-    final backend = switch (row?.backend) {
-      NativeAgentBackendView native => native,
-      AcpAgentBackendView() => throw StateError(
-        'Native prompt composer cannot consume an ACP session',
-      ),
-      null => null,
-    };
+    if (row?.backend is AcpAgentBackendView) {
+      throw StateError('Native prompt composer cannot consume an ACP session');
+    }
+    final member = projectThreadMember(
+      threadId,
+      directoryRow: row,
+      isCurrent:
+          !metadata.closed && metadata.error == null && !metadata.isLoading,
+    );
     final session = ref.watch(threadSessionStoreProvider(threadId));
     final draft = ref.watch(composerDraftControllerProvider(threadId));
     final settings = ref.watch(settingsStoreProvider);
@@ -87,7 +89,7 @@ final class ComposerProjections {
     final commandBoardState = _observe(client.threadCommands.source);
     // 根可见子任务待决交互按宿主借用已安装的领域镜像；镜像由 Client 的主题
     // 需求创建，非宿主或未准备页面不观察、不产生第二事实源。
-    final childStore = (row?.isRootRow ?? false)
+    final childStore = member.isRoot
         ? client.existingChildInteractions(threadId)
         : null;
     final childInteractions = childStore == null
@@ -98,7 +100,7 @@ final class ComposerProjections {
     final stopCommand = commandBoard[stopKey];
     final continueCommand = commandBoard['continue:$threadId'];
     final rootSessionId = switch (row) {
-      final value? when value.isRootRow => value.sessionId,
+      final value? when member.isRoot => value.sessionId,
       _ => null,
     };
     final children = AgentDirectoryQueries.forSession(
@@ -109,7 +111,7 @@ final class ComposerProjections {
                 const [],
     );
     return ComposerDockViewState(
-      row: row,
+      row: member.identity == AgentMemberIdentity.unknown ? null : row,
       hasSnapshot: session.hasSnapshot,
       revision: session.revision,
       composer: draft,
@@ -123,7 +125,7 @@ final class ComposerProjections {
       recoveryIssue: recoveryBlocker,
       // 永久关闭由当前目录身份判定；会话快照属于另一版本域，
       // 不能用其旧的 Core 资源关闭状态否决目录中仍可执行的会话。
-      executionClosed: backend?.status.blocksNewExecution ?? false,
+      executionClosed: member.blocksExecution,
       // 展示资格独立于连接相位：只有本代完整基线已接纳（hasCurrentBaseline）
       // 才投影集合；sync 单独呈现。全释放到 idle 撤资格，重进不回显旧卡；
       // 仍由在途操作持有的观察可借当前 canonical 作为本地基线。

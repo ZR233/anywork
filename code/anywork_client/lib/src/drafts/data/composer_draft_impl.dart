@@ -268,7 +268,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     final session = _dependencies.conversations.session(threadId).state;
     if (references.isNotEmpty &&
         (session.directoryRow?.backend is! NativeAgentBackendView ||
-            (session.directoryRow?.isChildRow ?? true))) {
+            !_member(session.directoryRow).canSubmit)) {
       throw StateError('Only Native root sessions accept session references');
     }
     apply(state.updateSessionReferences(references));
@@ -343,17 +343,12 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     if (!session.hasSnapshot || session.workspace?.thread.id != threadId) {
       throw StateError('Thread submission target is no longer available');
     }
-    if (session.directoryRow?.isChildRow ?? false) {
-      throw const StudioFailure(
-        code: StudioFailureCode.permissionDenied,
-        message:
-            'A child agent is continued and instructed by the main session',
-        retryable: false,
-        correlationId: 'client-child-requires-parent-scheduling',
-        reason: StudioFailureReason.childThreadRequiresParentScheduling,
-      );
-    }
-    if (session.directoryRow?.backend is! NativeAgentBackendView ||
+    final member = _member(session.directoryRow);
+    if (member.isChild) throw AgentMemberProjection.childRequiresParent;
+    // Freeze the draft before command admission so a closed root retains
+    // the original, recoverable submission and its attachment identities.
+    if (!member.isRoot ||
+        session.directoryRow?.backend is! NativeAgentBackendView ||
         session.workspace!.thread.mode == null) {
       throw StateError(
         'Native root submission requires a Native backend and mode',
@@ -501,7 +496,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         currentRow.workspaceId != row.workspaceId ||
         currentRow.sessionId != row.sessionId ||
         currentRow.agentId != row.agentId ||
-        currentRow.isChildRow) {
+        !_member(currentRow).canSubmit) {
       throw StateError('The ACP prompt target is unavailable or unresolved');
     }
     final workspace = _dependencies.project.value.projects?.values
@@ -517,6 +512,16 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     );
     if (recoveryIssue != null) throw recoveryIssue.blockedFailure();
   }
+
+  AgentMemberProjection _member(SessionDirectoryRow? row) =>
+      projectThreadMember(
+        threadId,
+        directoryRow: row,
+        agent: _dependencies.project.value.agents?.values
+            .where((item) => item.threadId == threadId)
+            .firstOrNull,
+        isCurrent: row != null,
+      );
 
   _AcpOperationKey? _matchingAcpInput(
     DraftStamp inputStamp,

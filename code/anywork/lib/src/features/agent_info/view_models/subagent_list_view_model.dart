@@ -4,7 +4,6 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../domain/models/agent_membership.dart';
 import '../../../presentation/providers/account_domains.dart';
 import '../../../presentation/providers/client_provider.dart';
 import '../../../presentation/providers/observe_client.dart';
@@ -171,7 +170,8 @@ SubagentListData subagentListData({
         appearance: catAppearance(agent.sessionId, agent.agentId),
         task: task,
         role: isAcp ? acpRoleKey(agent.role) : agent.role.trim(),
-        retired: isRetiredAgentRow(agent),
+        member: member,
+        retired: member.retired,
         model: isAcp ? null : _modelName(route, models),
         parentTask: parent?.isRootAgent == true ? null : parent?.task.trim(),
         summary: summary == task || summary == '' ? null : summary,
@@ -207,6 +207,7 @@ SubagentStatus _subagentStatus(
     AgentMemberStatus.stopping => SubagentStatus.stopping,
     AgentMemberStatus.parked => SubagentStatus.parked,
     AgentMemberStatus.closing => SubagentStatus.closing,
+    AgentMemberStatus.faulted => SubagentStatus.faulted,
     AgentMemberStatus.closeFailed => SubagentStatus.closeFailed,
     AgentMemberStatus.closeRequested => SubagentStatus.closeRequested,
     AgentMemberStatus.idle => SubagentStatus.idle,

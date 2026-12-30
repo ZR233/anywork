@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart'
     show
+        AgentMemberProjection,
         AttachmentRef,
         AttachmentSource,
         AttachmentModalityView,
@@ -174,6 +175,32 @@ AcpSessionFrameView _runningActivity(AcpRunIdView run) => _event(
 );
 
 void main() {
+  test('a directory-only ACP identity cannot qualify an interrupt', () {
+    final directoryTarget = AcpSessionTargetView(
+      sessionId: _target.sessionId,
+      agentId: _target.agentId,
+      threadId: _target.threadId,
+      instance: BigInt.zero,
+    );
+    final activity = (
+      kind: AcpSessionActivityKind.running,
+      promptRun: _run,
+      parkedRun: null,
+      detail: null,
+    );
+    for (final target in [null, directoryTarget, _target]) {
+      expect(
+        AgentMemberProjection.interruptTarget(
+          target: target,
+          activity: activity,
+          stoppingRun: null,
+          current: target != _target,
+        ),
+        isNull,
+      );
+    }
+  });
+
   test(
     'park and host continuation stop identities are independent of replay',
     () async {
@@ -196,7 +223,10 @@ void main() {
       addTearDown(client.dispose);
       final owner = await _open(client);
       expect(owner.state.activeRun, isNull);
-      await owner.interrupt();
+      final frozen = owner.state.interruptTarget!;
+      expect(frozen.target, _target);
+      expect(frozen.run, _run);
+      await owner.interrupt(expected: frozen);
       expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
 
       // The resumed run can become observable before delivery of the origin's
@@ -205,6 +235,23 @@ void main() {
       _push(source, _event(AcpCompletedEventView(_completion(_run))));
       await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
       expect(owner.state.activity.kind, AcpSessionActivityKind.running);
+      final calls = port.calls.length;
+      final wrongInstance = AcpInterruptRequestView(
+        target: AcpSessionTargetView(
+          sessionId: _target.sessionId,
+          agentId: _target.agentId,
+          threadId: _target.threadId,
+          instance: _target.instance + BigInt.one,
+        ),
+        run: _nextRun,
+      );
+      for (final stale in [frozen, wrongInstance]) {
+        await expectLater(
+          owner.interrupt(expected: stale),
+          throwsA(isA<AcpBusinessFailureView>()),
+        );
+        expect(port.calls, hasLength(calls));
+      }
       await owner.interrupt();
       expect((port.calls.last.$2 as AcpInterruptRequestView).run, _nextRun);
     },

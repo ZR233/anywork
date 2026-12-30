@@ -76,7 +76,7 @@ pub(super) fn exception(
         flow.read("rf-exception-reopen-directory", "list_agents", json!({}))?;
     require(
         rows.iter()
-            .any(|row| row.id == first.root && row.parent_id.is_none()),
+            .any(|row| row.id == first.root && row.live_root()),
         "exception query did not restore its exact original root",
     )?;
     let target = rows
@@ -85,9 +85,7 @@ pub(super) fn exception(
         .context("reopened exception target absent")?;
     require(
         target.parent_id.as_deref() == Some(first.root.as_str())
-            && target.lifecycle == Lifecycle::Closed
-            && target.pending_inputs == 0
-            && target.running_tasks == 0
+            && target.closed_child()
             && target.frozen_model.as_ref() == Some(&first.target.model),
         "reopened exception target lost original permanent-close/parent/route state",
     )?;

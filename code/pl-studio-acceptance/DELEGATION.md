@@ -443,15 +443,16 @@ CAS 冲突/快速开关必须由 UI canonical 观察或允许的真实 settings 
   target/message 参数一致；输出不是
   typed Sent 或其他 JSON 成功/ACK，原任务必须实际 Failed，且匹配上述永久关闭错误及其
   非空诊断关联 ID；供应商与 harness 消费同一判定契约。前后都真实
-  list_agents，目标仍 Closed、同 parent/route、无 pending inputs/tasks、latest completed Turn
+  list_agents，目标仍 Closed、同 parent/route、冷存且无可用动作、latest completed Turn
   等于原最终 Turn。运行中和重开后的列表都可能省略 `lastTurn`，不能伪造或要求该摘要加载历史；
   最新终态另经真实 `read_agent_session`（`descending`、`includeHidden: true`，每页50、最多4页）核对，前后各自
   从新水位读取、仅在同目标历史中找到最新正常 completed Turn 才通过，不解析 opaque item ID。
   recovery 的冷目录核对同样用该只读历史证据补足缺失的 Turn，而不激活 child。
   该目标新输入 provider 请求（含 discover）计数在实际派发前冻结基线，
   拒绝后不增加（recovery 的前后基线均为 0；lifecycle 不增加 first 的已有返修请求）。
-  `closedSend.before/after` 保存 target/parentAgentId/model/turnId/lifecycle/pendingInputs/
-  runningTasks；原 send 派发 observation 也保存同 callId 的 before/计数，不能在结果回放时
+  `closedSend.before/after` 保存 target/parentAgentId/model/turnId/lifecycle，要求 `residency=cold`、
+  `activity.kind=unknown`、`actions=[]`，不得伪造 `pendingInputs` / `runningTasks` 为零。
+  原 send 派发 observation 也保存同 callId 的 before/供应商请求计数，不能在结果回放时
   重新取得较大基线掩盖一个误执行请求。
   只缺任一证据都失败，不接受其他含 closed 的文本、未知错误、错误 target、缺账号或未授权
   前置失败。授权/直接父子检查及持久化的最终关闭检查均发生在执行激活之前，不能装配模型
