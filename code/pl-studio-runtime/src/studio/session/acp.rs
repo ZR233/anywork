@@ -370,11 +370,15 @@ impl SessionRuntime {
         let registry = Arc::downgrade(&self.0);
         let child = identity.clone();
         let generation = resources.generation.clone();
+        // Capture the physical recipient, not a later lookup by id: close may race
+        // the final delivery, but a one-shot result must never fall back to Inbox.
+        let direct = resources.direct_report.clone();
         resources.start_result_delivery(Arc::new(move |completed| {
             let registry = registry.clone();
             let parent = parent.clone();
             let child = child.clone();
             let generation = generation.clone();
+            let direct = direct.clone();
             Box::pin(async move {
                 let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
                 let services = owner.0.state().host.agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
@@ -429,7 +433,11 @@ impl SessionRuntime {
                 let run = super::wake_leases::acp_run_key(
                     completed.run,
                 );
-                if native {
+                if let Some(recipient) = direct {
+                    owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);
+                    recipient.deliver_terminal(&message, outcome != ReportOutcome::Completed, completed.truncated);
+                    Ok(())
+                } else if native {
                     let wake = owner.should_wake_parent_for_child(
                         parent.thread_id.as_str(),
                         child.thread_id.as_str(),

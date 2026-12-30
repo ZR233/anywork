@@ -31,15 +31,21 @@ import '../support/test_statistics_feed.dart';
 
 final _project = StudioProject(id: 'project', name: 'Demo', path: '/workspace');
 
-SessionDirectoryRow _root({required bool acp}) => SessionDirectoryRow(
+SessionDirectoryRow _root({
+  required bool acp,
+  ThreadWorkspaceMode workspaceMode = ThreadWorkspaceMode.local,
+  DelegationMode delegationMode = DelegationMode.automatic,
+  DelegationPreference delegationPreference = DelegationPreference.fast,
+}) => SessionDirectoryRow(
   sessionId: 'session',
   agentId: 'root-agent',
   threadId: 'root-thread',
   workspaceId: _project.id,
   title: '根会话',
   mode: null,
-  delegationMode: DelegationMode.automatic,
-  delegationPreference: DelegationPreference.fast,
+  delegationMode: delegationMode,
+  delegationPreference: delegationPreference,
+  workspaceMode: workspaceMode,
   workspacePath: '/workspace',
   role: 'root',
   backend: acp
@@ -176,7 +182,7 @@ AppGraph _testGraph(WidgetTester tester, {RecordingDemoTransport? transport}) {
 
 void main() {
   testWidgets(
-    'ACP root without members retains workspace entry and no Native details',
+    'ACP root without members retains workspace entry and frozen directory facts',
     (tester) async {
       final graph = _testGraph(tester);
       await tester.pumpWidget(
@@ -191,10 +197,53 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(AgentListButton), findsNothing);
-      expect(find.textContaining('自动选模'), findsNothing);
-      expect(find.textContaining('快速'), findsNothing);
+      // ACP 根会话的目录事实同样冻结真实，不因后端类型隐藏。
+      expect(find.textContaining('项目目录'), findsOneWidget);
+      expect(find.textContaining('自动选模'), findsOneWidget);
+      expect(find.textContaining('快速'), findsOneWidget);
       expect(find.textContaining('Native'), findsNothing);
       expect(find.textContaining('/should-not-be-inferred'), findsNothing);
+      final tooltip = tester.widget<Tooltip>(
+        find.ancestor(
+          of: find.textContaining('自动选模'),
+          matching: find.byType(Tooltip),
+        ),
+      );
+      expect(tooltip.richMessage?.toPlainText(), contains('创建会话时已保存 · 只读'));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ACP worktree root presents frozen worktree mode and delegation facts',
+    (tester) async {
+      final graph = _testGraph(tester);
+      final row = _root(
+        acp: true,
+        workspaceMode: ThreadWorkspaceMode.worktree,
+        delegationMode: DelegationMode.profile,
+        delegationPreference: DelegationPreference.balanced,
+      );
+      await tester.pumpWidget(
+        _host(
+          _header(row: row, project: _project),
+          graph: graph,
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('新建工作树'), findsOneWidget);
+      expect(find.textContaining('固定配置模板'), findsOneWidget);
+      expect(find.textContaining('平衡'), findsOneWidget);
+      final tooltip = tester.widget<Tooltip>(
+        find.ancestor(
+          of: find.textContaining('新建工作树'),
+          matching: find.byType(Tooltip),
+        ),
+      );
+      final message = tooltip.richMessage!.toPlainText();
+      expect(message, contains('/workspace'));
+      expect(message, contains('创建会话时已保存 · 只读'));
+      expect(message, isNot(contains('/should-not-be-inferred')));
       expect(tester.takeException(), isNull);
     },
   );

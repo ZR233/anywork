@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::auth::{AsyncRead, AsyncWrite, CleanupBudget};
+use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::Responder;
 use agent_client_protocol::{ByteStreams, Client};
 use sha2::{Digest, Sha256};
@@ -4487,6 +4488,7 @@ async fn close_capability_failure_and_shared_budget_report_local_facts() {
         (false, false, false),
         (true, true, false),
         (true, false, true),
+        (true, false, false),
     ] {
         let capabilities = if capability {
             Scenario::default().capabilities
@@ -4504,9 +4506,21 @@ async fn close_capability_failure_and_shared_budget_report_local_facts() {
         );
         harness.ready().await;
         let state = harness.state.clone();
+        // Command acceptance only starts shutdown. The joined exit carries the outcome.
         let exit = harness.finish().await;
         assert_eq!(peer_lock(&state).closes, usize::from(capability));
-        assert_eq!(exit.close_error.is_some(), failure || !capability);
+        match (capability, failure, exit.close_error) {
+            (false, false, Some(Error::Unsupported)) => {}
+            (true, true, Some(Error::Rpc(error))) => {
+                assert_eq!(
+                    error.code,
+                    agent_client_protocol::ErrorCode::METHOD_NOT_FOUND
+                );
+            }
+            (true, false, None) => {}
+            outcome => panic!("unexpected close outcome: {outcome:?}"),
+        }
+        assert_eq!(exit.unfinished_controls, hangs);
         assert_eq!(exit.cleanup_timed_out, hangs);
         assert_eq!(exit.sdk_finished, !hangs);
     }

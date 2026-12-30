@@ -340,12 +340,7 @@ impl Driver {
                         if initialize.protocol_version != ProtocolVersion::V1 {
                             return Err(Error::UnsupportedVersion);
                         }
-                        if self.expected_version.as_ref().is_some_and(|expected| {
-                            initialize.agent_info.as_ref().map(|info| &info.version)
-                                != Some(expected)
-                        }) {
-                            return Err(Error::ServerVersionMismatch);
-                        }
+                        verify_server_version(&initialize, self.expected_version.as_deref())?;
                         Ok(Ready {
                             sdk: sdk.clone(),
                             initialize,
@@ -392,6 +387,22 @@ impl Driver {
             result,
         }
     }
+}
+
+pub(crate) fn verify_server_version(
+    initialize: &InitializeResponse,
+    expected: Option<&str>,
+) -> Result<(), Error> {
+    if expected.is_some_and(|expected| {
+        initialize
+            .agent_info
+            .as_ref()
+            .map(|info| info.version.as_str())
+            != Some(expected)
+    }) {
+        return Err(Error::ServerVersionMismatch);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

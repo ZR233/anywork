@@ -25,7 +25,7 @@ gated_prompts = {}
 gated_prompt_lock = threading.Lock()
 guest_configs = {'child-config', 'child-config-mismatch', 'child-config-overwrite',
                  'child-config-gated'}
-delegation_modes = {'delegation-model', 'delegation-model-drift',
+delegation_modes = {'delegation-model', 'delegation-model-drift', 'delegation-model-gated',
                     'delegation-model-new-effort', 'delegation-model-no-effort'}
 
 def format_config(current):
@@ -82,12 +82,12 @@ def gated_reply(file, sid, rid, result, is_error=False):
     if gate_signal(file, sid) == b'1':
         emit({'jsonrpc':'2.0','id':rid,'error' if is_error else 'result':result})
 
-def release_prompt(sid, stop_reason):
+def release_prompt(sid, stop_reason, answer='actual answer'):
     with gated_prompt_lock:
         rid = gated_prompts.pop(sid, None)
     if rid is not None:
         if stop_reason == 'end_turn':
-            update(sid, 'actual answer')
+            update(sid, answer)
         emit({'jsonrpc':'2.0','id':rid,'result':{'stopReason':stop_reason}})
 
 def gated_prompt(sid):
@@ -96,6 +96,12 @@ def gated_prompt(sid):
         os._exit(86)  # Original request observed; no response ever reached Studio.
     if signal == b'1':
         release_prompt(sid, 'end_turn')
+    if signal == b's':
+        release_prompt(sid, 'end_turn', json.dumps({
+            'summary': 'actual answer', 'findings': [{'issue': 'entry', 'evidence': 'file:7'}],
+            'unverified': []}))
+    if signal == b'c':
+        release_prompt(sid, 'cancelled')
 
 def http_mcp_request(server):
     headers = {entry['name']: entry['value'] for entry in server['headers']}
@@ -605,7 +611,7 @@ for line in sys.stdin:
                     log.write(json.dumps({'sessionId':sid, 'format':config_formats[sid],
                                           'explain':config_styles[sid]}) + '\n')
         prompt_mode = (root / 'mode').read_text()
-        if prompt_mode in ['child-prompt-gated', 'collaboration-wait']:
+        if prompt_mode in ['child-prompt-gated', 'collaboration-wait', 'delegation-model-gated']:
             text = ' '.join(part.get('text', '') for part in msg['params']['prompt'])
             if 'first child task' in text:
                 with gated_prompt_lock:

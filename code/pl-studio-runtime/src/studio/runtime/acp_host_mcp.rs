@@ -71,6 +71,7 @@ pub(crate) struct HostMcpServices<'a> {
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
     identity: &crate::AgentThreadIdentity,
+    role: &str,
     resources: &Arc<AcpResources>,
     cwd: &str,
     selection: crate::DelegationSettings,
@@ -94,6 +95,7 @@ pub(crate) async fn prepare_open(
             &catalog,
             &snapshot.config.instructions,
             identity,
+            role,
             cwd,
             tools,
             delegation,
@@ -104,6 +106,7 @@ pub(crate) async fn prepare_open(
             &catalog,
             &snapshot.config.instructions,
             identity,
+            role,
             cwd,
             delegation,
         )?

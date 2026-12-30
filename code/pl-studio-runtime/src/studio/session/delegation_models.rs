@@ -67,7 +67,7 @@ impl<'a> SelectionAccount<'a> {
 }
 
 /// A frozen profile may select Native accounts, its own preset, or (only for
-/// the shared executor) the published automatic accounts. Never union capabilities.
+/// shared built-ins) the published automatic accounts. Never union capabilities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RoleAccounts<'a> {
     Native { shared: bool },
@@ -88,7 +88,7 @@ impl<'a> RoleAccounts<'a> {
         }
         Some(match &profile.binding {
             crate::AgentBinding::Native(_) => Self::Native {
-                shared: super::agents::shared_executor(profile),
+                shared: super::agents::shared_builtin(profile),
             },
             crate::AgentBinding::Acp(binding) => Self::Preset(&binding.account_id),
         })

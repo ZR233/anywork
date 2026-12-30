@@ -1,4 +1,6 @@
 //! Real collaboration paths; only the external ACP peer is replaced.
+mod automatic_roles;
+
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::session::{SessionRuntime, StudioAgentHost};
 use crate::studio::runtime::discovery_fixture;
@@ -2886,7 +2888,10 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
                         .iter()
                         .any(|choice| choice == effort)
                 );
-                assert_eq!(account.profile_ids, ["executor"]);
+                assert_eq!(
+                    account.profile_ids,
+                    ["executor", "explorer", "worktree_executor"]
+                );
             } else {
                 assert!(candidate.reasoning_efforts.is_empty());
             }
@@ -2961,7 +2966,19 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
         assert!(peer_prompt_sessions(&fixture)?.is_empty());
         for (label, field) in [
             ("restricted", json!({"writablePaths":[]})),
-            ("explorer", json!({"profileId":"explorer"})),
+            ("user-native", json!({"profileId":"host-mcp-native"})),
+            (
+                "reviewer",
+                json!({"profileId":"reviewer","reviewTargetAgentId":"target"}),
+            ),
+            (
+                "explorer-fork",
+                json!({"profileId":"explorer","handoff":{"context":"fork"}}),
+            ),
+            (
+                "worktree-paths",
+                json!({"profileId":"worktree_executor","writablePaths":[]}),
+            ),
             ("fork", json!({"handoff":{"context":"fork"}})),
             (
                 "old-profile",
@@ -3305,7 +3322,10 @@ fn refreshed_acp_entry(receipt: &serde_json::Value) -> Result<(&str, &str)> {
         .context("shared executor profile")?;
     assert_eq!(id, "executor");
     assert!(profile.get("binding").is_none());
-    assert_eq!(account["profileIds"], serde_json::json!([id]));
+    assert_eq!(
+        account["profileIds"],
+        serde_json::json!([id, "explorer", "worktree_executor"])
+    );
     let model = account["models"]
         .as_array()
         .context("new ACP candidate models")?
@@ -3852,7 +3872,13 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
         let acp = group("acp:delegate-peer")?;
         assert_eq!(
             acp.profile_ids,
-            ["acp-child", "executor", "same-account-role"]
+            [
+                "acp-child",
+                "executor",
+                "explorer",
+                "same-account-role",
+                "worktree_executor"
+            ]
         );
         let profiles = host
             .list_agent_profiles(call(&host, &caller, "account-roles"))
@@ -3970,7 +3996,7 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
                 .map(|group| group.account_id.as_str())
                 .collect::<std::collections::BTreeSet<_>>(),
             [acp.account_id.as_str()].into_iter().collect(),
-            "without executor only the account with explicit allowed profiles remains"
+            "without shared roles only the account with explicit allowed profiles remains"
         );
         let blocked = acp_only
             .get_delegation_models(

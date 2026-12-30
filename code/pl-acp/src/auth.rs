@@ -450,20 +450,11 @@ pub async fn run(
     let _lease = connection
         .lease()
         .map_err(|error| AuthError::from_session(error, AuthStage::Initialize))?;
-    if request
-        .expected_server_version
-        .as_ref()
-        .is_some_and(|expected| {
-            ready
-                .initialize
-                .agent_info
-                .as_ref()
-                .map(|info| &info.version)
-                != Some(expected)
-        })
-    {
-        return Err(AuthError::server_version_mismatch());
-    }
+    crate::connection::verify_server_version(
+        &ready.initialize,
+        request.expected_server_version.as_deref(),
+    )
+    .map_err(AuthError::from_connection)?;
     flow::negotiate(connection, ready.sdk, ready.initialize, request).await
 }
 
@@ -500,14 +491,19 @@ async fn run_connection<W, R>(
     outgoing: W,
     incoming: R,
     request: AuthRequest,
+    unpinned_connection: bool,
 ) -> Result<AuthOutcome, AuthError>
 where
     W: AsyncWrite + Unpin + Send + 'static,
     R: AsyncRead + Unpin + Send + 'static,
 {
     let cleanup = request.cleanup.clone();
-    let (connection, driver) =
-        crate::connection::channel(request.expected_server_version.clone(), cleanup);
+    let expected_version = if unpinned_connection {
+        None
+    } else {
+        request.expected_server_version.clone()
+    };
+    let (connection, driver) = crate::connection::channel(expected_version, cleanup);
     let sdk = tokio::spawn(driver.run(outgoing, incoming));
     let result = run(connection.clone(), request).await;
     connection.cancel();
@@ -567,6 +563,7 @@ mod tests {
         cancel_at: Option<AuthStage>,
         choice: Choice,
         unrestricted_version: bool,
+        unpinned_connection: bool,
         omit_agent_info: bool,
         wrong_server_version: bool,
         terminal_method: bool,
@@ -731,6 +728,7 @@ mod tests {
                 cancellation: cancellation.clone(),
                 progress,
             },
+            scenario.unpinned_connection,
         );
         let (outcome, ()) = tokio::time::timeout(Duration::from_secs(4000), async {
             tokio::join!(flow, drive)
@@ -776,6 +774,25 @@ mod tests {
                 assert_eq!(observed.authenticates, 0);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn auth_request_version_gate_applies_to_an_unpinned_connection() {
+        let (outcome, observed) = run(
+            AuthAction::Check,
+            Scenario {
+                unpinned_connection: true,
+                wrong_server_version: true,
+                ..Scenario::default()
+            },
+        )
+        .await;
+        let error = outcome.unwrap_err();
+        assert_eq!(error.kind(), AuthFailureKind::ServerVersionMismatch);
+        assert_eq!(error.stage(), AuthStage::Initialize);
+        assert_eq!(observed.initializes, 1);
+        assert_eq!(observed.probes, 0);
+        assert_eq!(observed.authenticates, 0);
     }
 
     #[tokio::test]
@@ -827,6 +844,7 @@ mod tests {
                 cancellation: CancellationToken::new(),
                 progress,
             },
+            false,
         )
         .await;
         // The official v1 client rejects the response before returning a typed InitializeResponse.

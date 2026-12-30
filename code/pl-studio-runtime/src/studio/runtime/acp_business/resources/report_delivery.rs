@@ -22,7 +22,13 @@ impl AcpResources {
     pub(in crate::studio::runtime::acp_business) fn ensure_report_slot(
         &self,
         session: &Session,
+        initial: bool,
     ) -> Result<(), Error> {
+        // Composer, wakeups and racing senders must not inherit the caller's private
+        // recipient, even if initial configuration failed before there was a run.
+        if self.direct_report.is_some() && !initial {
+            return Err(Error::Closed);
+        }
         if !self.has_parent_report_delivery() {
             return Ok(());
         }

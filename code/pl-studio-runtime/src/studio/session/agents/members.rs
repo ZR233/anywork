@@ -296,7 +296,9 @@ async fn external_member(
     if let Some(run) = snapshot.active_run {
         diagnostics["activeRun"] = json!({"instance":run.instance, "sequence":run.sequence});
     }
-    if let Some(done) = snapshot.last_completed {
+    if let Some(done) = snapshot.last_completed
+        && resources.direct_report.is_none()
+    {
         let result = match done.result {
             Ok(response) => json!({"ok":response}),
             Err(error) => json!({"error":error}),
@@ -322,6 +324,7 @@ async fn external_member(
     };
     let mut row = Member::resident(identity, lifecycle, current, diagnostics);
     let send = !sealed
+        && resources.direct_report.is_none()
         && !pending
         && !snapshot.config_pending
         && snapshot.active_run.is_none()

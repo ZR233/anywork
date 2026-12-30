@@ -1,4 +1,4 @@
-//! A bounded Native explorer call whose result is owned by the invoking program.
+//! A bounded explorer call whose result is owned by the invoking Native program.
 use super::*;
 use crate::session::SessionRuntime;
 use any_agent::thread::inbox::ThreadMessage;
@@ -105,6 +105,10 @@ impl DirectReport {
     }
 
     pub(crate) fn deliver(&self, message: &ThreadMessage, failed: bool) {
+        self.deliver_terminal(message, failed, false);
+    }
+
+    pub(crate) fn deliver_terminal(&self, message: &ThreadMessage, failed: bool, truncated: bool) {
         let sender = self
             .0
             .lock()
@@ -121,11 +125,13 @@ impl DirectReport {
                     _ => None,
                 })
                 .unwrap_or_default();
+            let mut report = AgentReport::from_response(body);
+            report.truncated |= truncated;
             // The receiver can already be gone on timeout. Never reroute that result to Inbox.
             let _ = sender.send(Answer {
                 report_ref: message.id.clone(),
                 completed: !failed,
-                report: AgentReport::from_response(body),
+                report,
             });
         }
     }
@@ -137,14 +143,12 @@ impl SessionRuntime {
         id: &str,
     ) -> Option<Arc<DirectReport>> {
         let state = self.0.state();
-        let native = state.session.members.get(id)?.native().ok()?;
-        native
-            .attachment
-            .resources
-            .clone()
-            .direct_report
-            .get()
-            .cloned()
+        match &state.session.members.get(id)?.runtime {
+            crate::session::AgentRuntime::Native(native) => {
+                native.attachment.resources.direct_report.get().cloned()
+            }
+            crate::session::AgentRuntime::Acp(resources) => resources.direct_report.clone(),
+        }
     }
 }
 
@@ -152,7 +156,7 @@ pub(super) fn register<S: AgentToolSink>(host: Arc<StudioAgentHost>, sink: &mut 
     let mut schema = pl_agent_tool::typed::input_schema_for::<Input>();
     let usage = if host.delegation().mode == crate::DelegationMode::Automatic {
         schema["required"] = serde_json::json!(["task", "modelSelection"]);
-        "Choose a candidate whose account group includes explorer in profileIds.\ntools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model,effort='low'}, timeoutSeconds=180}"
+        "Choose a candidate whose account group lists oneShot in profileCapabilities.explorer.\ntools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model,effort='low'}, timeoutSeconds=180}"
     } else {
         schema["properties"]
             .as_object_mut()

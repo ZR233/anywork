@@ -208,6 +208,7 @@ impl super::super::session_draft::FirstInputDriver {
                     usage: None,
                     cancellation: Some(draft.cancellation().clone()),
                     headless: true,
+                    direct_report: None,
                     inherited_config: None,
                     remote_claim: None,
                 },
@@ -839,6 +840,7 @@ impl SessionCommandOwner {
             usage: None,
             cancellation: None,
             headless,
+            direct_report: None,
             inherited_config: None,
             remote_claim,
         })?;
@@ -1419,7 +1421,7 @@ pub(super) async fn submit_acp_prompt(
         .await
         .map_err(projection::failure)?;
     resources
-        .ensure_report_slot(session)
+        .ensure_report_slot(session, false)
         .map_err(projection::failure)?;
     let bound = resources.has_parent_report_delivery();
     // This guard must drop before the gate on cancellation: a still-queued SDK

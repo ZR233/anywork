@@ -95,29 +95,37 @@ impl StudioAgentHost {
         account: &str,
         request: &AgentSpawn,
     ) -> Result<SpawnAdmission<'a>, ControlError> {
-        let profile = if shared_executor(declared) {
+        let profile = if shared_builtin(declared) {
             let revision = self.automatic_acp.get(account).ok_or_else(|| {
                 selection_error("account is not available in this dispatch catalog")
             })?;
-            let current = services
-                .config
-                .agent_profiles_snapshot()
-                .map_err(ControlError::service)?;
-            if !current.catalog.profiles.iter().any(shared_executor) {
-                return Err(selection_error("executor is no longer enabled"));
-            }
             let entry = services
                 .config
-                .with_acp_snapshot(|_, accounts| {
-                    accounts
+                .with_acp_snapshot(|_, accounts| -> Result<_, ControlError> {
+                    let current = services
+                        .config
+                        .agent_profiles_snapshot()
+                        .map_err(ControlError::service)?
+                        .catalog
+                        .enabled_for_dispatch()
+                        .map_err(ControlError::service)?;
+                    if !current.profiles.iter().any(|candidate| {
+                        candidate.definition.definition_id == declared.definition.definition_id
+                            && shared_builtin(candidate)
+                    }) {
+                        return Err(selection_error(
+                            "selected built-in role is no longer enabled",
+                        ));
+                    }
+                    Ok(accounts
                         .definitions
                         .get(account)
                         .filter(|entry| {
                             entry.definition.enabled && entry.connection_revision == *revision
                         })
-                        .cloned()
+                        .cloned())
                 })
-                .map_err(ControlError::service)?
+                .map_err(ControlError::service)??
                 .ok_or_else(|| {
                     selection_error("account changed since this dispatch catalog was published")
                 })?;
@@ -161,14 +169,6 @@ impl StudioAgentHost {
     }
 }
 
-pub(in crate::studio::session) fn shared_executor(profile: &crate::AgentProfile) -> bool {
-    profile.enabled
-        && profile.system
-        && profile.definition.definition_id == "executor"
-        && profile.workspace_mode == crate::AgentWorkspaceMode::Directory
-        && matches!(profile.binding, crate::AgentBinding::Native(_))
-}
-
 pub(in crate::studio::session) fn dispatch_capabilities(
     profile: &crate::AgentProfile,
     backend: crate::AgentBackendKind,
@@ -192,11 +192,18 @@ pub(in crate::studio::session) fn dispatch_capabilities(
         evaluation: native,
         session_options: !native && !automatic,
         one_shot: parent == Native
-            && native
-            && profile.system
-            && profile.definition.definition_id == "explorer"
-            && profile.workspace_mode == Unrestricted,
+            && (native || automatic)
+            && shared_builtin(profile)
+            && profile.definition.definition_id == "explorer",
     }
+}
+
+pub(in crate::studio::session) fn shared_builtin(profile: &crate::AgentProfile) -> bool {
+    profile.enabled
+        && profile.system
+        && matches!(profile.binding, crate::AgentBinding::Native(_))
+        && crate::agent::catalog::acp_child_role(&profile.definition.definition_id)
+            .is_some_and(|(_, mode)| profile.workspace_mode == mode)
 }
 
 #[cfg(test)]
@@ -229,6 +236,7 @@ mod tests {
         .unwrap();
         assert!(host.resolve_spawn_role(&mut request, false).is_err());
         request.writable_paths = None;
+        assert!(host.resolve_spawn_role(&mut request, true).is_err());
         assert!(matches!(
             host.resolve_spawn_role(&mut request, false),
             Ok(DispatchTarget::External {
@@ -245,6 +253,41 @@ mod tests {
             Ok(DispatchTarget::Native)
         ));
         assert_eq!(request.model_selection.unwrap().account_id, "acp:peer");
+
+        let mut once: AgentSpawn = serde_json::from_value(json!({
+            "profileId":"explorer", "taskSummary":"title", "message":"task",
+            "modelSelection":{"accountId":"acp:peer", "modelId":"model"}
+        }))
+        .unwrap();
+        host.catalog.profiles[0].definition.definition_id = "explorer".into();
+        assert!(
+            host.resolve_spawn_role(&mut once, true).is_err(),
+            "wrong workspace"
+        );
+        host.catalog.profiles[0].workspace_mode = crate::AgentWorkspaceMode::Unrestricted;
+        host.catalog.profiles[0].system = false;
+        assert!(
+            host.resolve_spawn_role(&mut once, true).is_err(),
+            "user role"
+        );
+        host.catalog.profiles[0].system = true;
+        assert!(matches!(
+            host.resolve_spawn_role(&mut once, true),
+            Ok(DispatchTarget::External {
+                account: "peer",
+                ..
+            })
+        ));
+        host.selection.mode = crate::DelegationMode::Profile;
+        assert!(
+            host.resolve_spawn_role(&mut once, true).is_err(),
+            "fixed mode"
+        );
+        once.model_selection = None;
+        assert!(matches!(
+            host.resolve_spawn_role(&mut once, true),
+            Ok(DispatchTarget::Native)
+        ));
 
         let review = &host.catalog.profiles[1];
         assert!(RoleAccounts::for_profile(review, crate::AgentBackendKind::Acp).is_none());

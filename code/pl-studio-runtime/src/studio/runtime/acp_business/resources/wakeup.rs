@@ -71,7 +71,7 @@ impl AcpResources {
         {
             return Err(projection::failure(sdk::Error::Stale));
         }
-        self.ensure_report_slot(session)
+        self.ensure_report_slot(session, false)
             .map_err(projection::failure)?;
         let request = self
             .has_parent_report_delivery()

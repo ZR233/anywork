@@ -20,6 +20,15 @@ pub(crate) use resources::{AcpCloseOutcome, AcpResources, AcpUnsentPrompt};
 pub(super) use workflow_plan::{AcpInteractionRun, AcpPlanConfirmation, InteractionStatus};
 pub(crate) use workflow_plan::{AcpPlanToolContext, AcpWorkflowPlanOwner};
 
+/// Admission facts for a new ACP child only, never reused for activation or recovery.
+pub(crate) struct AcpChildOpen {
+    pub(crate) definition: crate::config::AcpServiceDefinition,
+    pub(crate) expected_connection_revision: Option<u64>,
+    pub(crate) has_explicit_config: bool,
+    pub(crate) direct_report:
+        Option<std::sync::Arc<crate::session::host_agent_tools::once::DirectReport>>,
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod collaboration_tests;
 

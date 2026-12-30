@@ -11,10 +11,11 @@ pub(super) fn instructions(
     catalog: &InstructionCatalog,
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
+    role: &str,
     cwd: &str,
     delegation: Option<crate::DelegationSettings>,
 ) -> Result<String> {
-    let mut text = instruction_base(catalog, config, identity, cwd, None, delegation);
+    let mut text = instruction_base(catalog, config, identity, role, cwd, None, delegation);
     let path = std::path::Path::new(cwd);
     let documents = pl_tool::workspace::load_workspace_instruction_documents(
         path,
@@ -30,6 +31,7 @@ pub(super) async fn workspace_instructions(
     catalog: &InstructionCatalog,
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
+    role: &str,
     cwd: &str,
     tools: &super::super::acp_workspace_tools::WorkspaceTools,
     delegation: Option<crate::DelegationSettings>,
@@ -39,7 +41,15 @@ pub(super) async fn workspace_instructions(
         .skills
         .as_ref()
         .map(|(catalog, _)| catalog.snapshot());
-    let mut text = instruction_base(catalog, config, identity, cwd, skill_catalog, delegation);
+    let mut text = instruction_base(
+        catalog,
+        config,
+        identity,
+        role,
+        cwd,
+        skill_catalog,
+        delegation,
+    );
     let environment = &binding.environment;
     let files = binding
         .workspace
@@ -101,6 +111,7 @@ pub(super) fn instruction_base(
     catalog: &InstructionCatalog,
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
+    role: &str,
     cwd: &str,
     skill_catalog: Option<&pl_tool::skill::SkillCatalog>,
     delegation: Option<crate::DelegationSettings>,
@@ -133,6 +144,10 @@ pub(super) fn instruction_base(
         if let Some(guidance) = catalog.render_role_guidance(STUDIO_ROOT_ID, caps) {
             append_instruction(&mut text, &guidance);
         }
+    } else if let Some((key, _)) = crate::agent::catalog::acp_child_role(role) {
+        // Use the admitted (or restored) role, never the live selection or a task field.
+        // The SDK owns system-prompt append, assistant-context fallback and compaction.
+        append_instruction(&mut text, &catalog.role_body(key));
     }
     if let Some(selection) = delegation
         && let Some(preference) = crate::studio::delegation::preference_prompt(selection, |pref| {

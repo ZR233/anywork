@@ -484,18 +484,23 @@ mod tests {
     }
 
     #[test]
-    fn shared_executor_does_not_advertise_a_protocol_or_raw_options() {
+    fn shared_roles_do_not_advertise_a_protocol_or_raw_options() {
         let definition = declaration(
-            &[AgentSpawnProfile {
-                profile_id: "executor".into(),
-                workspace_mode: AgentWorkspaceMode::Directory,
+            &[
+                ("executor", AgentWorkspaceMode::Directory),
+                ("explorer", AgentWorkspaceMode::Unrestricted),
+                ("worktree_executor", AgentWorkspaceMode::Worktree),
+            ]
+            .map(|(id, workspace_mode)| AgentSpawnProfile {
+                profile_id: id.into(),
+                workspace_mode,
                 capabilities: AgentSpawnCapabilities {
                     parallel: true,
                     model_selection: true,
                     model_selection_required: true,
                     ..Default::default()
                 },
-            }],
+            }),
             DelegationMode::Automatic,
         )
         .unwrap()
@@ -506,8 +511,23 @@ mod tests {
         let properties = &schema["properties"];
         assert_eq!(
             properties["profileId"]["enum"],
-            serde_json::json!(["executor"])
+            serde_json::json!(["executor", "explorer", "worktree_executor"])
         );
+        let branches = schema["oneOf"].as_array().unwrap();
+        assert_eq!(branches.len(), 3);
+        for branch in branches {
+            assert_eq!(branch["properties"]["modelSelection"], true);
+            assert!(
+                branch["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("modelSelection"))
+            );
+            assert_eq!(
+                branch["not"]["properties"]["handoff"]["properties"]["context"]["const"],
+                "fork"
+            );
+        }
         assert_eq!(properties["parallel"]["type"], "boolean");
         assert!(
             schema["required"]

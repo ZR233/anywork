@@ -268,6 +268,8 @@ pub(crate) struct AcpResources {
     /// the entire ACP process tree is joined, independently of this session's service.
     mcp_frontend: StateCell<Option<crate::host_mcp_assets::HostMcpAsset>>,
     mounted_mcp: OnceLock<MountedHostMcp>,
+    /// Immutable before publication, including if cancellation wins the race with delivery.
+    pub(crate) direct_report: Option<Arc<crate::session::host_agent_tools::once::DirectReport>>,
     report_delivery: OnceLock<AcpReportDelivery>,
     report_slot: StateCell<ReportSlot>,
     report_retry: Arc<tokio::sync::Notify>,
@@ -311,11 +313,13 @@ impl AcpResources {
         completion: super::AcpSessionCompletion,
         opens_headless: bool,
         permission_policy: AutomaticPermissionPolicy,
+        direct_report: Option<Arc<crate::session::host_agent_tools::once::DirectReport>>,
     ) -> Arc<Self> {
         let sdk_cleanup = pl_acp::auth::CleanupBudget::new(Duration::from_secs(5));
         let cancellation = CancellationToken::new();
         Arc::new(Self {
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            direct_report,
             generation: uuid::Uuid::new_v4().to_string(),
             workspace_id,
             account_summary,
@@ -525,7 +529,7 @@ impl AcpResources {
             self.ensure_input_ready()?;
         }
         let session = self.session().map_err(|_| Error::NotReady)?;
-        self.ensure_report_slot(session)?;
+        self.ensure_report_slot(session, initial)?;
         let continuation = self.continuation.clone();
         let admitted = move |_| continuation.revoke();
         // The driver checks cancellation under the admission lock at commit, not
@@ -1480,6 +1484,7 @@ mod tests {
             super::super::AcpSessionCompletion { publication },
             false,
             AutomaticPermissionPolicy::AllowAll,
+            None,
         )
     }
 

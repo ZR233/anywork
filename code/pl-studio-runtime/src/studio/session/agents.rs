@@ -7,14 +7,14 @@ mod members;
 
 use delivery::Delivery;
 use dispatch::DispatchTarget;
-pub(super) use dispatch::{dispatch_capabilities, shared_executor};
+pub(super) use dispatch::{dispatch_capabilities, shared_builtin};
 
 use super::delegation_models::acp_choices;
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
 use crate::config::{AcpDefinitionEntry, AcpDefinitionsSnapshot};
 use crate::session::AgentRuntime;
-use crate::studio::runtime::acp_business::{AcpBusinessOwner, AcpResources};
+use crate::studio::runtime::acp_business::{AcpBusinessOwner, AcpChildOpen, AcpResources};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     tool::opaque::Registration,
@@ -886,11 +886,14 @@ impl StudioAgentHost {
                             &owner,
                             &child_request,
                             &profile,
-                            entry.definition,
-                            observation
-                                .as_ref()
-                                .map(|observed| observed.connection_revision),
-                            !options.is_empty(),
+                            AcpChildOpen {
+                                definition: entry.definition,
+                                expected_connection_revision: observation
+                                    .as_ref()
+                                    .map(|observed| observed.connection_revision),
+                                has_explicit_config: !options.is_empty(),
+                                direct_report: direct,
+                            },
                         )
                         .await
                         .map_err(|error| ThreadAssemblyError::Resource {
