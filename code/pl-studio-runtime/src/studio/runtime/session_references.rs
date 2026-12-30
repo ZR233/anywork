@@ -1,4 +1,4 @@
-//! Explicit Native reference admission and read-only model tools.
+//! Explicit session reference admission and read-only model tools.
 mod content;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -61,7 +61,7 @@ impl ReferenceHistory {
     }
 
     /// Does not open Current, materialize execution, or trust a client-provided title or workspace.
-    fn native_roots(&self, ids: &[&str]) -> Result<Vec<SessionReference>> {
+    fn checked_roots(&self, ids: &[&str], acp_receiver: bool) -> Result<Vec<SessionReference>> {
         let before = *self.recovery.subscribe().borrow();
         let recovery = self.recovery.snapshot();
         let rows = self.directory.directory_facts_batch(ids);
@@ -71,14 +71,19 @@ impl ReferenceHistory {
         );
         ids.iter()
             .zip(rows)
-            .map(|(id, row)| {
+            .enumerate()
+            .map(|(index, (id, row))| {
                 let (session, agent) = row.context("referenced session is unavailable")?;
                 ensure!(
                     !session.archived
                         && agent.parent_agent_id.is_none()
                         && agent.agent_id == session.root_agent_id
                         && agent.thread_id == *id
-                        && matches!(agent.backend, AgentBackend::Native { .. }),
+                        && if index == 0 && acp_receiver {
+                            matches!(agent.backend, AgentBackend::Acp { .. })
+                        } else {
+                            matches!(agent.backend, AgentBackend::Native { .. })
+                        },
                     "referenced session is unavailable"
                 );
                 require_thread_access(
@@ -97,10 +102,15 @@ impl ReferenceHistory {
             .collect()
     }
 
-    fn revalidate_roots(&self, root: &str, cuts: &[&SessionReferenceCut]) -> Result<()> {
+    fn revalidate_roots(
+        &self,
+        root: &str,
+        acp_receiver: bool,
+        cuts: &[&SessionReferenceCut],
+    ) -> Result<()> {
         let mut ids = vec![root];
         ids.extend(cuts.iter().map(|cut| cut.reference.thread_id.as_str()));
-        let rows = self.native_roots(&ids)?;
+        let rows = self.checked_roots(&ids, acp_receiver)?;
         for (row, cut) in rows.into_iter().skip(1).zip(cuts) {
             ensure!(
                 row.workspace_id == cut.reference.workspace_id,
@@ -133,6 +143,17 @@ impl ReferenceHistory {
             bot_owner::bot_owner(snapshot)?.is_none(),
             "bot sessions cannot reference other sessions"
         );
+        self.freeze_sources(destination, false, sources, cancel)
+            .await
+    }
+
+    pub(super) async fn freeze_sources(
+        &self,
+        destination: &str,
+        acp_receiver: bool,
+        sources: &[String],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<SessionReferenceCut>> {
         let mut ids = vec![destination];
         ids.extend(sources.iter().map(String::as_str));
         ensure!(
@@ -140,7 +161,7 @@ impl ReferenceHistory {
             "a session cannot reference itself"
         );
         self.reject_bot_roots(&ids, cancel).await?;
-        let rows = self.native_roots(&ids)?;
+        let rows = self.checked_roots(&ids, acp_receiver)?;
         let mut cuts = Vec::with_capacity(sources.len());
         let _fence = self.history_fence(&ids[1..], cancel).await?;
         for reference in rows.into_iter().skip(1) {
@@ -154,7 +175,7 @@ impl ReferenceHistory {
                 through: through?,
             });
         }
-        self.revalidate_roots(destination, &cuts.iter().collect::<Vec<_>>())?;
+        self.revalidate_roots(destination, acp_receiver, &cuts.iter().collect::<Vec<_>>())?;
         Ok(cuts)
     }
 
@@ -214,11 +235,29 @@ impl ReferenceHistory {
         &self,
         root: &str,
     ) -> Result<Vec<Registration>, ThreadAssemblyError> {
-        let shared = Arc::new(Reader {
-            host: self.clone(),
+        Reader::new(self.clone(), root, None).tools()
+    }
+}
+
+impl Reader {
+    pub(super) fn new(
+        host: ReferenceHistory,
+        root: &str,
+        acp: Option<crate::session::StudioAgentHost>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host,
             root: root.to_owned(),
+            acp: acp.map(|host| AcpAuthority {
+                host,
+                grant: Mutex::new(None),
+            }),
             cursors: Mutex::new(VecDeque::new()),
-        });
+        })
+    }
+
+    pub(super) fn tools(self: &Arc<Self>) -> Result<Vec<Registration>, ThreadAssemblyError> {
+        let shared = self;
         [Operation::List, Operation::Search, Operation::Read]
             .into_iter()
             .map(|operation| {
@@ -274,7 +313,13 @@ impl Operation {
     }
 }
 
-struct Reader {
+struct AcpAuthority {
+    host: crate::session::StudioAgentHost,
+    grant: Mutex<Option<turn::ActiveGrants>>,
+}
+
+pub(in crate::studio) struct Reader {
+    acp: Option<AcpAuthority>,
     host: ReferenceHistory,
     root: String,
     cursors: Mutex<VecDeque<content::Ticket>>,
@@ -325,7 +370,7 @@ impl Reader {
     ) -> Result<ToolOutput> {
         ensure!(
             self.root == call.thread_id && !call.turn_id.is_empty(),
-            "reference tool has no Native root Turn"
+            "reference tool has no root Turn"
         );
         ensure!(
             !call.extensions.contains_key(bot_owner::BOT_OWNER_EXTENSION),
@@ -334,10 +379,10 @@ impl Reader {
         let tasks = call
             .tasks
             .as_ref()
-            .context("reference tool requires a live Native Turn")?;
+            .context("reference tool requires a live execution")?;
         tasks.validate_execution().await?;
-        self.host.native_roots(&[&self.root])?;
-        let grant = turn::active_grants(&call)?;
+        self.host.checked_roots(&[&self.root], self.acp.is_some())?;
+        let grant = self.grants(&call)?;
         let text = any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         let page = self
             .run_authorized(operation, text, &grant, &call.cancellation)
@@ -348,7 +393,7 @@ impl Reader {
             .await?;
         tasks.validate_execution().await?;
         ensure!(
-            turn::active_grants(&call)? == grant,
+            self.grants(&call)? == grant,
             "session reference authorization changed during the read"
         );
         ensure!(
@@ -357,7 +402,43 @@ impl Reader {
         );
         // Last synchronous authorization point: one directory cut with a stable
         // recovery revision, while all checked History identities remain pinned.
-        self.host.revalidate_roots(&self.root, &page.cuts)?;
+        self.host
+            .revalidate_roots(&self.root, self.acp.is_some(), &page.cuts)?;
         Ok(ToolOutput::json(page.value))
+    }
+
+    fn grants(&self, call: &CallContext) -> Result<turn::ActiveGrants> {
+        let Some(acp) = &self.acp else {
+            return turn::active_grants(call);
+        };
+        let resources = acp.host.acp_host_resources()?;
+        let run = resources
+            .session()?
+            .snapshot_with(|state| state.active_run)
+            .1
+            .context("no active ACP prompt")?;
+        let scope = format!("acp:{}:{}", run.instance, run.sequence);
+        ensure!(
+            !resources.cancellation.is_cancelled() && call.turn_id == scope,
+            "expired ACP prompt"
+        );
+        acp.grant
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|grant| grant.turn_id == scope)
+            .cloned()
+            .context("no session references in the current prompt")
+    }
+
+    /// The SDK callback runs only after a replacement has actually displaced its predecessor.
+    pub(super) fn admit(&self, run: pl_acp::session::RunId, cuts: Vec<SessionReferenceCut>) {
+        if let Some(acp) = &self.acp {
+            *acp.grant.lock().unwrap() = (!cuts.is_empty()).then(|| turn::ActiveGrants {
+                turn_id: format!("acp:{}:{}", run.instance, run.sequence),
+                revision: run.sequence,
+                cuts,
+            });
+        }
     }
 }

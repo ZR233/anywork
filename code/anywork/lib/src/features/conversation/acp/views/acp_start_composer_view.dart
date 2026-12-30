@@ -1,4 +1,7 @@
+import 'package:anywork_client/models.dart' show SessionReference;
 import 'package:material_ui/material_ui.dart';
+
+import '../../../../shared/session_reference_widgets.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/composer_action_button.dart';
@@ -13,6 +16,9 @@ class AcpStartComposerView extends StatelessWidget {
     super.key,
     required this.state,
     required this.onDraftChanged,
+    this.referenceProjectNames = const {},
+    this.onSessionReferencesChanged,
+    this.sessionCatalogBuilder,
     required this.onSubmit,
     this.configurationBar,
     this.environmentBar,
@@ -30,6 +36,9 @@ class AcpStartComposerView extends StatelessWidget {
 
   final AcpStartComposerViewState state;
   final ValueChanged<String> onDraftChanged;
+  final Map<String, String> referenceProjectNames;
+  final ValueChanged<List<SessionReference>>? onSessionReferencesChanged;
+  final SessionReferenceCatalogBuilder? sessionCatalogBuilder;
   final VoidCallback onSubmit;
   final Widget? configurationBar;
   final Widget? environmentBar;
@@ -50,6 +59,10 @@ class AcpStartComposerView extends StatelessWidget {
     final editor = ConversationComposer(
       identity: ('acp-start', state.workspaceId),
       text: state.text,
+      sessionCatalogBuilder: sessionCatalogBuilder,
+      sessionReferences: state.sessionReferences,
+      referenceProjectNames: referenceProjectNames,
+      onSessionReferencesChanged: onSessionReferencesChanged,
       inputKey: ValueKey(AcpViewKeyValues.startInput(state.workspaceId)),
       onTextChanged: onDraftChanged,
       onSubmit: state.canCreate ? onSubmit : null,

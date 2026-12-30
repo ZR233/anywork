@@ -1,7 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:anywork_client/models.dart' show SessionReference;
 import 'package:material_ui/material_ui.dart';
+
+import '../../../../shared/session_reference_widgets.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/composer_action_button.dart';
@@ -18,6 +21,9 @@ class AcpConversationComposerView extends StatefulWidget {
     super.key,
     required this.state,
     required this.onDraftChanged,
+    this.referenceProjectNames = const {},
+    this.onSessionReferencesChanged,
+    this.sessionCatalogBuilder,
     required this.onSubmit,
     required this.onInterrupt,
     this.onCancelPreparation,
@@ -33,6 +39,9 @@ class AcpConversationComposerView extends StatefulWidget {
 
   final AcpComposerViewState state;
   final ValueChanged<String> onDraftChanged;
+  final Map<String, String> referenceProjectNames;
+  final ValueChanged<List<SessionReference>>? onSessionReferencesChanged;
+  final SessionReferenceCatalogBuilder? sessionCatalogBuilder;
   final VoidCallback onSubmit;
   final VoidCallback onInterrupt;
   final VoidCallback? onCancelPreparation;
@@ -176,6 +185,11 @@ class _AcpConversationComposerViewState
     final composer = ConversationComposer(
       identity: ('acp-session', state.threadId),
       text: state.draftText,
+      sessionCatalogBuilder: widget.sessionCatalogBuilder,
+      sessionReferences: state.sessionReferences,
+      referenceProjectNames: widget.referenceProjectNames,
+      onSessionReferencesChanged: widget.onSessionReferencesChanged,
+      receiverThreadId: state.threadId,
       inputKey: ValueKey(AcpViewKeyValues.composerInput(state.threadId)),
       onTextChanged: widget.onDraftChanged,
       onSubmit: canSubmit ? widget.onSubmit : null,

@@ -228,6 +228,8 @@ pub(crate) struct AcpResources {
     pub(crate) workspace_id: String,
     pub(super) account_summary: AcpAccountSummary,
     pub(super) protocol_cwd: OnceLock<String>,
+    pub(in crate::studio) references:
+        OnceLock<Arc<crate::studio::runtime::session_references::Reader>>,
     turn_host_states: Arc<StateCell<TurnHostStates>>,
     ready_lsp_languages: StateCell<std::collections::BTreeSet<String>>,
     pub(crate) completion: super::AcpSessionCompletion,
@@ -318,6 +320,7 @@ impl AcpResources {
             workspace_id,
             account_summary,
             protocol_cwd: OnceLock::new(),
+            references: OnceLock::new(),
             turn_host_states: Arc::new(StateCell::new(TurnHostStates::default())),
             ready_lsp_languages: StateCell::new(std::collections::BTreeSet::new()),
             completion,

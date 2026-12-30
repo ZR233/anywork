@@ -853,6 +853,7 @@ impl AcpBusinessOwner {
             crate::studio::runtime::acp_host_mcp::HostMcpServices {
                 config: &self.config,
                 store: &self.store,
+                references: self.factory.desktop_reference_history(),
                 instructions: self.factory.instructions(),
                 bus: self.factory.bus().clone(),
             },

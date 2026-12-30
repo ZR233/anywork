@@ -1,4 +1,5 @@
 import '../../models/attachment_models.dart';
+import '../../models/session_reference_models.dart';
 import '../../models/acp_composer_models.dart';
 import 'acp_business_models.dart';
 
@@ -23,12 +24,15 @@ final class AcpComposerRequest {
     required this.operationId,
     required this.text,
     required Iterable<AttachmentRef> attachments,
+    Iterable<SessionReference> sessionReferences = const [],
     this.expectedActiveRun,
-  }) : attachments = List.unmodifiable(attachments.map((ref) => ref.freeze()));
+  }) : sessionReferences = normalizeSessionReferences(sessionReferences),
+       attachments = List.unmodifiable(attachments.map((ref) => ref.freeze()));
   final AcpSessionTargetView target;
   final String operationId;
   final String text;
   final List<AttachmentRef> attachments;
+  final List<SessionReference> sessionReferences;
 
   /// The observed run to stop atomically before submitting this input.
   final AcpRunIdView? expectedActiveRun;

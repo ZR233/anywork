@@ -81,6 +81,7 @@ abstract class AcpStartComposerViewState with _$AcpStartComposerViewState {
     String? retryInputId,
     @Default(<AcpConfigControlPresentation>[])
     List<AcpConfigControlPresentation> configurationControls,
+    @Default(<SessionReference>[]) List<SessionReference> sessionReferences,
     @Default(<AttachmentRef>[]) List<AttachmentRef> stagedAttachments,
     String? failureMessage,
   }) = _AcpStartComposerViewState;
@@ -92,7 +93,9 @@ abstract class AcpStartComposerViewState with _$AcpStartComposerViewState {
       serviceEnabled &&
       ready &&
       canEditDraft &&
-      (text.trim().isNotEmpty || stagedAttachments.isNotEmpty);
+      (text.trim().isNotEmpty ||
+          stagedAttachments.isNotEmpty ||
+          sessionReferences.isNotEmpty);
 }
 
 enum AcpCapabilityKind {
@@ -234,6 +237,7 @@ sealed class AcpTimelineItemPresentation with _$AcpTimelineItemPresentation {
   const factory AcpTimelineItemPresentation.userMessage({
     required String id,
     required List<AcpContentBlockPresentation> blocks,
+    @Default(<SessionReference>[]) List<SessionReference> sessionReferences,
   }) = AcpTimelineUserMessage;
 
   const factory AcpTimelineItemPresentation.assistantMessage({
@@ -454,6 +458,7 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
 
   const factory AcpComposerViewState({
     required String threadId,
+    @Default(<SessionReference>[]) List<SessionReference> sessionReferences,
     @Default('') String draftText,
     @Default(<AttachmentRef>[]) List<AttachmentRef> attachments,
     @Default(false) bool supportsImagePaste,
@@ -471,7 +476,9 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
   }) = _AcpComposerViewState;
 
   bool get hasSendableInput =>
-      draftText.trim().isNotEmpty || attachments.isNotEmpty;
+      draftText.trim().isNotEmpty ||
+      attachments.isNotEmpty ||
+      sessionReferences.isNotEmpty;
 
   bool get canCancelPreparation => submitting;
 

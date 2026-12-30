@@ -151,6 +151,7 @@ pub struct AcpSubmitComposerRequest {
     pub text: String,
 
     pub attachments: Vec<crate::ComposerAttachmentSource>,
+    pub session_references: Vec<crate::SessionReference>,
     /// The observed SDK run to stop before sending. Omitting it requests idle-only admission.
     pub expected_active_run: Option<AcpRunId>,
 }

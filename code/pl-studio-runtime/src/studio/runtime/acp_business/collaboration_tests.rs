@@ -538,7 +538,7 @@ async fn acp_root_without_native_profile_does_not_publish_evaluate_agent() -> Re
     close_fixture(&fixture, result).await
 }
 
-async fn host(
+pub(super) async fn host(
     fixture: &Fixture,
     native: bool,
 ) -> Result<(SessionRuntime, crate::AgentThreadIdentity, StudioAgentHost)> {
@@ -2417,6 +2417,7 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
         let composer = runtime.acp().prepare_composer(target.clone(), "force-race".into())?;
         let submission = composer.submit_with_expected_run(
             "publish after refused close".into(),
+            Vec::new(),
             Vec::new(),
             Some(crate::AcpRunId { instance: first.run.instance, sequence: first.run.sequence }),
         );

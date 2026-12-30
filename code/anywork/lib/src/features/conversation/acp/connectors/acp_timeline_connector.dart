@@ -1,6 +1,13 @@
 import 'dart:async';
 
 import 'dart:convert';
+
+import 'package:anywork_client/models.dart';
+
+import '../../composer/widgets/session_reference_catalog.dart';
+import '../../../../shared/session_reference_widgets.dart';
+import '../view_models/acp_composer_view_model.dart';
+
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -172,6 +179,10 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
       AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(
         item: item,
         storageScope: row.id,
+        referenceRail:
+            item is AcpTimelineUserMessage && item.sessionReferences.isNotEmpty
+            ? _references(item.sessionReferences)
+            : null,
         userImageBuilder: (filename, payload) => AttachmentImage(
           filename: filename,
           lightboxDecodeLimit: acpImageLightboxDecodeLimit,
@@ -262,6 +273,38 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
       }),
     );
   }
+
+  Widget _references(List<SessionReference> references) => Consumer(
+    builder: (context, ref, _) {
+      final provider = acpComposerViewModelProvider(threadId);
+      final input = ref.watch(provider);
+      final writable =
+          ref.watch(acpChildReadOnlyViewModelProvider(threadId)) == false;
+      return SessionReferenceRail(
+        references: references,
+        projectNames: sessionReferenceProjectNames(context, ref),
+        onOpen: (source) => ref
+            .read(anyworkClientProvider)
+            .directoryCommands
+            .selectThread(source.threadId),
+        onReference:
+            writable && !input.submitting && input.sessionReferences.length < 16
+            ? (source) {
+                final current = ref.read(provider).sessionReferences;
+                if (source.threadId == threadId ||
+                    current.length >= 16 ||
+                    current.any((r) => r.threadId == source.threadId)) {
+                  return;
+                }
+                ref.read(provider.notifier).updateSessionReferences([
+                  ...current,
+                  source,
+                ]);
+              }
+            : null,
+      );
+    },
+  );
 }
 
 class _AcpDecodedImageConnector extends ConsumerWidget {

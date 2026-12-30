@@ -200,3 +200,15 @@ class _ReferencePageState extends ConsumerState<SessionReferenceCatalog> {
     }
   }
 }
+
+Map<String, String> sessionReferenceProjectNames(
+  BuildContext context,
+  WidgetRef ref,
+) => {
+  for (final project
+      in ref.watch(projectStoreProvider).projects?.values ??
+          const <StudioProject>[])
+    project.id: project.isStandalone
+        ? context.l10n.sidebarStandaloneSessions
+        : project.name,
+};

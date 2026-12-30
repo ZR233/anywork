@@ -256,7 +256,9 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 ACP 复用 [15.5](./15-session-storage.md#155-新会话草稿与首次提交) 的本地准备，临时配置探测不能代替正式打开。首建在最终工作目录调用真实 `session/new`，记录返回的远端身份，按模式、模型、推理强度及其他选项的依赖顺序逐项读取、应用和验证用户选择。发布正式关联后才通过原 Composer 提交首条输入。已经发布的正式会话仍持有明确未发的输入；远端创建或输入结果未知时，通过既有身份与回执对账，不能自动重建或重发。
 
-通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。
+通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, sessionReferences, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。
+
+引用按 [14.2.1](./14-runtime-host.md#1421-引用会话的只读工具) 受理，允许仅引用提交。对端只接收引用提示，不内联来源正文。三个只读工具通过既有 Host MCP 的 Lua 目录提供，不新增外部 MCP 入口。授权绑定实际执行的主会话 prompt，待替换输入不提前生效，原执行结束后不得沿用其授权。缺少宿主工具能力或资格时拒绝引用，不降级为文本。外部标准 ABI 不变。
 
 ACP 与 Native 共用[会话附件](./17-studio-storage.md#会话附件)的保存流程。按对端能力和载荷预算优先交付 `Image`、`TextResource` 或 `BlobResource`。需要位置时，可见且获授权的本地工作副本生成一个 `ResourceLink`，其他情况生成一个结构化文本块。有效图片通过 `previewAttachmentId` 关联界面预览，交付内容独立于预览。
 

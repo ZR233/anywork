@@ -69,34 +69,8 @@ class PromptComposerView extends StatelessWidget {
       sessionCatalogBuilder: sessionCatalogBuilder,
       sessionReferences: state.sessionReferences,
       referenceProjectNames: referenceProjectNames,
-      acceptSessionReference: (reference) =>
-          reference.threadId != receiverThreadId &&
-          (state.sessionReferences.any(
-                (r) => r.threadId == reference.threadId,
-              ) ||
-              state.sessionReferences.length < 16),
-      onAddSessionReference: (reference) {
-        if (!state.enabled ||
-            reference.threadId == receiverThreadId ||
-            state.sessionReferences.any(
-              (r) => r.threadId == reference.threadId,
-            ) ||
-            state.sessionReferences.length >= 16) {
-          return;
-        }
-        actions.updateSessionReferences([
-          ...state.sessionReferences,
-          reference,
-        ]);
-      },
-      onRemoveSessionReference: state.enabled
-          ? (reference) {
-              actions.updateSessionReferences([
-                for (final item in state.sessionReferences)
-                  if (item.threadId != reference.threadId) item,
-              ]);
-            }
-          : null,
+      receiverThreadId: receiverThreadId,
+      onSessionReferencesChanged: actions.updateSessionReferences,
       text: state.text,
       inputKey: StudioDriverKeys.composerInput,
       enabled: state.enabled,

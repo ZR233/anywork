@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import '../../composer/widgets/session_reference_catalog.dart';
+import '../../../../presentation/providers/thread_directory_store.dart';
+
 import 'package:anywork_client/models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -144,6 +147,10 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector>
     final state = ref.watch(provider);
     final notifier = ref.read(provider.notifier);
     final isChild = ref.watch(acpChildReadOnlyViewModelProvider(threadId));
+    final workspaceId = ref.watch(
+      threadMetadataStoreProvider(threadId)
+          .select((state) => state.frame?.row?.workspaceId),
+    );
     final session = ref.watch(
       acpConversationStateProvider(threadId).select(
         (value) => switch (value.value) {
@@ -215,6 +222,20 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector>
           leadingEntries: [modeEntry],
         ),
         onDraftChanged: notifier.updateDraft,
+        referenceProjectNames: state.sessionReferences.isEmpty
+            ? const {}
+            : sessionReferenceProjectNames(context, ref),
+        onSessionReferencesChanged: isChild == false
+            ? notifier.updateSessionReferences
+            : null,
+        sessionCatalogBuilder: workspaceId == null
+            ? null
+            : (query, builder) => SessionReferenceCatalog(
+                query: query,
+                workspaceId: workspaceId,
+                threadId: threadId,
+                builder: builder,
+              ),
         onSubmit: () => unawaited(
           ClipboardImageWork.submitAfterPending('thread:$threadId', () async {
             if (mounted && widget.threadId == threadId) {

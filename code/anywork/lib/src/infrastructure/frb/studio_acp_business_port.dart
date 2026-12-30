@@ -280,6 +280,9 @@ final class _FrbAcpPreparedComposer
         () => handle.submitWithExpectedRun(
           text: _request.text,
           attachments: attachments,
+          sessionReferences: _request.sessionReferences
+              .map(_sessionReferenceToFrb)
+              .toList(),
           expectedActiveRun: expectedRun == null
               ? null
               : acp_mapper.acpRunToFrb(expectedRun),

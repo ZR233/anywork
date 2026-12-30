@@ -311,6 +311,7 @@ fn wire__crate__api__studio__handlers__acp_business__BridgeAcpPreparedComposer_s
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeAcpPreparedComposer>>>::sse_decode(&mut deserializer);
 let api_text = <String>::sse_decode(&mut deserializer);
 let api_attachments = <Vec<crate::api::studio::types::attachment::BridgeComposerAttachmentSource>>::sse_decode(&mut deserializer);
+let api_session_references = <Vec<crate::api::studio::types::attachment::BridgeSessionReference>>::sse_decode(&mut deserializer);
 let api_expected_active_run = <Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_decode(&mut deserializer);deserializer.end(); move |context| async move {
                     transform_result_sse::<_, crate::api::studio::types::acp_business::BridgeAcpBusinessError>((move || async move {
                         let mut api_that_guard = None;
@@ -322,7 +323,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::studio::handlers::acp_business::BridgeAcpPreparedComposer::submit_with_expected_run(&*api_that_guard, api_text, api_attachments, api_expected_active_run).await?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::studio::handlers::acp_business::BridgeAcpPreparedComposer::submit_with_expected_run(&*api_that_guard, api_text, api_attachments, api_session_references, api_expected_active_run).await?;   std::result::Result::Ok(output_ok)
                     })().await)
                 } })
 }

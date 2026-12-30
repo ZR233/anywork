@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../../composer/widgets/session_reference_catalog.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -253,7 +255,17 @@ class _AcpStartComposerConnectorState
               accountId: state.accountId!,
             ).push<void>(context)
           : null,
-      onDraftChanged: ref.read(provider.notifier).updateDraft,
+      onDraftChanged: notifier.updateDraft,
+      referenceProjectNames: state.sessionReferences.isEmpty
+          ? const {}
+          : sessionReferenceProjectNames(context, ref),
+      onSessionReferencesChanged: notifier.updateSessionReferences,
+      sessionCatalogBuilder: (query, builder) => SessionReferenceCatalog(
+        query: query,
+        workspaceId: workspaceId,
+        threadId: null,
+        builder: builder,
+      ),
       onSubmit: () => unawaited(
         ClipboardImageWork.submitAfterPending('start:$workspaceId', () async {
           if (mounted && widget.workspaceId == workspaceId) {

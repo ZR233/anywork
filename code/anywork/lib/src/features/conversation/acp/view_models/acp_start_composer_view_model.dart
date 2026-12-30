@@ -44,6 +44,7 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
     final preparation = sessionDraft.preparations[workspaceId];
     return AcpStartComposerViewState(
       workspaceId: workspaceId,
+      sessionReferences: draft.project.sessionReferences,
       text: draft.project.text,
       accountId: accountId,
       serviceName: service?.name,
@@ -71,6 +72,14 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
           ? cache?.failure?.message
           : formatAcpError(failure),
     );
+  }
+
+  void updateSessionReferences(List<SessionReference> references) {
+    ref
+        .read(anyworkClientProvider)
+        .drafts
+        .startDraft
+        .updateSessionReferences(workspaceId, references);
   }
 
   void updateDraft(String text) {

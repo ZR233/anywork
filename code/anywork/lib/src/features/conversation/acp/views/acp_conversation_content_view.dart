@@ -771,6 +771,7 @@ class _SlashCommandQuickCard extends StatelessWidget {
 /// update row).
 class AcpTimelineEntryView extends StatelessWidget {
   const AcpTimelineEntryView({
+    this.referenceRail,
     super.key,
     required this.item,
     this.storageScope,
@@ -784,6 +785,7 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.padding = const EdgeInsets.only(bottom: 12),
   });
 
+  final Widget? referenceRail;
   final AcpTimelineItemPresentation item;
   final String? storageScope;
   final bool Function(String url)? isSafeLink;
@@ -799,6 +801,7 @@ class AcpTimelineEntryView extends StatelessWidget {
   Widget build(BuildContext context) {
     final child = switch (item) {
       final AcpTimelineUserMessage user => _UserMessageBubble(
+        referenceRail: referenceRail,
         item: user,
         userImageBuilder: userImageBuilder,
         submittedImageBuilder: submittedImageBuilder,
@@ -875,7 +878,9 @@ String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
 }
 
 class _UserMessageBubble extends StatelessWidget {
+  final Widget? referenceRail;
   const _UserMessageBubble({
+    this.referenceRail,
     required this.item,
     this.isSafeLink,
     this.onOpenLink,
@@ -896,7 +901,7 @@ class _UserMessageBubble extends StatelessWidget {
     final copyText = _plainCopyText(item.blocks);
     final images = <AttachmentImage>[];
     final files = <Widget>[];
-    final body = <Widget>[];
+    final body = <Widget>[?referenceRail];
     for (final (index, block) in item.blocks.indexed) {
       final id = '${item.id}:$index';
       final image = acpUserAttachmentImage(

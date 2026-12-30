@@ -755,6 +755,7 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
       AcpTimelineItemPresentation.userMessage(
         id: itemId,
         blocks: mapAcpMessageBlocks(item, itemId: itemId),
+        sessionReferences: item.sessionReferences,
       ),
     AcpConversationMessageItem(:final parts) => _mapMessagePart(
       parts[partIndex],

@@ -71,9 +71,8 @@ class ConversationComposer extends StatelessWidget {
     this.sessionReferences = const [],
     this.referenceProjectNames = const {},
     this.sessionCatalogBuilder,
-    this.onAddSessionReference,
-    this.onRemoveSessionReference,
-    this.acceptSessionReference,
+    this.receiverThreadId,
+    this.onSessionReferencesChanged,
     super.key,
   });
 
@@ -86,9 +85,32 @@ class ConversationComposer extends StatelessWidget {
   final List<SessionReference> sessionReferences;
   final Map<String, String> referenceProjectNames;
   final SessionReferenceCatalogBuilder? sessionCatalogBuilder;
-  final ValueChanged<SessionReference>? onAddSessionReference;
-  final ValueChanged<SessionReference>? onRemoveSessionReference;
-  final bool Function(SessionReference)? acceptSessionReference;
+  final String? receiverThreadId;
+  final ValueChanged<List<SessionReference>>? onSessionReferencesChanged;
+
+  bool acceptSessionReference(SessionReference reference) =>
+      enabled &&
+      onSessionReferencesChanged != null &&
+      reference.threadId != receiverThreadId &&
+      (sessionReferences.length < 16 ||
+          sessionReferences.any((item) => item.threadId == reference.threadId));
+
+  void addSessionReference(SessionReference reference) {
+    if (!acceptSessionReference(reference) ||
+        sessionReferences.any((item) => item.threadId == reference.threadId)) {
+      return;
+    }
+    onSessionReferencesChanged!([...sessionReferences, reference]);
+  }
+
+  void removeSessionReference(SessionReference reference) {
+    if (!enabled) return;
+    onSessionReferencesChanged?.call([
+      for (final item in sessionReferences)
+        if (item.threadId != reference.threadId) item,
+    ]);
+  }
+
   final String text;
   final Key inputKey;
   final ValueChanged<String> onTextChanged;
@@ -324,7 +346,9 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
       onChanged: _composer.onTextChanged,
       catalogBuilder: _composer.skillCatalogBuilder,
       sessionCatalogBuilder: _composer.sessionCatalogBuilder,
-      onSessionSelected: _composer.onAddSessionReference,
+      onSessionSelected: _composer.onSessionReferencesChanged == null
+          ? null
+          : _composer.addSessionReference,
       acceptSessionReference: _composer.acceptSessionReference,
       child: buildEditor(),
     );
@@ -370,7 +394,11 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
             references: _composer.sessionReferences,
             projectNames: _composer.referenceProjectNames,
             animateAdditions: true,
-            onRemove: _composer.onRemoveSessionReference,
+            onRemove:
+                _composer.enabled &&
+                    _composer.onSessionReferencesChanged != null
+                ? _composer.removeSessionReference
+                : null,
           ),
           if (_composer.sessionReferences.length >= 16)
             Text(
@@ -387,20 +415,19 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         ],
       ),
     );
-    final frame = _composer.onAddSessionReference == null
+    final frame = _composer.onSessionReferencesChanged == null
         ? buildFrame()
         : DragTarget<SessionReference>(
             key: const ValueKey('session-reference-drop-target'),
             onWillAcceptWithDetails: (details) =>
                 _composer.enabled &&
-                (_composer.acceptSessionReference?.call(details.data) ?? false),
+                (_composer.acceptSessionReference(details.data)),
             onAcceptWithDetails: (details) {
               if (!_composer.enabled ||
-                  !(_composer.acceptSessionReference?.call(details.data) ??
-                      false)) {
+                  !(_composer.acceptSessionReference(details.data))) {
                 return;
               }
-              _composer.onAddSessionReference!(details.data);
+              _composer.addSessionReference(details.data);
               setState(() => _referenceDropRevision++);
               _focusNode.requestFocus();
             },

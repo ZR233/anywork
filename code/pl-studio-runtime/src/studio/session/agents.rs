@@ -190,6 +190,15 @@ impl StudioAgentHost {
         self.validate_instance()
     }
 
+    pub(in crate::studio) fn acp_reference_reader(
+        &self,
+    ) -> Option<Arc<crate::studio::runtime::session_references::Reader>> {
+        let AgentHostResources::Acp(resources) = &self.resources else {
+            return None;
+        };
+        resources.upgrade()?.references.get().cloned()
+    }
+
     pub(in crate::studio) fn acp_host_resources(
         &self,
     ) -> Result<Arc<crate::studio::runtime::acp_business::AcpResources>, ControlError> {

@@ -277,6 +277,27 @@ final class _Harness {
 }
 
 void main() {
+  const source = SessionReference(
+    threadId: 'native-source',
+    title: 'Synthetic source',
+    workspaceId: 'other',
+  );
+
+  test(
+    'ACP root accepts a references-only draft without a Native owner',
+    () async {
+      final h = _Harness();
+      await h.open();
+      final composer = await h.composer();
+      composer.updateSessionReferences([source, source]);
+      expect(composer.state.sessionReferences, [source]);
+      await composer.submit();
+      expect(h.submissions.single.text, isEmpty);
+      expect(h.submissions.single.sessionReferences, [source]);
+      expect(composer.state.sessionReferences, isEmpty);
+    },
+  );
+
   test('ACP preparing without active run cancels the frozen id and keeps the editable draft', () async {
     final h = _Harness(ready: false);
     await h.sessions.openConversation(
@@ -1525,7 +1546,9 @@ void main() {
     final h = _Harness();
     final start = h.repository.startDraft;
     await start.open('workspace');
+    start.updateSessionReferences('workspace', [source]);
     start.setAcpService('workspace', 'account');
+    start.updateSessionReferences('workspace', [source, source]);
     start.setAcpConfig(
       const AcpConfigId('references'),
       const AcpBooleanConfigValueView(true),
@@ -1544,6 +1567,7 @@ void main() {
     final draft = h.transport.storedDraft!;
     final backend = draft.edit.backend as AcpSessionDraftBackend;
     expect(draft.edit.project.workspaceMode, ThreadWorkspaceMode.worktree);
+    expect(draft.edit.project.sessionReferences, [source]);
     expect(
       backend.selections[const AcpConfigId('references')],
       const AcpBooleanConfigValueView(true),
@@ -1562,6 +1586,9 @@ void main() {
     );
     expect(await submitting, isTrue);
     expect(h.repository.composer(request.threadId).state.draft, 'frozen input');
+    expect(h.repository.composer(request.threadId).state.sessionReferences, [
+      source,
+    ]);
     expect(h.submissions, isEmpty);
   });
 

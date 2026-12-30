@@ -188,6 +188,7 @@ abstract class RustLibApi extends BaseApi {
     required BridgeAcpPreparedComposer that,
     required String text,
     required List<BridgeComposerAttachmentSource> attachments,
+    required List<BridgeSessionReference> sessionReferences,
     BridgeAcpRunId? expectedActiveRun,
   });
 
@@ -1726,6 +1727,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required BridgeAcpPreparedComposer that,
     required String text,
     required List<BridgeComposerAttachmentSource> attachments,
+    required List<BridgeSessionReference> sessionReferences,
     BridgeAcpRunId? expectedActiveRun,
   }) {
     return handler.executeNormal(
@@ -1739,6 +1741,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(text, serializer);
           sse_encode_list_bridge_composer_attachment_source(
             attachments,
+            serializer,
+          );
+          sse_encode_list_bridge_session_reference(
+            sessionReferences,
             serializer,
           );
           sse_encode_opt_box_autoadd_bridge_acp_run_id(
@@ -1758,7 +1764,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         ),
         constMeta:
             kCrateApiStudioHandlersAcpBusinessBridgeAcpPreparedComposerSubmitWithExpectedRunConstMeta,
-        argValues: [that, text, attachments, expectedActiveRun],
+        argValues: [
+          that,
+          text,
+          attachments,
+          sessionReferences,
+          expectedActiveRun,
+        ],
         apiImpl: this,
       ),
     );
@@ -1768,7 +1780,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiStudioHandlersAcpBusinessBridgeAcpPreparedComposerSubmitWithExpectedRunConstMeta =>
       const TaskConstMeta(
         debugName: "BridgeAcpPreparedComposer_submit_with_expected_run",
-        argNames: ["that", "text", "attachments", "expectedActiveRun"],
+        argNames: [
+          "that",
+          "text",
+          "attachments",
+          "sessionReferences",
+          "expectedActiveRun",
+        ],
       );
 
   @override
@@ -73529,12 +73547,14 @@ class BridgeAcpPreparedComposerImpl extends RustOpaque
   Future<BridgeAcpComposerReceipt> submitWithExpectedRun({
     required String text,
     required List<BridgeComposerAttachmentSource> attachments,
+    required List<BridgeSessionReference> sessionReferences,
     BridgeAcpRunId? expectedActiveRun,
   }) => RustLib.instance.api
       .crateApiStudioHandlersAcpBusinessBridgeAcpPreparedComposerSubmitWithExpectedRun(
         that: this,
         text: text,
         attachments: attachments,
+        sessionReferences: sessionReferences,
         expectedActiveRun: expectedActiveRun,
       );
 }

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart'
     show
+        SessionReference,
         AgentMemberProjection,
         AttachmentRef,
         AttachmentSource,
@@ -429,6 +430,47 @@ void main() {
     expect(owner.state.sendPending, isFalse);
   });
 
+  test(
+    'only admitted first input projects session reference metadata',
+    () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final client = AcpSessionClient(port: _port(source));
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+      final block = AcpTextContentView(
+        text: 'Session references',
+        meta: AcpJsonObject({
+          'anywork.dev/sessionReferences': AcpJsonArray([
+            AcpJsonObject({
+              'threadId': const AcpJsonString('origin'),
+              'workspaceId': const AcpJsonString('project'),
+              'title': const AcpJsonString('source'),
+            }),
+          ]),
+        }),
+      );
+      _push(
+        source,
+        _page([
+          for (var index = 0; index < 2; index++)
+            AcpMessageEntryChangeView(
+              index: index,
+              part: 0,
+              kind: AcpEntryKindView.user,
+              operationId: index == 0 ? 'local' : null,
+              chunks: [AcpContentChunkView(content: block)],
+            ),
+        ]),
+      );
+      await owner.source.waitFor((state) => state.content.length == 2);
+      final rows = owner.state.content.whereType<AcpConversationMessageItem>();
+      expect(rows.first.sessionReferences.single.threadId, 'origin');
+      expect(rows.first.submittedContent, isEmpty);
+      expect(rows.last.sessionReferences, isEmpty);
+      expect(rows.last.submittedContent, isNull);
+    },
+  );
+
   test('a rejected compatibility send cannot disturb the in-flight Composer echo association', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final gate = Completer<AcpComposerReceipt>();
@@ -440,6 +482,22 @@ void main() {
       'in-flight',
       'composer body',
       const [],
+      sessionReferences: const [
+        SessionReference(
+          threadId: 'origin',
+          title: 'source',
+          workspaceId: 'project',
+        ),
+      ],
+    );
+    expect(
+      owner.state.content
+          .whereType<AcpConversationMessageItem>()
+          .single
+          .sessionReferences
+          .single
+          .threadId,
+      'origin',
     );
     await expectLater(
       owner.send(const [AcpTextContentView(text: 'rejected')]),
@@ -474,6 +532,7 @@ void main() {
         .whereType<AcpConversationMessageItem>()
         .single;
     expect(row.operationId, 'in-flight');
+    expect(row.sessionReferences.single.threadId, 'origin');
     expect(row.chunks, hasLength(1));
     expect(
       (row.submittedContent!.single as AcpTextContentView).text,

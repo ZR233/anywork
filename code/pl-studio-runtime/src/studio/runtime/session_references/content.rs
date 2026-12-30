@@ -376,7 +376,8 @@ impl Reader {
         cut: &SessionReferenceCut,
         cancel: &CancellationToken,
     ) -> Result<(HistoryReader, FileResourceStore)> {
-        self.host.revalidate_roots(&self.root, &[cut])?;
+        self.host
+            .revalidate_roots(&self.root, self.acp.is_some(), &[cut])?;
         let unavailable = |_| anyhow::anyhow!("referenced session history is unavailable");
         let files = self
             .host

@@ -265,11 +265,11 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   @override
   void updateSessionReferences(List<SessionReference> references) {
     if (_closed || _dependencies.isClosed) return;
-    final session = _dependencies.conversations.session(threadId).state;
-    if (references.isNotEmpty &&
-        (session.directoryRow?.backend is! NativeAgentBackendView ||
-            !_member(session.directoryRow).canSubmit)) {
-      throw StateError('Only Native root sessions accept session references');
+    final row =
+        _metadata?.state.value.frame?.row ??
+        _dependencies.conversations.session(threadId).state.directoryRow;
+    if (references.isNotEmpty && !_member(row).canSubmit) {
+      throw StateError('Only writable root sessions accept session references');
     }
     apply(state.updateSessionReferences(references));
     if (state.draft.isEmpty &&
@@ -532,6 +532,10 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       final input = entry.value;
       if (input.stamp == inputStamp ||
           (input.text == text &&
+              listEquals(
+                input.referenceIds,
+                state.sessionReferences.map((item) => item.threadId).toList(),
+              ) &&
               input.attachmentIds.length == attachments.length &&
               input.attachmentIds.indexed.every(
                 (slot) => slot.$2 == attachments[slot.$1].id,
@@ -671,6 +675,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     AcpSessionTargetView? dispatchedTarget;
     final frozenStamp = stamp;
     final generation = _generation;
+    final references = state.sessionReferences;
     final text = state.draft;
     final attachments = ComposerSubmission.freezeAttachments(state.attachments);
     try {
@@ -703,6 +708,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
           SubmittingComposerThreadState(
             draft: state.draft,
             attachments: state.attachments,
+            sessionReferences: state.sessionReferences,
             submissionRevision: state.submissionRevision + 1,
             attachmentGeneration: state.attachmentGeneration,
             inputId: operationId.value,
@@ -734,7 +740,12 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         }
         dispatchedTarget = target;
         _acpDispatchOwner = owner;
-        await owner.submitComposer(operationId.value, text, attachments);
+        await owner.submitComposer(
+          operationId.value,
+          text,
+          attachments,
+          sessionReferences: references,
+        );
       }
       accepted = true;
       clear = !_closed && stamp == frozenStamp && _generation == generation;
@@ -743,6 +754,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
           ComposerThreadState.idle(
             draft: clear ? '' : state.draft,
             attachments: clear ? const [] : state.attachments,
+            sessionReferences: clear ? const [] : state.sessionReferences,
             submissionRevision: state.submissionRevision,
             attachmentGeneration: state.attachmentGeneration,
           ),
@@ -759,6 +771,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         _acpRetryGuards[key] = _AcpRetryGuard(
           stamp: frozenStamp,
           text: text,
+          referenceIds: List.unmodifiable(
+            references.map((item) => item.threadId),
+          ),
           attachmentIds: List.unmodifiable(attachments.map((item) => item.id)),
         );
       }
@@ -768,6 +783,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
               ? ComposerThreadState.idle(
                   draft: state.draft,
                   attachments: state.attachments,
+                  sessionReferences: state.sessionReferences,
                   submissionRevision: state.submissionRevision,
                   attachmentGeneration: state.attachmentGeneration,
                 )
@@ -775,6 +791,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
                   error: error,
                   draft: state.draft,
                   attachments: state.attachments,
+                  sessionReferences: state.sessionReferences,
                   submissionRevision: state.submissionRevision,
                   attachmentGeneration: state.attachmentGeneration,
                   inputId: operationId?.value,
@@ -1243,8 +1260,10 @@ final class _AcpRetryGuard {
     required this.stamp,
     required this.text,
     required this.attachmentIds,
+    required this.referenceIds,
   });
 
+  final List<String> referenceIds;
   final DraftStamp stamp;
   final String text;
   final List<String> attachmentIds;

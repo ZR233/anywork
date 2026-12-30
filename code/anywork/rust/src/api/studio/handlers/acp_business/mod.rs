@@ -105,6 +105,7 @@ impl BridgeAcpPreparedComposer {
         &self,
         text: String,
         attachments: Vec<BridgeComposerAttachmentSource>,
+        session_references: Vec<BridgeSessionReference>,
         expected_active_run: Option<BridgeAcpRunId>,
     ) -> Result<BridgeAcpComposerReceipt, BridgeAcpBusinessError> {
         let receipt = self
@@ -112,6 +113,7 @@ impl BridgeAcpPreparedComposer {
             .submit_with_expected_run(
                 text,
                 attachments.into_iter().map(Into::into).collect(),
+                session_references.into_iter().map(Into::into).collect(),
                 expected_active_run.map(Into::into),
             )
             .await

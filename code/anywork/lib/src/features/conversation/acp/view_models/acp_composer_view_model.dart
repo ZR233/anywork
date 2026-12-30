@@ -111,6 +111,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
     final interruptTarget = _interruptIdentity(state?.interruptTarget);
     return AcpComposerViewState(
       threadId: threadId,
+      sessionReferences: draft.sessionReferences,
       draftText: draft.draft,
       attachments: draft.attachments,
       supportsImagePaste: canAttach,
@@ -134,6 +135,14 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       blocker: blocker,
       draftError: draftErrorAlreadyPresented ? null : draft.error,
     );
+  }
+
+  void updateSessionReferences(List<SessionReference> references) {
+    ref
+        .read(anyworkClientProvider)
+        .drafts
+        .composer(threadId)
+        .updateSessionReferences(references);
   }
 
   void updateDraft(String text) {
