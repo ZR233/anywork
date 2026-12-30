@@ -305,16 +305,22 @@ AgentWorkspaceView? conversationWorkspace(
   if (!needsOpen) {
     session = ref.watch(threadSessionStoreProvider(threadId));
   }
-  final metadata = ref.watch(threadMetadataStoreProvider(threadId)).frame;
+  final directory = ref.watch(threadMetadataStoreProvider(threadId));
+  if (directory.closed || directory.isLoading || directory.error != null) {
+    return null;
+  }
+  final metadata = directory.frame;
   final row = metadata?.row;
-  if (row == null) return null;
+  if (row == null || row.threadId != threadId) return null;
   final rootThreadId = metadata?.rootThreadId;
-  final root = row.isRootRow
+  final root = projectThreadMember(threadId, directoryRow: row).isRoot
       ? row
       : rootThreadId == null
       ? null
       : ref.watch(threadMetadataStoreProvider(rootThreadId)).frame?.row;
-  if (root == null) return null;
+  if (root == null || !root.isRootRow || root.sessionId != row.sessionId) {
+    return null;
+  }
   if (row.backend is! NativeAgentBackendView) {
     throw StateError(
       'Native workspace projection cannot consume an ACP session',
@@ -342,9 +348,6 @@ AgentWorkspaceView? conversationWorkspace(
       session?.interactions ?? const [],
     ),
     composer: const ComposerThreadState.idle(),
-    composerMode: row.isChildRow
-        ? AgentComposerMode.runtimeDriven
-        : AgentComposerMode.editable,
     accounts: ref.watch(modelSelectionAccountsProvider),
     modeModelRoutes: canonical?.modeModelRoutes ?? const [],
     roles: canonical?.roles ?? const [],

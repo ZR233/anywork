@@ -160,6 +160,8 @@ void _expectClosedChild(WidgetTester tester) {
   final l10n = tester.element(finder).l10n;
   expect(find.text(l10n.composerAgentReadOnlyTitle), findsOneWidget);
   expect(find.text(l10n.acpStatusObservationEnded), findsOneWidget);
+  expect(find.text(l10n.acpClosedHistoryTitle), findsOneWidget);
+  expect(find.text(l10n.acpClosedHistoryUnavailable), findsOneWidget);
   expect(find.text(l10n.acpNoticeErrorTitle), findsNothing);
   expect(find.byKey(const ValueKey('acp-reconnect-button')), findsNothing);
 }

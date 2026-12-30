@@ -1,16 +1,22 @@
 //! Product-owned relationship checks and descendant shutdown over generic Thread handles.
 
+mod delivery;
+mod dispatch;
 mod fork;
+mod members;
 
-use super::delegation_models::{SelectionAccount, acp_choices};
+use delivery::Delivery;
+use dispatch::DispatchTarget;
+pub(super) use dispatch::{dispatch_capabilities, shared_builtin};
+
+use super::delegation_models::acp_choices;
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
-use crate::config::{AcpDefinitionEntry, AcpDefinitionsSnapshot, AgentProfileCatalog};
+use crate::config::{AcpDefinitionEntry, AcpDefinitionsSnapshot};
 use crate::session::AgentRuntime;
-use crate::studio::runtime::acp_business::{AcpBusinessOwner, AcpResources};
+use crate::studio::runtime::acp_business::{AcpBusinessOwner, AcpChildOpen, AcpResources};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
-    thread::{ThreadLifecycle, input::InputState, task::TaskStatus},
     tool::opaque::Registration,
 };
 use pl_tool::collaboration::control::{
@@ -18,7 +24,7 @@ use pl_tool::collaboration::control::{
     ControlError, SpawnReceipt,
 };
 use pl_tool::collaboration::thread::{
-    AcpSessionConfig, AcpSessionConfigValue, AgentControlHost, AgentMessage, AgentSpawn,
+    AgentControlHost, AgentMessage, AgentSessionOption, AgentSessionOptionValue, AgentSpawn,
     AgentSpawnProfile,
 };
 #[cfg(test)]
@@ -40,58 +46,6 @@ pub(crate) struct StudioAgentHost {
     child_preparation_gate: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
-/// This namespace is outside the saved Profile ID grammar.
-const AUTOMATIC_ACP_PROFILE_PREFIX: &str = "automatic-acp:";
-
-/// The host owns both the declaration and the connection revision; tool inputs
-/// never mint entries.
-fn append_automatic_acp_profiles(
-    catalog: &mut AgentProfileCatalog,
-    accounts: &AcpDefinitionsSnapshot,
-) -> BTreeMap<String, u64> {
-    let mut revisions = BTreeMap::new();
-    for entry in accounts
-        .definitions
-        .values()
-        .filter(|entry| entry.definition.enabled)
-    {
-        let account = &entry.definition;
-        let id = format!("{AUTOMATIC_ACP_PROFILE_PREFIX}{}", account.id);
-        // The saved grammar already prevents collisions with users. Keep the
-        // guard for future builtin IDs too, including builtin root definitions.
-        if catalog
-            .profiles
-            .iter()
-            .any(|profile| profile.definition.definition_id == id)
-            || crate::agent::definition::is_root_definition_id(&id)
-        {
-            tracing::error!(profile_id = %id, "automatic ACP profile identity collides");
-            continue;
-        }
-        let content_hash =
-            crate::canonical_content_hash(format!("{id}:{}", account.display_name).as_bytes());
-        catalog.profiles.push(crate::AgentProfile {
-            definition: crate::protocol::AgentDefinitionSnapshot {
-                definition_id: id.clone(),
-                display_name: account.display_name.clone(),
-                description: "由宿主派生的 ACP 执行入口，必须显式提供 modelSelection。".into(),
-                when_to_use: "选定该账号的模型后，派发普通 directory 任务。".into(),
-                source: "studio-automatic-acp".into(),
-                revision: content_hash.clone(),
-                content_hash,
-            },
-            binding: crate::AgentBinding::Acp(crate::protocol::AcpAgentConfig {
-                account_id: account.id.clone(),
-            }),
-            system: true,
-            enabled: true,
-            workspace_mode: crate::AgentWorkspaceMode::Directory,
-        });
-        revisions.insert(id, entry.connection_revision);
-    }
-    revisions
-}
-
 #[derive(Debug, Clone)]
 enum AgentHostResources {
     Native(Weak<crate::session::NativeResources>),
@@ -99,6 +53,13 @@ enum AgentHostResources {
 }
 
 impl StudioAgentHost {
+    pub(super) fn backend_kind(&self) -> crate::AgentBackendKind {
+        match &self.resources {
+            AgentHostResources::Native(_) => crate::AgentBackendKind::Native,
+            AgentHostResources::Acp(_) => crate::AgentBackendKind::Acp,
+        }
+    }
+
     /// Hold this host's spawns after admission/reservation but before preparation.
     /// Dropping the guard also releases the worker if the test fails or unwinds.
     #[cfg(all(test, target_os = "linux"))]
@@ -112,17 +73,6 @@ impl StudioAgentHost {
         hold
     }
 
-    fn receipt_wake(
-        &self,
-        lease: &super::wake_leases::ChildWakeGuard,
-    ) -> Option<any_agent::thread::WakeTicket> {
-        if self.selection.mode == pl_protocol::DelegationMode::Automatic {
-            lease.ticket.clone()
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn delegation(&self) -> crate::DelegationSettings {
         self.selection
     }
@@ -131,40 +81,49 @@ impl StudioAgentHost {
         if self.identity.parent_agent_id.is_some() {
             return Vec::new();
         }
-        self.catalog
-            .profiles
-            .iter()
+        self.eligible_profiles()
             .map(|profile| AgentSpawnProfile {
                 profile_id: profile.definition.definition_id.clone(),
-                backend: profile.binding.backend(),
+                capabilities: self.role_capabilities(profile, profile.binding.backend()),
                 workspace_mode: profile.workspace_mode,
-                requires_model_selection: self
-                    .automatic_acp
-                    .contains_key(&profile.definition.definition_id),
             })
             .collect()
     }
 
-    /// ACP Program regeneration refreshes only host-derived entries. Saved
-    /// presets and their original physical instance remain frozen as before.
+    pub(super) fn eligible_profiles(&self) -> impl Iterator<Item = &crate::AgentProfile> {
+        let parent = self.backend_kind();
+        self.catalog.profiles.iter().filter(move |profile| {
+            super::delegation_models::RoleAccounts::for_profile(profile, parent).is_some()
+        })
+    }
+
+    pub(super) fn role_capabilities(
+        &self,
+        profile: &crate::AgentProfile,
+        backend: crate::AgentBackendKind,
+    ) -> pl_tool::collaboration::thread::AgentSpawnCapabilities {
+        dispatch_capabilities(profile, backend, self.selection.mode, self.backend_kind())
+    }
+
+    /// ACP Program regeneration refreshes the frozen account revisions.
+    /// Saved presets and their original physical instance remain frozen.
     pub(crate) fn with_latest_automatic_acp(
         mut self,
         config: &crate::config::ConfigRuntime,
     ) -> Result<Self, crate::config::ConfigRuntimeError> {
         if self.admits_automatic_acp() {
-            config
-                .with_acp_snapshot(|_, accounts| self.replace_automatic_acp_profiles(accounts))?;
+            config.with_acp_snapshot(|_, accounts| self.freeze_automatic_accounts(accounts))?;
         }
         Ok(self)
     }
 
-    fn replace_automatic_acp_profiles(&mut self, accounts: &AcpDefinitionsSnapshot) {
-        self.catalog.profiles.retain(|profile| {
-            !self
-                .automatic_acp
-                .contains_key(&profile.definition.definition_id)
-        });
-        self.automatic_acp = append_automatic_acp_profiles(&mut self.catalog, accounts);
+    fn freeze_automatic_accounts(&mut self, accounts: &AcpDefinitionsSnapshot) {
+        self.automatic_acp = accounts
+            .definitions
+            .values()
+            .filter(|entry| entry.definition.enabled)
+            .map(|entry| (entry.definition.id.clone(), entry.connection_revision))
+            .collect();
     }
 
     fn admits_automatic_acp(&self) -> bool {
@@ -231,40 +190,13 @@ impl StudioAgentHost {
         self.validate_instance()
     }
 
-    async fn bind_accepted_run(&self, run_ref: &str) -> Result<(), ControlError> {
-        // The Core Owner only trusts bindings made by this authorized dispatch path, not
-        // arbitrary strings supplied by MCP clients or mentioned in an incoming report.
+    pub(in crate::studio) fn acp_reference_reader(
+        &self,
+    ) -> Option<Arc<crate::studio::runtime::session_references::Reader>> {
         let AgentHostResources::Acp(resources) = &self.resources else {
-            return Ok(());
+            return None;
         };
-        let resources = resources.upgrade().ok_or(ControlError::Closed)?;
-        let owner = resources.program_owner.get().ok_or(ControlError::Closed)?;
-        owner
-            .bind_wake_key(run_ref.to_owned())
-            .await
-            .map_err(ControlError::service)?;
-        tracing::trace!(
-            target: "pl_studio_runtime::acp_host_call_evidence",
-            record_json = %serde_json::json!({
-                "kind": "acp_wait_fact",
-                "version": 1,
-                "fact": "childAccepted",
-                "callerAgentId": self.identity.agent_id.as_str(),
-                "runtimeInstance": resources.instance,
-                "runRef": run_ref,
-            }),
-            "acp_wait_fact"
-        );
-        Ok(())
-    }
-
-    /// Observation is a separate parent-side action, never a rollback of a child input.
-    async fn observe_accepted_run(&self, run_ref: &str) -> Option<String> {
-        let error = self.bind_accepted_run(run_ref).await.err()?;
-        tracing::warn!(run_ref, %error, "accepted child run could not be registered for observation");
-        Some(format!(
-            "Task accepted; parent observation registration failed: {error}. Do not replay."
-        ))
+        resources.upgrade()?.references.get().cloned()
     }
 
     pub(in crate::studio) fn acp_host_resources(
@@ -382,117 +314,6 @@ fn control_directory(
         .map(|services| &*services.events)
 }
 
-/// Lists one in-flight tree member that holds capacity but has no published Thread snapshot.
-/// The row carries identity plus the explicit preparing lifecycle; no model or run-state facts
-/// are invented. Members whose parent is outside the tree are skipped.
-fn push_preparing_row(
-    state: &State,
-    root: &str,
-    rows: &mut std::collections::BTreeMap<String, serde_json::Value>,
-    id: &str,
-    parent: Option<&str>,
-) -> Result<(), ControlError> {
-    let Some(parent) = parent else {
-        return Ok(());
-    };
-    if state
-        .session
-        .control_ancestry(control_directory(state), parent)?
-        .last()
-        .is_some_and(|id| id == root)
-    {
-        let identity = state
-            .session
-            .members
-            .get(id)
-            .map(|entry| entry.identity().clone())
-            .or_else(|| {
-                state
-                    .session
-                    .activation
-                    .pending_activation(id)
-                    .map(|activation| activation.agent.clone())
-            })
-            .or_else(|| {
-                state.host.agent_services.as_ref().and_then(|services| {
-                    services
-                        .events
-                        .agent_execution_identity(id)
-                        .map(|(identity, _, _)| identity)
-                })
-            });
-        // New Native spawns explicitly allocate their member identity together with this
-        // reservation. Cold members instead retain the committed directory identity above.
-        let member = identity
-            .as_ref()
-            .map_or(id, |identity| identity.agent_id.as_str());
-        let parent = state
-            .session
-            .members
-            .get(parent)
-            .ok_or_else(|| ControlError::Missing(parent.into()))?
-            .identity()
-            .agent_id
-            .as_str();
-        rows.insert(
-            id.to_owned(),
-            serde_json::json!({"id":member, "parentId":parent, "lifecycle":{"kind":"preparing"}}),
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn agent_row(
-    id: &str,
-    parent: Option<&str>,
-    snapshot: &any_agent::thread::ThreadSnapshot,
-) -> anyhow::Result<serde_json::Value> {
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct AgentRow<'a> {
-        id: &'a str,
-        backend: pl_protocol::AgentBackendKind,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        parent_id: Option<&'a str>,
-        lifecycle: &'a any_agent::thread::ThreadLifecycle,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        frozen_model: Option<crate::NewThreadModelRoute>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        delegation_mode: Option<crate::DelegationMode>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        delegation_preference: Option<crate::DelegationPreference>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        last_turn: Option<&'a any_agent::thread::TurnRecord>,
-        pending_inputs: usize,
-        running_tasks: usize,
-    }
-
-    let model = crate::studio::model_route::saved_profile(snapshot)?
-        .map(|(profile, _)| crate::studio::delegation::profile_model(&profile));
-    let delegation = crate::studio::delegation::saved(snapshot)?;
-    let row = AgentRow {
-        id,
-        backend: pl_protocol::AgentBackendKind::Native,
-        parent_id: parent,
-        lifecycle: &snapshot.lifecycle,
-        frozen_model: model,
-        delegation_mode: delegation.map(|value| value.mode),
-        delegation_preference: delegation.map(|value| value.preference),
-        last_turn: snapshot.turns.last(),
-        pending_inputs: snapshot
-            .inputs
-            .iter()
-            .filter(|input| input.state == InputState::Pending)
-            .count(),
-        running_tasks: snapshot
-            .tasks
-            .values()
-            .filter(|task| task.status == TaskStatus::Running)
-            .count(),
-    };
-    Ok(serde_json::to_value(row)?)
-}
-
 fn assigned_workspace(
     snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> Result<Option<crate::AgentWorkspaceAssignmentSnapshot>, ThreadAssemblyError> {
@@ -590,7 +411,7 @@ async fn settle_child_preparation<T>(
 
 async fn configure_acp_child(
     session: &pl_acp::session::Session,
-    options: Vec<AcpSessionConfig>,
+    options: Vec<AgentSessionOption>,
     automatic: bool,
     agy: bool,
 ) -> Result<Vec<crate::studio::DraftAcpSelection>, AcpConfigurationFailure> {
@@ -609,12 +430,12 @@ async fn configure_acp_child(
             Some(model) if ids.len() == 1 && ids[0] == model.id => {}
             None if ids.is_empty() => {}
             Some(_) => {
-                return Err(AcpConfigurationFailure::Declaration(acp_selection_error(
+                return Err(AcpConfigurationFailure::Declaration(selection_error(
                     "ACP model option changed since discovery",
                 )));
             }
             None => {
-                return Err(acp_selection_error("This ACP account requires modelSelection").into());
+                return Err(selection_error("This ACP account requires modelSelection").into());
             }
         }
     }
@@ -622,12 +443,12 @@ async fn configure_acp_child(
     let mut options = options.into_iter().peekable();
     while let Some(option) = options.next() {
         let value = match option.value {
-            AcpSessionConfigValue::Select(value) => {
+            AgentSessionOptionValue::Select(value) => {
                 crate::acp_schema::SessionConfigOptionValue::ValueId {
                     value: value.into(),
                 }
             }
-            AcpSessionConfigValue::Boolean(value) => {
+            AgentSessionOptionValue::Boolean(value) => {
                 crate::acp_schema::SessionConfigOptionValue::Boolean { value }
             }
         };
@@ -654,7 +475,7 @@ async fn configure_acp_child(
         }
         let snapshot = session.snapshot().await.map_err(ControlError::service)?;
         if !acp_config_matches(&snapshot, &option.id, &value) {
-            return Err(AcpConfigurationFailure::Declaration(acp_selection_error(
+            return Err(AcpConfigurationFailure::Declaration(selection_error(
                 "ACP child configuration readback differs from the request",
             )));
         }
@@ -675,7 +496,7 @@ async fn configure_acp_child(
             .iter()
             .any(|(id, value)| !acp_config_matches(&snapshot, id, value))
         {
-            return Err(AcpConfigurationFailure::Declaration(acp_selection_error(
+            return Err(AcpConfigurationFailure::Declaration(selection_error(
                 "later ACP child options changed an explicit selection; message not submitted",
             )));
         }
@@ -728,7 +549,7 @@ fn verify_acp_effort_declaration(
         (Some(id), Some(option)) if option.id.to_string() == id && options.next().is_none() => {
             Ok(())
         }
-        _ => Err(AcpConfigurationFailure::Declaration(acp_selection_error(
+        _ => Err(AcpConfigurationFailure::Declaration(selection_error(
             "ACP model effort declaration changed since discovery",
         ))),
     }
@@ -756,7 +577,7 @@ fn acp_quota_error() -> crate::StudioError {
     )
 }
 
-fn acp_selection_error(message: &'static str) -> ControlError {
+fn selection_error(message: &'static str) -> ControlError {
     ControlError::service(std::io::Error::other(message))
 }
 
@@ -765,7 +586,7 @@ async fn resolve_acp_selection(
     config: &crate::config::ConfigRuntime,
     entry: &AcpDefinitionEntry,
     selection: &crate::NewThreadModelRoute,
-) -> anyhow::Result<(Vec<AcpSessionConfig>, AcpSelectionObservation)> {
+) -> anyhow::Result<(Vec<AgentSessionOption>, AcpSelectionObservation)> {
     if business
         .account_runtime()
         .quota_blocked(&entry.definition.id, &selection.model_id)
@@ -783,16 +604,16 @@ async fn resolve_acp_selection(
     {
         return Err(acp_quota_error().into());
     }
-    let mut options = vec![AcpSessionConfig {
+    let mut options = vec![AgentSessionOption {
         id: choice.model_config_id,
-        value: AcpSessionConfigValue::Select(choice.model_id),
+        value: AgentSessionOptionValue::Select(choice.model_id),
     }];
     match (&selection.effort, choice.effort_config_id) {
         (None, _) if choice.reasoning_efforts.is_empty() => {}
         (Some(value), Some(id)) if choice.reasoning_efforts.contains(value) => {
-            options.push(AcpSessionConfig {
+            options.push(AgentSessionOption {
                 id,
-                value: AcpSessionConfigValue::Select(value.clone()),
+                value: AgentSessionOptionValue::Select(value.clone()),
             });
         }
         _ => anyhow::bail!("effort must match a declared option for this ACP model"),
@@ -817,7 +638,7 @@ struct AcpSelectionObservation {
 struct InitialAcpConfiguration<'a> {
     business: &'a AcpBusinessOwner,
     resources: Arc<AcpResources>,
-    options: Vec<AcpSessionConfig>,
+    options: Vec<AgentSessionOption>,
     observation: Option<AcpSelectionObservation>,
     automatic: bool,
     agy: bool,
@@ -854,181 +675,6 @@ fn acp_config_matches(
 }
 
 impl StudioAgentHost {
-    fn admit_acp_spawn<'a>(
-        &self,
-        services: &'a super::owner::StudioSessionOwner,
-        declared: &crate::AgentProfile,
-        request: &AgentSpawn,
-    ) -> Result<SpawnAdmission<'a>, ControlError> {
-        if request.parallel {
-            return Err(ControlError::service(std::io::Error::other(
-                "ACP target forbids parallel=true",
-            )));
-        }
-        if request.writable_paths.is_some()
-            || request.review_target_agent_id.is_some()
-            || request.review_feedback.is_some()
-        {
-            return Err(ControlError::service(std::io::Error::other(
-                "ACP target forbids writablePaths and structured review",
-            )));
-        }
-        let crate::AgentBinding::Acp(binding) = &declared.binding else {
-            unreachable!("selected only for a frozen ACP profile");
-        };
-        let mode = self.selection.mode;
-        if let Some(selection) = &request.model_selection {
-            if mode != crate::DelegationMode::Automatic {
-                return Err(acp_selection_error(
-                    "fixed Profile delegation forbids modelSelection",
-                ));
-            }
-            if SelectionAccount::parse(&selection.account_id)
-                != Some(SelectionAccount::Acp(&binding.account_id))
-            {
-                return Err(acp_selection_error(
-                    "modelSelection must use the ACP Profile's bound account",
-                ));
-            }
-        }
-        let profile = if let Some(revision) = self.automatic_acp.get(&request.profile_id) {
-            if mode != crate::DelegationMode::Automatic || request.model_selection.is_none() {
-                return Err(acp_selection_error(
-                    "automatic ACP entry requires explicit modelSelection",
-                ));
-            }
-            let entry = services
-                .config
-                .with_acp_snapshot(|_, accounts| {
-                    accounts
-                        .definitions
-                        .get(&binding.account_id)
-                        .filter(|entry| {
-                            entry.definition.enabled && entry.connection_revision == *revision
-                        })
-                        .cloned()
-                })
-                .map_err(ControlError::service)?
-                .ok_or_else(|| {
-                    acp_selection_error(
-                        "ACP account changed since this dispatch catalog was published",
-                    )
-                })?;
-            (declared.clone(), entry)
-        } else {
-            services
-                .config
-                .resolve_acp_child_profile(&request.profile_id)
-                .map_err(ControlError::service)?
-        };
-        if profile.0.workspace_mode == crate::AgentWorkspaceMode::Review {
-            return Err(acp_selection_error(
-                "ACP target supports ordinary tasks only",
-            ));
-        }
-        if binding.account_id != profile.1.definition.id
-            || declared.workspace_mode != profile.0.workspace_mode
-        {
-            return Err(acp_selection_error(
-                "ACP profile changed since this dispatch catalog was published",
-            ));
-        }
-        let business = services.acp_business.as_ref().ok_or(ControlError::Closed)?;
-        let quota_model_id = request
-            .model_selection
-            .as_ref()
-            .map_or("", |selection| selection.model_id.as_str());
-        if business
-            .account_runtime()
-            .quota_blocked(&profile.1.definition.id, quota_model_id)
-        {
-            return Err(ControlError::service(acp_quota_error()));
-        }
-        Ok(SpawnAdmission::Acp {
-            business,
-            profile: Box::new(profile),
-        })
-    }
-
-    async fn submit_acp_child(
-        &self,
-        owner: &SessionRuntime,
-        context: &AgentCallContext,
-        id: &str,
-        configuration: &mut InitialAcpConfiguration<'_>,
-        request: AgentSpawn,
-    ) -> Result<AcceptedRun, ControlError> {
-        let resources = &configuration.resources;
-        let session = resources
-            .session()
-            .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
-        // No parent/child permit while waiting on the peer. The original driver owns
-        // accepted config RPCs. Once a durable write starts, join it before returning.
-        let configured = tokio::select! { biased;
-            () = context.cancellation.cancelled() => return Err(ControlError::Closed),
-            () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
-            result = configure_acp_child(
-                session, std::mem::take(&mut configuration.options),
-                configuration.automatic, configuration.agy,
-            ) => result,
-        };
-        let selections = match configured {
-            Ok(selections) => selections,
-            Err(AcpConfigurationFailure::Operation(error)) => return Err(error),
-            Err(AcpConfigurationFailure::Declaration(error)) => {
-                if let Some(observation) = &configuration.observation {
-                    configuration
-                        .business
-                        .account_runtime()
-                        .expire_initial_configuration(
-                            &observation.account_id,
-                            observation.connection_revision,
-                            observation.observation_id,
-                        )
-                        .await;
-                }
-                return Err(error);
-            }
-        };
-        if !selections.is_empty() {
-            configuration
-                .business
-                .record_child_config(id, resources, selections)
-                .await
-                .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
-        }
-        let _operation = tokio::select! { biased;
-            () = context.cancellation.cancelled() => return Err(ControlError::Closed),
-            () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
-            permit = owner.agent_operation(id) => permit,
-        };
-        owner
-            .ensure_agent_admission_open(id)
-            .map_err(ControlError::service)?;
-        Self::ensure_archive_execution_admission(owner, id).await?;
-        let caller = self.caller(context)?;
-        if context.cancellation.is_cancelled() || resources.cancellation.is_cancelled() {
-            return Err(ControlError::Closed);
-        }
-        let lease = owner.acquire_child_wake_lease(&caller, id);
-        let run = resources
-            .submit_collaboration_prompt(
-                vec![crate::acp_schema::ContentBlock::Text(
-                    pl_acp::session::schema::TextContent::new(request.message),
-                )],
-                true,
-                &context.cancellation,
-            )
-            .await
-            .map_err(ControlError::service)?;
-        lease.bind_acp_run(super::wake_leases::acp_run_key(run));
-        Ok(AcceptedRun {
-            run_ref: super::run_ref::acp(&resources.generation, run.instance, run.sequence),
-            sequence: None,
-            receipt_wake: None,
-        })
-    }
-
     async fn ensure_archive_execution_admission(
         owner: &SessionRuntime,
         id: &str,
@@ -1114,96 +760,27 @@ impl StudioAgentHost {
             .map_err(ControlError::service)?;
         let delegation = self.selection;
         let automatic = delegation.mode == crate::DelegationMode::Automatic;
-        if automatic && request.acp_config.is_some() {
-            return Err(acp_selection_error(
-                "automatic delegation forbids acpConfig; use modelSelection",
-            ));
-        }
         let factory = owner
             .child_factory(&context)
             .map_err(ControlError::service)?;
-        let declared = self
-            .catalog
-            .profiles
-            .iter()
-            .find(|profile| profile.definition.definition_id == request.profile_id);
-        if declared.is_none()
-            && (automatic || request.profile_id.starts_with(AUTOMATIC_ACP_PROFILE_PREFIX))
-        {
-            return Err(ControlError::service(std::io::Error::other(format!(
-                "profileId is not available in this dispatch catalog: {}",
-                request.profile_id
-            ))));
-        }
-        if request.handoff.forks_context()
-            && !(matches!(self.resources, AgentHostResources::Native(_))
-                && declared.is_some_and(|profile| {
-                    matches!(profile.binding, crate::AgentBinding::Native(_))
-                        && matches!(
-                            profile.workspace_mode,
-                            crate::AgentWorkspaceMode::Directory
-                                | crate::AgentWorkspaceMode::Unrestricted
-                        )
-                }))
-        {
-            return Err(ControlError::service(ThreadAssemblyError::ContextFork(
-                "requires a native parent and a native shared-directory child",
-            )));
-        }
-        if matches!(self.resources, AgentHostResources::Acp(_))
-            && (request.review_target_agent_id.is_some()
-                || request.review_feedback.is_some()
-                || declared.is_some_and(|profile| {
-                    profile.workspace_mode == crate::AgentWorkspaceMode::Review
-                }))
-        {
-            return Err(ControlError::service(
-                ThreadAssemblyError::UnsupportedBackend {
-                    backend: crate::AgentBackendKind::Acp,
-                },
-            ));
-        }
         let services = owner.0.state().host.agent_services.clone();
-        let admission = if let Some(declared) = declared
-            && matches!(declared.binding, crate::AgentBinding::Acp(_))
-        {
-            if direct.is_some() {
-                return Err(acp_selection_error(
-                    "agent_once requires its Native explorer profile",
-                ));
-            }
-            self.admit_acp_spawn(
+        let admission = match self.resolve_spawn_role(&mut request, direct.is_some())? {
+            DispatchTarget::Native => SpawnAdmission::Native(
+                factory
+                    .admit(
+                        &request.profile_id,
+                        delegation,
+                        request.model_selection.clone(),
+                    )
+                    .await
+                    .map_err(ControlError::service)?,
+            ),
+            DispatchTarget::External { profile, account } => self.admit_acp_spawn(
                 services.as_deref().ok_or(ControlError::Closed)?,
-                declared,
+                profile,
+                account,
                 &request,
-            )?
-        } else {
-            if automatic && let Some(selection) = &mut request.model_selection {
-                let Some(SelectionAccount::Native(account_id)) =
-                    SelectionAccount::parse(&selection.account_id)
-                else {
-                    return Err(acp_selection_error(
-                        "modelSelection account does not support this profile",
-                    ));
-                };
-                selection.account_id = account_id.to_owned();
-            }
-            // The fixed-mode executable catalog can omit profiles. Resolve the
-            // target before attributing an ACP configuration error to Native.
-            let native = factory
-                .admit(
-                    &request.profile_id,
-                    delegation,
-                    request.model_selection.clone(),
-                )
-                .await
-                .map_err(ControlError::service)?;
-            if request.acp_config.is_some() {
-                return Err(acp_selection_error(
-                    "Native targets reject ACP session configuration",
-                ));
-            }
-            SpawnAdmission::Native(native)
+            )?,
         };
         if request.handoff.forks_context()
             && let Some(route) = &request.model_selection
@@ -1302,18 +879,21 @@ impl StudioAgentHost {
                             }
                         }
                     } else {
-                        (request.acp_config.take().unwrap_or_default(), None)
+                        (request.session_options.take().unwrap_or_default(), None)
                     };
                     let opened = business
                         .open_child(
                             &owner,
                             &child_request,
                             &profile,
-                            entry.definition,
-                            observation
-                                .as_ref()
-                                .map(|observed| observed.connection_revision),
-                            !options.is_empty(),
+                            AcpChildOpen {
+                                definition: entry.definition,
+                                expected_connection_revision: observation
+                                    .as_ref()
+                                    .map(|observed| observed.connection_revision),
+                                has_explicit_config: !options.is_empty(),
+                                direct_report: direct,
+                            },
                         )
                         .await
                         .map_err(|error| ThreadAssemblyError::Resource {
@@ -1459,42 +1039,18 @@ impl StudioAgentHost {
                         .await
                 }
                 PublishedChild::Native { child, options, .. } => {
-                    let message = any_agent::thread::inbox::ThreadMessage {
-                        kind: any_agent::context::AgentMessageKind::Task,
-                        id: format!("initial:{}:{}", caller.len(), context.call_id),
-                        source_id: format!("agent:{caller}"),
-                        payload: OpaquePayload::text(request.message.clone()),
-                        context: vec![ContextContent::Text {
-                            text: Arc::from(request.message),
-                        }],
-                    };
-                    let lease = owner.acquire_child_wake_lease(&caller, id);
-                    let receipt_wake = self.receipt_wake(&lease);
-                    let sequence = match owner.adjudicate_message(id, &message) {
-                        DeliveryDisposition::Receipt(sequence) => sequence,
-                        DeliveryDisposition::New => {
-                            owner
-                                .prepare_input_admission(id, child)
-                                .await
-                                .map_err(ControlError::service)?;
-                            child
-                                .send_message_and_continue(message, *options)
-                                .await
-                                .map_err(ThreadAssemblyError::from)
-                                .map_err(ControlError::service)?
-                        }
-                        DeliveryDisposition::Conflict => {
-                            return Err(ControlError::service(
-                                ThreadAssemblyError::MessageConflict(message.id),
-                            ));
-                        }
-                    };
-                    lease.bind_native_message(sequence);
-                    Ok(AcceptedRun {
-                        run_ref: super::run_ref::native(id, sequence),
-                        sequence: Some(sequence),
-                        receipt_wake,
-                    })
+                    self.deliver(
+                        &owner,
+                        id,
+                        request.message,
+                        Delivery::Native {
+                            child,
+                            options: *options,
+                            kind: any_agent::context::AgentMessageKind::Task,
+                            message_id: format!("initial:{}:{}", caller.len(), context.call_id),
+                        },
+                    )
+                    .await
                 }
             }
         }
@@ -1516,6 +1072,79 @@ impl StudioAgentHost {
             receipt,
             message_error,
         })
+    }
+
+    async fn submit_acp_child(
+        &self,
+        owner: &SessionRuntime,
+        context: &AgentCallContext,
+        id: &str,
+        configuration: &mut InitialAcpConfiguration<'_>,
+        request: AgentSpawn,
+    ) -> Result<AcceptedRun, ControlError> {
+        let resources = &configuration.resources;
+        let session = resources
+            .session()
+            .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+        // No parent/child permit while waiting on the peer. The original driver owns
+        // accepted config RPCs. Once a durable write starts, join it before returning.
+        let configured = tokio::select! { biased;
+            () = context.cancellation.cancelled() => return Err(ControlError::Closed),
+            () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
+            result = configure_acp_child(
+                session, std::mem::take(&mut configuration.options),
+                configuration.automatic, configuration.agy,
+            ) => result,
+        };
+        let selections = match configured {
+            Ok(selections) => selections,
+            Err(AcpConfigurationFailure::Operation(error)) => return Err(error),
+            Err(AcpConfigurationFailure::Declaration(error)) => {
+                if let Some(observation) = &configuration.observation {
+                    configuration
+                        .business
+                        .account_runtime()
+                        .expire_initial_configuration(
+                            &observation.account_id,
+                            observation.connection_revision,
+                            observation.observation_id,
+                        )
+                        .await;
+                }
+                return Err(error);
+            }
+        };
+        if !selections.is_empty() {
+            configuration
+                .business
+                .record_child_config(id, resources, selections)
+                .await
+                .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+        }
+        let _operation = tokio::select! { biased;
+            () = context.cancellation.cancelled() => return Err(ControlError::Closed),
+            () = resources.cancellation.cancelled() => return Err(ControlError::Closed),
+            permit = owner.agent_operation(id) => permit,
+        };
+        owner
+            .ensure_agent_admission_open(id)
+            .map_err(ControlError::service)?;
+        Self::ensure_archive_execution_admission(owner, id).await?;
+        self.caller(context)?;
+        if context.cancellation.is_cancelled() || resources.cancellation.is_cancelled() {
+            return Err(ControlError::Closed);
+        }
+        self.deliver(
+            owner,
+            id,
+            request.message,
+            Delivery::Acp {
+                resources,
+                context,
+                initial: true,
+            },
+        )
+        .await
     }
 }
 
@@ -1567,65 +1196,45 @@ impl AgentControlHost for StudioAgentHost {
     async fn send(
         &self,
         context: AgentCallContext,
-        mut message: AgentMessage,
+        message: AgentMessage,
     ) -> Result<AgentSendResult, ControlError> {
         let caller_id = self.caller(&context)?;
         let caller = caller_id.as_str();
-        let target_agent = message.target.clone();
-        let identity = {
-            let owner = self.owner()?;
+        let owner = self.owner()?;
+        let target_agent = message.target;
+        let (identity, backend) = {
             let state = owner.0.state();
             state.session.direct_message_target(
                 control_directory(&state),
                 &self.identity,
-                &context.caller,
-                &message.target,
+                &target_agent,
             )?
         };
-        message.target = identity.thread_id.to_string();
-        let owner = self.owner()?;
-        if caller == message.target {
-            return Err(ControlError::Relationship {
-                caller: caller.into(),
-                target: target_agent,
-            });
-        }
+        let target_id = identity.thread_id.as_str();
         // Serialize activation registration with close; ACP protocol IO is joined
         // outside these gates and the same physical caller/target must still qualify.
         let caller_operation = owner.agent_operation(caller).await;
         self.validate_instance()?;
         Self::ensure_archive_execution_admission(&owner, caller).await?;
-        Self::ensure_archive_execution_admission(&owner, &message.target).await?;
+        Self::ensure_archive_execution_admission(&owner, target_id).await?;
         let services = owner.0.state().host.agent_services.clone();
         if let Some(services) = &services {
             services
                 .product
-                .authorize(caller, &message.target)
+                .authorize(caller, target_id)
                 .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
         }
-        if owner.direct_report_child(&message.target).is_some() {
+        if owner.direct_report_child(target_id).is_some() {
             return Err(ControlError::service(std::io::Error::other(
                 "one-shot explorers cannot accept follow-up messages",
             )));
         }
-        let acp_target = services.as_ref().is_some_and(|services| {
-            services
-                .events
-                .agent_execution_identity(&message.target)
-                .is_some_and(|(_, binding, _)| matches!(binding, crate::AgentBinding::Acp(_)))
-        }) || owner
-            .0
-            .state()
-            .session
-            .members
-            .get(&message.target)
-            .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)));
-        if acp_target {
-            let operation = owner.agent_operation(&message.target).await;
+        let accepted = if backend == crate::AgentBackendKind::Acp {
+            let operation = owner.agent_operation(target_id).await;
             let services = services.as_ref().ok_or(ControlError::Closed)?;
             let business = services.acp_business.as_ref().ok_or(ControlError::Closed)?;
             let resources = business
-                .begin_child_activation(&owner, caller, &message.target)
+                .begin_child_activation(&owner, caller, target_id)
                 .await
                 .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
             drop(operation);
@@ -1636,123 +1245,100 @@ impl AgentControlHost for StudioAgentHost {
                 .await
                 .map_err(ControlError::service)?;
             let caller_operation = owner.agent_operation(caller).await;
-            let operation = owner.agent_operation(&message.target).await;
+            let operation = owner.agent_operation(target_id).await;
             self.caller(&context)?;
             owner
-                .ensure_agent_admission_open(&message.target)
+                .ensure_agent_admission_open(target_id)
                 .map_err(ControlError::service)?;
             owner
-                .acp_resources(&message.target, &target_agent, resources.instance)
+                .acp_resources(target_id, &target_agent, resources.instance)
                 .map_err(ControlError::service)?;
-            Self::ensure_archive_execution_admission(&owner, &message.target).await?;
-            let content = vec![crate::acp_schema::ContentBlock::Text(
-                pl_acp::session::schema::TextContent::new(message.message),
-            )];
-            let lease = owner.acquire_child_wake_lease(caller, &message.target);
-            let run = resources
-                .submit_collaboration_prompt(content, false, &context.cancellation)
-                .await
-                .map_err(ControlError::service)?;
-            lease.bind_acp_run(super::wake_leases::acp_run_key(run));
-            let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
+            Self::ensure_archive_execution_admission(&owner, target_id).await?;
+            let accepted = self
+                .deliver(
+                    &owner,
+                    target_id,
+                    message.message,
+                    Delivery::Acp {
+                        resources: &resources,
+                        context: &context,
+                        initial: false,
+                    },
+                )
+                .await?;
             drop(operation);
             drop(caller_operation);
-            let observation_error = self.observe_accepted_run(&run_ref).await;
-            return Ok(AgentSendResult {
-                receipt_wake: None,
-                target: target_agent,
-                message_id: message.id,
-                sequence: None,
-                run_ref,
-                observation_error,
-            });
-        }
-        if owner.thread(&message.target).is_none() {
-            let services = owner.0.state().host.agent_services.clone();
-            if let Some(services) = services {
+            accepted
+        } else {
+            if owner.thread(target_id).is_none()
+                && let Some(services) = &services
+            {
                 services
-                    .activate_child(&owner, caller, &message.target)
+                    .activate_child(&owner, caller, target_id)
                     .await
                     .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
             }
-        }
-        let operation = owner.agent_operation(&message.target).await;
-        owner
-            .ensure_agent_admission_open(&message.target)
-            .map_err(ControlError::service)?;
-        let (target, options) = {
-            let state = owner.0.state();
-            if state.session.close.closing {
-                return Err(ControlError::Closed);
-            }
-            state
-                .session
-                .require_descendant(control_directory(&state), caller, &message.target)?;
-            let entry = state
-                .session
-                .members
-                .get(&message.target)
-                .filter(|entry| {
-                    entry.native().is_ok_and(|native| {
-                        native.ready
-                            && state.session.members.membership_parent(entry) == Some(caller)
+            let operation = owner.agent_operation(target_id).await;
+            owner
+                .ensure_agent_admission_open(target_id)
+                .map_err(ControlError::service)?;
+            let (target, options) = {
+                let state = owner.0.state();
+                if state.session.close.closing {
+                    return Err(ControlError::Closed);
+                }
+                state
+                    .session
+                    .require_descendant(control_directory(&state), caller, target_id)?;
+                let entry = state
+                    .session
+                    .members
+                    .get(target_id)
+                    .filter(|entry| {
+                        entry.native().is_ok_and(|native| {
+                            native.ready
+                                && entry.identity() == &identity
+                                && state.session.members.membership_parent(entry) == Some(caller)
+                        })
                     })
-                })
-                .ok_or_else(|| ControlError::Relationship {
-                    caller: caller.into(),
-                    target: message.target.clone(),
-                })?;
-            (
-                entry
-                    .native()
-                    .map_err(|_| ControlError::Closed)?
-                    .thread
-                    .clone(),
-                entry.native().map_err(|_| ControlError::Closed)?.execution,
-            )
+                    .ok_or_else(|| ControlError::Relationship {
+                        caller: caller.into(),
+                        target: target_id.into(),
+                    })?;
+                (
+                    entry
+                        .native()
+                        .map_err(|_| ControlError::Closed)?
+                        .thread
+                        .clone(),
+                    entry.native().map_err(|_| ControlError::Closed)?.execution,
+                )
+            };
+            let accepted = self
+                .deliver(
+                    &owner,
+                    target_id,
+                    message.message,
+                    Delivery::Native {
+                        child: &target,
+                        options,
+                        kind: any_agent::context::AgentMessageKind::Report,
+                        message_id: message.id.clone(),
+                    },
+                )
+                .await?;
+            drop(operation);
+            drop(caller_operation);
+            accepted
         };
-        let delivery = any_agent::thread::inbox::ThreadMessage {
-            kind: any_agent::context::AgentMessageKind::Report,
-            id: message.id.clone(),
-            source_id: format!("agent:{caller}"),
-            payload: OpaquePayload::text(message.message.clone()),
-            context: vec![ContextContent::Text {
-                text: Arc::from(message.message),
-            }],
-        };
-        // Admission uses the current owner, never a saved identity index.
-        let lease = owner.acquire_child_wake_lease(caller, &message.target);
-        let sequence = match owner.adjudicate_message(&message.target, &delivery) {
-            DeliveryDisposition::Receipt(sequence) => sequence,
-            DeliveryDisposition::New => {
-                owner
-                    .prepare_input_admission(&message.target, &target)
-                    .await
-                    .map_err(ControlError::service)?;
-                target
-                    .send_message_and_continue(delivery, options)
-                    .await
-                    .map_err(ThreadAssemblyError::from)
-                    .map_err(ControlError::service)?
-            }
-            DeliveryDisposition::Conflict => {
-                return Err(ControlError::service(ThreadAssemblyError::MessageConflict(
-                    message.id.clone(),
-                )));
-            }
-        };
-        let receipt_wake = self.receipt_wake(&lease);
-        lease.bind_native_message(sequence);
-        let run_ref = super::run_ref::native(&message.target, sequence);
-        drop(operation);
-        drop(caller_operation);
-        let observation_error = self.observe_accepted_run(&run_ref).await;
+        // Observation belongs to the parent; release both member gates first.
+        let observation_error = self.observe_accepted_run(&accepted.run_ref).await;
         Ok(AgentSendResult {
-            receipt_wake,
+            receipt_wake: accepted.receipt_wake,
             target: target_agent,
             message_id: message.id,
-            sequence: Some(sequence),
-            run_ref,
+            sequence: accepted.sequence,
+            run_ref: accepted.run_ref,
             observation_error,
         })
     }
@@ -1761,141 +1347,7 @@ impl AgentControlHost for StudioAgentHost {
         &self,
         context: AgentCallContext,
     ) -> Result<Vec<serde_json::Value>, ControlError> {
-        let caller_id = self.caller(&context)?;
-        let caller = caller_id.as_str();
-        let owner = self.owner()?;
-        let mut acp_members = Vec::new();
-        let mut rows = {
-            let state = owner.0.state();
-            if state.session.close.closing {
-                return Err(ControlError::Closed);
-            }
-            if !state
-                .session
-                .members
-                .get(caller)
-                .is_some_and(|entry| entry.is_open())
-            {
-                return Err(ControlError::Missing(caller.into()));
-            }
-            let path = state
-                .session
-                .control_ancestry(control_directory(&state), caller)?;
-            let root = path.last().ok_or(ControlError::Ancestry)?;
-            // A complete listing also covers in-flight members: reserved spawns and cold
-            // activations that already hold tree capacity but are not published yet. They carry
-            // no Thread snapshot, so only identity and the explicit preparing fact are projected.
-            let mut rows = std::collections::BTreeMap::new();
-            for (id, child) in state.session.unpublished_children() {
-                push_preparing_row(&state, root, &mut rows, id, Some(child.parent.as_str()))?;
-            }
-            for (id, preparation) in state.session.activation.preparations() {
-                push_preparing_row(
-                    &state,
-                    root,
-                    &mut rows,
-                    id,
-                    preparation.parent_id.as_deref(),
-                )?;
-            }
-            for (id, entry) in state.session.members.iter() {
-                if state
-                    .session
-                    .control_ancestry(control_directory(&state), id)?
-                    .last()
-                    != Some(root)
-                {
-                    continue;
-                }
-                let native = match &entry.runtime {
-                    crate::session::AgentRuntime::Native(native) => native,
-                    crate::session::AgentRuntime::Acp(acp) => {
-                        // Publication and preparation release can straddle this snapshot.
-                        // The resident owns the row, even if its SDK snapshot later fails.
-                        rows.remove(id);
-                        acp_members.push((entry.identity().clone(), acp.clone()));
-                        continue;
-                    }
-                };
-                let snapshot = native.thread.snapshot();
-                if !native.ready && snapshot.lifecycle == ThreadLifecycle::Open {
-                    if !rows.contains_key(id) {
-                        push_preparing_row(
-                            &state,
-                            root,
-                            &mut rows,
-                            id,
-                            state.session.members.membership_parent(entry),
-                        )?;
-                    }
-                    continue;
-                }
-                rows.insert(
-                    id.to_owned(),
-                    agent_row(
-                        entry.identity().agent_id.as_str(),
-                        entry
-                            .identity()
-                            .parent_agent_id
-                            .as_ref()
-                            .map(crate::AgentId::as_str),
-                        &snapshot,
-                    )
-                    .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?,
-                );
-            }
-            rows.into_values().collect::<Vec<_>>()
-        };
-        for (identity, resources) in acp_members {
-            let mut row = serde_json::json!({
-                "id": identity.agent_id, "backend": "acp",
-                "hostMcp": resources.host_mcp_status().await,
-            });
-            if let Some(parent_id) = identity.parent_agent_id {
-                row["parentId"] = serde_json::json!(parent_id);
-            }
-            if let Some(error) = resources.delivery_error() {
-                row["deliveryError"] = serde_json::json!(error);
-            }
-            match resources.session() {
-                Ok(session) => match session.snapshot().await {
-                    Ok(snapshot) => {
-                        row["lifecycle"] = serde_json::json!({"kind": if snapshot.closing {"closing"} else {"open"}});
-                        if let Some(run) = snapshot.active_run {
-                            row["activeRun"] = serde_json::json!({"instance": run.instance, "sequence": run.sequence});
-                        }
-                        if let Some(completed) = snapshot.last_completed {
-                            let result = match completed.result {
-                                Ok(response) => serde_json::json!({"ok": response}),
-                                Err(error) => serde_json::json!({"error": error}),
-                            };
-                            row["lastCompleted"] = serde_json::json!({
-                                "run":{"instance":completed.run.instance,"sequence":completed.run.sequence},
-                                "completionSequence":completed.completion_sequence,
-                                "result":result,"summary":completed.summary,"truncated":completed.truncated,
-                            });
-                        }
-                    }
-                    Err(error) => row["snapshotError"] = error.to_string().into(),
-                },
-                Err(error) => row["snapshotError"] = error.to_string().into(),
-            }
-            rows.push(row);
-        }
-        let services = owner.0.state().host.agent_services.clone();
-        if let Some(services) = services {
-            let loaded = rows
-                .iter()
-                .filter_map(|row| row["id"].as_str().map(str::to_owned))
-                .collect();
-            rows.extend(
-                services
-                    .saved_agents(caller, &loaded)
-                    .await
-                    .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?,
-            );
-        }
-        Ok(rows)
+        self.list_members(&context).await
     }
 
     async fn interrupt(
@@ -1914,43 +1366,36 @@ impl AgentControlHost for StudioAgentHost {
         owner
             .ensure_agent_admission_open(target)
             .map_err(ControlError::service)?;
-        let acp = {
+        use pl_studio_session::session_state::InterruptTarget;
+        let exact = {
             let state = owner.0.state();
             state
                 .session
-                .acp_interrupt_target(control_directory(&state), caller, target)?
+                .interrupt_target(control_directory(&state), caller, target)?
         };
-        if let Some(acp) = acp {
-            let session = acp
-                .session()
-                .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
-            let run = session
-                .snapshot()
-                .await
-                .map_err(ControlError::service)?
-                .active_run
-                .ok_or_else(|| ControlError::StaleExecution(target.into()))?;
-            acp.interrupt_run(run)
-                .await
-                .map_err(ControlError::service)?;
-            return Ok(AgentInterruptResult {
-                target: target_agent,
-                execution_id: format!("{}:{}", run.instance, run.sequence),
-                interrupted: true,
-            });
-        }
-        // The parent stops exactly the execution it observed, through the same precise stop the user
-        // interfaces use. A superseded identity fails instead of cancelling whatever runs now.
-        let (thread, execution_id) = {
-            let state = owner.0.state();
-            state
-                .session
-                .native_interrupt_target(control_directory(&state), caller, target)?
+        let (execution_id, interrupted) = match exact {
+            InterruptTarget::Native {
+                thread,
+                execution_id,
+            } => {
+                let interrupted = thread
+                    .interrupt_execution(execution_id.clone())
+                    .await
+                    .map_err(ControlError::service)?;
+                (execution_id, interrupted)
+            }
+            InterruptTarget::Acp(acp) => {
+                let (_, activity) = acp
+                    .collaboration_snapshot()
+                    .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+                let run = AcpResources::interrupt_target(&activity)
+                    .ok_or_else(|| ControlError::StaleExecution(target.into()))?;
+                acp.interrupt_run(run)
+                    .await
+                    .map_err(ControlError::service)?;
+                (format!("{}:{}", run.instance, run.sequence), true)
+            }
         };
-        let interrupted = thread
-            .interrupt_execution(execution_id.clone())
-            .await
-            .map_err(ControlError::service)?;
         Ok(AgentInterruptResult {
             target: target_agent,
             execution_id,

@@ -21,8 +21,8 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         ..Default::default()
     };
     let catalog = crate::config::test_instructions();
-    let root_text = instruction_base(&catalog, &config, &root, ".", None, None);
-    let child_text = instruction_base(&catalog, &config, &child, ".", None, None);
+    let root_text = instruction_base(&catalog, &config, &root, "planner", ".", None, None);
+    let child_text = instruction_base(&catalog, &config, &child, "custom", ".", None, None);
     let root_role = "你是主智能体，担任架构师和项目负责人";
     assert!(root_text.contains(root_role));
     assert!(!child_text.contains(root_role));
@@ -68,6 +68,7 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         &catalog,
         &config,
         &root,
+        "planner",
         ".",
         Some(&skills),
         Some(automatic),
@@ -78,6 +79,7 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         &catalog,
         &config,
         &root,
+        "planner",
         ".",
         Some(&skills),
         Some(Default::default()),
@@ -93,6 +95,7 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         &catalog,
         &Default::default(),
         &child,
+        "custom",
         ".",
         Some(&skills),
         None,

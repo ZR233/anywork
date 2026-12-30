@@ -1,8 +1,9 @@
 //! Real spawn/assembly/retained-disposal interleavings; only the physical factory is a fixture.
 use super::*;
+use any_agent::thread::ThreadLifecycle;
 use any_agent::tool::{ToolOutput, opaque::ToolError};
 
-fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
+pub(super) fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
     let state = owner.0.state();
     let entry = state.session.members.get(id).expect("member");
     StudioAgentHost {
@@ -11,7 +12,7 @@ fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
         resources: AgentHostResources::Native(Arc::downgrade(
             &entry.native().unwrap().attachment.resources,
         )),
-        catalog: Default::default(),
+        catalog: test_roles(),
         automatic_acp: Default::default(),
         #[cfg(all(test, target_os = "linux"))]
         child_preparation_gate: None,
@@ -19,6 +20,34 @@ fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
             .unwrap()
             .unwrap_or_default(),
     }
+}
+
+fn test_roles() -> crate::config::AgentProfileCatalog {
+    let mut catalog = crate::config::AgentProfileCatalog::default();
+    for (id, workspace_mode) in [
+        ("fixture", crate::AgentWorkspaceMode::Directory),
+        ("review-fixture", crate::AgentWorkspaceMode::Review),
+    ] {
+        catalog.profiles.push(crate::AgentProfile {
+            definition: crate::AgentDefinitionSnapshot {
+                definition_id: id.into(),
+                display_name: id.into(),
+                description: "Test role".into(),
+                when_to_use: "Test admission".into(),
+                source: "fixture".into(),
+                revision: "test-revision".into(),
+                content_hash: "test-hash".into(),
+            },
+            enabled: true,
+            system: false,
+            workspace_mode,
+            binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                route: None,
+                system_instructions: None,
+            }),
+        });
+    }
+    catalog
 }
 
 use crate::session::{ChildThreadRequest, StudioChildFactory, StudioThreadSpec};
@@ -125,10 +154,10 @@ pub(crate) async fn spawn_failed_archive_fixture(
         cancellation: Default::default(),
     };
     let request = AgentSpawn {
-        parallel: false,
+        parallel: None,
         handoff: Default::default(),
         profile_id: "fixture".into(),
-        acp_config: None,
+        session_options: None,
         model_selection: None,
         task_summary: "archive first write".to_owned().try_into().unwrap(),
         message: "never delivered".into(),
@@ -167,10 +196,10 @@ async fn unsupported_profile_fails_outer_spawn_before_reservation_or_review_work
         cancellation: Default::default(),
     };
     let request = AgentSpawn {
-        parallel: false,
+        parallel: None,
         handoff: Default::default(),
-        profile_id: "acp-profile".into(),
-        acp_config: None,
+        profile_id: "review-fixture".into(),
+        session_options: None,
         model_selection: None,
         task_summary: "must reject before review".to_owned().try_into().unwrap(),
         message: "must never be delivered".into(),
@@ -252,12 +281,12 @@ async fn archive_spawn_publication_failure_releases_child_permit_and_joins_root_
         cancellation: Default::default(),
     };
     let request = AgentSpawn {
-        parallel: false,
+        parallel: None,
         handoff: Default::default(),
         profile_id: "fixture".into(),
         model_selection: None,
         task_summary: "archive publication race".to_owned().try_into().unwrap(),
-        acp_config: None,
+        session_options: None,
         message: "must never be delivered".into(),
         writable_paths: None,
         review_target_agent_id: None,

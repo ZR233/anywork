@@ -2871,6 +2871,8 @@
   "acpStatusWaitingForWake": "等待唤醒",
   "acpStatusStopping": "正在中断",
   "acpStatusDisconnected": "连接已断开",
+  "acpClosedHistoryTitle": "无法加载会话历史",
+  "acpClosedHistoryUnavailable": "本地未保存对话正文。收到关闭请求后，应用不会重新打开此 ACP 会话。",
   "acpStatusObservationEnded": "观察已结束",
   "acpStatusCompleted": "已完成 · {reason}",
   "@acpStatusCompleted": {

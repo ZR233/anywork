@@ -52,6 +52,7 @@ pub(super) struct MemberOpen {
     pub(super) usage: Option<crate::studio::WorkspaceUsageLease>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) headless: bool,
+    pub(super) direct_report: Option<Arc<crate::session::host_agent_tools::once::DirectReport>>,
     pub(super) inherited_config: Option<ChildDefaults>,
     pub(super) remote_claim: Option<pl_studio_session::directory_state::AcpRemoteSessionClaim>,
 }
@@ -71,6 +72,7 @@ pub(super) struct PendingOpen {
 }
 
 struct MemberProtocol<'a> {
+    role: &'a str,
     owner: &'a crate::session::SessionRuntime,
     identity: &'a crate::AgentThreadIdentity,
     resources: &'a Arc<AcpResources>,
@@ -191,6 +193,7 @@ impl AcpBusinessOwner {
             usage: Some(usage),
             cancellation: None,
             headless: true,
+            direct_report: None,
             inherited_config: None,
             remote_claim: None,
         })?;
@@ -204,10 +207,14 @@ impl AcpBusinessOwner {
         owner: &crate::session::SessionRuntime,
         request: &crate::session::ChildThreadRequest,
         profile: &crate::AgentProfile,
-        definition: crate::config::AcpServiceDefinition,
-        expected_connection_revision: Option<u64>,
-        has_explicit_config: bool,
+        open: super::super::AcpChildOpen,
     ) -> Result<OpenedChild> {
+        let super::super::AcpChildOpen {
+            definition,
+            expected_connection_revision,
+            has_explicit_config,
+            direct_report,
+        } = open;
         ensure!(
             profile.workspace_mode != crate::AgentWorkspaceMode::Review
                 && request.model_selection.is_none()
@@ -244,6 +251,7 @@ impl AcpBusinessOwner {
             usage: Some(prepared.workspace_usage),
             cancellation: Some(request.cancellation.clone()),
             headless: true,
+            direct_report,
             inherited_config,
             remote_claim: None,
         })?;
@@ -370,6 +378,7 @@ impl AcpBusinessOwner {
             usage,
             cancellation,
             headless,
+            direct_report,
             inherited_config,
             remote_claim,
         } = request;
@@ -402,6 +411,7 @@ impl AcpBusinessOwner {
             completion.clone(),
             headless,
             permission_policy,
+            direct_report,
         );
         if initial.is_some() || new_child {
             resources.begin_initial_configuration();
@@ -460,6 +470,7 @@ impl AcpBusinessOwner {
                     }
                     let observer = business
                         .observe_member(MemberProtocol {
+                            role: &role,
                             owner: &owner,
                             identity: &identity,
                             resources: &resources,
@@ -819,6 +830,7 @@ impl AcpBusinessOwner {
         member: MemberProtocol<'_>,
     ) -> Result<Option<sdk::Observer>, AcpBusinessFailure> {
         let MemberProtocol {
+            role,
             owner,
             identity,
             resources,
@@ -847,12 +859,14 @@ impl AcpBusinessOwner {
         let prepare = crate::studio::runtime::acp_host_mcp::prepare_open(
             owner,
             identity,
+            role,
             resources,
             cwd,
             delegation,
             crate::studio::runtime::acp_host_mcp::HostMcpServices {
                 config: &self.config,
                 store: &self.store,
+                references: self.factory.desktop_reference_history(),
                 instructions: self.factory.instructions(),
                 bus: self.factory.bus().clone(),
             },

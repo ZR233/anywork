@@ -32,6 +32,8 @@ Studio 装配完成及有效配置提交后，为每个已启用的 ACP 账户�
 
 宿主的账户所有者统一管理期望配置、认证操作、后台准备、连接实例、退避和回收；业务成员仍独占运行状态、权限 responder、观察窗口、工作区租约及 Host MCP。配置连接修订与物理进程实例不同：重连与受管同大版本热切换不改写配置修订，状态发布还须核对原实例及操作资格。通用生命周期复用官方 SDK、公共执行器和 Tokio，差异使用封闭策略分派：Generic 不猜品牌或专有额度能力，但账号摘要可按已识别的 AGY 启动方式投影品牌，这仅用于显示身份，不授予额度或其他能力；受管 Antigravity 保留安装、`1.x` 版本范围校验和 ACP 额度探测；严格的 `agy acp` 命令采用 CLI 额度查询。`pl-acp` 仅消费宿主提供的受限探测请求，不硬编码 `/usage`。
 
+关闭时分别保留本地清理结果、原始运行故障和远端关闭结果。未声明 `session/close` 时不发送关闭请求，`Unsupported` 表示能力缺失；已发送后被拒绝则保留 RPC 错误，不能因入站队列先发生故障而丢失。超时或未结算时远端结果未知，本地释放不证明远端会话已销毁。
+
 连接或进程发生可恢复故障后，先收束所属 session、SDK、进程树和管道（关闭/收尾期间多成员与多连接并发关闭汇合；各物理业务成员由独立持久后台关闭任务持续结算，调用方或账号侧观察超时不撤销后台清理，仅在成员确认完成本地清理后释放账号引用与租约并主动唤醒账号监督器），再按 1、2、4、8、16、30 秒退避重连，后续间隔封顶 30 秒；初始化成功且持续存活 60 秒后重置退避。启用期间持续尝试，但配置、安装、认证、协议版本与回收错误暂停并保留原因；业务请求进入时通过 `acquire_for_business` 清除重连退避定时并立即唤醒后台连接（仅将 `Retrying`/`Stopped` 显式推进为 `Starting`，不掩盖 `Blocked`），并在准备阶段并发推进工作区/Worktree 准备与 `ready_business()`，任一侧失败先取消另一侧并保留率先失败侧的真实错误类型。后台检查不自动登录；用户继续登录仍绑定当前实例与原操作。已有或结果未知的 `session/new`、prompt、工具及额度请求均不自动重发，旧活动成员不自动迁移到新实例。后台尝试拥有真实的当前操作身份，但不进入外部命令去重台账。
 
 名称编辑不撤代。command/args/env/模板解析身份变化、禁用、删除及应用退出立即封闭旧连接的新准入并取消其所属操作和会话，迟到结果不能发布到新代次；不保留继续使用旧定义的活动业务分支。旧进程、SDK 与管道未完成回收前不抢跑替代连接。受管 Antigravity 在大版本 `1` 内完成新版本安装并发布后，与用户配置修改撤代不同：若当前无活跃业务会话，连接所有者立即以新版本路径原地退休旧进程并无缝重启连接（不改写 `connectionRevision`，也不短暂发布 `Retrying`）；若仍有活跃业务会话在途，则保持旧进程继续服务直到最后一个业务会话关闭后再自动退休旧实例并切换到已安装的新版本（原子校验业务成员集合与待切换标记，消除在途 `open` 竞态）。只读目录查询和订阅仍不触发准备。选中账号后按需探测配置，认证、额度和业务命令按原入口申请连接。已有连接的替换与重连继续由账号所有者负责。
@@ -42,7 +44,7 @@ Studio 装配完成及有效配置提交后，为每个已启用的 ACP 账户�
 
 认证状态构成独立的版本域，包含十种状态：`未检查`、`检查中`、`需要登录`、`登录中`、`验证中`、`收束中`、`认证通过`、`取消中`、`已取消`与`失败`。运行中阶段携带操作身份（`operationId`），`需要登录`阶段也持有原 `operationId`、活跃连接与服务端实际声明的认证方法列表，`失败`阶段保留发生阶段、类型化错误原因与可恢复操作指引。`认证通过`状态记录服务端身份与检查时间戳，仅代表该次探测时刻的观察结论，不代表永久在线；进程重启后需重新检查，不能由历史成功记录或 `authMethods` 非空直接推断当前凭据有效。
 
-协议层允许服务端身份字段可选，通用 command 不要求品牌、agentInfo 或固定版本；所有连接都核验实际协商协议版本。Antigravity 模板强制要求实际服务端版本处于 SemVer 大版本 `1` 兼容范围内（`>= 1.5.2, < 2.0.0`）且与本次校验选中的已安装版本一致，缺失或不符明确失败，不用本地账号名称或常量修补。认证方法名称、ID、类型来自 initialize；只广告和执行宿主已实现的 agent 流程，terminal/未知未实现方法不误传给 authenticate，也不映射为其他方式。
+协议层允许服务端身份字段可选，通用 command 不要求品牌、agentInfo 或固定版本；连接在发布就绪状态前核验协商协议版本。认证或业务请求另有精确服务端版本要求时，仍须对照本次握手身份核验，即使共享连接本身没有锁定版本。Antigravity 模板强制要求实际服务端版本处于 SemVer 大版本 `1` 兼容范围内（`>= 1.5.2, < 2.0.0`）且与本次校验选中的已安装版本一致，缺失或不符明确失败，不用本地账号名称或常量修补。认证方法名称、ID、类型来自 initialize；只广告和执行宿主已实现的 agent 流程，terminal/未知未实现方法不误传给 authenticate，也不映射为其他方式。
 
 配置保存／删除与连接认证解耦：保存配置成功后立即返回权威设置快照，后续连接失败不推翻已保存事实。连接检查、发起登录、额度刷新与取消操作均通过类型化命令准入；只读快照查询和主题订阅本身不会触发外部进程启动。账号列表仅对 `enabled == true` 且策略声明支持额度查询的 ACP 账号在当前连接修订尚无 `usage` 观察缓存时发起一次首次额度刷新，后续重进列表直接复用内存观察；不支持额度的通用 command 与已禁用账号不发额度请求，具体生命周期见 [28.9](#289-账户额度查询)。命令调用快速返回已受理的操作身份，由认证所有者在后台推进并通过独立的 `acpAuth` 主题发布状态，避免阻塞 FRB 请求等待人工完成登录。
 
@@ -256,7 +258,9 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 ACP 复用 [15.5](./15-session-storage.md#155-新会话草稿与首次提交) 的本地准备，临时配置探测不能代替正式打开。首建在最终工作目录调用真实 `session/new`，记录返回的远端身份，按模式、模型、推理强度及其他选项的依赖顺序逐项读取、应用和验证用户选择。发布正式关联后才通过原 Composer 提交首条输入。已经发布的正式会话仍持有明确未发的输入；远端创建或输入结果未知时，通过既有身份与回执对账，不能自动重建或重发。
 
-通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。
+通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, sessionReferences, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。
+
+引用按 [14.2.1](./14-runtime-host.md#1421-引用会话的只读工具) 受理，允许仅引用提交。对端只接收引用提示，不内联来源正文。三个只读工具通过既有 Host MCP 的 Lua 目录提供，不新增外部 MCP 入口。授权绑定实际执行的主会话 prompt，待替换输入不提前生效，原执行结束后不得沿用其授权。缺少宿主工具能力或资格时拒绝引用，不降级为文本。外部标准 ABI 不变。
 
 ACP 与 Native 共用[会话附件](./17-studio-storage.md#会话附件)的保存流程。按对端能力和载荷预算优先交付 `Image`、`TextResource` 或 `BlobResource`。需要位置时，可见且获授权的本地工作副本生成一个 `ResourceLink`，其他情况生成一个结构化文本块。有效图片通过 `previewAttachmentId` 关联界面预览，交付内容独立于预览。
 
@@ -463,11 +467,14 @@ ACP 成员与 Native 同类成员通过同一套 Thread MCP 能力接入已启�
 
 ACP 智能体作为直接子智能体接入既有协作架构，不建立伪 Native Thread、第二套成员目录、独立工作区所有者或 ACP 结果数据库；完整协作参数、分发模式与免评边界见 [12](./12-collaboration.md#123-子智能体派生spawn_agent与动态参数模式)。
 
+- **自动派发的角色**：按 [协作契约](./12-collaboration.md) 复用内置角色。工作区决定在哪里执行，角色说明做什么，账号与该角色的能力决定哪些调用可用。外部自有工具不受宿主 `writablePaths` 约束；有强制限写要求时不得以提示词代替权限检查。一次性探索的报告由调用方独占，不走持久成员的重复通知路径。
 - **拓扑与非递归边界**：支持 `Native 根 → ACP 子`、`ACP 根 → ACP 子` 及两类根智能体混合派发 Native 与 ACP 子智能体。ACP 子智能体仅作为直接子成员运行，其 Host MCP Program 目录不包含 `spawn_agent` 等派发工具，不支持递归派发孙子智能体。业务工作区必须来自父级实际执行目录与 workspace owner（允许 `unrestricted`、`directory`、`worktree`，拒绝 `review`），ACP 协议 `cwd` 仅属协议资源，不充当业务工作区来源。
 - **分阶段所有权交接与原子提交**：
   1. **预约与受管清理**：`spawn_owned` 对 Native 与 ACP 共用预约与准备守卫；预约之后、交接之前的任何失败或取消都必须进入按后端分派的未发布清理路径（ACP 未发布清理不得调用 Native 专属的 `thread_snapshot`），保证目录、工作区租约与 `unpublished_children` 容量无泄漏。
   2. **私有准备与投递闸门**：`AcpBusinessOwner::open_child` 使用 `AcpOpenIntent::New` 与 `headless=true` 打开无头远端会话，先完成远端关联落定，再**严格早于成员发布**安装父级报告投递闸门（`bind_acp_result_delivery`）。
   3. **单锁原子提交**：`AcpPreparation` 在同一把 Session 状态锁内校验身份、取消与关闭资格，并原子完成 ACP 成员注册与未发布工作区资源移交，锁外释放旧准备所有者；区分新建子成员与无预约的冷恢复。已落定远端关联后的成员保留冻结身份交接，不再退回纯私有资源删除。
   4. **有序首配与受理分离**：成员发布后，宿主按顺序逐项执行首配（包括由 `modelSelection` 转换的配置，先模型后档位）、立即回读 `snapshot()` 并全量复核无覆盖，确认通过后才持久化该组显式条目为子成员 `DesiredConfig`、获取子操作许可、校验取消并提交首条 prompt。首配失败或提交前取消保留已发布成员与 `messageAccepted=false` 且绝不提交首条 prompt；一旦 prompt 已受理并生成 `runRef`（`run.acp.v1.<len>:<generation>:<instance>:<sequence>`），固定保留 `messageAccepted=true` 与真实 `runRef`，后续父级观察登记失败单独报告，绝不误报未受理或诱导自动重放。
-- **报告投递、唤醒与双通道等价**：ACP 子向 Native 父投递复用统一 pending-delivery marker 与 `ChildWakeLeases`（按 `AcpRunKey` 绑定，不适用 Native→Native automatic 的 `receipt_wake` 回执合并）；ACP 子向 ACP 父经父级 External AgentHost 事件流与 `anywork_wait` 观察，按 `(runRef, reportRef)` 唯一结算、ACK 后不重投。HTTP capability 与本地 IPC 支撑的 stdio `pl-studio-mcp` 共用同一 `HostMcpService` handler，对 ACP 根调用 `anywork_run_code(tools.spawn_agent)`、`anywork_wait` 与 `tools.read_agent_session` 提供等价契约。`read_agent_session` 读取 ACP 子成员必须携带精确 `reportRef`，报告已不可用时返回不可用、不得以最新报告替代。
-- **冷恢复与关闭等待图**：未显式关闭的 ACP 子成员在运行时重建或冷回收后通过 `AcpOpenIntent::Load` 恢复原远端会话并沿用已保存的工作区分配与自身 `DesiredConfig`。关闭 ACP 子成员复用持久关闭意图、工作树保护与 `skipEvaluation=true` 契约；显式关闭根会话时先封闭准入并向在途准备发出取消，再等待操作许可，避免外部对端挂起在打开阶段时阻塞根关闭。
+- **报告投递、唤醒与双通道等价**：ACP 子向 Native 父投递复用统一 pending-delivery marker 与 `ChildWakeLeases`（按 `AcpRunKey` 绑定，与其他子成员一样参与自动分发的 `receipt_wake` 回执合并，`parallel=true` 时父级可立即继续）；ACP 子向 ACP 父经父级 External AgentHost 事件流与 `anywork_wait` 观察，按 `(runRef, reportRef)` 唯一结算、ACK 后不重投。HTTP capability 与本地 IPC 支撑的 stdio `pl-studio-mcp` 共用同一 `HostMcpService` handler，对 ACP 根调用 `anywork_run_code(tools.spawn_agent)`、`anywork_wait` 与 `tools.read_agent_session` 提供等价契约。`read_agent_session` 读取 ACP 子成员必须携带精确 `reportRef`，报告已不可用时返回不可用、不得以最新报告替代。
+
+- **活动与精确中断**：协作列表和父级中断读取同一 SDK 快照切面的逻辑活动。交互中的实际 prompt 优先；已停驻且物理 prompt 已结束时只能使用仍有效的原运行，正在唤醒、正在停止或已失效时不另选最近一次运行。关闭与取消不能当成可发送的空闲。报告槽未确认时，列表只读，不触发重投；尝试续发仍由真实准入裁决。普通报告头和完整性分类见 [派发引用与报告查证](./12-collaboration.md#派发引用与报告查证)。
+- **冷恢复与关闭等待图**：未显式关闭的 ACP 子成员在运行时重建或冷回收后通过 `AcpOpenIntent::Load` 恢复原远端会话并沿用已保存的工作区分配与自身 `DesiredConfig`。关闭 ACP 子成员复用持久关闭意图、工作树保护与普通 `close_agent{target=agentId}` 契约；显式关闭根会话时先封闭准入并向在途准备发出取消，再等待操作许可，避免外部对端挂起在打开阶段时阻塞根关闭。

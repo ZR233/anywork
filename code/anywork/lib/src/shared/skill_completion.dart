@@ -14,7 +14,7 @@ typedef SkillCatalogBuilder = Widget Function(
   Widget Function(List<SkillSummaryView>) builder,
 );
 
-/// Native-only word completion. The editor and draft remain owned by Composer.
+/// Shared session completion and Native skill completion. Composer owns the draft.
 ///
 /// RawAutocomplete replaces the entire field and ignores selection-only changes;
 /// this adapter instead projects the skill word at the current caret. Overlay,
@@ -108,7 +108,6 @@ class _SkillCompletionState extends State<SkillCompletion> {
   bool _refreshScheduled = false;
 
   bool get _observing =>
-      widget.scope != null &&
       widget.enabled &&
       widget.focusNode.hasFocus &&
       widget.controller.value != _dismissed &&
@@ -120,7 +119,9 @@ class _SkillCompletionState extends State<SkillCompletion> {
       _SkillWord.at(widget.controller.value)?.session == true;
 
   bool get _skillObserving =>
-      _observing && _SkillWord.at(widget.controller.value)?.session == false;
+      widget.scope != null &&
+      _observing &&
+      _SkillWord.at(widget.controller.value)?.session == false;
 
   List<SkillSummaryView> _matches(List<SkillSummaryView> skills) {
     if (!_skillObserving) return const [];
@@ -313,7 +314,7 @@ class _SkillCompletionState extends State<SkillCompletion> {
     _highlight = _highlight.clamp(0, math.max(0, count - 1));
     _schedulePortal(_observing && show);
     final shortcuts = <ShortcutActivator, Intent>{};
-    if (_observing) {
+    if (_sessionObserving || _skillObserving) {
       shortcuts[const SingleActivator(LogicalKeyboardKey.escape)] =
           const _SkillDismiss();
     }
@@ -363,7 +364,7 @@ class _SkillCompletionState extends State<SkillCompletion> {
             },
           ),
           _SkillDismiss: _SkillAction<_SkillDismiss>(
-            enabled: () => _observing,
+            enabled: () => _sessionObserving || _skillObserving,
             onInvoke: (_) {
               _dismiss();
               return null;

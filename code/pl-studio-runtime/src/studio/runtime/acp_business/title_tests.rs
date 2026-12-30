@@ -44,6 +44,82 @@ async fn open_root(fixture: &Fixture) -> Result<AcpSessionOpen> {
 }
 
 #[tokio::test]
+async fn acp_references_are_admitted_only_for_the_consuming_program_scope() -> Result<()> {
+    let fixture = Fixture::new("composer-submit").await?;
+    let result = timeout(DEADLINE, check_reference_scope(&fixture)).await;
+    tokio::fs::write(fixture.home.path().join("release"), b"").await?;
+    fixture.runtime.shutdown_runtime().await?;
+    result?
+}
+
+async fn check_reference_scope(fixture: &Fixture) -> Result<()> {
+    use any_agent::{context::OpaquePayload, thread::external::ExternalProgram};
+    use tokio_util::sync::CancellationToken;
+
+    let runtime = &fixture.runtime;
+    let (_, source, _) = Box::pin(super::collaboration_tests::host(fixture, true)).await?;
+    let source_id = source.thread_id.as_str().to_owned();
+    let open = open_root(fixture).await?;
+    let resources = composer_resources(runtime, &open.target)?;
+    let owner = resources.program_owner.get().context("ACP Program owner")?;
+    let mut request = crate::AcpSubmitComposerRequest {
+        target: open.target.clone(),
+        operation_id: "reference-only".into(),
+        text: String::new(),
+        attachments: vec![],
+        session_references: vec![crate::SessionReference {
+            thread_id: source_id.clone(),
+            title: "untrusted title".into(),
+            workspace_id: "untrusted project".into(),
+        }],
+        expected_active_run: None,
+    };
+    tokio::fs::write(fixture.home.path().join("mode"), "prompt-hold").await?;
+    let receipt = runtime
+        .acp()
+        .submit_composer_request(request.clone())
+        .await?;
+    let query = |sequence| async move {
+        let cancel = CancellationToken::new();
+        let task = owner
+            .submit_external(
+                ExternalProgram {
+                    input: OpaquePayload::text("return tools.list_session_references({})"),
+                    client_request_id: None,
+                    prompt_id: Some(format!("acp:{}:{sequence}", receipt.run.instance)),
+                },
+                cancel.clone(),
+            )
+            .await?;
+        let delivery = owner.wait_task(&task.id, cancel).await?;
+        Ok::<_, anyhow::Error>(format!(
+            "{:?} {:?}",
+            delivery.outcome,
+            delivery.output.data()
+        ))
+    };
+    let granted = query(receipt.run.sequence).await?;
+    ensure!(
+        granted.contains(&source_id) && !granted.contains("untrusted title"),
+        "{granted}"
+    );
+    let foreign = query(receipt.run.sequence + 1).await?;
+    ensure!(
+        !foreign.contains(&source_id) && foreign.contains("expired ACP prompt"),
+        "{foreign}"
+    );
+    request.session_references[0].thread_id = "different-source".into();
+    ensure!(
+        runtime
+            .acp()
+            .submit_composer_request(request)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn composer_replacement_stops_old_scope_and_publishes_one_attachment_receipt() -> Result<()> {
     use any_agent::{
         context::OpaquePayload,
@@ -89,6 +165,7 @@ async fn composer_replacement_stops_old_scope_and_publishes_one_attachment_recei
             operation_id: id.into(),
             text: "new input".into(),
             attachments: vec![],
+            session_references: Vec::new(),
             expected_active_run: Some(first.run),
         };
         assert_eq!(
@@ -252,7 +329,7 @@ async fn cancelled_composer_replacement_rolls_back_and_can_retry_same_operation(
         };
         let (result, cancelled) = timeout(DEADLINE, async {
             tokio::join!(
-                handle.submit_with_expected_run("retryable".into(), attachments.clone(), Some(first.run)),
+                handle.submit_with_expected_run("retryable".into(), attachments.clone(), Vec::new(), Some(first.run)),
                 cancel
             )
         })
@@ -286,7 +363,8 @@ async fn cancelled_composer_replacement_rolls_back_and_can_retry_same_operation(
                 operation_id,
                 text: "retryable".into(),
                 attachments,
-                expected_active_run: Some(first.run),
+                session_references: Vec::new(),
+            expected_active_run: Some(first.run),
             })
             .await?;
         assert_eq!(receipt.run.sequence, first.run.sequence + 1);

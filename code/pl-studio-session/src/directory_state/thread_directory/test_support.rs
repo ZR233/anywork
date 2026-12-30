@@ -161,7 +161,7 @@ impl StudioDirectoryState {
         index: &ThreadDirectoryIndex,
         row: &mut SessionDirectoryRow,
     ) {
-        if index.explicitly_closed.contains(&row.agent_id)
+        if index.explicitly_closed.contains_key(&row.agent_id)
             && let pl_studio_protocol::AgentBackend::Native { status, .. } = &mut row.backend
         {
             let agent = index

@@ -12,9 +12,8 @@ use anyhow::{Context, Result, ensure};
 use pl_model::config::ModelUsdRates;
 use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
-    AcpAccountUpdate, AgentBinding, AgentProfile, AgentWorkspaceMode, DelegationMode,
-    DelegationModelDetails, DelegationModelList, DelegationModelResult, ThreadWorkspaceMode,
-    UpdateAcpAccountRequest,
+    AcpAccountUpdate, DelegationMode, DelegationModelDetails, DelegationModelList,
+    DelegationModelResult, ThreadWorkspaceMode, UpdateAcpAccountRequest,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -49,29 +48,6 @@ fn cache(home: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&std::fs::read(files[0].path())?)?)
 }
 
-fn known(id: &str) -> Option<bool> {
-    if ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"].contains(&id) {
-        return Some(true);
-    }
-    for base in [
-        "gemini-4-neon",
-        "gemini-helium",
-        "gemini-4-hydrogen",
-        "gemini-4-carbon",
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
-    ] {
-        if id == base
-            || id
-                .strip_prefix(base)
-                .is_some_and(|suffix| ["-low", "-medium", "-high", "-xhigh"].contains(&suffix))
-        {
-            return Some(false);
-        }
-    }
-    None
-}
-
 fn check(provider: &pl_provider_fixture::FixtureServer, call: &str) -> Result<DelegationModelList> {
     let receipt = support::receipt(provider, call)?;
     let list: DelegationModelList = serde_json::from_value(receipt["list"].clone())?;
@@ -80,21 +56,25 @@ fn check(provider: &pl_provider_fixture::FixtureServer, call: &str) -> Result<De
         .iter()
         .find(|a| a.account_name == NAME)
         .context("agy account missing from tool result")?;
-    let [profile_id] = account.profile_ids.as_slice() else {
-        anyhow::bail!("expected one agy execution entry without a user preset");
-    };
-    let profiles: Vec<AgentProfile> =
-        serde_json::from_value(receipt["profiles"]["profiles"].clone())?;
-    let profile = profiles
-        .iter()
-        .find(|profile| &profile.definition.definition_id == profile_id)
-        .context("agy execution entry is missing from list_agent_profiles")?;
     ensure!(
-        profile.enabled
-            && profile.workspace_mode == AgentWorkspaceMode::Directory
-            && matches!(&profile.binding, AgentBinding::Acp(binding) if binding.account_id == ACCOUNT),
-        "agy execution entry must be a directory bound to the configured account"
+        account.profile_ids == ["executor", "explorer", "worktree_executor"],
+        "agy model group must advertise the three shared built-in profiles"
     );
+    let profiles: Vec<Value> = serde_json::from_value(receipt["profiles"]["profiles"].clone())?;
+    for (id, mode) in [
+        ("executor", "directory"),
+        ("explorer", "unrestricted"),
+        ("worktree_executor", "worktree"),
+    ] {
+        let profile = profiles
+            .iter()
+            .find(|profile| profile["definition"]["definitionId"] == id)
+            .with_context(|| format!("agy {id} is missing from list_agent_profiles"))?;
+        ensure!(
+            profile["workspaceMode"] == mode && profile.get("binding").is_none(),
+            "agy {id} must be an unbound {mode} role"
+        );
+    }
     ensure!(
         account
             .models
@@ -179,6 +159,29 @@ fn check(provider: &pl_provider_fixture::FixtureServer, call: &str) -> Result<De
     }
     ensure!(priced > 0, "no known agy model has a verified price");
     Ok(list)
+}
+
+fn known(id: &str) -> Option<bool> {
+    if ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"].contains(&id) {
+        return Some(true);
+    }
+    for base in [
+        "gemini-4-neon",
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    ] {
+        if id == base
+            || id
+                .strip_prefix(base)
+                .is_some_and(|suffix| ["-low", "-medium", "-high", "-xhigh"].contains(&suffix))
+        {
+            return Some(false);
+        }
+    }
+    None
 }
 
 #[tokio::test]

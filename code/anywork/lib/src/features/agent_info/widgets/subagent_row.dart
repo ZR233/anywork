@@ -402,6 +402,11 @@ class _Status extends StatelessWidget {
         Icons.hourglass_bottom,
         StudioTone.neutral,
       ),
+      SubagentStatus.faulted => (
+        l10n.agentListStatusFailed,
+        Icons.error_outline,
+        StudioTone.error,
+      ),
       SubagentStatus.closeFailed => (
         l10n.threadStatusCloseFailed,
         Icons.error_outline,

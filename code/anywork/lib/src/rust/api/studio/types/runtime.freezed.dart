@@ -120,11 +120,11 @@ return acp(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentState state,  BridgeAgentExecution? execution,  bool canStop,  bool awaitingScheduling)?  native,TResult Function( bool explicitlyClosed)?  acp,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentState state,  BridgeAgentExecution? execution,  bool canStop,  bool awaitingScheduling)?  native,TResult Function( bool explicitlyClosed,  BridgeThreadStatus? closeStatus)?  acp,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAgentActivity_Native() when native != null:
 return native(_that.state,_that.execution,_that.canStop,_that.awaitingScheduling);case BridgeAgentActivity_Acp() when acp != null:
-return acp(_that.explicitlyClosed);case _:
+return acp(_that.explicitlyClosed,_that.closeStatus);case _:
   return orElse();
 
 }
@@ -142,11 +142,11 @@ return acp(_that.explicitlyClosed);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentState state,  BridgeAgentExecution? execution,  bool canStop,  bool awaitingScheduling)  native,required TResult Function( bool explicitlyClosed)  acp,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentState state,  BridgeAgentExecution? execution,  bool canStop,  bool awaitingScheduling)  native,required TResult Function( bool explicitlyClosed,  BridgeThreadStatus? closeStatus)  acp,}) {final _that = this;
 switch (_that) {
 case BridgeAgentActivity_Native():
 return native(_that.state,_that.execution,_that.canStop,_that.awaitingScheduling);case BridgeAgentActivity_Acp():
-return acp(_that.explicitlyClosed);}
+return acp(_that.explicitlyClosed,_that.closeStatus);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -160,11 +160,11 @@ return acp(_that.explicitlyClosed);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentState state,  BridgeAgentExecution? execution,  bool canStop,  bool awaitingScheduling)?  native,TResult? Function( bool explicitlyClosed)?  acp,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentState state,  BridgeAgentExecution? execution,  bool canStop,  bool awaitingScheduling)?  native,TResult? Function( bool explicitlyClosed,  BridgeThreadStatus? closeStatus)?  acp,}) {final _that = this;
 switch (_that) {
 case BridgeAgentActivity_Native() when native != null:
 return native(_that.state,_that.execution,_that.canStop,_that.awaitingScheduling);case BridgeAgentActivity_Acp() when acp != null:
-return acp(_that.explicitlyClosed);case _:
+return acp(_that.explicitlyClosed,_that.closeStatus);case _:
   return null;
 
 }
@@ -259,10 +259,11 @@ $BridgeAgentStateCopyWith<$Res> get state {
 
 
 class BridgeAgentActivity_Acp extends BridgeAgentActivity {
-  const BridgeAgentActivity_Acp({required this.explicitlyClosed}): super._();
+  const BridgeAgentActivity_Acp({required this.explicitlyClosed, this.closeStatus}): super._();
 
 
  final  bool explicitlyClosed;
+ final  BridgeThreadStatus? closeStatus;
 
 /// Create a copy of BridgeAgentActivity
 /// with the given fields replaced by the non-null parameter values.
@@ -274,18 +275,18 @@ $BridgeAgentActivity_AcpCopyWith<BridgeAgentActivity_Acp> get copyWith => _$Brid
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAgentActivity_Acp&&(identical(other.explicitlyClosed, explicitlyClosed) || other.explicitlyClosed == explicitlyClosed));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAgentActivity_Acp&&(identical(other.explicitlyClosed, explicitlyClosed) || other.explicitlyClosed == explicitlyClosed)&&(identical(other.closeStatus, closeStatus) || other.closeStatus == closeStatus));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,explicitlyClosed);
+    return Object.hash(runtimeType,explicitlyClosed,closeStatus);
 }
 
 @override
 String toString() {
-    return 'BridgeAgentActivity.acp(explicitlyClosed: $explicitlyClosed)';
+    return 'BridgeAgentActivity.acp(explicitlyClosed: $explicitlyClosed, closeStatus: $closeStatus)';
 }
 
 
@@ -296,7 +297,7 @@ abstract mixin class $BridgeAgentActivity_AcpCopyWith<$Res> implements $BridgeAg
   factory $BridgeAgentActivity_AcpCopyWith(BridgeAgentActivity_Acp value, $Res Function(BridgeAgentActivity_Acp) _then) = _$BridgeAgentActivity_AcpCopyWithImpl;
 @useResult
 $Res call({
- bool explicitlyClosed
+ bool explicitlyClosed, BridgeThreadStatus? closeStatus
 });
 
 
@@ -313,10 +314,11 @@ class _$BridgeAgentActivity_AcpCopyWithImpl<$Res>
 
 /// Create a copy of BridgeAgentActivity
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? explicitlyClosed = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? explicitlyClosed = null,Object? closeStatus = freezed,}) {
   return _then(BridgeAgentActivity_Acp(
 explicitlyClosed: null == explicitlyClosed ? _self.explicitlyClosed : explicitlyClosed // ignore: cast_nullable_to_non_nullable
-as bool,
+as bool,closeStatus: freezed == closeStatus ? _self.closeStatus : closeStatus // ignore: cast_nullable_to_non_nullable
+as BridgeThreadStatus?,
   ));
 }
 

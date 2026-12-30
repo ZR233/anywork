@@ -131,49 +131,19 @@ pub(super) fn child_report(body: &Value, id: &str, turn_id: &str, report: &str) 
         if !text.starts_with("[child_report] ") {
             continue;
         }
-        let (header_block, message) = text
-            .split_once("\n\n")
-            .context("malformed child report block")?;
-        let mut lines = header_block.lines();
-        let first = lines.next().context("malformed child report header")?;
-        let tokens: Vec<&str> = first
-            .strip_prefix("[child_report] ")
-            .context("missing [child_report] prefix")?
-            .split_whitespace()
-            .collect();
-        let child_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("childId="))
-            .context("child report header missing childId")?;
-        let parsed_turn_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("turnId="))
-            .context("child report header missing turnId")?;
-        let status = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("status="))
-            .unwrap_or_default();
-        let alerts: Vec<&str> = lines.collect();
-        if child_id == id && parsed_turn_id == turn_id {
-            matching.push((
-                status.to_owned(),
-                alerts.into_iter().map(str::to_owned).collect::<Vec<_>>(),
-                message.to_owned(),
-            ));
+        let parsed = crate::delegation::parse_report_context(0, text.to_owned())?;
+        if parsed.child_id == id && parsed.turn_id == turn_id {
+            matching.push(parsed);
         }
     }
     ensure!(
         matching.len() == 1,
         "current child {id} Turn {turn_id} report missing/duplicated"
     );
-    let (status, alerts, message) = &matching[0];
-    let has_running = alerts.iter().any(|line| line.starts_with("runningTasks="));
-    let has_pending = alerts
-        .iter()
-        .any(|line| line.starts_with("pendingInteractions="));
+    matching[0].completed()?;
     ensure!(
-        status == "completed" && message == report && !has_running && !has_pending,
-        "current child report is incomplete or has wrong body"
+        matching[0].message == report,
+        "current child report has wrong body"
     );
     Ok(())
 }

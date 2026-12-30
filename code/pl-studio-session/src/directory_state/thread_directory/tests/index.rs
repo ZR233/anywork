@@ -276,7 +276,7 @@ fn reverse_membership_tracks_replacement_migration_rejection_and_root_deletion()
     invalid.explicitly_closed = true;
     assert!(index.insert_agent(invalid).is_none());
     assert_eq!(index.get_agent("child-agent"), Some(&moved));
-    assert!(!index.explicitly_closed.contains("child-agent"));
+    assert!(!index.explicitly_closed.contains_key("child-agent"));
 
     let mut replacement = moved;
     replacement.agent_id = "replacement-agent".into();
@@ -611,43 +611,16 @@ fn pin_filters_follow_current_metadata_outside_the_ordinary_window() {
     );
 }
 
-#[derive(Clone, Default)]
-struct ComparisonWork(Arc<Mutex<Vec<u64>>>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ComparisonWork {
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        _context: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        struct Compared(Option<u64>);
-        impl tracing::field::Visit for Compared {
-            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-                if field.name() == "compared" {
-                    self.0 = Some(value);
-                }
-            }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
-        }
-        let mut compared = Compared(None);
-        event.record(&mut compared);
-        if let Some(compared) = compared.0 {
-            self.0.lock().unwrap().push(compared);
-        }
-    }
-}
-
 #[tokio::test]
 async fn hot_runtime_patch_compares_one_member_and_deduplicates_publication() -> Result<()> {
-    use tracing_subscriber::prelude::*;
+    use super::agent_publication::{PublicationWork, capture};
     let (_temp, events) = fixture(vec![], vec![]).await?;
     let rows = (0..64)
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
         .collect::<Vec<_>>();
     *events.thread_index.lock().unwrap() = memory_index(&rows);
     let mut changes = events.subscribe_agent_directory();
-    let work = ComparisonWork::default();
-    let subscriber = tracing_subscriber::registry().with(work.clone());
+    let work = PublicationWork::default();
     let snapshot = any_agent::thread::ThreadSnapshot {
         observation_revision: 5,
         execution: Some(any_agent::thread::ActiveExecution {
@@ -657,7 +630,7 @@ async fn hot_runtime_patch_compares_one_member_and_deduplicates_publication() ->
         }),
         ..Default::default()
     };
-    tracing::subscriber::with_default(subscriber, || -> Result<()> {
+    capture(&work, || {
         let observation = events.begin_native_observation("row-00000").unwrap();
         assert!(
             futures::FutureExt::now_or_never(changes.changed()).is_none(),
@@ -687,7 +660,7 @@ async fn hot_runtime_patch_compares_one_member_and_deduplicates_publication() ->
         Ok(())
     })?;
     assert_eq!(
-        *work.0.lock().unwrap(),
+        *work.compared.lock().unwrap(),
         [1, 1, 1],
         "registration, changed patch and duplicate patch must each compare only the target member"
     );

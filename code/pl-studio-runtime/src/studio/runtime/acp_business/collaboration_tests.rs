@@ -1,4 +1,6 @@
 //! Real collaboration paths; only the external ACP peer is replaced.
+mod automatic_roles;
+
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::session::{SessionRuntime, StudioAgentHost};
 use crate::studio::runtime::discovery_fixture;
@@ -145,25 +147,25 @@ async fn native_inbox_report(
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
     let context_text = format!(
-        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{} runRef={}\n\n{}",
+        "[child_report] childId={} outcome=completed contentState={}\nreportRef={}\nrunRef={}\nbackend=acp runInstance={} runSequence={} generation={} completionSequence={} status={}{}\n\n{}",
         child.agent_id,
-        completed.run.instance,
-        completed.run.sequence,
-        resources.generation,
-        completed.completion_sequence,
-        expected_id,
-        status_text,
         content_state,
-        if completed.truncated {
-            " truncated=true"
-        } else {
-            ""
-        },
+        expected_id,
         crate::session::run_ref::acp(
             &resources.generation,
             completed.run.instance,
             completed.run.sequence
         ),
+        completed.run.instance,
+        completed.run.sequence,
+        resources.generation,
+        completed.completion_sequence,
+        status_text,
+        if completed.truncated {
+            " truncated=true"
+        } else {
+            ""
+        },
         body
     );
     let expected = any_agent::thread::inbox::ThreadMessage {
@@ -538,7 +540,7 @@ async fn acp_root_without_native_profile_does_not_publish_evaluate_agent() -> Re
     close_fixture(&fixture, result).await
 }
 
-async fn host(
+pub(super) async fn host(
     fixture: &Fixture,
     native: bool,
 ) -> Result<(SessionRuntime, crate::AgentThreadIdentity, StudioAgentHost)> {
@@ -839,19 +841,17 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
         let profiles = host
             .list_agent_profiles(call(&host, &caller, "fixed-profiles"))
             .await?;
-        let profiles: Vec<crate::AgentProfile> =
-            serde_json::from_value(profiles["profiles"].clone())?;
-        let acp_profiles = profiles
-            .iter()
-            .filter_map(|profile| {
-                matches!(&profile.binding, crate::AgentBinding::Acp(_))
-                    .then_some(profile.definition.definition_id.as_str())
-            })
-            .collect::<Vec<_>>();
+        let profiles = profiles["profiles"]
+            .as_array()
+            .context("list_agent_profiles profiles array")?;
+        assert!(profiles.iter().all(|p| p.get("binding").is_none()));
         assert_eq!(
-            acp_profiles,
-            ["acp-child"],
-            "fixed mode keeps only the saved ACP profile"
+            profiles
+                .iter()
+                .filter(|p| p["definition"]["definitionId"] == "acp-child")
+                .count(),
+            1,
+            "fixed mode retains the saved role once"
         );
         let runtime = &fixture.runtime;
         let thread = owner
@@ -1043,6 +1043,25 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                 assert_eq!(first_detail["reportRef"], first_ref);
                 assert_eq!(first_detail["status"], "available");
                 assert_eq!(first_detail["content"], first.summary);
+                assert_eq!(
+                    first_detail["summary"],
+                    format!(
+                        "[child_report] childId={agent} outcome=completed contentState=complete"
+                    )
+                );
+                let slice = host
+                    .read_agent_session(
+                        call(&host, &caller, "read-first-report-page"),
+                        serde_json::from_value(serde_json::json!({
+                            "target": agent, "reportRef": first_ref, "maxBytes": 6
+                        }))?,
+                    )
+                    .await?;
+                let slice = serde_json::to_value(slice)?;
+                assert_eq!(slice["content"], "actual");
+                assert_eq!(slice["nextOffset"], 6);
+                assert_eq!(slice["truncated"], true);
+                assert_eq!(slice["status"], "available");
                 let rows = host
                     .list(call(&host, &caller, "list"))
                     .await
@@ -1182,7 +1201,11 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
                 .iter()
                 .find(|row| row["id"] == agent.as_str())
                 .context("cold child")?;
-            assert_eq!(row["lifecycle"]["kind"], "cold");
+            assert_eq!(row["residency"], "cold");
+            assert_eq!(row["lifecycle"]["kind"], "open");
+            assert_eq!(row["activity"]["kind"], "unknown");
+            assert_eq!(row["actions"], serde_json::json!(["send", "close"]));
+            assert!(row.get("pendingInputs").is_none() && row.get("runningTasks").is_none());
             assert_eq!(row["backend"], "acp");
             hold_peer_open(fixture)?;
             let sending = host.send(
@@ -1291,6 +1314,15 @@ async fn open_session_rejects_explicitly_closed_acp_child() -> Result<()> {
             assert!(result.error.is_none(), "{result:?}");
             assert!(result.agents[0].execution_closed);
 
+            let rows = host.list(call(&host, &caller, "after-close")).await?;
+            let member = rows
+                .iter()
+                .find(|row| row["id"] == child.agent_id.as_str())
+                .context("closed child")?;
+            assert_eq!(member["lifecycle"]["kind"], "closed", "{member}");
+            assert_eq!(member["residency"], "cold");
+            assert_eq!(member["actions"], serde_json::json!([]));
+
             let closed = fixture
                 .runtime
                 .acp()
@@ -1359,6 +1391,9 @@ async fn acp_target_forbidden_arguments_fail_before_membership_or_process_prepar
     let result = std::panic::AssertUnwindSafe(async {
 save_profile(&fixture)?;
 let (owner, caller, host) = host(&fixture, false).await?;
+assert!(serde_json::from_value::<AgentSpawn>(serde_json::json!({
+    "profileId":"acp-child", "taskSummary":"Old options", "message":"task", "acpConfig":[]
+})).is_err());
 for field in [
     serde_json::json!({"parallel":true}),
     serde_json::json!({"modelSelection":{"accountId":"ignored","modelId":"ignored"}}),
@@ -1474,7 +1509,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
     let detail = serde_json::to_value(exact)?;
     assert_eq!(detail["reportRef"], report_ref);
     assert_eq!(detail["status"], "available");
-    assert!(detail["summary"].as_str().is_some_and(|summary| summary.contains("status=failed")));
+    assert!(detail["summary"].as_str().is_some_and(|summary| summary.contains("outcome=failed")));
     assert_eq!(body["turn"]["state"]["kind"], "failed");
     assert!(body["review"].is_null(), "ordinary child must not create structured review");
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
@@ -1954,7 +1989,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
     })
     .to_string();
     let report_id = "studio.acp.12:acp-worker-1:gen-1:1";
-    let report_context = "[child_report] childId=acp-worker-1 backend=acp runInstance=7 runSequence=1 generation=gen-1 completionSequence=1 reportRef=studio.acp.12:acp-worker-1:gen-1:1 status=endTurn contentState=complete\n\nacp done";
+    let report_context = "[child_report] childId=acp-worker-1 outcome=completed contentState=complete\nreportRef=studio.acp.12:acp-worker-1:gen-1:1\nrunRef=run.acp.v1.5:gen-1:7:1\nbackend=acp runInstance=7 runSequence=1 generation=gen-1 completionSequence=1 status=endTurn\n\nacp done";
 
     let fixture = Fixture::new("replay").await?;
     let provider = FixtureServer::start(vec![
@@ -2394,6 +2429,7 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
         let submission = composer.submit_with_expected_run(
             "publish after refused close".into(),
             Vec::new(),
+            Vec::new(),
             Some(crate::AcpRunId { instance: first.run.instance, sequence: first.run.sequence }),
         );
         tokio::pin!(submission);
@@ -2814,8 +2850,9 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
         let profiles = host
             .list_agent_profiles(call(&host, &caller, "profiles"))
             .await?;
-        let profiles: Vec<crate::AgentProfile> =
-            serde_json::from_value(profiles["profiles"].clone())?;
+        let profiles = profiles["profiles"]
+            .as_array()
+            .context("list_agent_profiles profiles array")?;
         let list = host
             .list_delegation_models(call(&host, &caller, "models"), Default::default())
             .await?;
@@ -2852,38 +2889,31 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
                         .any(|choice| choice == effort)
                 );
                 assert_eq!(
-                    account.profile_ids.len(),
-                    1,
-                    "ACP has no configured aliases"
+                    account.profile_ids,
+                    ["executor", "explorer", "worktree_executor"]
                 );
             } else {
                 assert!(candidate.reasoning_efforts.is_empty());
             }
             let profile = profiles
                 .iter()
-                .find(|profile| {
-                    account
-                        .profile_ids
-                        .contains(&profile.definition.definition_id)
-                        && profile.enabled
-                        && profile.workspace_mode == crate::AgentWorkspaceMode::Directory
-                        && match &profile.binding {
-                            crate::AgentBinding::Acp(binding) => {
-                                protocol == crate::AgentBackendKind::Acp
-                                    && binding.account_id == "business-peer"
-                            }
-                            crate::AgentBinding::Native(_) => {
-                                protocol == crate::AgentBackendKind::Native
-                            }
-                        }
-                })
-                .with_context(|| format!("missing directory entry for {name}"))?;
-            selected.push((
-                &profile.definition.definition_id,
-                &account.account_id,
-                &candidate.model_id,
-                effort,
-            ));
+                .find(|p| p["definition"]["definitionId"] == "executor")
+                .context("missing shared executor")?;
+            assert_eq!(profile["workspaceMode"], "directory");
+            assert!(profile.get("binding").is_none());
+            assert!(account.profile_ids.iter().any(|id| id == "executor"));
+            let capabilities = account
+                .profile_capabilities
+                .get("executor")
+                .context("missing account-specific executor capabilities")?;
+            for capability in ["writablePaths", "evaluation", "fork"] {
+                assert_eq!(
+                    capabilities.iter().any(|id| id == capability),
+                    protocol == crate::AgentBackendKind::Native,
+                    "{name}: {capability}"
+                );
+            }
+            selected.push(("executor", &account.account_id, &candidate.model_id, effort));
         }
         let batch = host
             .get_delegation_models(
@@ -2934,12 +2964,51 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
             }))?)
         };
         assert!(peer_prompt_sessions(&fixture)?.is_empty());
-        let acp_spawned = Box::pin(host.spawn(
-            call(&host, &caller, "acp-sibling"),
-            request(1, "ACP sibling task")?,
-        ))
-        .await?;
+        for (label, field) in [
+            ("restricted", json!({"writablePaths":[]})),
+            ("user-native", json!({"profileId":"host-mcp-native"})),
+            (
+                "reviewer",
+                json!({"profileId":"reviewer","reviewTargetAgentId":"target"}),
+            ),
+            (
+                "explorer-fork",
+                json!({"profileId":"explorer","handoff":{"context":"fork"}}),
+            ),
+            (
+                "worktree-paths",
+                json!({"profileId":"worktree_executor","writablePaths":[]}),
+            ),
+            ("fork", json!({"handoff":{"context":"fork"}})),
+            (
+                "old-profile",
+                json!({"profileId":"automatic-acp:business-peer"}),
+            ),
+        ] {
+            let (_, account, model, effort) = selected[1];
+            let mut denied = json!({
+                "profileId":"executor", "taskSummary":"Check admission", "message":"No prompt",
+                "modelSelection":{"accountId":account, "modelId":model, "effort":effort}
+            });
+            denied
+                .as_object_mut()
+                .unwrap()
+                .extend(field.as_object().unwrap().clone());
+            assert!(
+                Box::pin(host.spawn(call(&host, &caller, label), serde_json::from_value(denied)?))
+                    .await
+                    .is_err(),
+                "{label}"
+            );
+        }
+        assert!(peer_prompt_sessions(&fixture)?.is_empty());
+        assert_eq!(host.list(call(&host, &caller, "admission")).await?.len(), 1);
+        let mut acp_request = request(1, "ACP sibling task")?;
+        acp_request.parallel = Some(true);
+        let acp_spawned =
+            Box::pin(host.spawn(call(&host, &caller, "acp-sibling"), acp_request)).await?;
         assert_eq!(acp_spawned.receipt.backend, crate::AgentBackendKind::Acp);
+        assert!(acp_spawned.receipt_wake.is_some());
         assert!(
             acp_spawned.receipt.message_accepted,
             "{:?}",
@@ -2950,6 +3019,14 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
             .resident_acp(acp.thread_id.as_str())?
             .context("ACP sibling")?;
         let done = completion(&resources, 0).await?;
+        assert_eq!(
+            acp_spawned.receipt.run_ref,
+            Some(crate::session::run_ref::acp(
+                &resources.generation,
+                done.run.instance,
+                done.run.sequence,
+            ))
+        );
         let acp_ref =
             native_inbox_report(&fixture.runtime, &caller, &acp, &resources, &done).await?;
         wait_for_acknowledged_report(&resources, done.completion_sequence).await?;
@@ -3039,6 +3116,8 @@ async fn native_root_automatically_dispatches_both_backends_without_an_acp_prese
             )
         };
         let acp_sent = send(&acp, "ACP sibling follow-up").await?;
+        assert!(acp_sent.observation_error.is_none());
+        assert!(acp_sent.receipt_wake.is_some());
         let followed = completion(&resources, done.completion_sequence).await?;
         assert_eq!(
             acp_sent.run_ref,
@@ -3140,7 +3219,9 @@ local profiles = tools.list_agent_profiles{}
 local list = tools.list_delegation_models{}
 local profile, account = false, false
 for _, p in ipairs(profiles.profiles) do
-  if p.binding.kind == "acp" and p.binding.accountId == "catalog-added-peer" then profile = p end
+  if p.definition.definitionId == "executor"
+      and p.workspaceMode == "directory"
+      and p.binding == nil then profile = p end
 end
 for _, a in ipairs(list.accounts) do
   if a.accountName == "Catalog-added fixture peer" then account = a end
@@ -3238,8 +3319,13 @@ fn refreshed_acp_entry(receipt: &serde_json::Value) -> Result<(&str, &str)> {
     assert_eq!(profile["workspaceMode"], "directory");
     let id = profile["definition"]["definitionId"]
         .as_str()
-        .context("new ACP profile")?;
-    assert_eq!(account["profileIds"], serde_json::json!([id]));
+        .context("shared executor profile")?;
+    assert_eq!(id, "executor");
+    assert!(profile.get("binding").is_none());
+    assert_eq!(
+        account["profileIds"],
+        serde_json::json!([id, "explorer", "worktree_executor"])
+    );
     let model = account["models"]
         .as_array()
         .context("new ACP candidate models")?
@@ -3276,6 +3362,21 @@ async fn installed_native_and_acp_root_tools_refresh_after_an_acp_account_is_add
         let native = owner
             .observed_thread(caller.thread_id.as_str())
             .context("original Native owner")?;
+        // The first parallel dispatch can return before the child-membership
+        // refresh. Inspect the installed generation before creating any child.
+        let initial = discovery_fixture::Probe::queue(
+            &mut provider,
+            &[
+                "spawn_agent",
+                "interrupt_agent",
+                "send_message",
+                "close_agent",
+            ],
+        )
+        .run(&native)
+        .await?;
+        assert!(initial.found("spawn_agent") && initial.found("interrupt_agent"));
+        assert!(!initial.found("send_message") && !initial.found("close_agent"));
         let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
         opened.completion.wait().await?;
@@ -3302,7 +3403,10 @@ async fn installed_native_and_acp_root_tools_refresh_after_an_acp_account_is_add
         };
         let native_before = native_refresh_probe(&native, &mut provider, "api", api_args()).await?;
         let acp_before = discover_acp().await?;
-        let acp_count = spawn_branches(&acp_before)?.len();
+        // ACP replaces tool handles via register_tools, not install_runtime_bundle.
+        // The schema stays stable, so confirm the next publication by actually
+        // querying its account groups below.
+        let acp_revision = acp.snapshot().observation_revision;
         let mut acp_updates = acp.subscribe();
         let mut native_updates = native.subscribe();
         let mut native_revision = native.snapshot().runtime_bundle.revision;
@@ -3323,10 +3427,9 @@ async fn installed_native_and_acp_root_tools_refresh_after_an_acp_account_is_add
         );
 
         let acp_after = tokio::time::timeout(Duration::from_secs(10), async {
-            while acp_updates.next().await.is_some() {
-                let api = discover_acp().await?;
-                if spawn_branches(&api)?.len() > acp_count {
-                    return Ok(api);
+            while let Some(snapshot) = acp_updates.next().await {
+                if snapshot.observation_revision > acp_revision {
+                    return discover_acp().await;
                 }
             }
             anyhow::bail!("ACP root closed before installing the new account")
@@ -3367,10 +3470,14 @@ async fn installed_native_and_acp_root_tools_refresh_after_an_acp_account_is_add
                 .find(|branch| branch["properties"]["profileId"]["const"] == profile_id)
                 .cloned())
         };
-        assert!(branch(&acp_before)?.is_none());
-        assert!(branch(&native_before)?.is_none());
+        assert_eq!(
+            spawn_branches(&acp_before)?.len(),
+            spawn_branches(&acp_after)?.len()
+        );
+        assert!(branch(&acp_before)?.is_some());
+        assert!(branch(&native_before)?.is_some());
         let acp_branch = branch(&acp_after)?
-            .context("the installed ACP spawn declaration must accept the new Profile")?;
+            .context("the installed ACP spawn declaration must retain the shared executor")?;
         assert!(
             acp_branch["required"]
                 .as_array()
@@ -3657,7 +3764,7 @@ fn acp_spawn_request(profile: &str, options: serde_json::Value) -> Result<AgentS
         "profileId": profile,
         "taskSummary": "Verify ACP child publication",
         "message": "first child task",
-        "acpConfig": options,
+        "sessionOptions": options,
     }))?)
 }
 
@@ -3746,6 +3853,22 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
             .await?;
         assert_eq!(root_candidates.accounts.len(), 1);
         let root_probes = peer_probe_calls(&fixture)?;
+        let excluded = host
+            .list_delegation_models(
+                call(&host, &caller, "filter-cold-account"),
+                crate::ListDelegationModelsRequest {
+                    account_id: Some("acp:delegate-peer".into()),
+                    min_context_window: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(excluded.accounts.is_empty());
+        assert_eq!(
+            peer_probe_calls(&fixture)?,
+            root_probes,
+            "ordinary filtering must skip even a cold account"
+        );
         let listed = host
             .list_delegation_models(call(&host, &caller, "model-list"), Default::default())
             .await?;
@@ -3763,22 +3886,26 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
                 .with_context(|| format!("missing candidate account {account}"))
         };
         let acp = group("acp:delegate-peer")?;
-        assert_eq!(acp.profile_ids.len(), 3);
+        assert_eq!(
+            acp.profile_ids,
+            [
+                "acp-child",
+                "executor",
+                "explorer",
+                "same-account-role",
+                "worktree_executor"
+            ]
+        );
         let profiles = host
             .list_agent_profiles(call(&host, &caller, "account-roles"))
             .await?;
-        let profiles: Vec<crate::AgentProfile> =
-            serde_json::from_value(profiles["profiles"].clone())?;
-        for preset in ["acp-child", "same-account-role"] {
-            assert!(acp.profile_ids.iter().any(|id| id == preset));
-        }
-        let derived = acp.profile_ids.iter()
-            .find(|id| !["acp-child", "same-account-role"].contains(&id.as_str()))
-            .context("the account also needs a host-owned execution entry")?;
+        let profiles = profiles["profiles"]
+            .as_array()
+            .context("list_agent_profiles profiles array")?;
         assert!(profiles.iter().any(|profile| {
-            &profile.definition.definition_id == derived
-                && profile.workspace_mode == crate::AgentWorkspaceMode::Directory
-                && matches!(&profile.binding, crate::AgentBinding::Acp(binding) if binding.account_id == "delegate-peer")
+            profile["definition"]["definitionId"] == "executor"
+                && profile["workspaceMode"] == "directory"
+                && profile.get("binding").is_none()
         }));
         assert_eq!(acp.billing_kind, crate::BillingKind::Unknown);
         let model = acp
@@ -3877,12 +4004,15 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
                 Default::default(),
             )
             .await?;
-        assert_eq!(acp_only_candidates.accounts.len(), 2);
+        assert_eq!(acp_only_candidates.accounts.len(), 1);
         assert_eq!(
-            acp_only_candidates.accounts.iter().map(|group| group.account_id.as_str())
+            acp_only_candidates
+                .accounts
+                .iter()
+                .map(|group| group.account_id.as_str())
                 .collect::<std::collections::BTreeSet<_>>(),
-            ["acp:business-peer", acp.account_id.as_str()].into_iter().collect(),
-            "the catalogue restricted to ACP must retain both enabled external accounts"
+            [acp.account_id.as_str()].into_iter().collect(),
+            "without shared roles only the account with explicit allowed profiles remains"
         );
         let blocked = acp_only
             .get_delegation_models(
@@ -3898,13 +4028,13 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
         let request =
             |account: &str, model: &str, effort: &str, raw_config: bool| -> Result<AgentSpawn> {
                 let mut input = json!({
-                    "profileId": derived,
+                    "profileId": "acp-child",
                     "taskSummary": "Select the existing peer model",
                     "message": "test automatic configuration",
                     "modelSelection": {"accountId":account,"modelId":model,"effort":effort},
                 });
                 if raw_config {
-                    input["acpConfig"] = json!([]);
+                    input["sessionOptions"] = json!([]);
                 }
                 Ok(serde_json::from_value(input)?)
             };
@@ -4064,12 +4194,15 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
         ));
         assert!(
             Box::pin(host.spawn(
-                call(&host, &caller, "stale-derived-entry"),
-                request(&acp.account_id, &model.model_id, "deep", false)?,
+                call(&host, &caller, "stale-executor-account"),
+                AgentSpawn {
+                    profile_id: "executor".into(),
+                    ..request(&acp.account_id, &model.model_id, "deep", false)?
+                },
             ))
             .await
             .is_err(),
-            "a formerly listed derived entry must reject a disabled account"
+            "a shared executor must reject a disabled account"
         );
         assert_eq!(peer_prompt_sessions(&fixture)?.len(), 1);
         Ok(())
@@ -4182,6 +4315,18 @@ async fn explicit_acp_model_refresh_probes_the_named_account_before_applying_fil
         save_profile(&fixture)?;
         change_delegation_defaults(&fixture)?;
         let (_, caller, host) = Box::pin(host(&fixture, false)).await?;
+        // The peer logs session/close before the startup probe publishes its
+        // generation. A refresh can join that probe until the result is visible.
+        let initial = host
+            .list_delegation_models(
+                call(&host, &caller, "await-initial-models"),
+                crate::ListDelegationModelsRequest {
+                    account_id: Some("acp:business-peer".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(initial.accounts.len(), 1);
         let mut expected_calls = peer_probe_calls(&fixture)?;
         let filters = [
             crate::ListDelegationModelsRequest {
@@ -4267,36 +4412,33 @@ async fn automatic_acp_without_a_model_option_accepts_the_service_default() -> R
         save_profile(&fixture)?;
         change_delegation_defaults(&fixture)?;
         let (_, caller, host) = Box::pin(host(&fixture, false)).await?;
-        let account = host.list_delegation_models(
-            call(&host, &caller, "no-model-option"),
-            crate::ListDelegationModelsRequest { account_id: Some("acp:business-peer".into()), ..Default::default() },
-        ).await?;
-        assert!(account.accounts.is_empty());
-        let profiles = host
-            .list_agent_profiles(call(&host, &caller, "no-model-profiles"))
+        let account = host
+            .list_delegation_models(
+                call(&host, &caller, "no-model-option"),
+                crate::ListDelegationModelsRequest {
+                    account_id: Some("acp:business-peer".into()),
+                    ..Default::default()
+                },
+            )
             .await?;
-        let profiles: Vec<crate::AgentProfile> =
-            serde_json::from_value(profiles["profiles"].clone())?;
-        let derived = profiles.iter().find(|profile| {
-            profile.definition.definition_id != "acp-child"
-                && matches!(&profile.binding, crate::AgentBinding::Acp(binding) if binding.account_id == "business-peer")
-        }).context("the enabled account still has a derived entry")?;
+        assert!(account.accounts.is_empty());
         let request = |profile_id: &str| -> Result<AgentSpawn> {
             Ok(serde_json::from_value(serde_json::json!({
                 "profileId":profile_id, "taskSummary":"Use the service default", "message":"Default child task",
             }))?)
         };
         let rejected = Box::pin(host.spawn(
-            call(&host, &caller, "derived-default-acp-child"),
-            request(&derived.definition.definition_id)?,
-        ))
-        .await;
-        assert!(rejected.is_err(), "the derived entry requires an explicit selection");
+            call(&host, &caller, "executor-without-model"),
+            request("executor")?,
+        )).await;
+        assert!(rejected.is_err(), "executor requires an explicit selection");
         assert!(peer_prompt_sessions(&fixture)?.is_empty());
         let spawned = Box::pin(host.spawn(call(&host, &caller, "default-acp-child"), request("acp-child")?)).await?;
         assert!(spawned.receipt.message_accepted && spawned.receipt.run_ref.is_some(), "{spawned:?}");
         Ok(())
-    }).catch_unwind().await;
+    })
+    .catch_unwind()
+    .await;
     close_fixture(&fixture, scenario).await
 }
 
@@ -4492,7 +4634,7 @@ async fn missing_spawn_profile_and_removed_acp_account_do_not_reserve_children()
             profile.definition.definition_id == "host-mcp-native"
                 && matches!(profile.binding, crate::AgentBinding::Native(_))
         }));
-        let native_with_acp_config = host
+        let native_with_session_options = host
             .spawn(
                 call(&host, &caller, "native-with-acp-config"),
                 acp_spawn_request("host-mcp-native", serde_json::json!([]))?,
@@ -4500,10 +4642,10 @@ async fn missing_spawn_profile_and_removed_acp_account_do_not_reserve_children()
             .await
             .expect_err("real Native Profile must reject even empty ACP configuration");
         assert!(
-            native_with_acp_config
+            native_with_session_options
                 .to_string()
-                .contains("Native targets reject ACP session configuration"),
-            "{native_with_acp_config:#}"
+                .contains("selected role does not support sessionOptions"),
+            "{native_with_session_options:#}"
         );
         let accounts = config.read_acp_definitions();
         let entry = &accounts.definitions["soon-removed"];
@@ -5564,6 +5706,7 @@ async fn list_agents_prefers_resident_acp_during_preparation_handoff() -> Result
             .filter(|row| row["id"] == child.agent_id.as_str());
         let resident = matching.next().context("resident ACP row")?;
         assert_eq!(resident["backend"], "acp");
+        assert_eq!(resident["residency"], "resident");
         assert_eq!(resident["lifecycle"]["kind"], "open");
         assert!(
             matching.next().is_none(),

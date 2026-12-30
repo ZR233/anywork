@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:anywork_client/models.dart' show AgentMemberProjection;
 import 'package:crypto/crypto.dart';
 
 /// Indices address the fixed v1 sprite sheet. A newly allocated agent ID
@@ -35,6 +36,7 @@ enum SubagentStatus {
   approval,
   waiting,
   closeFailed,
+  faulted,
   preparing,
   awaitingStorage,
   scheduled,
@@ -55,6 +57,7 @@ final class SubagentRowData {
     required this.role,
     required this.status,
     required this.updatedAt,
+    this.member,
     this.acpIdentity,
     this.current = false,
     this.root = false,
@@ -67,6 +70,7 @@ final class SubagentRowData {
   });
 
   final String threadId;
+  final AgentMemberProjection? member;
   final bool current;
   final bool root;
   final int depth;
@@ -102,6 +106,7 @@ final class SubagentRowData {
     SubagentStatus.closing => CatAction.wait,
     SubagentStatus.parked ||
     SubagentStatus.idle ||
+    SubagentStatus.faulted ||
     SubagentStatus.closeFailed ||
     SubagentStatus.closed ||
     SubagentStatus.closeRequested ||

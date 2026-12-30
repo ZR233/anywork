@@ -63,7 +63,7 @@ impl StudioDirectoryState {
         index: &ThreadDirectoryIndex,
         agent: &mut AgentDirectoryRecord,
     ) {
-        if index.explicitly_closed.contains(&agent.agent_id) {
+        if index.explicitly_closed.contains_key(&agent.agent_id) {
             // 把关闭意图写回成员事实：`projected_status` 以该标志区分 Closed 与 Idle，
             // 缺失时已确认关闭的成员会被目录投影降级回 Idle。
             agent.explicitly_closed = true;
@@ -124,7 +124,11 @@ impl StudioDirectoryState {
         else {
             return Err(StudioError::not_found("session").into());
         };
-        let newly_closed = index.explicitly_closed.insert(agent.agent_id.clone());
+        let progress = Some(close_status.thread_status());
+        let progress_changed = index
+            .explicitly_closed
+            .insert(agent.agent_id.clone(), progress)
+            != Some(progress);
         let previous_status = agent.native_status();
         let had_activity = if matches!(
             close_status,
@@ -138,7 +142,7 @@ impl StudioDirectoryState {
         agent.explicitly_closed = true;
         agent.set_native_status(close_status.thread_status());
         if !recovered_member
-            && !newly_closed
+            && !progress_changed
             && !had_activity
             && previous_status == agent.native_status()
         {

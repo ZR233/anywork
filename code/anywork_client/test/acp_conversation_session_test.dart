@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart'
     show
+        SessionReference,
+        AgentMemberProjection,
         AttachmentRef,
         AttachmentSource,
         AttachmentModalityView,
@@ -174,6 +176,32 @@ AcpSessionFrameView _runningActivity(AcpRunIdView run) => _event(
 );
 
 void main() {
+  test('a directory-only ACP identity cannot qualify an interrupt', () {
+    final directoryTarget = AcpSessionTargetView(
+      sessionId: _target.sessionId,
+      agentId: _target.agentId,
+      threadId: _target.threadId,
+      instance: BigInt.zero,
+    );
+    final activity = (
+      kind: AcpSessionActivityKind.running,
+      promptRun: _run,
+      parkedRun: null,
+      detail: null,
+    );
+    for (final target in [null, directoryTarget, _target]) {
+      expect(
+        AgentMemberProjection.interruptTarget(
+          target: target,
+          activity: activity,
+          stoppingRun: null,
+          current: target != _target,
+        ),
+        isNull,
+      );
+    }
+  });
+
   test(
     'park and host continuation stop identities are independent of replay',
     () async {
@@ -196,7 +224,10 @@ void main() {
       addTearDown(client.dispose);
       final owner = await _open(client);
       expect(owner.state.activeRun, isNull);
-      await owner.interrupt();
+      final frozen = owner.state.interruptTarget!;
+      expect(frozen.target, _target);
+      expect(frozen.run, _run);
+      await owner.interrupt(expected: frozen);
       expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
 
       // The resumed run can become observable before delivery of the origin's
@@ -205,6 +236,23 @@ void main() {
       _push(source, _event(AcpCompletedEventView(_completion(_run))));
       await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
       expect(owner.state.activity.kind, AcpSessionActivityKind.running);
+      final calls = port.calls.length;
+      final wrongInstance = AcpInterruptRequestView(
+        target: AcpSessionTargetView(
+          sessionId: _target.sessionId,
+          agentId: _target.agentId,
+          threadId: _target.threadId,
+          instance: _target.instance + BigInt.one,
+        ),
+        run: _nextRun,
+      );
+      for (final stale in [frozen, wrongInstance]) {
+        await expectLater(
+          owner.interrupt(expected: stale),
+          throwsA(isA<AcpBusinessFailureView>()),
+        );
+        expect(port.calls, hasLength(calls));
+      }
       await owner.interrupt();
       expect((port.calls.last.$2 as AcpInterruptRequestView).run, _nextRun);
     },
@@ -382,6 +430,47 @@ void main() {
     expect(owner.state.sendPending, isFalse);
   });
 
+  test(
+    'only admitted first input projects session reference metadata',
+    () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final client = AcpSessionClient(port: _port(source));
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+      final block = AcpTextContentView(
+        text: 'Session references',
+        meta: AcpJsonObject({
+          'anywork.dev/sessionReferences': AcpJsonArray([
+            AcpJsonObject({
+              'threadId': const AcpJsonString('origin'),
+              'workspaceId': const AcpJsonString('project'),
+              'title': const AcpJsonString('source'),
+            }),
+          ]),
+        }),
+      );
+      _push(
+        source,
+        _page([
+          for (var index = 0; index < 2; index++)
+            AcpMessageEntryChangeView(
+              index: index,
+              part: 0,
+              kind: AcpEntryKindView.user,
+              operationId: index == 0 ? 'local' : null,
+              chunks: [AcpContentChunkView(content: block)],
+            ),
+        ]),
+      );
+      await owner.source.waitFor((state) => state.content.length == 2);
+      final rows = owner.state.content.whereType<AcpConversationMessageItem>();
+      expect(rows.first.sessionReferences.single.threadId, 'origin');
+      expect(rows.first.submittedContent, isEmpty);
+      expect(rows.last.sessionReferences, isEmpty);
+      expect(rows.last.submittedContent, isNull);
+    },
+  );
+
   test('a rejected compatibility send cannot disturb the in-flight Composer echo association', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final gate = Completer<AcpComposerReceipt>();
@@ -393,6 +482,22 @@ void main() {
       'in-flight',
       'composer body',
       const [],
+      sessionReferences: const [
+        SessionReference(
+          threadId: 'origin',
+          title: 'source',
+          workspaceId: 'project',
+        ),
+      ],
+    );
+    expect(
+      owner.state.content
+          .whereType<AcpConversationMessageItem>()
+          .single
+          .sessionReferences
+          .single
+          .threadId,
+      'origin',
     );
     await expectLater(
       owner.send(const [AcpTextContentView(text: 'rejected')]),
@@ -427,6 +532,7 @@ void main() {
         .whereType<AcpConversationMessageItem>()
         .single;
     expect(row.operationId, 'in-flight');
+    expect(row.sessionReferences.single.threadId, 'origin');
     expect(row.chunks, hasLength(1));
     expect(
       (row.submittedContent!.single as AcpTextContentView).text,

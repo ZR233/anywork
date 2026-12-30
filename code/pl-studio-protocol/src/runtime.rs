@@ -52,6 +52,9 @@ pub enum StudioAgentActivity {
     Acp {
         /// 目录显式关闭意图；不证明执行或工作树清理完成。
         explicitly_closed: bool,
+        /// 仅由持久关闭记录投影，缺失时不推测清理结果。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        close_status: Option<crate::ThreadStatus>,
     },
 }
 

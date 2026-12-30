@@ -4,8 +4,6 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 
 part 'agent_workspace_view.freezed.dart';
 
-enum AgentComposerMode { editable, runtimeDriven }
-
 @freezed
 abstract class AgentWorkspaceView with _$AgentWorkspaceView {
   const AgentWorkspaceView._();
@@ -21,7 +19,6 @@ abstract class AgentWorkspaceView with _$AgentWorkspaceView {
     StudioTurnView? lastTurn,
     required PendingInteraction? activeInteraction,
     required ComposerThreadState composer,
-    required AgentComposerMode composerMode,
     required List<ModelSelectionAccount> accounts,
     @Default(<ModeModelRouteView>[]) List<ModeModelRouteView> modeModelRoutes,
     required List<RoleSettingsView> roles,
@@ -30,8 +27,14 @@ abstract class AgentWorkspaceView with _$AgentWorkspaceView {
 
   String get threadId => row.threadId;
 
-  /// root/child 只读目录行 `parentAgentId`（issue #280）。
-  bool get isRoot => row.isRootRow;
+  AgentMemberProjection get member => projectThreadMember(
+    threadId,
+    directoryRow: row,
+    agent: agents.where((agent) => agent.threadId == threadId).firstOrNull,
+  );
+
+  bool get isRoot => member.isRoot;
+  AgentComposerMode get composerMode => member.composerMode;
 
   bool get isLoading =>
       syncState == AgentWorkspaceSyncState.loading ||

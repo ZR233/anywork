@@ -881,14 +881,18 @@ fn assert_child_report_recorded(
                 };
                 let fields: Vec<&str> = header.split_whitespace().collect();
                 fields.contains(&expected_child.as_str())
-                    && fields.contains(&"status=completed")
-                    && text.lines().any(|line| line == expected_run)
+                    && fields.contains(&"outcome=completed")
+                    && fields.contains(&"contentState=complete")
+                    && text
+                        .lines()
+                        .take_while(|line| !line.is_empty())
+                        .any(|line| line == expected_run)
                     && text.contains(marker)
             })
     });
     ensure!(
         matched.is_some(),
-        "missing accepted [child_report] for {expected_child}, {expected_run}, status=completed, marker={marker}"
+        "missing accepted [child_report] for {expected_child}, {expected_run}, outcome=completed, marker={marker}"
     );
     Ok(())
 }

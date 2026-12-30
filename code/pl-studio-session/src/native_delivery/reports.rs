@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(
             text.as_ref(),
             format!(
-                "[child_report] childId=child-1 turnId=turn-42 status=completed\nreportRef={}\nhistory: read_agent_session target=child-1 turnId=turn-42\n\n{markdown}",
+                "[child_report] childId=child-1 outcome=completed contentState=complete\nreportRef={}\nturnId=turn-42 status=completed\nhistory: read_agent_session target=child-1 turnId=turn-42\n\n{markdown}",
                 msg.id
             )
         );
@@ -323,9 +323,11 @@ mod tests {
             !text.contains("TurnRecord"),
             "must not leak Rust Debug format: {text}"
         );
-        assert!(text.contains(
-            "[child_report] childId=child-a1 turnId=turn-fail inputId=inp-3 status=failed(upstream timeout)"
-        ));
+        assert!(text.starts_with(&format!(
+            "[child_report] childId=child-a1 outcome=failed contentState=empty\nreportRef={}\n",
+            msg.id
+        )));
+        assert!(text.contains("turnId=turn-fail inputId=inp-3 status=failed(upstream timeout)"));
         assert!(text.contains("runningTasks=1"));
         assert!(text.contains("本轮未提交最终报告。"));
         for process in ["task:call-7", "permissions=", "lastTool=", "准备运行命令"] {

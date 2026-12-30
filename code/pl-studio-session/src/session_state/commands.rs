@@ -6,11 +6,21 @@ use crate::{
     members::{AcpMemberHost, AgentRuntime, EntryPurpose, SessionBackends},
 };
 use any_agent::thread::{AgentHost, ThreadLifecycle};
-use pl_studio_protocol::AgentThreadIdentity;
+use pl_studio_protocol::{AgentBackendKind, AgentThreadIdentity};
 use pl_tool::collaboration::control::ControlError;
 use std::sync::Arc;
 
 use super::SessionState;
+
+/// Captured under one generation lock. Neither adapter may look up a newer
+/// member by id after acquiring this exact physical execution owner.
+pub enum InterruptTarget<A> {
+    Native {
+        thread: AgentHost,
+        execution_id: String,
+    },
+    Acp(Arc<A>),
+}
 
 impl<B: SessionBackends> SessionState<B> {
     /// The host compares the original physical binding; Session checks the
@@ -56,34 +66,45 @@ impl<B: SessionBackends> SessionState<B> {
         session: &SessionId,
         target: &str,
     ) -> Result<AgentThreadIdentity, ControlError> {
-        let agent = AgentId::new(target).map_err(ControlError::service)?;
-        if let Some(entry) = self.members.get_by_agent(&agent)
-            && entry.identity().session_id == *session
-        {
-            return Ok(entry.identity().clone());
-        }
-        directory
-            .and_then(|directory| directory.member_identity(session, &agent))
-            .ok_or_else(|| ControlError::Missing(target.into()))
+        self.control_target(directory, session, target)
+            .map(|(identity, _)| identity)
     }
 
-    /// A send is narrower than interrupt: only the caller's direct child is
-    /// eligible, regardless of backend and before any cold activation.
+    /// A send is narrower than interrupt. Resolve membership and routing
+    /// together, before activating anything or touching the remote peer.
     pub fn direct_message_target(
         &self,
         directory: Option<&StudioDirectoryState>,
         caller: &AgentThreadIdentity,
-        context_caller: &AgentId,
         target: &str,
-    ) -> Result<AgentThreadIdentity, ControlError> {
-        let identity = self.control_target_identity(directory, &caller.session_id, target)?;
-        if identity.parent_agent_id.as_ref() != Some(&caller.agent_id) {
+    ) -> Result<(AgentThreadIdentity, AgentBackendKind), ControlError> {
+        let (identity, kind) = self.control_target(directory, &caller.session_id, target)?;
+        if identity.parent_agent_id.as_ref() != Some(&caller.agent_id)
+            || identity.thread_id == caller.thread_id
+        {
             return Err(ControlError::Relationship {
-                caller: context_caller.to_string(),
+                caller: caller.agent_id.to_string(),
                 target: target.into(),
             });
         }
-        Ok(identity)
+        Ok((identity, kind))
+    }
+
+    fn control_target(
+        &self,
+        directory: Option<&StudioDirectoryState>,
+        session: &SessionId,
+        target: &str,
+    ) -> Result<(AgentThreadIdentity, AgentBackendKind), ControlError> {
+        let agent = AgentId::new(target).map_err(ControlError::service)?;
+        if let Some(entry) = self.members.get_by_agent(&agent)
+            && entry.identity().session_id == *session
+        {
+            return Ok((entry.identity().clone(), entry.binding.backend()));
+        }
+        directory
+            .and_then(|directory| directory.member_execution(session, &agent))
+            .ok_or_else(|| ControlError::Missing(target.into()))
     }
 
     pub fn control_ancestry(
@@ -163,46 +184,39 @@ impl<B: SessionBackends> SessionState<B> {
         Ok(())
     }
 
-    /// First interrupt cut: authorize the relationship and borrow the exact ACP owner if present.
-    /// The peer supplies its own execution identity; it has no Native execution snapshot.
-    pub fn acp_interrupt_target(
+    pub fn interrupt_target(
         &self,
         directory: Option<&StudioDirectoryState>,
         caller: &str,
         target: &str,
-    ) -> Result<Option<Arc<B::AcpThread>>, ControlError> {
+    ) -> Result<InterruptTarget<B::AcpThread>, ControlError> {
         self.require_descendant(directory, caller, target)?;
-        Ok(self
-            .members
-            .get(target)
-            .and_then(|entry| match &entry.runtime {
-                AgentRuntime::Acp(acp) => Some(acp.clone()),
-                AgentRuntime::Native(_) => None,
-            }))
-    }
-
-    /// Native takes a fresh cut before using Core's exact stop, retaining the original
-    /// close/ancestry recheck after the backend probe.
-    pub fn native_interrupt_target(
-        &self,
-        directory: Option<&StudioDirectoryState>,
-        caller: &str,
-        target: &str,
-    ) -> Result<(AgentHost, String), ControlError> {
-        if self.close.closing {
+        if self.close.is_sealed(target) {
             return Err(ControlError::Closed);
         }
-        self.require_descendant(directory, caller, target)?;
         let entry = self
             .members
             .get(target)
             .ok_or_else(|| ControlError::Missing(target.into()))?;
-        let native = entry.native().map_err(|_| ControlError::Closed)?;
-        let execution = native
-            .thread
-            .snapshot()
-            .execution
-            .ok_or_else(|| ControlError::StaleExecution(target.into()))?;
-        Ok((native.thread.clone(), execution.id))
+        match &entry.runtime {
+            AgentRuntime::Acp(acp) if !acp.is_cancelled() => Ok(InterruptTarget::Acp(acp.clone())),
+            AgentRuntime::Native(native) if native.ready => {
+                let snapshot = native.thread.snapshot();
+                if snapshot.lifecycle != ThreadLifecycle::Open
+                    || crate::agent_close::is_explicitly_closed(&snapshot)
+                        .map_err(|error| ControlError::service(ServiceError(error)))?
+                {
+                    return Err(ControlError::Closed);
+                }
+                let execution = snapshot
+                    .execution
+                    .ok_or_else(|| ControlError::StaleExecution(target.into()))?;
+                Ok(InterruptTarget::Native {
+                    thread: native.thread.clone(),
+                    execution_id: execution.id,
+                })
+            }
+            _ => Err(ControlError::Closed),
+        }
     }
 }

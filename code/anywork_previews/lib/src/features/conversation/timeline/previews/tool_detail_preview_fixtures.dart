@@ -438,9 +438,10 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
       {
         'id': 'preview-reviewer',
         'parentId': 'root-preview',
+        'residency': 'resident',
         'lifecycle': {'kind': 'open'},
-        'pendingInputs': 0,
-        'runningTasks': 0,
+        'activity': {'kind': 'idle'},
+        'actions': ['send', 'close'],
       },
     ]),
   ),

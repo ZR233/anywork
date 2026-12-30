@@ -81,6 +81,19 @@ const DECLARATIONS: [Declaration; 6] = [
     },
 ];
 
+/// Shared automatic dispatch and ACP instruction rendering use the same trusted declaration.
+pub(crate) fn acp_child_role(id: &str) -> Option<(BuiltinRoleKey, AgentWorkspaceMode)> {
+    let role = DECLARATIONS
+        .iter()
+        .find(|declaration| declaration.id == id)?;
+    match role.role {
+        BuiltinRoleKey::Explorer | BuiltinRoleKey::Executor | BuiltinRoleKey::WorktreeExecutor => {
+            Some((role.role, role.workspace_mode?))
+        }
+        _ => None,
+    }
+}
+
 /// Typed built-in catalog failure; startup must not treat this as damaged user data.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("invalid built-in Agent declarations: {message}")]

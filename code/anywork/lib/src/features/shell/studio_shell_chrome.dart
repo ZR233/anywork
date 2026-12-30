@@ -18,10 +18,9 @@ class SessionHeader extends ConsumerWidget {
         : project.isStandalone
         ? thread?.workspacePath ?? ''
         : project.name.trim();
-    final isNative = thread?.backend is NativeAgentBackendView;
     final subtitleParts = <String>[
       if (projectLabel.isNotEmpty) projectLabel,
-      if (thread != null && isNative) ...[
+      if (thread != null) ...[
         thread.workspaceMode == ThreadWorkspaceMode.worktree
             ? context.l10n.composerWorkspaceModeWorktree
             : context.l10n.composerWorkspaceModeLocal,
@@ -61,8 +60,7 @@ class SessionHeader extends ConsumerWidget {
                           fontFamily: studioCodeFontFamily,
                         ),
                       ),
-                      if (isNative)
-                        TextSpan(text: '\n${context.l10n.delegationFrozen}'),
+                      TextSpan(text: '\n${context.l10n.delegationFrozen}'),
                     ],
                   ),
                   child: Text(

@@ -60,7 +60,7 @@ class AcpConversationContentView extends StatefulWidget {
     this.onLoadEarlier,
     this.onReadEarlier,
     this.replaying = false,
-    this.showEmptySessionPrompt = true,
+    this.sessionClosed = false,
   });
 
   final String threadId;
@@ -72,7 +72,7 @@ class AcpConversationContentView extends StatefulWidget {
   final Future<void> Function()? onLoadEarlier;
   final VoidCallback? onReadEarlier;
   final bool replaying;
-  final bool showEmptySessionPrompt;
+  final bool sessionClosed;
 
   @override
   State<AcpConversationContentView> createState() =>
@@ -450,8 +450,15 @@ class _AcpConversationContentViewState
                     provenanceStrip,
                     const SizedBox(height: 16),
                   ],
-                  if (widget.showEmptySessionPrompt && runtimeNotices.isEmpty)
-                    welcome,
+                  if (runtimeNotices.isEmpty)
+                    if (widget.sessionClosed)
+                      StudioEmptyState(
+                        icon: Icons.history_toggle_off_rounded,
+                        title: context.l10n.acpClosedHistoryTitle,
+                        message: context.l10n.acpClosedHistoryUnavailable,
+                      )
+                    else
+                      welcome,
                 ],
               ),
             ),
@@ -467,7 +474,7 @@ class _AcpConversationContentViewState
 
     final Widget? bottomSliver;
     if (!isEmpty &&
-        widget.showEmptySessionPrompt &&
+        !widget.sessionClosed &&
         !widget.header.hasConversationalContent &&
         runtimeNotices.isEmpty) {
       bottomSliver = SliverToBoxAdapter(
@@ -771,6 +778,7 @@ class _SlashCommandQuickCard extends StatelessWidget {
 /// update row).
 class AcpTimelineEntryView extends StatelessWidget {
   const AcpTimelineEntryView({
+    this.referenceRail,
     super.key,
     required this.item,
     this.storageScope,
@@ -784,6 +792,7 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.padding = const EdgeInsets.only(bottom: 12),
   });
 
+  final Widget? referenceRail;
   final AcpTimelineItemPresentation item;
   final String? storageScope;
   final bool Function(String url)? isSafeLink;
@@ -799,6 +808,7 @@ class AcpTimelineEntryView extends StatelessWidget {
   Widget build(BuildContext context) {
     final child = switch (item) {
       final AcpTimelineUserMessage user => _UserMessageBubble(
+        referenceRail: referenceRail,
         item: user,
         userImageBuilder: userImageBuilder,
         submittedImageBuilder: submittedImageBuilder,
@@ -875,7 +885,9 @@ String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
 }
 
 class _UserMessageBubble extends StatelessWidget {
+  final Widget? referenceRail;
   const _UserMessageBubble({
+    this.referenceRail,
     required this.item,
     this.isSafeLink,
     this.onOpenLink,
@@ -896,7 +908,7 @@ class _UserMessageBubble extends StatelessWidget {
     final copyText = _plainCopyText(item.blocks);
     final images = <AttachmentImage>[];
     final files = <Widget>[];
-    final body = <Widget>[];
+    final body = <Widget>[?referenceRail];
     for (final (index, block) in item.blocks.indexed) {
       final id = '${item.id}:$index';
       final image = acpUserAttachmentImage(

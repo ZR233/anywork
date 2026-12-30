@@ -210,10 +210,7 @@ pub(super) fn idle(
         .find(|row| row.id == child.agent_id)
         .context("target missing from real directory")?;
     require(
-        row.lifecycle == Lifecycle::Open
-            && row.pending_inputs == 0
-            && row.running_tasks == 0
-            && row.frozen_model.as_ref() == Some(&child.model),
+        row.idle_child() && row.frozen_model.as_ref() == Some(&child.model),
         "target is not idle on its frozen route",
     )?;
     flow.latest_completed_turn(
@@ -771,10 +768,8 @@ fn reopen(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         .context("reopened target absent")?;
     require(
         row.parent_id.as_deref() == Some(first.root.as_str())
-            && row.lifecycle == Lifecycle::Open
-            && row.frozen_model.as_ref() == Some(&child.model)
-            && row.pending_inputs == 0
-            && row.running_tasks == 0,
+            && row.restored_child()
+            && row.frozen_model.as_ref() == Some(&child.model),
         "reopened target changed route or has pending work",
     )?;
     flow.latest_completed_turn(

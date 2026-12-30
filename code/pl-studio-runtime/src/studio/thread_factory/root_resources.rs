@@ -76,13 +76,9 @@ impl StudioThreadFactory {
         let delegation_available = agent_controls
             .iter()
             .any(|tool| tool.tool_id() == "spawn_agent");
-        let saved_identity = VerifiedAgentIdentity::GenericRoot;
         let is_new = current.is_none();
         let mut saved = saved_snapshot.unwrap_or_default();
         if let Some(current) = &mut current {
-            // These migrations only rewrite frozen extension payloads. Keep the complete current
-            // state (including model_call and tool previews) intact instead of replacing it from
-            // the paused product snapshot.
             crate::mode::migrate_mode_snapshot(&mut saved, &self.services.thread_modes)
                 .map_err(|error| resource_error("migrate saved Mode and instructions", error))?;
             if !saved.extensions.contains_key("studio.mode") {
@@ -90,25 +86,13 @@ impl StudioThreadFactory {
                     "root Thread has no saved Mode identity; original current preserved".into(),
                 ));
             }
-            crate::instruction::migrate_saved_representation(
+            super::recovery::restore_instructions(
+                current,
                 &mut saved,
-                &saved_identity,
+                &VerifiedAgentIdentity::GenericRoot,
                 delegation_available,
-            )
-            .map_err(|error| resource_error("migrate saved Mode and instructions", error))?;
-            debug_assert!(
-                saved.extensions.contains_key("studio.mode"),
-                "saved Mode migration preserved its identity"
-            );
-            if project.ssh_alias.is_some() {
-                crate::instruction::discard_frozen_remote_project_documents(&mut saved).map_err(
-                    |error| resource_error("migrate remote project instructions", error),
-                )?;
-            }
-            current.state.context = saved.context.clone();
-            current.state.runtime_facts = saved.runtime_facts.clone();
-            current.state.extensions = saved.extensions.clone();
-            current.state.extension_sequence = saved.extension_sequence;
+                project.ssh_alias.is_some(),
+            )?;
         }
         let directory_mode = thread
             .mode

@@ -290,7 +290,10 @@ labels_contract 和 retry_contract；S2 只运行 frame_contract；S3 运行 poo
   不以单个样本证明价格或速度最优。
 - 若有合法配置并已授权的 ACP 后端，追加 S2-D/S3-E 至少 1 对，按实际支持的工具和分配形态：
   ACP 不伪造 Native Turn、结构化审查字段或路由覆盖；父/子实际后端能力、普通报告、唤醒、
-  评价与 skipEvaluation 按真实回执核对。不支持时列为未覆盖，不拿 Native 结果冒充 ACP。
+  评价与默认免评关闭按真实回执核对。不支持时列为未覆盖，不拿 Native 结果冒充 ACP。
+  自动 ACP 使用统一 `profileId=executor`（directory）；账号与模型从同一候选组选择，
+  `list_agent_profiles` 不要求 binding。并行子级要核对受理回执、精确 `runRef`、报告及续跑；
+  固定 ACP 配置只使用 `sessionOptions`，不再传 `acpConfig`。
 - 可再预注册两个真实仓库工程任务（明确 checkout 提交、可完成契约、测试命令、允许写入、
   不依赖真实用户数据）。每任务至少 3 对；由独立验收者按初始需求和代码结果判断，
   不向模型泄露参考修复或只挑已知成功的任务。合成样本不能单独证明生产任务收益。

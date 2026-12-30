@@ -1582,6 +1582,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadStatus dco_decode_box_autoadd_bridge_thread_status(dynamic raw);
+
+  @protected
   BridgeThreadStorageState dco_decode_box_autoadd_bridge_thread_storage_state(
     dynamic raw,
   );
@@ -5762,6 +5765,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_thread_runtime_usage(dynamic raw);
 
   @protected
+  BridgeThreadStatus? dco_decode_opt_box_autoadd_bridge_thread_status(
+    dynamic raw,
+  );
+
+  @protected
   BridgeThreadStorageState?
   dco_decode_opt_box_autoadd_bridge_thread_storage_state(dynamic raw);
 
@@ -7770,6 +7778,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeThreadRuntimeUsage sse_decode_box_autoadd_bridge_thread_runtime_usage(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeThreadStatus sse_decode_box_autoadd_bridge_thread_status(
     SseDeserializer deserializer,
   );
 
@@ -13102,6 +13115,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadStatus? sse_decode_opt_box_autoadd_bridge_thread_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeThreadStorageState?
   sse_decode_opt_box_autoadd_bridge_thread_storage_state(
     SseDeserializer deserializer,
@@ -15398,6 +15416,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_thread_runtime_usage(
     BridgeThreadRuntimeUsage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_thread_status(
+    BridgeThreadStatus self,
     SseSerializer serializer,
   );
 
@@ -21723,6 +21747,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_thread_runtime_usage(
     BridgeThreadRuntimeUsage? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_thread_status(
+    BridgeThreadStatus? self,
     SseSerializer serializer,
   );
 

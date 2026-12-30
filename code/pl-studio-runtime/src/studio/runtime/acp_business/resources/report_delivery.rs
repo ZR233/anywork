@@ -22,7 +22,13 @@ impl AcpResources {
     pub(in crate::studio::runtime::acp_business) fn ensure_report_slot(
         &self,
         session: &Session,
+        initial: bool,
     ) -> Result<(), Error> {
+        // Composer, wakeups and racing senders must not inherit the caller's private
+        // recipient, even if initial configuration failed before there was a run.
+        if self.direct_report.is_some() && !initial {
+            return Err(Error::Closed);
+        }
         if !self.has_parent_report_delivery() {
             return Ok(());
         }
@@ -32,7 +38,7 @@ impl AcpResources {
         }
         if let Some(completed) = snapshot.last_completed {
             let slot = self.report_slot.lock();
-            if completed.completion_sequence > slot.delivered_sequence {
+            if slot.awaiting_delivery(&completed) {
                 // A coalesced hint is all we need: never queue submissions or
                 // await a parent that might need the calling member's permit.
                 // A callback reentering here must not schedule its own retry.
@@ -43,6 +49,11 @@ impl AcpResources {
             }
         }
         Ok(())
+    }
+
+    /// A read-only list must never trigger a report retry.
+    pub(crate) fn report_pending(&self, completed: &Completed) -> bool {
+        self.has_parent_report_delivery() && self.report_slot.lock().awaiting_delivery(completed)
     }
 
     pub(crate) fn delivery_error(&self) -> Option<String> {
@@ -101,6 +112,12 @@ impl AcpResources {
             slot.delivered_sequence = sequence;
         }
         result
+    }
+}
+
+impl ReportSlot {
+    fn awaiting_delivery(&self, completed: &Completed) -> bool {
+        completed.completion_sequence > self.delivered_sequence
     }
 }
 

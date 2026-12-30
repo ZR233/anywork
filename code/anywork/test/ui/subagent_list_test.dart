@@ -56,6 +56,163 @@ SubagentListData _list(
 );
 
 void main() {
+  test(
+    'member projection separates activity, close intent and stop target',
+    () {
+      final native = _agent(
+        'native',
+        activity: const NativeStudioAgentActivity(
+          state: IdleStudioAgent(),
+          execution: AgentExecutionView(
+            id: 'native-run',
+            phase: AgentExecutionPhase.preparing,
+          ),
+          canStop: true,
+        ),
+      ).memberProjection;
+      expect(native.status, AgentMemberStatus.preparing);
+      expect(native.stopTarget?.executionId, 'native-run');
+      expect(native.closeState, AgentMemberCloseState.open);
+
+      final frozenOnly = _agent(
+        'frozen-only',
+        activity: const NativeStudioAgentActivity(
+          state: RunningStudioAgent('turn'),
+          canStop: true,
+        ),
+      ).memberProjection;
+      expect(frozenOnly.canSubmitFrozenStop, isTrue);
+      expect(frozenOnly.stopTarget, isNull);
+
+      final unqualified = _agent(
+        'unqualified',
+        activity: const NativeStudioAgentActivity(
+          state: RunningStudioAgent('turn'),
+          execution: AgentExecutionView(
+            id: 'not-stoppable',
+            phase: AgentExecutionPhase.running,
+          ),
+        ),
+      ).memberProjection;
+      expect(unqualified.status, AgentMemberStatus.running);
+      expect(unqualified.stopTarget, isNull);
+
+      final acpUnknown = _agent(
+        'acp-unknown',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: false),
+      ).memberProjection;
+      expect(acpUnknown.status, AgentMemberStatus.unknown);
+      expect(acpUnknown.stopTarget, isNull);
+
+      final external = _agent(
+        'acp-running',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: false),
+      );
+      final idle = projectAgentMember(
+        external,
+        directoryRow: _externalRow(external, null),
+      );
+      expect(idle.status, AgentMemberStatus.idle);
+      expect(idle.stopTarget, isNull);
+      final active = _externalRow(external, AcpDirectoryActivity.running);
+      final acpRunning = projectAgentMember(external, directoryRow: active);
+      expect(acpRunning.status, AgentMemberStatus.running);
+      expect(acpRunning.stopTarget, isNull);
+
+      final staleExternal = projectAgentMember(
+        external,
+        isCurrent: false,
+        directoryRow: active,
+      );
+      expect(staleExternal.status, AgentMemberStatus.unknown);
+      expect(
+        projectAgentMember(
+          external,
+          directoryRow: _externalRow(_root, null),
+        ).status,
+        AgentMemberStatus.unknown,
+      );
+
+      final acpStopping = projectAgentMember(
+        external,
+        directoryRow: _externalRow(external, AcpDirectoryActivity.cancelling),
+      );
+      expect(acpStopping.status, AgentMemberStatus.stopping);
+      expect(acpStopping.stopTarget, isNull);
+
+      final closeRequested = _agent(
+        'acp-close',
+        activity: const AcpStudioAgentActivity(explicitlyClosed: true),
+      ).memberProjection;
+      expect(closeRequested.status, AgentMemberStatus.closeRequested);
+      expect(closeRequested.closeState, AgentMemberCloseState.requested);
+      expect(closeRequested.stopTarget, isNull);
+
+      for (final (progress, expected) in [
+        (ThreadStatusView.closing, AgentMemberStatus.closing),
+        (ThreadStatusView.closeFailed, AgentMemberStatus.closeFailed),
+        (ThreadStatusView.closed, AgentMemberStatus.closed),
+      ]) {
+        final member = _agent(
+          'acp-progress',
+          activity: AcpStudioAgentActivity(
+            explicitlyClosed: true,
+            closeStatus: progress,
+          ),
+        );
+        expect(member.memberProjection.status, expected);
+        expect(member.memberProjection.canSubmit, isFalse);
+        expect(member.memberProjection.stopTarget, isNull);
+        expect(
+          _list([member]).closed,
+          hasLength(progress == ThreadStatusView.closed ? 1 : 0),
+        );
+      }
+
+      final closing = _agent(
+        'native-closing',
+        activity: const NativeStudioAgentActivity(
+          state: ClosingStudioAgent(),
+          execution: AgentExecutionView(
+            id: 'closing-run',
+            phase: AgentExecutionPhase.running,
+          ),
+          canStop: true,
+        ),
+      ).memberProjection;
+      expect(closing.status, AgentMemberStatus.closing);
+      expect(closing.closeState, AgentMemberCloseState.closing);
+      expect(closing.canSubmitFrozenStop, isFalse);
+      expect(closing.stopTarget, isNull);
+
+      final staleScheduled = projectAgentMember(
+        _agent(
+          'stale-scheduled',
+          activity: const NativeStudioAgentActivity(
+            state: RunningStudioAgent('old-turn'),
+            execution: AgentExecutionView(
+              id: 'old-run',
+              phase: AgentExecutionPhase.running,
+            ),
+            canStop: true,
+            awaitingScheduling: true,
+          ),
+        ),
+        isCurrent: false,
+      );
+      expect(staleScheduled.status, AgentMemberStatus.unknown);
+      expect(staleScheduled.canSubmitFrozenStop, isFalse);
+      expect(staleScheduled.stopTarget, isNull);
+
+      final cleaned = _agent(
+        'native-closed',
+        activity: const NativeStudioAgentActivity(state: ClosedStudioAgent()),
+      ).memberProjection;
+      expect(cleaned.status, AgentMemberStatus.closed);
+      expect(cleaned.closeState, AgentMemberCloseState.closed);
+    },
+  );
+
   testWidgets('main section omits the conversation title and absent metadata', (
     tester,
   ) async {
@@ -260,27 +417,8 @@ void main() {
         threadId: _root.threadId,
         agents: [_root, agent],
         current: current,
-        directoryRow: (id) => SessionDirectoryRow(
-          sessionId: agent.sessionId,
-          agentId: agent.agentId,
-          parentAgentId: agent.parentAgentId,
-          threadId: id,
-          workspaceId: 'workspace',
-          title: 'ACP',
-          mode: null,
-          delegationMode: DelegationMode.profile,
-          delegationPreference: DelegationPreference.balanced,
-          workspacePath: '/project',
-          backend: const AcpAgentBackendView(
-            reference: AcpSessionReferenceView(
-              accountId: 'account',
-              acpSessionId: 'remote',
-              cwd: '/project',
-            ),
-          ),
-          acpActivity: activity,
-          updatedAt: agent.updatedAt,
-        ),
+        directoryRow: (id) =>
+            id == agent.threadId ? _externalRow(agent, activity) : null,
       ).members.last.status;
 
       expect(status(member, null), SubagentStatus.idle);
@@ -517,4 +655,29 @@ Widget _view(
       ),
     ),
   ),
+);
+
+SessionDirectoryRow _externalRow(
+  StudioAgentView agent,
+  AcpDirectoryActivity? activity,
+) => SessionDirectoryRow(
+  sessionId: agent.sessionId,
+  agentId: agent.agentId,
+  parentAgentId: agent.parentAgentId,
+  threadId: agent.threadId,
+  workspaceId: 'workspace',
+  title: 'ACP',
+  mode: null,
+  delegationMode: DelegationMode.profile,
+  delegationPreference: DelegationPreference.balanced,
+  workspacePath: '/project',
+  backend: const AcpAgentBackendView(
+    reference: AcpSessionReferenceView(
+      accountId: 'account',
+      acpSessionId: 'remote',
+      cwd: '/project',
+    ),
+  ),
+  acpActivity: activity,
+  updatedAt: agent.updatedAt,
 );

@@ -13,11 +13,14 @@ use pl_studio_protocol::{ComposerAttachmentSource, DraftAttachment, SubmitPrompt
 use pl_studio_storage::{paths::StudioPaths, records::AttachmentRecord};
 use tokio_util::sync::CancellationToken;
 
-use super::{NativeSessionHost, SessionReadLease, SessionService, ShutdownLatch};
+use super::{
+    NativeSessionHost, SessionReadLease, SessionService, ShutdownLatch, root_route_revision,
+    validate_revision,
+};
 use crate::{
     SessionGeneration, SessionTable,
     composer_staging::Operation,
-    interaction_command::{UserThreadAction, ensure_thread_not_archived, ensure_user_root_target},
+    interaction_command::UserThreadAction,
     prompt_input::{
         PromptIdentity, SessionReferenceCut, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
         submission_step_limit, validate_prompt_content,
@@ -190,12 +193,8 @@ impl<G: SessionGeneration> SessionService<G> {
                     .await?;
             ensure_live(cancel)?;
             anyhow::ensure!(!self.shutdown.is_committed(), "Studio is shutting down");
-            let initial = self
-                .reads
-                .canonical()
-                .require_directory_thread(&thread_id)?;
-            ensure_user_root_target(&initial, UserThreadAction::Submit)?;
-            ensure_thread_not_archived(&initial, UserThreadAction::Submit)?;
+            self.reads
+                .require_user_root(&thread_id, UserThreadAction::Submit)?;
             let _pin = self.residency.pin_many([thread_id.clone()]);
             let operation = self
                 .drafts
@@ -217,16 +216,14 @@ impl<G: SessionGeneration> SessionService<G> {
                         std::future::pending().await
                     }
                 };
-                let (record, thread, session, _permit) = tokio::select! {
+                let (_, thread, session, _permit) = tokio::select! {
                     biased;
                     () = &mut caller_cancelled => return Err(any_agent::thread::ThreadError::Cancelled.into()),
                     () = operation_cancelled => return Err(any_agent::thread::ThreadError::Cancelled.into()),
-                    result = async {
-                        self.require_prompt_runtime_ready()?;
-                        self.prepare_prompt_admission(&thread_id, UserThreadAction::Submit, &input.input_id).await
-                    } => result?,
+                    result = self.prepare_prompt_admission(
+                        &thread_id, UserThreadAction::Submit, &input.input_id,
+                    ) => result?,
                 };
-                ensure_thread_not_archived(&record, UserThreadAction::Submit)?;
                 if let Some(receipt) = accepted_prompt(
                     &self.reads,
                     self.prompt_host.as_ref(),
@@ -241,10 +238,8 @@ impl<G: SessionGeneration> SessionService<G> {
                 let replay_checked_through = thread.snapshot().input_ordinal;
                 // Replays may reference staging consumed by the already accepted input.
                 let operation = operation?;
-                let route_revision = route_revision(&thread, &record)?;
-                if let Some(expected) = options.expected_model_route_revision {
-                    validate_route_revision(expected, route_revision)?;
-                }
+                let route_revision =
+                    root_route_revision(&thread.snapshot(), options.expected_model_route_revision)?;
                 let config_revision = self.config.native_runtime_revision()?;
                 let preparation = self.prompt_host.freeze_attachment_preparation(
                     &thread_id,
@@ -539,14 +534,11 @@ impl<G: SessionGeneration> NativePromptPublication<G> {
         let thread_id = &fence.thread_id;
         self.reads
             .validate_prompt_owner(thread_id, &fence.session, &fence.thread)?;
-        let record = self.reads.canonical().require_directory_thread(thread_id)?;
-        ensure_user_root_target(&record, UserThreadAction::Submit)?;
-        ensure_thread_not_archived(&record, UserThreadAction::Submit)?;
-        validate_route_revision(
-            fence.route_revision,
-            route_revision(&fence.thread, &record)?,
-        )?;
-        validate_route_revision(
+        let record = self
+            .reads
+            .require_user_root(thread_id, UserThreadAction::Submit)?;
+        root_route_revision(&fence.thread.snapshot(), Some(fence.route_revision))?;
+        validate_revision(
             fence.config_revision,
             self.config.native_runtime_revision()?,
         )?;
@@ -685,21 +677,4 @@ struct NativeFence<G> {
     caller_cancel: Option<CancellationToken>,
     operation_cancel: CancellationToken,
     first_input: Option<Arc<DraftStart>>,
-}
-
-fn route_revision(thread: &AgentHost, record: &ThreadRecord) -> Result<u64> {
-    let snapshot = thread.snapshot();
-    let (route, _) =
-        crate::model_route::route_record(&snapshot, record.parent_thread_id.is_some())?
-            .context("Thread has no saved model route")?;
-    Ok(route.revision)
-}
-
-fn validate_route_revision(expected: u64, actual: u64) -> Result<()> {
-    if expected != actual {
-        return Err(
-            pl_studio_config::ConfigRuntimeError::StaleRevision { expected, actual }.into(),
-        );
-    }
-    Ok(())
 }

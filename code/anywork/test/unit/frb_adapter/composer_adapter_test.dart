@@ -18,6 +18,7 @@ final class _Api implements RustLibApi {
   final wire.BridgeAttachmentDomain domain;
   wire.BridgeStudioPromptInput? input;
   List<wire.BridgeComposerAttachmentSource>? acpSources;
+  List<wire.BridgeSessionReference>? acpReferences;
   final acpExpectedRuns = <acp.BridgeAcpRunId?>[];
   String? operationId;
   String? cancelled;
@@ -131,11 +132,13 @@ final class _PreparedComposer implements BridgeAcpPreparedComposer {
   Future<acp.BridgeAcpComposerReceipt> submitWithExpectedRun({
     required String text,
     required List<wire.BridgeComposerAttachmentSource> attachments,
+    required List<wire.BridgeSessionReference> sessionReferences,
     acp.BridgeAcpRunId? expectedActiveRun,
   }) async {
     expect(_disposed, isFalse);
     expect(text, 'question');
     api.acpSources = attachments;
+    api.acpReferences = sessionReferences;
     api.acpExpectedRuns.add(expectedActiveRun);
     return api.acpReceipt(target, operationId);
   }
@@ -252,6 +255,13 @@ void main() {
           instance: BigInt.from(91),
         ),
         operationId: 'acp-operation',
+        sessionReferences: const [
+          SessionReference(
+            threadId: 'source',
+            title: 'Example',
+            workspaceId: 'other',
+          ),
+        ],
         expectedActiveRun: AcpRunIdView(
           instance: BigInt.from(8),
           sequence: BigInt.from(12),
@@ -263,6 +273,8 @@ void main() {
     final receipt = await prepared.submit();
     expect(api.operationId, 'acp-operation');
     expect(api.acpSources, sources);
+    expect(api.acpReferences!.single.threadId, 'source');
+    expect(api.acpReferences!.single.workspaceId, 'other');
     expect(api.acpExpectedRuns, [
       acp.BridgeAcpRunId(instance: BigInt.from(8), sequence: BigInt.from(12)),
     ]);

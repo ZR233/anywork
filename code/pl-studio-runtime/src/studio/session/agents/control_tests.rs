@@ -30,22 +30,7 @@ fn native_call(thread: &str) -> CallContext {
 }
 
 fn host(owner: &SessionRuntime, thread: &str) -> Arc<StudioAgentHost> {
-    let state = owner.0.state();
-    let entry = state.session.members.get(thread).expect("member");
-    Arc::new(StudioAgentHost {
-        registry: Arc::downgrade(&owner.0),
-        identity: entry.identity().clone(),
-        resources: AgentHostResources::Native(Arc::downgrade(
-            &entry.native().unwrap().attachment.resources,
-        )),
-        catalog: Default::default(),
-        automatic_acp: Default::default(),
-        #[cfg(all(test, target_os = "linux"))]
-        child_preparation_gate: None,
-        selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
-            .unwrap()
-            .unwrap_or_default(),
-    })
+    Arc::new(archive_tests::host(owner, thread))
 }
 
 fn frontend(
@@ -55,17 +40,9 @@ fn frontend(
     ThreadAgentControl::new(
         host.clone(),
         kind,
-        kind.declaration(
-            &[AgentSpawnProfile {
-                profile_id: "fixture".into(),
-                backend: crate::AgentBackendKind::Native,
-                workspace_mode: crate::AgentWorkspaceMode::Directory,
-                requires_model_selection: false,
-            }],
-            crate::DelegationMode::default(),
-        )
-        .unwrap()
-        .unwrap(),
+        kind.declaration(&host.spawn_profiles(), host.delegation().mode)
+            .unwrap()
+            .unwrap(),
         host.identity.clone(),
         move || host.validate_instance(),
     )
@@ -94,7 +71,50 @@ async fn member(
 }
 
 #[tokio::test]
-async fn automatic_acp_profile_generation_keeps_preset_and_frozen_identity_separate() {
+async fn malformed_member_extension_does_not_hide_healthy_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = SessionRuntime::default();
+    member(&owner, dir.path(), "root", "parent", None).await;
+    member(
+        &owner,
+        dir.path(),
+        "healthy",
+        "sibling",
+        Some(("root", "parent")),
+    )
+    .await;
+    let mut activation = ThreadActivation::native_test("broken", Some("root"));
+    activation.agent.session_id = owner.id().clone();
+    activation.agent.agent_id = crate::AgentId::new("damaged").unwrap();
+    activation.agent.parent_agent_id = Some(crate::AgentId::new("parent").unwrap());
+    owner.install_explicit_activation(activation);
+    let mut spec = archive_tests::spec("broken".into(), Some("root".into()), dir.path());
+    spec.initial_extensions.insert(
+        crate::studio::model_route::AGENT_PROFILE_EXTENSION.into(),
+        OpaquePayload::text("invalid profile"),
+    );
+    owner.assemble(spec).await.unwrap();
+    let rows = host(&owner, "root").list(call("parent")).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    let broken = rows.iter().find(|row| row["id"] == "damaged").unwrap();
+    assert_eq!(broken["parentId"], "parent");
+    assert_eq!(broken["residency"], "resident");
+    assert_eq!(broken["lifecycle"]["kind"], "unknown");
+    assert_eq!(broken["activity"]["kind"], "unknown");
+    assert!(
+        broken["snapshotError"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+    );
+    assert_eq!(broken["actions"], serde_json::json!(["close"]));
+    let sibling = rows.iter().find(|row| row["id"] == "sibling").unwrap();
+    assert_eq!(sibling["activity"]["kind"], "idle");
+    assert_eq!(sibling["actions"], serde_json::json!(["send", "close"]));
+    assert!(owner.close_session().await.is_empty());
+}
+
+#[tokio::test]
+async fn automatic_account_refresh_freezes_revisions_without_inventing_roles() {
     let dir = tempfile::tempdir().unwrap();
     let owner = SessionRuntime::default();
     member(&owner, dir.path(), "native-root", "root-member", None).await;
@@ -123,42 +143,29 @@ async fn automatic_acp_profile_generation_keeps_preset_and_frozen_identity_separ
             },
         );
     }
-    host.replace_automatic_acp_profiles(&accounts);
-    let declared = host.spawn_profiles();
-    assert_eq!(declared.len(), 2, "enabled accounts need no saved profile");
-    let mut preset = host
+    let existing_profile_ids = host
         .catalog
         .profiles
         .iter()
-        .find(|profile| {
-            matches!(
-                &profile.binding,
-                crate::AgentBinding::Acp(binding) if binding.account_id == "peer.A"
-            )
-        })
-        .unwrap()
-        .clone();
-    let id = preset.definition.definition_id.clone();
-    assert_ne!(declared[0].profile_id, declared[1].profile_id);
+        .map(|profile| profile.definition.definition_id.clone())
+        .collect::<Vec<_>>();
+    host.freeze_automatic_accounts(&accounts);
+    let declared = host.spawn_profiles();
+    assert_eq!(
+        declared
+            .iter()
+            .map(|profile| profile.profile_id.clone())
+            .collect::<Vec<_>>(),
+        existing_profile_ids
+    );
     assert!(
         declared
             .iter()
-            .all(|profile| profile.requires_model_selection
-                && profile.backend == crate::AgentBackendKind::Acp
-                && profile.workspace_mode == crate::AgentWorkspaceMode::Directory)
+            .all(|profile| !profile.profile_id.starts_with("automatic-acp:"))
     );
-    let builtin_ids = crate::config::BuiltinAgentIds;
-    assert!(
-        pl_studio_config::agent_profile::validate_user_agent_profile_id(&id, &builtin_ids).is_err(),
-        "a dispatch identity must not be accepted as a saved user Profile ID"
-    );
-    preset.definition.definition_id = "automatic-acp-peer-a".into();
-    pl_studio_config::agent_profile::validate_user_agent_profile_id(
-        &preset.definition.definition_id,
-        &builtin_ids,
-    )
-    .expect("a similarly named user Profile should remain valid");
-    host.catalog.profiles.push(preset.clone());
+    assert_eq!(host.automatic_acp.len(), 2);
+    assert_eq!(host.automatic_acp.get("peer-a"), Some(&4));
+    assert!(!host.automatic_acp.contains_key("disabled"));
     let frozen = host.clone();
 
     let updated = accounts.definitions.get_mut("peer.A").unwrap();
@@ -170,26 +177,25 @@ async fn automatic_acp_profile_generation_keeps_preset_and_frozen_identity_separ
         .unwrap()
         .definition
         .enabled = false;
-    host.replace_automatic_acp_profiles(&accounts);
+    host.freeze_automatic_accounts(&accounts);
     let refreshed = host.spawn_profiles();
     assert_eq!(
         refreshed.len(),
-        2,
-        "one derived entry and the custom preset"
+        declared.len(),
+        "account changes do not create profile identities"
     );
     assert_eq!(
-        host.automatic_acp.get(&id),
+        host.automatic_acp.get("peer.A"),
         Some(&5),
         "display name is not identity"
     );
     assert_eq!(
-        frozen.automatic_acp.get(&id),
+        frozen.automatic_acp.get("peer.A"),
         Some(&4),
         "in-flight catalog stays frozen"
     );
-    assert!(refreshed.iter().any(|profile| {
-        profile.profile_id == preset.definition.definition_id && !profile.requires_model_selection
-    }));
+    assert!(!host.automatic_acp.contains_key("peer-a"));
+    assert_eq!(host.automatic_acp.len(), 1);
     owner.close("native-root").await.unwrap();
 }
 
@@ -244,6 +250,27 @@ async fn product_tree_controls_native_members_with_distinct_typed_ids() {
     assert!(rows.iter().all(|row| row["backend"] == "native"));
     let child = rows.iter().find(|row| row["id"] == "child-member").unwrap();
     assert_eq!(child["parentId"], "root-member");
+    assert_eq!(child["residency"], "resident");
+    assert_eq!(child["lifecycle"]["kind"], "open");
+    assert_eq!(child["activity"]["kind"], "idle");
+    assert!(
+        child["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "send")
+    );
+    assert!(
+        !child["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "interrupt")
+    );
+    assert_eq!(
+        rows.iter().find(|row| row["id"] == "root-member").unwrap()["actions"],
+        serde_json::json!([])
+    );
     assert!(matches!(
         root.interrupt(call("root-member"), "child-member").await,
         Err(ControlError::StaleExecution(_))
@@ -465,11 +492,40 @@ async fn spawning_owner(path: &std::path::Path, wait_for_cancel: bool) -> Sessio
 }
 
 #[tokio::test]
+async fn unpublished_fixed_role_cannot_be_admitted_by_a_permissive_factory() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = spawning_owner(dir.path(), false).await;
+    let request = pl_agent_tool::typed::decode_json(
+        r#"{"profileId":"not-published","taskSummary":"reject missing role","message":"no task"}"#,
+    )
+    .unwrap();
+    let rejected = host(&owner, "native-root")
+        .spawn(call("root-member"), request)
+        .await
+        .unwrap_err();
+    let ControlError::Service(source) = &rejected else {
+        panic!("unexpected rejection: {rejected:?}");
+    };
+    assert!(
+        matches!(
+            source.downcast_ref::<ThreadAssemblyError>(),
+            Some(ThreadAssemblyError::Configuration(
+                pl_studio_config::ConfigRuntimeError::Core(pl_protocol::PureError::ConfigError(message))
+            )) if message.contains("not-published")
+        ),
+        "{rejected:?}"
+    );
+    assert_eq!(owner.0.state().session.unpublished_children().count(), 0);
+    assert_eq!(owner.0.state().session.members.len(), 1);
+    owner.close("native-root").await.unwrap();
+}
+
+#[tokio::test]
 async fn preparing_capacity_and_root_policy_use_product_membership() {
     let dir = tempfile::tempdir().unwrap();
     let owner = spawning_owner(dir.path(), false).await;
     let request: AgentSpawn = pl_agent_tool::typed::decode_json(
-        r#"{"profileId":"fixture","taskSummary":"invalid review","message":"test","reviewTargetAgentId":"root-member"}"#,
+        r#"{"profileId":"review-fixture","taskSummary":"invalid review","message":"test","reviewTargetAgentId":"root-member"}"#,
     ).unwrap();
     let error = host(&owner, "native-root")
         .spawn(call("root-member"), request)
@@ -524,14 +580,22 @@ async fn preparing_capacity_and_root_policy_use_product_membership() {
         owner.reserve_child(&call("root-member")),
         Err(ThreadAssemblyError::ChildCapacity(16))
     ));
-    assert_eq!(
-        host(&owner, "native-root")
-            .list(call("root-member"))
-            .await
-            .unwrap()
-            .len(),
-        16
-    );
+    let rows = host(&owner, "native-root")
+        .list(call("root-member"))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 16);
+    let preparing = rows
+        .iter()
+        .filter(|row| row["residency"] == "preparing")
+        .collect::<Vec<_>>();
+    assert_eq!(preparing.len(), 14);
+    for row in preparing {
+        assert_eq!(row["parentId"], "root-member");
+        assert_eq!(row["activity"]["kind"], "unknown");
+        assert_eq!(row["actions"], serde_json::json!([]));
+        assert!(row.get("pendingInputs").is_none() && row.get("runningTasks").is_none());
+    }
     context.cancellation.cancel();
     assert!(
         !reservations[0].cancellation.is_cancelled(),

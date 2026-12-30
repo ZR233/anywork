@@ -55,7 +55,7 @@ impl StudioSessionOwner {
                 evaluation.validate()?;
                 ensure!(
                     self.product.direct_child(&caller, &target)?,
-                    "only direct Native children can be evaluated; set skipEvaluation to close this descendant"
+                    "only direct Native children can be evaluated; omit evaluation to close without a rating"
                 );
                 Some(crate::EvaluateAgentRequest {
                     target: target.clone(),
@@ -74,7 +74,7 @@ impl StudioSessionOwner {
             .context("target is missing from its collaboration tree")?;
         ensure!(
             *target_backend != crate::AgentBackendKind::Acp || evaluation.is_none(),
-            "ACP children do not have a frozen Native model for evaluation; set skipEvaluation to close"
+            "ACP children do not have a frozen Native model for evaluation; omit evaluation to close"
         );
         let scope = targets
             .iter()

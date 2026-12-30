@@ -937,6 +937,7 @@ async fn acp_delivers_workspace_images_without_exposing_image_inspection() -> Re
                         &crate::config::test_instructions(),
                         &workspace.config.instructions,
                         &workspace.host.identity,
+                        "planner",
                         workspace.root.to_str().context("business root")?,
                         tools,
                         None,

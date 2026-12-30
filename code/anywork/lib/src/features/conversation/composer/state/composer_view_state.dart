@@ -81,6 +81,9 @@ abstract class StartPageComposerViewState with _$StartPageComposerViewState {
 abstract class ComposerDockViewState with _$ComposerDockViewState {
   const ComposerDockViewState._();
 
+  AgentMemberProjection get member =>
+      projectThreadMember(row?.threadId ?? '', directoryRow: row);
+
   const factory ComposerDockViewState({
     required SessionDirectoryRow? row,
     required bool hasSnapshot,

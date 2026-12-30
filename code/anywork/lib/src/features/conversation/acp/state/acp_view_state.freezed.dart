@@ -15,7 +15,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$AcpStartComposerViewState {
 
- String get workspaceId; String get text; String? get accountId; String? get serviceName; String? get brandKey; bool get submitting; bool get serviceEnabled; bool get ready; bool get preparing; bool get draftFrozen; bool get configurationStale; bool get authenticationRequired; String? get retryInputId; List<AcpConfigControlPresentation> get configurationControls; List<AttachmentRef> get stagedAttachments; String? get failureMessage;
+ String get workspaceId; String get text; String? get accountId; String? get serviceName; String? get brandKey; bool get submitting; bool get serviceEnabled; bool get ready; bool get preparing; bool get draftFrozen; bool get configurationStale; bool get authenticationRequired; String? get retryInputId; List<AcpConfigControlPresentation> get configurationControls; List<SessionReference> get sessionReferences; List<AttachmentRef> get stagedAttachments; String? get failureMessage;
 /// Create a copy of AcpStartComposerViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -27,20 +27,20 @@ $AcpStartComposerViewStateCopyWith<AcpStartComposerViewState> get copyWith => _$
 @override
 bool operator ==(Object other) {
   final _this = this as AcpStartComposerViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpStartComposerViewState&&(identical(other.workspaceId, _this.workspaceId) || other.workspaceId == _this.workspaceId)&&(identical(other.text, _this.text) || other.text == _this.text)&&(identical(other.accountId, _this.accountId) || other.accountId == _this.accountId)&&(identical(other.serviceName, _this.serviceName) || other.serviceName == _this.serviceName)&&(identical(other.brandKey, _this.brandKey) || other.brandKey == _this.brandKey)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&(identical(other.serviceEnabled, _this.serviceEnabled) || other.serviceEnabled == _this.serviceEnabled)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.preparing, _this.preparing) || other.preparing == _this.preparing)&&(identical(other.draftFrozen, _this.draftFrozen) || other.draftFrozen == _this.draftFrozen)&&(identical(other.configurationStale, _this.configurationStale) || other.configurationStale == _this.configurationStale)&&(identical(other.authenticationRequired, _this.authenticationRequired) || other.authenticationRequired == _this.authenticationRequired)&&(identical(other.retryInputId, _this.retryInputId) || other.retryInputId == _this.retryInputId)&&const DeepCollectionEquality().equals(other.configurationControls, _this.configurationControls)&&const DeepCollectionEquality().equals(other.stagedAttachments, _this.stagedAttachments)&&(identical(other.failureMessage, _this.failureMessage) || other.failureMessage == _this.failureMessage));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpStartComposerViewState&&(identical(other.workspaceId, _this.workspaceId) || other.workspaceId == _this.workspaceId)&&(identical(other.text, _this.text) || other.text == _this.text)&&(identical(other.accountId, _this.accountId) || other.accountId == _this.accountId)&&(identical(other.serviceName, _this.serviceName) || other.serviceName == _this.serviceName)&&(identical(other.brandKey, _this.brandKey) || other.brandKey == _this.brandKey)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&(identical(other.serviceEnabled, _this.serviceEnabled) || other.serviceEnabled == _this.serviceEnabled)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.preparing, _this.preparing) || other.preparing == _this.preparing)&&(identical(other.draftFrozen, _this.draftFrozen) || other.draftFrozen == _this.draftFrozen)&&(identical(other.configurationStale, _this.configurationStale) || other.configurationStale == _this.configurationStale)&&(identical(other.authenticationRequired, _this.authenticationRequired) || other.authenticationRequired == _this.authenticationRequired)&&(identical(other.retryInputId, _this.retryInputId) || other.retryInputId == _this.retryInputId)&&const DeepCollectionEquality().equals(other.configurationControls, _this.configurationControls)&&const DeepCollectionEquality().equals(other.sessionReferences, _this.sessionReferences)&&const DeepCollectionEquality().equals(other.stagedAttachments, _this.stagedAttachments)&&(identical(other.failureMessage, _this.failureMessage) || other.failureMessage == _this.failureMessage));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpStartComposerViewState;
-  return Object.hash(runtimeType,_this.workspaceId,_this.text,_this.accountId,_this.serviceName,_this.brandKey,_this.submitting,_this.serviceEnabled,_this.ready,_this.preparing,_this.draftFrozen,_this.configurationStale,_this.authenticationRequired,_this.retryInputId,const DeepCollectionEquality().hash(_this.configurationControls),const DeepCollectionEquality().hash(_this.stagedAttachments),_this.failureMessage);
+  return Object.hash(runtimeType,_this.workspaceId,_this.text,_this.accountId,_this.serviceName,_this.brandKey,_this.submitting,_this.serviceEnabled,_this.ready,_this.preparing,_this.draftFrozen,_this.configurationStale,_this.authenticationRequired,_this.retryInputId,const DeepCollectionEquality().hash(_this.configurationControls),const DeepCollectionEquality().hash(_this.sessionReferences),const DeepCollectionEquality().hash(_this.stagedAttachments),_this.failureMessage);
 }
 
 @override
 String toString() {
   final _this = this as AcpStartComposerViewState;
-  return 'AcpStartComposerViewState(workspaceId: ${_this.workspaceId}, text: ${_this.text}, accountId: ${_this.accountId}, serviceName: ${_this.serviceName}, brandKey: ${_this.brandKey}, submitting: ${_this.submitting}, serviceEnabled: ${_this.serviceEnabled}, ready: ${_this.ready}, preparing: ${_this.preparing}, draftFrozen: ${_this.draftFrozen}, configurationStale: ${_this.configurationStale}, authenticationRequired: ${_this.authenticationRequired}, retryInputId: ${_this.retryInputId}, configurationControls: ${_this.configurationControls}, stagedAttachments: ${_this.stagedAttachments}, failureMessage: ${_this.failureMessage})';
+  return 'AcpStartComposerViewState(workspaceId: ${_this.workspaceId}, text: ${_this.text}, accountId: ${_this.accountId}, serviceName: ${_this.serviceName}, brandKey: ${_this.brandKey}, submitting: ${_this.submitting}, serviceEnabled: ${_this.serviceEnabled}, ready: ${_this.ready}, preparing: ${_this.preparing}, draftFrozen: ${_this.draftFrozen}, configurationStale: ${_this.configurationStale}, authenticationRequired: ${_this.authenticationRequired}, retryInputId: ${_this.retryInputId}, configurationControls: ${_this.configurationControls}, sessionReferences: ${_this.sessionReferences}, stagedAttachments: ${_this.stagedAttachments}, failureMessage: ${_this.failureMessage})';
 }
 
 
@@ -51,7 +51,7 @@ abstract mixin class $AcpStartComposerViewStateCopyWith<$Res>  {
   factory $AcpStartComposerViewStateCopyWith(AcpStartComposerViewState value, $Res Function(AcpStartComposerViewState) _then) = _$AcpStartComposerViewStateCopyWithImpl;
 @useResult
 $Res call({
- String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, bool draftFrozen, bool configurationStale, bool authenticationRequired, String? retryInputId, List<AcpConfigControlPresentation> configurationControls, List<AttachmentRef> stagedAttachments, String? failureMessage
+ String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, bool draftFrozen, bool configurationStale, bool authenticationRequired, String? retryInputId, List<AcpConfigControlPresentation> configurationControls, List<SessionReference> sessionReferences, List<AttachmentRef> stagedAttachments, String? failureMessage
 });
 
 
@@ -68,7 +68,7 @@ class _$AcpStartComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpStartComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? draftFrozen = null,Object? configurationStale = null,Object? authenticationRequired = null,Object? retryInputId = freezed,Object? configurationControls = null,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? draftFrozen = null,Object? configurationStale = null,Object? authenticationRequired = null,Object? retryInputId = freezed,Object? configurationControls = null,Object? sessionReferences = null,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
   return _then(AcpStartComposerViewState(
 workspaceId: null == workspaceId ? _self.workspaceId : workspaceId // ignore: cast_nullable_to_non_nullable
 as String,text: null == text ? _self.text : text // ignore: cast_nullable_to_non_nullable
@@ -84,7 +84,8 @@ as bool,configurationStale: null == configurationStale ? _self.configurationStal
 as bool,authenticationRequired: null == authenticationRequired ? _self.authenticationRequired : authenticationRequired // ignore: cast_nullable_to_non_nullable
 as bool,retryInputId: freezed == retryInputId ? _self.retryInputId : retryInputId // ignore: cast_nullable_to_non_nullable
 as String?,configurationControls: null == configurationControls ? _self.configurationControls : configurationControls // ignore: cast_nullable_to_non_nullable
-as List<AcpConfigControlPresentation>,stagedAttachments: null == stagedAttachments ? _self.stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
+as List<AcpConfigControlPresentation>,sessionReferences: null == sessionReferences ? _self.sessionReferences : sessionReferences // ignore: cast_nullable_to_non_nullable
+as List<SessionReference>,stagedAttachments: null == stagedAttachments ? _self.stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
 as List<AttachmentRef>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
 as String?,
   ));
@@ -171,10 +172,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<SessionReference> sessionReferences,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState() when $default != null:
-return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.stagedAttachments,_that.failureMessage);case _:
+return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.sessionReferences,_that.stagedAttachments,_that.failureMessage);case _:
   return orElse();
 
 }
@@ -192,10 +193,10 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<AttachmentRef> stagedAttachments,  String? failureMessage)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<SessionReference> sessionReferences,  List<AttachmentRef> stagedAttachments,  String? failureMessage)  $default,) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState():
-return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.stagedAttachments,_that.failureMessage);case _:
+return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.sessionReferences,_that.stagedAttachments,_that.failureMessage);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -212,10 +213,10 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<SessionReference> sessionReferences,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState() when $default != null:
-return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.stagedAttachments,_that.failureMessage);case _:
+return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.sessionReferences,_that.stagedAttachments,_that.failureMessage);case _:
   return null;
 
 }
@@ -227,7 +228,7 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 
 
 class _AcpStartComposerViewState extends AcpStartComposerViewState {
-  const _AcpStartComposerViewState({required this.workspaceId, required this.text, this.accountId, this.serviceName, this.brandKey, this.submitting = false, this.serviceEnabled = false, this.ready = false, this.preparing = false, this.draftFrozen = false, this.configurationStale = false, this.authenticationRequired = false, this.retryInputId,  List<AcpConfigControlPresentation> configurationControls = const <AcpConfigControlPresentation>[],  List<AttachmentRef> stagedAttachments = const <AttachmentRef>[], this.failureMessage}): _configurationControls = configurationControls,_stagedAttachments = stagedAttachments,super._();
+  const _AcpStartComposerViewState({required this.workspaceId, required this.text, this.accountId, this.serviceName, this.brandKey, this.submitting = false, this.serviceEnabled = false, this.ready = false, this.preparing = false, this.draftFrozen = false, this.configurationStale = false, this.authenticationRequired = false, this.retryInputId,  List<AcpConfigControlPresentation> configurationControls = const <AcpConfigControlPresentation>[],  List<SessionReference> sessionReferences = const <SessionReference>[],  List<AttachmentRef> stagedAttachments = const <AttachmentRef>[], this.failureMessage}): _configurationControls = configurationControls,_sessionReferences = sessionReferences,_stagedAttachments = stagedAttachments,super._();
 
 
 @override final  String workspaceId;
@@ -250,6 +251,13 @@ class _AcpStartComposerViewState extends AcpStartComposerViewState {
   return EqualUnmodifiableListView(_configurationControls);
 }
 
+ final  List<SessionReference> _sessionReferences;
+@override@JsonKey() List<SessionReference> get sessionReferences {
+  if (_sessionReferences is EqualUnmodifiableListView) return _sessionReferences;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_sessionReferences);
+}
+
  final  List<AttachmentRef> _stagedAttachments;
 @override@JsonKey() List<AttachmentRef> get stagedAttachments {
   if (_stagedAttachments is EqualUnmodifiableListView) return _stagedAttachments;
@@ -269,18 +277,18 @@ _$AcpStartComposerViewStateCopyWith<_AcpStartComposerViewState> get copyWith => 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpStartComposerViewState&&(identical(other.workspaceId, workspaceId) || other.workspaceId == workspaceId)&&(identical(other.text, text) || other.text == text)&&(identical(other.accountId, accountId) || other.accountId == accountId)&&(identical(other.serviceName, serviceName) || other.serviceName == serviceName)&&(identical(other.brandKey, brandKey) || other.brandKey == brandKey)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&(identical(other.serviceEnabled, serviceEnabled) || other.serviceEnabled == serviceEnabled)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.preparing, preparing) || other.preparing == preparing)&&(identical(other.draftFrozen, draftFrozen) || other.draftFrozen == draftFrozen)&&(identical(other.configurationStale, configurationStale) || other.configurationStale == configurationStale)&&(identical(other.authenticationRequired, authenticationRequired) || other.authenticationRequired == authenticationRequired)&&(identical(other.retryInputId, retryInputId) || other.retryInputId == retryInputId)&&const DeepCollectionEquality().equals(other.configurationControls, _configurationControls)&&const DeepCollectionEquality().equals(other.stagedAttachments, _stagedAttachments)&&(identical(other.failureMessage, failureMessage) || other.failureMessage == failureMessage));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpStartComposerViewState&&(identical(other.workspaceId, workspaceId) || other.workspaceId == workspaceId)&&(identical(other.text, text) || other.text == text)&&(identical(other.accountId, accountId) || other.accountId == accountId)&&(identical(other.serviceName, serviceName) || other.serviceName == serviceName)&&(identical(other.brandKey, brandKey) || other.brandKey == brandKey)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&(identical(other.serviceEnabled, serviceEnabled) || other.serviceEnabled == serviceEnabled)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.preparing, preparing) || other.preparing == preparing)&&(identical(other.draftFrozen, draftFrozen) || other.draftFrozen == draftFrozen)&&(identical(other.configurationStale, configurationStale) || other.configurationStale == configurationStale)&&(identical(other.authenticationRequired, authenticationRequired) || other.authenticationRequired == authenticationRequired)&&(identical(other.retryInputId, retryInputId) || other.retryInputId == retryInputId)&&const DeepCollectionEquality().equals(other.configurationControls, _configurationControls)&&const DeepCollectionEquality().equals(other.sessionReferences, _sessionReferences)&&const DeepCollectionEquality().equals(other.stagedAttachments, _stagedAttachments)&&(identical(other.failureMessage, failureMessage) || other.failureMessage == failureMessage));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,workspaceId,text,accountId,serviceName,brandKey,submitting,serviceEnabled,ready,preparing,draftFrozen,configurationStale,authenticationRequired,retryInputId,const DeepCollectionEquality().hash(_configurationControls),const DeepCollectionEquality().hash(_stagedAttachments),failureMessage);
+    return Object.hash(runtimeType,workspaceId,text,accountId,serviceName,brandKey,submitting,serviceEnabled,ready,preparing,draftFrozen,configurationStale,authenticationRequired,retryInputId,const DeepCollectionEquality().hash(_configurationControls),const DeepCollectionEquality().hash(_sessionReferences),const DeepCollectionEquality().hash(_stagedAttachments),failureMessage);
 }
 
 @override
 String toString() {
-    return 'AcpStartComposerViewState(workspaceId: $workspaceId, text: $text, accountId: $accountId, serviceName: $serviceName, brandKey: $brandKey, submitting: $submitting, serviceEnabled: $serviceEnabled, ready: $ready, preparing: $preparing, draftFrozen: $draftFrozen, configurationStale: $configurationStale, authenticationRequired: $authenticationRequired, retryInputId: $retryInputId, configurationControls: $configurationControls, stagedAttachments: $stagedAttachments, failureMessage: $failureMessage)';
+    return 'AcpStartComposerViewState(workspaceId: $workspaceId, text: $text, accountId: $accountId, serviceName: $serviceName, brandKey: $brandKey, submitting: $submitting, serviceEnabled: $serviceEnabled, ready: $ready, preparing: $preparing, draftFrozen: $draftFrozen, configurationStale: $configurationStale, authenticationRequired: $authenticationRequired, retryInputId: $retryInputId, configurationControls: $configurationControls, sessionReferences: $sessionReferences, stagedAttachments: $stagedAttachments, failureMessage: $failureMessage)';
 }
 
 
@@ -291,7 +299,7 @@ abstract mixin class _$AcpStartComposerViewStateCopyWith<$Res> implements $AcpSt
   factory _$AcpStartComposerViewStateCopyWith(_AcpStartComposerViewState value, $Res Function(_AcpStartComposerViewState) _then) = __$AcpStartComposerViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, bool draftFrozen, bool configurationStale, bool authenticationRequired, String? retryInputId, List<AcpConfigControlPresentation> configurationControls, List<AttachmentRef> stagedAttachments, String? failureMessage
+ String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, bool draftFrozen, bool configurationStale, bool authenticationRequired, String? retryInputId, List<AcpConfigControlPresentation> configurationControls, List<SessionReference> sessionReferences, List<AttachmentRef> stagedAttachments, String? failureMessage
 });
 
 
@@ -308,7 +316,7 @@ class __$AcpStartComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpStartComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? draftFrozen = null,Object? configurationStale = null,Object? authenticationRequired = null,Object? retryInputId = freezed,Object? configurationControls = null,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? draftFrozen = null,Object? configurationStale = null,Object? authenticationRequired = null,Object? retryInputId = freezed,Object? configurationControls = null,Object? sessionReferences = null,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
   return _then(_AcpStartComposerViewState(
 workspaceId: null == workspaceId ? _self.workspaceId : workspaceId // ignore: cast_nullable_to_non_nullable
 as String,text: null == text ? _self.text : text // ignore: cast_nullable_to_non_nullable
@@ -324,7 +332,8 @@ as bool,configurationStale: null == configurationStale ? _self.configurationStal
 as bool,authenticationRequired: null == authenticationRequired ? _self.authenticationRequired : authenticationRequired // ignore: cast_nullable_to_non_nullable
 as bool,retryInputId: freezed == retryInputId ? _self.retryInputId : retryInputId // ignore: cast_nullable_to_non_nullable
 as String?,configurationControls: null == configurationControls ? _self._configurationControls : configurationControls // ignore: cast_nullable_to_non_nullable
-as List<AcpConfigControlPresentation>,stagedAttachments: null == stagedAttachments ? _self._stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
+as List<AcpConfigControlPresentation>,sessionReferences: null == sessionReferences ? _self._sessionReferences : sessionReferences // ignore: cast_nullable_to_non_nullable
+as List<SessionReference>,stagedAttachments: null == stagedAttachments ? _self._stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
 as List<AttachmentRef>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
 as String?,
   ));
@@ -2683,10 +2692,10 @@ return sessionUpdate(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  List<SessionReference> sessionReferences)?  userMessage,TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage() when userMessage != null:
-return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage() when assistantMessage != null:
+return userMessage(_that.id,_that.blocks,_that.sessionReferences);case AcpTimelineAssistantMessage() when assistantMessage != null:
 return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem() when thought != null:
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem() when toolCall != null:
 return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.hostMember,_that.forwardedCalls,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
@@ -2708,10 +2717,10 @@ return sessionUpdate(_that.id,_that.update);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  List<AcpContentBlockPresentation> blocks)  userMessage,required TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)  assistantMessage,required TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)  thought,required TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)  toolCall,required TResult Function( String id,  AcpUpdatePresentation update)  sessionUpdate,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  List<SessionReference> sessionReferences)  userMessage,required TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)  assistantMessage,required TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)  thought,required TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)  toolCall,required TResult Function( String id,  AcpUpdatePresentation update)  sessionUpdate,}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage():
-return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage():
+return userMessage(_that.id,_that.blocks,_that.sessionReferences);case AcpTimelineAssistantMessage():
 return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem():
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem():
 return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.hostMember,_that.forwardedCalls,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem():
@@ -2729,10 +2738,10 @@ return sessionUpdate(_that.id,_that.update);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult? Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult? Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult? Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult? Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  List<AcpContentBlockPresentation> blocks,  List<SessionReference> sessionReferences)?  userMessage,TResult? Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult? Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult? Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  WorkGroupToolCall? hostMember,  List<WorkGroupToolCall> forwardedCalls,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult? Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage() when userMessage != null:
-return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage() when assistantMessage != null:
+return userMessage(_that.id,_that.blocks,_that.sessionReferences);case AcpTimelineAssistantMessage() when assistantMessage != null:
 return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem() when thought != null:
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem() when toolCall != null:
 return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.hostMember,_that.forwardedCalls,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
@@ -2748,7 +2757,7 @@ return sessionUpdate(_that.id,_that.update);case _:
 
 
 class AcpTimelineUserMessage implements AcpTimelineItemPresentation {
-  const AcpTimelineUserMessage({required this.id, required  List<AcpContentBlockPresentation> blocks}): _blocks = blocks;
+  const AcpTimelineUserMessage({required this.id, required  List<AcpContentBlockPresentation> blocks,  List<SessionReference> sessionReferences = const <SessionReference>[]}): _blocks = blocks,_sessionReferences = sessionReferences;
 
 
 @override final  String id;
@@ -2757,6 +2766,13 @@ class AcpTimelineUserMessage implements AcpTimelineItemPresentation {
   if (_blocks is EqualUnmodifiableListView) return _blocks;
   // ignore: implicit_dynamic_type
   return EqualUnmodifiableListView(_blocks);
+}
+
+ final  List<SessionReference> _sessionReferences;
+@JsonKey() List<SessionReference> get sessionReferences {
+  if (_sessionReferences is EqualUnmodifiableListView) return _sessionReferences;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_sessionReferences);
 }
 
 
@@ -2770,18 +2786,18 @@ $AcpTimelineUserMessageCopyWith<AcpTimelineUserMessage> get copyWith => _$AcpTim
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineUserMessage&&(identical(other.id, id) || other.id == id)&&const DeepCollectionEquality().equals(other.blocks, _blocks));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineUserMessage&&(identical(other.id, id) || other.id == id)&&const DeepCollectionEquality().equals(other.blocks, _blocks)&&const DeepCollectionEquality().equals(other.sessionReferences, _sessionReferences));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,const DeepCollectionEquality().hash(_blocks));
+    return Object.hash(runtimeType,id,const DeepCollectionEquality().hash(_blocks),const DeepCollectionEquality().hash(_sessionReferences));
 }
 
 @override
 String toString() {
-    return 'AcpTimelineItemPresentation.userMessage(id: $id, blocks: $blocks)';
+    return 'AcpTimelineItemPresentation.userMessage(id: $id, blocks: $blocks, sessionReferences: $sessionReferences)';
 }
 
 
@@ -2792,7 +2808,7 @@ abstract mixin class $AcpTimelineUserMessageCopyWith<$Res> implements $AcpTimeli
   factory $AcpTimelineUserMessageCopyWith(AcpTimelineUserMessage value, $Res Function(AcpTimelineUserMessage) _then) = _$AcpTimelineUserMessageCopyWithImpl;
 @override @useResult
 $Res call({
- String id, List<AcpContentBlockPresentation> blocks
+ String id, List<AcpContentBlockPresentation> blocks, List<SessionReference> sessionReferences
 });
 
 
@@ -2809,11 +2825,12 @@ class _$AcpTimelineUserMessageCopyWithImpl<$Res>
 
 /// Create a copy of AcpTimelineItemPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? blocks = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? blocks = null,Object? sessionReferences = null,}) {
   return _then(AcpTimelineUserMessage(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,blocks: null == blocks ? _self._blocks : blocks // ignore: cast_nullable_to_non_nullable
-as List<AcpContentBlockPresentation>,
+as List<AcpContentBlockPresentation>,sessionReferences: null == sessionReferences ? _self._sessionReferences : sessionReferences // ignore: cast_nullable_to_non_nullable
+as List<SessionReference>,
   ));
 }
 
@@ -6142,7 +6159,7 @@ as String?,
 /// @nodoc
 mixin _$AcpComposerViewState {
 
- String get threadId; String get draftText; List<AttachmentRef> get attachments; bool get supportsImagePaste; bool get canSend; bool get isRunning; bool get canInterrupt; bool get interrupting; bool get canAttach; bool get submitting; List<AcpSlashCommandPresentation> get availableCommands; AcpComposerBlocker? get blocker; String? get draftError;
+ String get threadId; List<SessionReference> get sessionReferences; String get draftText; List<AttachmentRef> get attachments; bool get supportsImagePaste; bool get canSend; bool get isRunning; bool get canInterrupt; AcpInterruptIdentity? get interruptTarget; bool get interrupting; bool get canAttach; bool get submitting; List<AcpSlashCommandPresentation> get availableCommands; AcpComposerBlocker? get blocker; String? get draftError;
 /// Create a copy of AcpComposerViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -6154,20 +6171,20 @@ $AcpComposerViewStateCopyWith<AcpComposerViewState> get copyWith => _$AcpCompose
 @override
 bool operator ==(Object other) {
   final _this = this as AcpComposerViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpComposerViewState&&(identical(other.threadId, _this.threadId) || other.threadId == _this.threadId)&&(identical(other.draftText, _this.draftText) || other.draftText == _this.draftText)&&const DeepCollectionEquality().equals(other.attachments, _this.attachments)&&(identical(other.supportsImagePaste, _this.supportsImagePaste) || other.supportsImagePaste == _this.supportsImagePaste)&&(identical(other.canSend, _this.canSend) || other.canSend == _this.canSend)&&(identical(other.isRunning, _this.isRunning) || other.isRunning == _this.isRunning)&&(identical(other.canInterrupt, _this.canInterrupt) || other.canInterrupt == _this.canInterrupt)&&(identical(other.interrupting, _this.interrupting) || other.interrupting == _this.interrupting)&&(identical(other.canAttach, _this.canAttach) || other.canAttach == _this.canAttach)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.blocker, _this.blocker) || other.blocker == _this.blocker)&&(identical(other.draftError, _this.draftError) || other.draftError == _this.draftError));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpComposerViewState&&(identical(other.threadId, _this.threadId) || other.threadId == _this.threadId)&&const DeepCollectionEquality().equals(other.sessionReferences, _this.sessionReferences)&&(identical(other.draftText, _this.draftText) || other.draftText == _this.draftText)&&const DeepCollectionEquality().equals(other.attachments, _this.attachments)&&(identical(other.supportsImagePaste, _this.supportsImagePaste) || other.supportsImagePaste == _this.supportsImagePaste)&&(identical(other.canSend, _this.canSend) || other.canSend == _this.canSend)&&(identical(other.isRunning, _this.isRunning) || other.isRunning == _this.isRunning)&&(identical(other.canInterrupt, _this.canInterrupt) || other.canInterrupt == _this.canInterrupt)&&(identical(other.interruptTarget, _this.interruptTarget) || other.interruptTarget == _this.interruptTarget)&&(identical(other.interrupting, _this.interrupting) || other.interrupting == _this.interrupting)&&(identical(other.canAttach, _this.canAttach) || other.canAttach == _this.canAttach)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.blocker, _this.blocker) || other.blocker == _this.blocker)&&(identical(other.draftError, _this.draftError) || other.draftError == _this.draftError));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpComposerViewState;
-  return Object.hash(runtimeType,_this.threadId,_this.draftText,const DeepCollectionEquality().hash(_this.attachments),_this.supportsImagePaste,_this.canSend,_this.isRunning,_this.canInterrupt,_this.interrupting,_this.canAttach,_this.submitting,const DeepCollectionEquality().hash(_this.availableCommands),_this.blocker,_this.draftError);
+  return Object.hash(runtimeType,_this.threadId,const DeepCollectionEquality().hash(_this.sessionReferences),_this.draftText,const DeepCollectionEquality().hash(_this.attachments),_this.supportsImagePaste,_this.canSend,_this.isRunning,_this.canInterrupt,_this.interruptTarget,_this.interrupting,_this.canAttach,_this.submitting,const DeepCollectionEquality().hash(_this.availableCommands),_this.blocker,_this.draftError);
 }
 
 @override
 String toString() {
   final _this = this as AcpComposerViewState;
-  return 'AcpComposerViewState(threadId: ${_this.threadId}, draftText: ${_this.draftText}, attachments: ${_this.attachments}, supportsImagePaste: ${_this.supportsImagePaste}, canSend: ${_this.canSend}, isRunning: ${_this.isRunning}, canInterrupt: ${_this.canInterrupt}, interrupting: ${_this.interrupting}, canAttach: ${_this.canAttach}, submitting: ${_this.submitting}, availableCommands: ${_this.availableCommands}, blocker: ${_this.blocker}, draftError: ${_this.draftError})';
+  return 'AcpComposerViewState(threadId: ${_this.threadId}, sessionReferences: ${_this.sessionReferences}, draftText: ${_this.draftText}, attachments: ${_this.attachments}, supportsImagePaste: ${_this.supportsImagePaste}, canSend: ${_this.canSend}, isRunning: ${_this.isRunning}, canInterrupt: ${_this.canInterrupt}, interruptTarget: ${_this.interruptTarget}, interrupting: ${_this.interrupting}, canAttach: ${_this.canAttach}, submitting: ${_this.submitting}, availableCommands: ${_this.availableCommands}, blocker: ${_this.blocker}, draftError: ${_this.draftError})';
 }
 
 
@@ -6178,7 +6195,7 @@ abstract mixin class $AcpComposerViewStateCopyWith<$Res>  {
   factory $AcpComposerViewStateCopyWith(AcpComposerViewState value, $Res Function(AcpComposerViewState) _then) = _$AcpComposerViewStateCopyWithImpl;
 @useResult
 $Res call({
- String threadId, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
+ String threadId, List<SessionReference> sessionReferences, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, AcpInterruptIdentity? interruptTarget, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
 });
 
 
@@ -6195,16 +6212,18 @@ class _$AcpComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? threadId = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? threadId = null,Object? sessionReferences = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interruptTarget = freezed,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
   return _then(AcpComposerViewState(
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
-as String,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
+as String,sessionReferences: null == sessionReferences ? _self.sessionReferences : sessionReferences // ignore: cast_nullable_to_non_nullable
+as List<SessionReference>,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
 as String,attachments: null == attachments ? _self.attachments : attachments // ignore: cast_nullable_to_non_nullable
 as List<AttachmentRef>,supportsImagePaste: null == supportsImagePaste ? _self.supportsImagePaste : supportsImagePaste // ignore: cast_nullable_to_non_nullable
 as bool,canSend: null == canSend ? _self.canSend : canSend // ignore: cast_nullable_to_non_nullable
 as bool,isRunning: null == isRunning ? _self.isRunning : isRunning // ignore: cast_nullable_to_non_nullable
 as bool,canInterrupt: null == canInterrupt ? _self.canInterrupt : canInterrupt // ignore: cast_nullable_to_non_nullable
-as bool,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
+as bool,interruptTarget: freezed == interruptTarget ? _self.interruptTarget : interruptTarget // ignore: cast_nullable_to_non_nullable
+as AcpInterruptIdentity?,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
 as bool,canAttach: null == canAttach ? _self.canAttach : canAttach // ignore: cast_nullable_to_non_nullable
 as bool,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
 as bool,availableCommands: null == availableCommands ? _self.availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
@@ -6307,10 +6326,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  List<SessionReference> sessionReferences,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  AcpInterruptIdentity? interruptTarget,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState() when $default != null:
-return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
+return $default(_that.threadId,_that.sessionReferences,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interruptTarget,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
   return orElse();
 
 }
@@ -6328,10 +6347,10 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsI
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  List<SessionReference> sessionReferences,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  AcpInterruptIdentity? interruptTarget,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)  $default,) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState():
-return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
+return $default(_that.threadId,_that.sessionReferences,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interruptTarget,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -6348,10 +6367,10 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsI
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  List<SessionReference> sessionReferences,  String draftText,  List<AttachmentRef> attachments,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  AcpInterruptIdentity? interruptTarget,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState() when $default != null:
-return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
+return $default(_that.threadId,_that.sessionReferences,_that.draftText,_that.attachments,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interruptTarget,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
   return null;
 
 }
@@ -6363,10 +6382,17 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.supportsI
 
 
 class _AcpComposerViewState extends AcpComposerViewState {
-  const _AcpComposerViewState({required this.threadId, this.draftText = '',  List<AttachmentRef> attachments = const <AttachmentRef>[], this.supportsImagePaste = false, this.canSend = false, this.isRunning = false, this.canInterrupt = false, this.interrupting = false, this.canAttach = false, this.submitting = false,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.blocker, this.draftError}): _attachments = attachments,_availableCommands = availableCommands,super._();
+  const _AcpComposerViewState({required this.threadId,  List<SessionReference> sessionReferences = const <SessionReference>[], this.draftText = '',  List<AttachmentRef> attachments = const <AttachmentRef>[], this.supportsImagePaste = false, this.canSend = false, this.isRunning = false, this.canInterrupt = false, this.interruptTarget, this.interrupting = false, this.canAttach = false, this.submitting = false,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.blocker, this.draftError}): _sessionReferences = sessionReferences,_attachments = attachments,_availableCommands = availableCommands,super._();
 
 
 @override final  String threadId;
+ final  List<SessionReference> _sessionReferences;
+@override@JsonKey() List<SessionReference> get sessionReferences {
+  if (_sessionReferences is EqualUnmodifiableListView) return _sessionReferences;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_sessionReferences);
+}
+
 @override@JsonKey() final  String draftText;
  final  List<AttachmentRef> _attachments;
 @override@JsonKey() List<AttachmentRef> get attachments {
@@ -6379,6 +6405,7 @@ class _AcpComposerViewState extends AcpComposerViewState {
 @override@JsonKey() final  bool canSend;
 @override@JsonKey() final  bool isRunning;
 @override@JsonKey() final  bool canInterrupt;
+@override final  AcpInterruptIdentity? interruptTarget;
 @override@JsonKey() final  bool interrupting;
 @override@JsonKey() final  bool canAttach;
 @override@JsonKey() final  bool submitting;
@@ -6402,18 +6429,18 @@ _$AcpComposerViewStateCopyWith<_AcpComposerViewState> get copyWith => __$AcpComp
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpComposerViewState&&(identical(other.threadId, threadId) || other.threadId == threadId)&&(identical(other.draftText, draftText) || other.draftText == draftText)&&const DeepCollectionEquality().equals(other.attachments, _attachments)&&(identical(other.supportsImagePaste, supportsImagePaste) || other.supportsImagePaste == supportsImagePaste)&&(identical(other.canSend, canSend) || other.canSend == canSend)&&(identical(other.isRunning, isRunning) || other.isRunning == isRunning)&&(identical(other.canInterrupt, canInterrupt) || other.canInterrupt == canInterrupt)&&(identical(other.interrupting, interrupting) || other.interrupting == interrupting)&&(identical(other.canAttach, canAttach) || other.canAttach == canAttach)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.blocker, blocker) || other.blocker == blocker)&&(identical(other.draftError, draftError) || other.draftError == draftError));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpComposerViewState&&(identical(other.threadId, threadId) || other.threadId == threadId)&&const DeepCollectionEquality().equals(other.sessionReferences, _sessionReferences)&&(identical(other.draftText, draftText) || other.draftText == draftText)&&const DeepCollectionEquality().equals(other.attachments, _attachments)&&(identical(other.supportsImagePaste, supportsImagePaste) || other.supportsImagePaste == supportsImagePaste)&&(identical(other.canSend, canSend) || other.canSend == canSend)&&(identical(other.isRunning, isRunning) || other.isRunning == isRunning)&&(identical(other.canInterrupt, canInterrupt) || other.canInterrupt == canInterrupt)&&(identical(other.interruptTarget, interruptTarget) || other.interruptTarget == interruptTarget)&&(identical(other.interrupting, interrupting) || other.interrupting == interrupting)&&(identical(other.canAttach, canAttach) || other.canAttach == canAttach)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.blocker, blocker) || other.blocker == blocker)&&(identical(other.draftError, draftError) || other.draftError == draftError));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,threadId,draftText,const DeepCollectionEquality().hash(_attachments),supportsImagePaste,canSend,isRunning,canInterrupt,interrupting,canAttach,submitting,const DeepCollectionEquality().hash(_availableCommands),blocker,draftError);
+    return Object.hash(runtimeType,threadId,const DeepCollectionEquality().hash(_sessionReferences),draftText,const DeepCollectionEquality().hash(_attachments),supportsImagePaste,canSend,isRunning,canInterrupt,interruptTarget,interrupting,canAttach,submitting,const DeepCollectionEquality().hash(_availableCommands),blocker,draftError);
 }
 
 @override
 String toString() {
-    return 'AcpComposerViewState(threadId: $threadId, draftText: $draftText, attachments: $attachments, supportsImagePaste: $supportsImagePaste, canSend: $canSend, isRunning: $isRunning, canInterrupt: $canInterrupt, interrupting: $interrupting, canAttach: $canAttach, submitting: $submitting, availableCommands: $availableCommands, blocker: $blocker, draftError: $draftError)';
+    return 'AcpComposerViewState(threadId: $threadId, sessionReferences: $sessionReferences, draftText: $draftText, attachments: $attachments, supportsImagePaste: $supportsImagePaste, canSend: $canSend, isRunning: $isRunning, canInterrupt: $canInterrupt, interruptTarget: $interruptTarget, interrupting: $interrupting, canAttach: $canAttach, submitting: $submitting, availableCommands: $availableCommands, blocker: $blocker, draftError: $draftError)';
 }
 
 
@@ -6424,7 +6451,7 @@ abstract mixin class _$AcpComposerViewStateCopyWith<$Res> implements $AcpCompose
   factory _$AcpComposerViewStateCopyWith(_AcpComposerViewState value, $Res Function(_AcpComposerViewState) _then) = __$AcpComposerViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- String threadId, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
+ String threadId, List<SessionReference> sessionReferences, String draftText, List<AttachmentRef> attachments, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, AcpInterruptIdentity? interruptTarget, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
 });
 
 
@@ -6441,16 +6468,18 @@ class __$AcpComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? threadId = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? threadId = null,Object? sessionReferences = null,Object? draftText = null,Object? attachments = null,Object? supportsImagePaste = null,Object? canSend = null,Object? isRunning = null,Object? canInterrupt = null,Object? interruptTarget = freezed,Object? interrupting = null,Object? canAttach = null,Object? submitting = null,Object? availableCommands = null,Object? blocker = freezed,Object? draftError = freezed,}) {
   return _then(_AcpComposerViewState(
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
-as String,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
+as String,sessionReferences: null == sessionReferences ? _self._sessionReferences : sessionReferences // ignore: cast_nullable_to_non_nullable
+as List<SessionReference>,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
 as String,attachments: null == attachments ? _self._attachments : attachments // ignore: cast_nullable_to_non_nullable
 as List<AttachmentRef>,supportsImagePaste: null == supportsImagePaste ? _self.supportsImagePaste : supportsImagePaste // ignore: cast_nullable_to_non_nullable
 as bool,canSend: null == canSend ? _self.canSend : canSend // ignore: cast_nullable_to_non_nullable
 as bool,isRunning: null == isRunning ? _self.isRunning : isRunning // ignore: cast_nullable_to_non_nullable
 as bool,canInterrupt: null == canInterrupt ? _self.canInterrupt : canInterrupt // ignore: cast_nullable_to_non_nullable
-as bool,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
+as bool,interruptTarget: freezed == interruptTarget ? _self.interruptTarget : interruptTarget // ignore: cast_nullable_to_non_nullable
+as AcpInterruptIdentity?,interrupting: null == interrupting ? _self.interrupting : interrupting // ignore: cast_nullable_to_non_nullable
 as bool,canAttach: null == canAttach ? _self.canAttach : canAttach // ignore: cast_nullable_to_non_nullable
 as bool,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
 as bool,availableCommands: null == availableCommands ? _self._availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable

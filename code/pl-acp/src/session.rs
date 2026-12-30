@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
-use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
+use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, JsonRpcMessage, JsonRpcResponse};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -870,6 +870,7 @@ fn make_channel<O>(
         closing: false,
         close_sent: false,
         close_done: false,
+        close_reply: None,
         close_error: None,
         reason: None,
         events,
@@ -1083,7 +1084,7 @@ pub(crate) struct State {
     inbox: Inbox,
     dispatch_error: Option<Error>,
     connection_lifetime: CancellationToken,
-    initialized: Option<Result<InitializeResponse, agent_client_protocol::Error>>,
+    initialized: Option<InitializeResponse>,
     capabilities: AgentCapabilities,
     config_options: Option<Vec<SessionConfigOption>>,
     legacy_available_models: Vec<String>,
@@ -1121,6 +1122,7 @@ pub(crate) struct State {
     closing: bool,
     close_sent: bool,
     close_done: bool,
+    close_reply: Option<oneshot::Receiver<Result<(), Error>>>,
     pub(crate) close_error: Option<Error>,
     reason: Option<ExitReason>,
     events: observe::Sender,
@@ -1183,7 +1185,6 @@ impl State {
         self.accepting_updates = false;
         self.cancel_prompt_input();
         self.settle_open(Err(error.clone()));
-        self.close_error = Some(error.clone());
         self.dispatch_error = Some(error);
     }
 
@@ -1990,7 +1991,7 @@ impl Driver {
             let (instance, id, inbox) = {
                 let mut owner = lock(&state);
                 owner.connection_lifetime = shared.member_lifetime();
-                owner.initialized = Some(Ok(ready.initialize));
+                owner.initialized = Some(ready.initialize);
                 (
                     owner.instance,
                     owner.session_id.clone(),
@@ -2019,7 +2020,14 @@ impl Driver {
                 state.reason = Some(ExitReason::OpenFailed(error));
             }
         }
+        // EOF or the cleanup deadline can win before the ordered queue marker
+        // applies a receipt already delivered by the SDK.
+        Self::collect_close_reply(&mut state);
         let pending = state.finish_driver();
+        let sdk_error = sdk_error.or_else(|| match &state.dispatch_error {
+            Some(Error::Rpc(error)) => Some(error.clone()),
+            _ => None,
+        });
         let mut exit = Exit {
             reason: state.reason.clone().unwrap_or(ExitReason::IncomingClosed),
             close_error: state.close_error.clone(),
@@ -2072,38 +2080,28 @@ impl Driver {
                 while let Ok(work) = self.inbound.try_recv() {
                     drop(work);
                 }
-                close_deadline = Some(self.request.cleanup.deadline());
-                let peer_close = {
+                let deadline = self.request.cleanup.deadline();
+                let close_reply = {
                     let mut owner = lock(&state);
                     if let Some(run) = owner.active.as_ref().map(|run| run.id) {
                         let _ = cancel_owned_run(&connection, &mut owner, run, LocalStop::Closing);
                     }
                     owner.cancel_permissions();
-                    if owner.open_sent
-                        && owner.session_id.is_some()
-                        && !owner.close_sent
-                        && owner.capabilities.session_capabilities.close.is_some()
-                    {
-                        owner.close_sent = true;
-                        owner.session_id.clone()
-                    } else {
-                        None
+                    if owner.open_sent && owner.session_id.is_some() && !owner.close_sent {
+                        self.close_peer(&connection, &mut owner);
                     }
+                    owner.close_reply.take()
                 };
-                if let Some(id) = peer_close {
-                    // No business event can follow the broken stream. The
-                    // original budget still bounds this remote cleanup.
-                    let result = tokio::time::timeout_at(
-                        close_deadline.expect("dispatch failure starts cleanup"),
-                        connection
-                            .send_request(CloseSessionRequest::new(id))
-                            .block_task(),
-                    )
-                    .await;
-                    if result.is_err() {
+                if let Some(close_reply) = close_reply {
+                    // The broken queue cannot apply the ordered marker. Wait
+                    // on the original receipt without sending another RPC.
+                    let Ok(result) = tokio::time::timeout_at(deadline, close_reply).await else {
                         return true;
+                    };
+                    // A dropped callback without a reply leaves the request unfinished.
+                    if let Ok(result) = result {
+                        Self::settle_close_reply(&mut lock(&state), result);
                     }
-                    lock(&state).close_done = true;
                 }
                 break;
             }
@@ -2114,35 +2112,29 @@ impl Driver {
             {
                 let mut owner = lock(&state);
                 if let Some(initialize) = owner.initialized.take() {
-                    match initialize {
-                        Ok(initialize) if initialize.protocol_version == ProtocolVersion::V1 => {
-                            owner.auth_methods =
-                                crate::auth::declared_methods(&initialize.auth_methods);
-                            owner.server_info = initialize.agent_info;
-                            owner.capabilities = initialize.agent_capabilities;
-                            owner.updated_at = Some(unix_seconds());
-                            if self.request.expected_server_version.as_ref().is_some_and(
-                                |expected| {
-                                    owner.server_info.as_ref().map(|info| &info.version)
-                                        != Some(expected)
-                                },
-                            ) {
-                                owner.fail_open(Error::ServerVersionMismatch);
-                            } else if !owner.closing {
-                                let capabilities = owner.capabilities.clone();
-                                let server_info = owner.server_info.clone();
-                                owner.emit(Event::Initialized {
-                                    capabilities: Box::new(capabilities.clone()),
-                                    server_info,
-                                });
-                                owner.accepting_updates = true;
-                                prepare_capabilities = Some(capabilities);
-                            } else {
-                                owner.close_done = true;
-                            }
-                        }
-                        Ok(_) => owner.fail_open(Error::UnsupportedVersion),
-                        Err(error) => owner.fail_open(error.into()),
+                    // Connection::ready already verified ACP v1. This request can
+                    // still impose its own exact server-version requirement.
+                    let version = crate::connection::verify_server_version(
+                        &initialize,
+                        self.request.expected_server_version.as_deref(),
+                    );
+                    owner.auth_methods = crate::auth::declared_methods(&initialize.auth_methods);
+                    owner.server_info = initialize.agent_info;
+                    owner.capabilities = initialize.agent_capabilities;
+                    owner.updated_at = Some(unix_seconds());
+                    if let Err(error) = version {
+                        owner.fail_open(error);
+                    } else if !owner.closing {
+                        let capabilities = owner.capabilities.clone();
+                        let server_info = owner.server_info.clone();
+                        owner.emit(Event::Initialized {
+                            capabilities: Box::new(capabilities.clone()),
+                            server_info,
+                        });
+                        owner.accepting_updates = true;
+                        prepare_capabilities = Some(capabilities);
+                    } else {
+                        owner.close_done = true;
                     }
                 }
                 if matches!(owner.reason, Some(ExitReason::OpenFailed(_))) {
@@ -2327,6 +2319,22 @@ impl Driver {
         false
     }
 
+    fn collect_close_reply(owner: &mut State) {
+        if let Some(reply) = &mut owner.close_reply
+            && let Ok(result) = reply.try_recv()
+        {
+            owner.close_reply = None;
+            Self::settle_close_reply(owner, result);
+        }
+    }
+
+    fn settle_close_reply(owner: &mut State, result: Result<(), Error>) {
+        if let Err(error) = result {
+            owner.close_error = Some(error);
+        }
+        owner.close_done = true;
+    }
+
     fn open(&self, connection: &ConnectionTo<Agent>, owner: &mut State, setup: OpenSetup) {
         if owner.closing {
             return;
@@ -2509,27 +2517,26 @@ impl Driver {
     fn close_peer(&self, connection: &ConnectionTo<Agent>, owner: &mut State) {
         owner.close_sent = true;
         if owner.capabilities.session_capabilities.close.is_none() {
-            owner.close_error = Some(Error::Unsupported);
+            owner.close_error.get_or_insert(Error::Unsupported);
             owner.close_done = true;
             return;
         }
         let inbox = owner.inbox.clone();
+        let (send, reply) = oneshot::channel();
         let result = connection
             .prepare_request(CloseSessionRequest::new(
                 owner.session_id.clone().expect("ready session"),
             ))
             .on_receiving_result(async move |result| {
-                inbox.control(move |owner| {
-                    if let Err(error) = result {
-                        owner.close_error = Some(error.into());
-                    }
-                    owner.close_done = true;
-                });
+                // Keep the wire result even if the ordered business queue is
+                // full, closed, or will discard its suffix during teardown.
+                let _ = send.send(result.map(|_| ()).map_err(Error::from));
+                inbox.control(Self::collect_close_reply);
                 Ok(())
             });
-        if let Err(error) = result {
-            owner.close_error = Some(error.into());
-            owner.close_done = true;
+        match result {
+            Ok(()) => owner.close_reply = Some(reply),
+            Err(error) => Self::settle_close_reply(owner, Err(error.into())),
         }
     }
 

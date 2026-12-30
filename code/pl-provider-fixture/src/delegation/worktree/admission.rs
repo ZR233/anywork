@@ -83,9 +83,7 @@ pub(super) fn directory(
     let rows: Vec<AgentRow> = flow.read(label, "list_agents", json!({}))?;
     require(
         rows.iter().filter(|row| row.parent_id.is_none()).count() == 1
-            && rows.iter().any(|row| {
-                row.id == root && row.parent_id.is_none() && row.lifecycle == Lifecycle::Open
-            }),
+            && rows.iter().any(|row| row.id == root && row.live_root()),
         "dirty admission directory belongs to a different caller root",
     )?;
     let mut identities: Vec<_> = rows

@@ -33,6 +33,7 @@ final class AcpConversationMessageItem extends AcpConversationContentItem {
     this.targetInstance,
     this.submittedContent,
     this.submittedAttachments = const [],
+    this.sessionReferences = const [],
     this.run,
   });
 
@@ -41,6 +42,7 @@ final class AcpConversationMessageItem extends AcpConversationContentItem {
   final BigInt? targetInstance;
   final List<AcpContentBlockView>? submittedContent;
   final List<AcpSubmittedAttachment> submittedAttachments;
+  final List<SessionReference> sessionReferences;
   final AcpRunIdView? run;
 
   AcpConversationMessageKind get kind =>
@@ -229,6 +231,14 @@ final class AcpConversationState {
   final DateTime? textPerformanceUpdatedAt;
   final List<AcpPermissionEventView> pendingPermissions;
   final bool hostInteractionAnswerPending;
+
+  AcpInterruptRequestView? get interruptTarget =>
+      AgentMemberProjection.interruptTarget(
+        target: target,
+        activity: activity,
+        stoppingRun: stoppingRun,
+        current: ready && !openPending && !disconnected && !observationEnded,
+      );
 
   AcpPendingInteractionView? get pendingHostInteraction =>
       ready && !openPending && !disconnected && !observationEnded
@@ -860,7 +870,48 @@ final class AcpConversationSession {
     final parts = message.snapshot();
     final operationId = message.operationId;
     final operation = _composerOperations[operationId];
-    if (operation == null) return AcpConversationMessageItem._(parts);
+    if (operation == null) {
+      // A first submission predates the conversation owner. Only locally
+      // admitted user entries carry a client operation ID. Metadata is for
+      // display only; it never establishes a read grant.
+      if (operationId != null &&
+          parts.length == 1 &&
+          parts.single.kind == AcpEntryKindView.user &&
+          parts.single.chunks.isNotEmpty) {
+        final chunks = parts.single.chunks;
+        final marker =
+            chunks.last.content.meta?.values['anywork.dev/sessionReferences'];
+        if (marker is AcpJsonArray) {
+          final references = [
+            for (final value in marker.values)
+              if (value case AcpJsonObject(
+                values: {
+                  'threadId': AcpJsonString(value: final id),
+                  'workspaceId': AcpJsonString(value: final workspace),
+                  'title': AcpJsonString(value: final title),
+                },
+              ))
+                SessionReference(
+                  threadId: id,
+                  workspaceId: workspace,
+                  title: title,
+                ),
+          ];
+          if (references.isNotEmpty &&
+              references.length == marker.values.length) {
+            return AcpConversationMessageItem._(
+              parts,
+              operationId: operationId,
+              sessionReferences: List.unmodifiable(references),
+              submittedContent: List.unmodifiable(
+                chunks.take(chunks.length - 1).map((chunk) => chunk.content),
+              ),
+            );
+          }
+        }
+      }
+      return AcpConversationMessageItem._(parts);
+    }
     operation.entryIndex = index;
     if (_provisionalComposer.remove(operationId) != null) {
       _provisionalSnapshot = null;
@@ -1093,8 +1144,9 @@ final class AcpConversationSession {
   Future<AcpComposerReceipt> submitComposer(
     String operationId,
     String text,
-    List<AttachmentRef> attachments,
-  ) => Future.sync(() {
+    List<AttachmentRef> attachments, {
+    List<SessionReference> sessionReferences = const [],
+  }) => Future.sync(() {
     final target = _requireTarget();
     final existing = _composerOperations[operationId];
     if (existing != null) return existing.result.future;
@@ -1109,6 +1161,7 @@ final class AcpConversationSession {
       operationId: operationId,
       text: text,
       attachments: attachments,
+      sessionReferences: sessionReferences,
       expectedActiveRun: _activity.parkedRun != null
           ? _activity.promptRun
           : _activity.promptRun ?? _activeRun ?? _stoppingRun,
@@ -1465,15 +1518,27 @@ final class AcpConversationSession {
     }
   }
 
-  Future<void> interrupt() async {
-    final run = _activity.promptRun ?? _activity.parkedRun;
-    if (run == null) {
+  Future<void> interrupt({AcpInterruptRequestView? expected}) async {
+    // An explicit SDK cleanup retry may address the original stopping run.
+    // It must never replace a target frozen by the UI.
+    if (expected == null &&
+        _activity.kind == AcpSessionActivityKind.stopping &&
+        _activity.promptRun != null &&
+        _activity.promptRun == _stoppingRun) {
+      await _interruptRun(_activity.promptRun!);
+      return;
+    }
+    final current = state.interruptTarget;
+    if (current == null ||
+        (expected != null &&
+            (expected.target != current.target ||
+                expected.run != current.run))) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.notReady,
         message: 'No qualified ACP run is available to interrupt',
       );
     }
-    await _interruptRun(run);
+    await _interruptRun(current.run);
   }
 
   Future<void> _interruptRun(AcpRunIdView run) async {
@@ -1521,6 +1586,7 @@ final class _ComposerPresentation {
   _ComposerPresentation(AcpComposerRequest request)
     : operationId = request.operationId,
       targetInstance = request.target.instance,
+      sessionReferences = request.sessionReferences,
       submittedContent = List.unmodifiable([
         if (request.text.isNotEmpty) AcpTextContentView(text: request.text),
       ]),
@@ -1546,6 +1612,7 @@ final class _ComposerPresentation {
   final String operationId;
   final BigInt targetInstance;
   final List<AcpContentBlockView> submittedContent;
+  final List<SessionReference> sessionReferences;
   List<AcpSubmittedAttachment> _pendingAttachments;
   int? entryIndex;
   AcpComposerReceipt? _receipt;
@@ -1576,6 +1643,7 @@ final class _ComposerPresentation {
     operationId: operationId,
     targetInstance: targetInstance,
     submittedContent: submittedContent,
+    sessionReferences: sessionReferences,
     submittedAttachments:
         _receipt?.submittedPresentation ?? _pendingAttachments,
     run: _receipt?.run,

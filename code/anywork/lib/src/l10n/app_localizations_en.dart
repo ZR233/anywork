@@ -7461,6 +7461,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpStatusDisconnected => 'Disconnected';
 
   @override
+  String get acpClosedHistoryTitle => 'Session history unavailable';
+
+  @override
+  String get acpClosedHistoryUnavailable =>
+      'Messages are not stored locally. After a close request, the app does not reopen this ACP session.';
+
+  @override
   String get acpStatusObservationEnded => 'Ended';
 
   @override

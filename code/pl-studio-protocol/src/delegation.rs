@@ -6,7 +6,7 @@
 //! 完整模型选择复用 [`crate::NewThreadModelRoute`]（`accountId`/`modelId`/`effort`），
 //! 新建会话草稿、child 派发输入与目录冻结身份共用同一定义，不建立第二份同义结构。
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 use pl_model::{config::ModelUsdRates, model::pricing::ModelPriceQuote};
 use schemars::JsonSchema;
@@ -104,6 +104,9 @@ pub struct DelegationAccountCandidates {
     /// Usable profile IDs in this root's dispatch catalog; empty in management reads.
     #[serde(default)]
     pub profile_ids: Vec<String>,
+    /// Capabilities are grouped by usable profile identity, not copied into every model row.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profile_capabilities: BTreeMap<String, Vec<String>>,
     pub billing_kind: BillingKind,
     pub billing_policy_explicit: bool,
     /// 订阅超额是否按量；非订阅或规则未知时省略。

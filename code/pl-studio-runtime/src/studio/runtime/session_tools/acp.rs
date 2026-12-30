@@ -486,6 +486,7 @@ pub(super) async fn send(
             operation_id: operation_id.into(),
             text,
             attachments,
+            session_references: Vec::new(),
             expected_active_run: snapshot.active_run,
         })
         .await

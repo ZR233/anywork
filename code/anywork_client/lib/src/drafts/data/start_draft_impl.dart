@@ -284,9 +284,6 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   ) {
     _activeWorkspaceId ??= workspaceId;
     final controller = _controllerFor(workspaceId);
-    if (references.isNotEmpty && controller.project.acpAccountId != null) {
-      throw StateError('Only Native drafts accept session references');
-    }
     controller.edit(controller.project.copyWith(sessionReferences: references));
   }
 
@@ -740,9 +737,6 @@ final class _WorkspaceDraftController {
 
   void setAcpService(String? accountId) {
     if (!editable || project.acpAccountId == accountId) return;
-    if (accountId != null && project.sessionReferences.isNotEmpty) {
-      throw StateError('Remove session references before switching to ACP');
-    }
     acpSelections = const {};
     acpMode = null;
     acpConfig = null;

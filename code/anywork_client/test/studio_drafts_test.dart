@@ -1416,6 +1416,50 @@ void main() {
     await _close(client, transport);
   });
 
+  test(
+    'cold prompt admission reads metadata without opening content',
+    () async {
+      final transport = _DraftTransport()
+        ..seedThread(_row('cold-root'))
+        ..seedThread(_row('cold-child', 'cold-root'));
+      final client = await _client(transport);
+      addTearDown(() => _close(client, transport));
+      const input = StudioPromptInput(
+        inputId: 'cold-input',
+        text: 'new task',
+        attachments: [],
+      );
+      for (final id in ['cold-child', 'missing']) {
+        await expectLater(
+          client.threadCommands.submitComposer(
+            id,
+            input,
+            expectedModelRouteRevision: 1,
+          ),
+          throwsA(isA<SubmissionNotSent>()),
+        );
+        expect(transport.promptCalls, 0);
+        expect(client.conversations.existingSession(id), isNull);
+      }
+      expect(client.threadDirectory.observedThread('cold-root'), isNull);
+      transport.promptReply.complete(
+        SubmitPromptReceipt(
+          threadId: 'cold-root',
+          inputId: input.inputId,
+          cursor: 7,
+        ),
+      );
+      final receipt = await client.threadCommands.submitComposer(
+        'cold-root',
+        input,
+        expectedModelRouteRevision: 1,
+      );
+      expect(receipt.threadId, 'cold-root');
+      expect(transport.promptCalls, 1);
+      expect(client.conversations.existingSession('cold-root'), isNull);
+    },
+  );
+
   test('child conversation is read-only before submission preparation or attachment admission', () async {
     final transport = _DraftTransport();
     transport.seedThread(_row('thread', 'parent'));

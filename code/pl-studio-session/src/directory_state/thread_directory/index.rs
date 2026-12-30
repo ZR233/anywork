@@ -93,7 +93,7 @@ pub struct ThreadDirectoryIndex {
     agent_order: BTreeSet<String>,
     projects: HashMap<String, ProjectSearchEntry>,
     project_order: BTreeSet<(i64, String)>,
-    pub(super) explicitly_closed: HashSet<String>,
+    pub(super) explicitly_closed: HashMap<String, Option<ThreadStatus>>,
     pub(super) deleted: HashSet<String>,
     pub(super) deleted_sessions: HashSet<String>,
     pub(super) updates: pl_bus::Bus,
@@ -195,7 +195,7 @@ impl ThreadDirectoryIndex {
             agent_order: BTreeSet::new(),
             projects: HashMap::new(),
             project_order: BTreeSet::new(),
-            explicitly_closed: HashSet::new(),
+            explicitly_closed: HashMap::new(),
             deleted: HashSet::new(),
             deleted_sessions: HashSet::new(),
             updates,
@@ -352,7 +352,9 @@ impl ThreadDirectoryIndex {
             self.remove_agent(&previous.agent_id);
         }
         if agent.explicitly_closed {
-            self.explicitly_closed.insert(agent.agent_id.clone());
+            self.explicitly_closed
+                .entry(agent.agent_id.clone())
+                .or_default();
         }
         if self
             .native_activity
@@ -576,6 +578,7 @@ impl ThreadDirectoryIndex {
                     .unwrap_or_else(|| cold_native_activity(agent)),
                 pl_studio_protocol::AgentBackend::Acp { .. } => StudioAgentActivity::Acp {
                     explicitly_closed: agent.explicitly_closed,
+                    close_status: self.explicitly_closed.get(agent_id).copied().flatten(),
                 },
             };
             if agent.explicitly_closed

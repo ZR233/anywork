@@ -269,6 +269,10 @@ impl Session<'_> {
             && !matches!(error, crate::session::Error::Unsupported)
         {
             Err(AuthError::from_session(error, AuthStage::Close))
+        } else if let Some(error) = exit.sdk_error
+            && outcome.is_ok()
+        {
+            Err(AuthError::from_session(error.into(), AuthStage::Close))
         } else {
             outcome
         };

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Agent, ByteStreams, Client};
+use agent_client_protocol::{Agent, ByteStreams, Client, Error as RpcError, ErrorCode};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
@@ -18,32 +18,50 @@ enum Scenario {
     Eof,
     Panic,
     Overflow,
+    CloseThenOverflow,
 }
 
 #[tokio::test]
 async fn a_slow_session_preserves_wire_order_without_blocking_a_sibling() {
-    exercise(Scenario::Slow).await;
+    exercise(Scenario::Slow, false).await;
 }
 
 #[tokio::test]
 async fn eof_drains_an_already_received_reply_before_retiring_the_session() {
-    exercise(Scenario::Eof).await;
+    exercise(Scenario::Eof, false).await;
 }
 
 #[tokio::test]
 async fn a_panicking_permission_hook_fails_only_its_session_and_settles_responders() {
-    exercise(Scenario::Panic).await;
+    exercise(Scenario::Panic, false).await;
 }
 
 #[tokio::test]
 async fn a_full_inbound_queue_fails_only_its_session_and_settles_responders() {
-    exercise(Scenario::Overflow).await;
+    exercise(Scenario::Overflow, false).await;
 }
 
-async fn exercise(scenario: Scenario) {
+#[tokio::test]
+async fn remote_close_rejection_survives_inbound_queue_failure() {
+    exercise(Scenario::Overflow, true).await;
+}
+
+#[tokio::test]
+async fn rejection_of_an_already_sent_close_survives_inbound_queue_failure() {
+    exercise(Scenario::CloseThenOverflow, true).await;
+}
+
+#[tokio::test]
+async fn unanswered_close_stays_unfinished_after_inbound_queue_failure() {
+    exercise(Scenario::CloseThenOverflow, false).await;
+}
+
+async fn exercise(scenario: Scenario, reject_a_close: bool) {
     tokio::time::timeout(Duration::from_secs(8), async {
+        let close_first = matches!(scenario, Scenario::CloseThenOverflow);
         let (prompts, mut prompt_requests) = mpsc::channel(2);
         let (closes, mut close_requests) = mpsc::channel(2);
+        let (held_closes, mut held_close_requests) = mpsc::channel(1);
         let peer = Agent
             .v1()
             .on_receive_request(
@@ -79,8 +97,16 @@ async fn exercise(scenario: Scenario) {
             )
             .on_receive_request(
                 async move |request: CloseSessionRequest, reply: Responder<CloseSessionResponse>, _: ConnectionTo<Client>| {
+                    let is_a = request.session_id.to_string() == "/a";
                     closes.try_send(request.session_id).expect("one close per session");
-                    reply.respond(CloseSessionResponse::new())
+                    if is_a && close_first {
+                        held_closes.try_send(reply).expect("one pending close for A");
+                        Ok(())
+                    } else if is_a && reject_a_close {
+                        reply.respond_with_error(RpcError::method_not_found())
+                    } else {
+                        reply.respond(CloseSessionResponse::new())
+                    }
                 },
                 agent_client_protocol::on_receive_request!(),
             );
@@ -148,6 +174,16 @@ async fn exercise(scenario: Scenario) {
         let (id, reply_b) = prompt_requests.recv().await.unwrap();
         assert_eq!(id, b_id);
 
+        let mut reply_a = Some(reply_a);
+        let mut held_close = None;
+        if close_first {
+            reply_a.take().unwrap().respond(PromptResponse::new(StopReason::EndTurn)).unwrap();
+            assert_completed(&mut events_a, run_a, "").await;
+            a.close().await.unwrap();
+            held_close = Some(held_close_requests.recv().await.expect("A's close reached the peer"));
+            assert_eq!(close_requests.recv().await, Some(a_id.clone()));
+        }
+
         let mut abandoned = Vec::new();
         if matches!(scenario, Scenario::Panic | Scenario::Overflow) {
             abandoned.push(cx.send_request(permission(&a_id, "pending")).block_task());
@@ -166,20 +202,27 @@ async fn exercise(scenario: Scenario) {
             Scenario::Slow | Scenario::Eof => {
                 update(&cx, &a_id, "first");
                 update(&cx, &a_id, " last");
-                reply_a.respond(PromptResponse::new(StopReason::EndTurn)).unwrap();
+                reply_a.take().unwrap().respond(PromptResponse::new(StopReason::EndTurn)).unwrap();
             }
-            Scenario::Panic | Scenario::Overflow => {
+            Scenario::Panic | Scenario::Overflow | Scenario::CloseThenOverflow => {
                 abandoned.push(cx.send_request(permission(&a_id, "queued")).block_task());
-                if matches!(scenario, Scenario::Overflow) {
+                if !matches!(scenario, Scenario::Panic) {
                     for _ in 0..=CAPACITY {
                         update(&cx, &a_id, "backlog");
                     }
                     abandoned.push(cx.send_request(permission(&a_id, "refused")).block_task());
                 }
-                reply_a.respond(PromptResponse::new(StopReason::EndTurn)).unwrap();
+                if let Some(reply) = reply_a.take() {
+                    reply.respond(PromptResponse::new(StopReason::EndTurn)).unwrap();
+                }
+                if close_first && reject_a_close {
+                    held_close.take().unwrap().respond_with_error(RpcError::method_not_found()).unwrap();
+                }
             }
         }
 
+        // B's permission reply proves the shared SDK processed the preceding
+        // overflow and, if sent, the rejection, while A is still blocked.
         let allowance = cx.send_request(permission(&b_id, "independent")).block_task();
         let permission_id = next_permission(&mut events_b).await;
         b.answer_permission(permission_id, Some("allow".into()), false).await.unwrap();
@@ -190,7 +233,7 @@ async fn exercise(scenario: Scenario) {
         update(&cx, &b_id, "B is independent");
         reply_b.respond(PromptResponse::new(StopReason::EndTurn)).unwrap();
         assert_completed(&mut events_b, run_b, "B is independent").await;
-        assert_eq!(*a.completion_changes().borrow(), 0);
+        assert_eq!(*a.completion_changes().borrow(), u64::from(close_first));
         if matches!(scenario, Scenario::Eof) {
             peer.abort();
             assert!(peer.await.unwrap_err().is_cancelled());
@@ -223,7 +266,7 @@ async fn exercise(scenario: Scenario) {
             }
             let expected = match scenario {
                 Scenario::Panic => "ACP session callback panicked",
-                Scenario::Overflow => "ACP session inbound queue overloaded",
+                Scenario::Overflow | Scenario::CloseThenOverflow => "ACP session inbound queue overloaded",
                 Scenario::Slow | Scenario::Eof => unreachable!(),
             };
             loop {
@@ -237,13 +280,25 @@ async fn exercise(scenario: Scenario) {
                 }
             }
             let exit = join_a.await.unwrap();
-            assert_eq!(exit.unfinished_prompt, Some(run_a));
-            assert!(exit.last_completed.is_none());
-            assert!(matches!(exit.close_error, Some(Error::Rpc(error)) if error.message == expected));
-            assert!(!exit.cleanup_timed_out);
+            assert_eq!(exit.unfinished_prompt, (!close_first).then_some(run_a));
+            assert_eq!(exit.last_completed.is_some(), close_first);
+            match exit.close_error {
+                Some(Error::Rpc(error)) if reject_a_close => {
+                    assert_eq!(error.code, ErrorCode::METHOD_NOT_FOUND);
+                }
+                None if !reject_a_close => {}
+                error => panic!("unexpected close result: {error:?}"),
+            }
+            assert!(matches!(exit.sdk_error, Some(error) if error.message == expected));
+            let no_reply = close_first && !reject_a_close;
+            assert_eq!(exit.unfinished_controls, no_reply);
+            assert_eq!(exit.cleanup_timed_out, no_reply);
+            drop(held_close);
             a.statistics_settled().await;
         }
-        assert_eq!(close_requests.recv().await, Some(a_id));
+        if !close_first {
+            assert_eq!(close_requests.recv().await, Some(a_id));
+        }
 
         // The sibling lease remains usable *after* A's driver has joined.
         let next = b.submit(vec![text("second B")]).await.unwrap();
@@ -257,6 +312,7 @@ async fn exercise(scenario: Scenario) {
         connection.cancel();
         assert!(sdk.await.unwrap().result.is_ok());
         peer.await.unwrap().unwrap();
+        assert!(close_requests.try_recv().is_err(), "close must not be reissued");
     })
     .await
     .expect("shared connection, original session drivers and permission responders settled");

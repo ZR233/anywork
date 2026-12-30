@@ -206,7 +206,6 @@ Map<String, Object?> _driverFailure(StudioTurnView turn) {
         lastTurn: turn,
         activeInteraction: null,
         composer: const ComposerThreadState.idle(),
-        composerMode: AgentComposerMode.editable,
         accounts: const [],
         roles: const [],
         agents: const [],

@@ -61,6 +61,7 @@ pub(crate) struct HostMcpLaunch {
 }
 
 pub(crate) struct HostMcpServices<'a> {
+    pub(super) references: Option<super::session_references::ReferenceHistory>,
     pub(crate) config: &'a ConfigRuntime,
     pub(crate) store: &'a crate::studio::StudioStore,
     pub(crate) instructions: &'a Arc<InstructionCatalog>,
@@ -70,12 +71,14 @@ pub(crate) struct HostMcpServices<'a> {
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
     identity: &crate::AgentThreadIdentity,
+    role: &str,
     resources: &Arc<AcpResources>,
     cwd: &str,
     selection: crate::DelegationSettings,
     services: HostMcpServices<'_>,
 ) -> Result<PrepareOpen> {
     let HostMcpServices {
+        references,
         config,
         store,
         instructions: catalog,
@@ -92,6 +95,7 @@ pub(crate) async fn prepare_open(
             &catalog,
             &snapshot.config.instructions,
             identity,
+            role,
             cwd,
             tools,
             delegation,
@@ -102,12 +106,24 @@ pub(crate) async fn prepare_open(
             &catalog,
             &snapshot.config.instructions,
             identity,
+            role,
             cwd,
             delegation,
         )?
     };
     let caller = identity.agent_id.clone();
     let is_root = identity.parent_agent_id.is_none();
+    if is_root && let Some(history) = references {
+        let reader = super::session_references::Reader::new(
+            history,
+            identity.thread_id.as_str(),
+            Some(host.clone()),
+        );
+        anyhow::ensure!(
+            resources.references.set(reader).is_ok(),
+            "duplicate reference reader"
+        );
+    }
     let history = store
         .history_for(&resources.workspace_id, identity.thread_id.as_str())
         .await?;
@@ -163,6 +179,11 @@ pub(super) async fn program_catalog(
         Some(workspace) => workspace.registrations().await?,
         None => vec![pl_tool::lua::LuaTool::new().registration()?],
     };
+    if let Some(reader) = host.acp_reference_reader() {
+        registrations.extend(reader.tools()?.into_iter().map(|tool| {
+            tool.with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
+        }));
+    }
     let (has_children, has_native_child) = host
         .owner()?
         .child_tool_targets(host.identity.thread_id.as_str());

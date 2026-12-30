@@ -108,8 +108,10 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
         blocker?.kind == AcpComposerBlockerKind.configError &&
         identical(draft.failure, session.configError);
 
+    final interruptTarget = _interruptIdentity(state?.interruptTarget);
     return AcpComposerViewState(
       threadId: threadId,
+      sessionReferences: draft.sessionReferences,
       draftText: draft.draft,
       attachments: draft.attachments,
       supportsImagePaste: canAttach,
@@ -119,13 +121,12 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
           !draft.isSubmissionPending,
       isRunning: session.isRunning && !canRecover,
       interrupting: interrupting,
+      interruptTarget: interruptTarget,
       canInterrupt:
-          activity.stoppableRun != null &&
+          interruptTarget != null &&
           !session.sendPending &&
           !draft.isSubmissionPending &&
-          !interrupting &&
-          !session.disconnected &&
-          !session.observationEnded,
+          !interrupting,
       canAttach: canAttach && !draft.isSubmissionPending,
       submitting: draft.isSubmissionPending,
       availableCommands: mapAcpSlashCommands(
@@ -134,6 +135,14 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       blocker: blocker,
       draftError: draftErrorAlreadyPresented ? null : draft.error,
     );
+  }
+
+  void updateSessionReferences(List<SessionReference> references) {
+    ref
+        .read(anyworkClientProvider)
+        .drafts
+        .composer(threadId)
+        .updateSessionReferences(references);
   }
 
   void updateDraft(String text) {
@@ -178,13 +187,30 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       .composer(threadId)
       .cancelSubmission();
 
-  Future<void> interrupt() async {
-    if (!state.canInterrupt) return;
+  Future<void> interrupt(AcpInterruptIdentity? expected) async {
+    if (!state.canInterrupt || expected == null) return;
     final client = ref.read(anyworkClientProvider);
-    await coordinateAcpSessionCommand(
-      client,
-      threadId,
-      (owner) => owner.interrupt(),
+    await coordinateAcpSessionCommand(client, threadId, (owner) async {
+      final current = owner.state.interruptTarget;
+      if (current == null || _interruptIdentity(current) != expected) {
+        throw AcpBusinessFailureView(
+          kind: AcpBusinessFailureKindView.stale,
+          message: 'The displayed ACP run is no longer current',
+        );
+      }
+      await owner.interrupt(expected: current);
+    });
+  }
+
+  AcpInterruptIdentity? _interruptIdentity(AcpInterruptRequestView? request) {
+    if (request == null) return null;
+    return (
+      sessionId: request.target.sessionId,
+      agentId: request.target.agentId,
+      threadId: request.target.threadId,
+      targetInstance: request.target.instance,
+      runInstance: request.run.instance,
+      runSequence: request.run.sequence,
     );
   }
 

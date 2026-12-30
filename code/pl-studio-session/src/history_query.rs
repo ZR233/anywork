@@ -185,7 +185,10 @@ pub fn validate_evaluation_input(input: &SessionInput) -> Result<()> {
 /// Validates the mutually exclusive report-query fields and returns exact identity and slice bounds.
 pub fn validate_report_input(input: &SessionInput) -> Result<(String, u64, u32)> {
     anyhow::ensure!(
-        input.cursor.is_none()
+        !input.evaluation_only
+            && input.limit == page_size()
+            && input.order == Order::default()
+            && input.cursor.is_none()
             && input.turn_id.is_none()
             && input.call_id.is_none()
             && input.after_seq.is_none()
@@ -225,6 +228,7 @@ pub fn report_from_frozen_context(
     report_ref: &str,
     header: &str,
     body: &str,
+    state: crate::native_report::ReportContent,
     offset: u64,
     max_bytes: u32,
 ) -> Result<SessionReport> {
@@ -242,14 +246,19 @@ pub fn report_from_frozen_context(
     let content = utf8_slice(body, offset, max_bytes as usize)?;
     let next = offset + content.len() as u64;
     let more = next < body.len() as u64;
+    let incomplete = state == crate::native_report::ReportContent::Incomplete;
     Ok(SessionReport {
         report_ref: report_ref.to_owned(),
-        status: ReportStatus::Available,
+        status: if incomplete {
+            ReportStatus::Incomplete
+        } else {
+            ReportStatus::Available
+        },
         summary: (!summary.is_empty()).then_some(summary),
         offset,
         total_bytes: body.len() as u64,
         next_offset: more.then_some(next),
-        truncated: more,
+        truncated: incomplete || more,
         content,
     })
 }
@@ -993,5 +1002,40 @@ mod report_slice_tests {
         assert_eq!(utf8_slice(text, 9, 1).unwrap(), "");
         assert!(utf8_slice(text, 10, 1).is_err());
         assert!(utf8_slice("中", 0, 1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod report_page_tests {
+    use super::*;
+    use crate::native_report::ReportContent;
+
+    #[test]
+    fn incomplete_capture_stays_incomplete_even_on_last_page() -> Result<()> {
+        let page = |offset| {
+            report_from_frozen_context(
+                "exact",
+                "header",
+                "甲乙",
+                ReportContent::Incomplete,
+                offset,
+                3,
+            )
+        };
+        let first = page(0)?;
+        assert_eq!(first.content, "甲");
+        assert_eq!(first.next_offset, Some(3));
+        let last = page(3)?;
+        assert_eq!(last.content, "乙");
+        assert_eq!(last.next_offset, None);
+        assert_eq!(last.status, ReportStatus::Incomplete);
+        assert!(last.truncated);
+        assert!(page(1).is_err());
+        let missing = unavailable_report("exact", 3);
+        assert_eq!(missing.status, ReportStatus::Unavailable);
+        assert_eq!(missing.report_ref, "exact");
+        assert_eq!(missing.offset, 3);
+        assert!(missing.content.is_empty());
+        Ok(())
     }
 }

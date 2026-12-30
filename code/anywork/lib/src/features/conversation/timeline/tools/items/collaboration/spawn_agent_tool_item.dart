@@ -92,20 +92,21 @@ class SpawnAgentToolItem extends StructuredTimelineToolAdapter {
     TimelineToolItemContext context,
     TimelineToolExpandedSlots slots,
   ) {
-    final config = decodeJsonObject(context.item.arguments)['acpConfig'];
+    final arguments = decodeJsonObject(context.item.arguments);
+    final config = arguments['sessionOptions'] ?? arguments['acpConfig'];
     return [
       ...super.buildExpandedChildren(context, slots),
       if (config is List && config.isNotEmpty)
-        _acpConfigSummary(context.l10n, config),
+        _sessionOptionsSummary(context.l10n, config),
     ];
   }
 
-  Widget _acpConfigSummary(AppLocalizations l10n, List<Object?> config) {
+  Widget _sessionOptionsSummary(AppLocalizations l10n, List<Object?> config) {
     const maxOptions = 6;
     return TimelineExpandableItem(
       titleBuilder: (context, expanded) => TimelineActivityRow(
         icon: Icons.tune,
-        label: l10n.timelineToolAcpRequestedOptions(config.length),
+        label: '${l10n.timelineUserInputOptions} (${config.length})',
         expanded: expanded,
       ),
       children: [

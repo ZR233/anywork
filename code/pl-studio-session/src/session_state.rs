@@ -25,6 +25,7 @@ use crate::{
     wake_gate::ParentWakeGate,
     wake_leases::ChildWakeLeases,
 };
+pub use commands::InterruptTarget;
 pub use preparations::{
     ActivationWait, FailedPreparation, NativePreparationHost, Preparation, PreparationSettlement,
     Preparations, PreparedResources, PreparingChild,

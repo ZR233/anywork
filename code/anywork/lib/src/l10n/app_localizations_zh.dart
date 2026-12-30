@@ -7083,6 +7083,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpStatusDisconnected => '连接已断开';
 
   @override
+  String get acpClosedHistoryTitle => '无法加载会话历史';
+
+  @override
+  String get acpClosedHistoryUnavailable =>
+      '本地未保存对话正文。收到关闭请求后，应用不会重新打开此 ACP 会话。';
+
+  @override
   String get acpStatusObservationEnded => '观察已结束';
 
   @override

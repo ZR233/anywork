@@ -146,11 +146,17 @@ impl StudioThreadFactory {
     pub(in crate::studio) fn reference_history(
         &self,
     ) -> anyhow::Result<super::runtime::session_references::ReferenceHistory> {
-        anyhow::ensure!(
-            !self.services.non_interactive,
-            "session references require a desktop Native session"
-        );
-        Ok(super::runtime::session_references::ReferenceHistory::new(
+        self.desktop_reference_history()
+            .ok_or_else(|| anyhow::anyhow!("session references require a desktop session"))
+    }
+
+    pub(in crate::studio) fn desktop_reference_history(
+        &self,
+    ) -> Option<super::runtime::session_references::ReferenceHistory> {
+        if self.services.non_interactive {
+            return None;
+        }
+        Some(super::runtime::session_references::ReferenceHistory::new(
             self.services.store.clone(),
             self.services.directory_state.clone(),
             self.services.recovery.clone(),

@@ -1,7 +1,6 @@
-//! A bounded Native explorer call whose result is owned by the invoking program.
+//! A bounded explorer call whose result is owned by the invoking Native program.
 use super::*;
 use crate::session::SessionRuntime;
-use crate::session::delegation_models::SelectionAccount;
 use any_agent::thread::inbox::ThreadMessage;
 use anyhow::{Context, ensure};
 use pl_tool::collaboration::{
@@ -19,13 +18,10 @@ pub(super) fn available(host: &StudioAgentHost) -> bool {
     // The terminal dispatcher and permanent close both require the durable session owner.
     host.owner()
         .is_ok_and(|owner| owner.0.state().host.agent_services.is_some())
-        && host.catalog.profiles.iter().any(|profile| {
-            profile.system
-                && profile.enabled
-                && profile.definition.definition_id == PROFILE
-                && profile.workspace_mode == crate::AgentWorkspaceMode::Unrestricted
-                && profile.binding.backend() == crate::AgentBackendKind::Native
-        })
+        && host
+            .spawn_profiles()
+            .iter()
+            .any(|role| role.capabilities.one_shot)
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -58,19 +54,12 @@ impl Input {
             self.model_selection.is_some() == (mode == crate::DelegationMode::Automatic),
             "modelSelection is required for automatic delegation and forbidden for fixed profiles"
         );
-        if let Some(selection) = &self.model_selection {
-            ensure!(
-                matches!(
-                    SelectionAccount::parse(&selection.account_id),
-                    Some(SelectionAccount::Native(_))
-                ),
-                "agent_once requires a model candidate for its Native explorer profile"
-            );
-        }
+        // The common host resolves the opaque account and enforces one-shot
+        // capability before it reserves a child or starts any model.
         let title = self.task.trim().chars().take(80).collect::<String>();
         self.handoff.require_findings();
         Ok(AgentSpawn {
-            parallel: false,
+            parallel: None,
             profile_id: PROFILE.into(),
             task_summary: title.try_into()?,
             message: format!(
@@ -79,7 +68,7 @@ impl Input {
             ),
             handoff: self.handoff,
             model_selection: self.model_selection,
-            acp_config: None,
+            session_options: None,
             writable_paths: None,
             review_target_agent_id: None,
             review_feedback: None,
@@ -116,6 +105,10 @@ impl DirectReport {
     }
 
     pub(crate) fn deliver(&self, message: &ThreadMessage, failed: bool) {
+        self.deliver_terminal(message, failed, false);
+    }
+
+    pub(crate) fn deliver_terminal(&self, message: &ThreadMessage, failed: bool, truncated: bool) {
         let sender = self
             .0
             .lock()
@@ -132,11 +125,13 @@ impl DirectReport {
                     _ => None,
                 })
                 .unwrap_or_default();
+            let mut report = AgentReport::from_response(body);
+            report.truncated |= truncated;
             // The receiver can already be gone on timeout. Never reroute that result to Inbox.
             let _ = sender.send(Answer {
                 report_ref: message.id.clone(),
                 completed: !failed,
-                report: AgentReport::from_response(body),
+                report,
             });
         }
     }
@@ -148,14 +143,12 @@ impl SessionRuntime {
         id: &str,
     ) -> Option<Arc<DirectReport>> {
         let state = self.0.state();
-        let native = state.session.members.get(id)?.native().ok()?;
-        native
-            .attachment
-            .resources
-            .clone()
-            .direct_report
-            .get()
-            .cloned()
+        match &state.session.members.get(id)?.runtime {
+            crate::session::AgentRuntime::Native(native) => {
+                native.attachment.resources.direct_report.get().cloned()
+            }
+            crate::session::AgentRuntime::Acp(resources) => resources.direct_report.clone(),
+        }
     }
 }
 
@@ -163,7 +156,7 @@ pub(super) fn register<S: AgentToolSink>(host: Arc<StudioAgentHost>, sink: &mut 
     let mut schema = pl_agent_tool::typed::input_schema_for::<Input>();
     let usage = if host.delegation().mode == crate::DelegationMode::Automatic {
         schema["required"] = serde_json::json!(["task", "modelSelection"]);
-        "Choose a candidate whose account group includes explorer in profileIds.\ntools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model,effort='low'}, timeoutSeconds=180}"
+        "Choose a candidate whose account group lists oneShot in profileCapabilities.explorer.\ntools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model,effort='low'}, timeoutSeconds=180}"
     } else {
         schema["properties"]
             .as_object_mut()
@@ -340,11 +333,12 @@ mod tests {
         let request = input(routed).request(Automatic).unwrap();
         assert_eq!(request.profile_id, PROFILE);
         assert_eq!(request.model_selection.unwrap().model_id, "test");
-        assert!(
-            input(json!({"task":"scope","modelSelection":{"accountId":"acp:fixture","modelId":"test"}}))
-                .request(Automatic)
-                .is_err()
-        );
+        let external = input(
+            json!({"task":"scope","modelSelection":{"accountId":"acp:fixture","modelId":"test"}}),
+        )
+        .request(Automatic)
+        .unwrap();
+        assert_eq!(external.model_selection.unwrap().account_id, "acp:fixture");
         let reserved_native = input(json!({"task":"scope","modelSelection":{"accountId":"native:acp:fixture","modelId":"test"}}))
             .request(Automatic)
             .unwrap();

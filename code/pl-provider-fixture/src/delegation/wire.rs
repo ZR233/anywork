@@ -535,37 +535,23 @@ impl Report {
     }
 }
 
-fn parse_report_status(status: &str) -> Result<TurnState> {
-    match status {
-        "running" => Ok(TurnState::Running),
-        "completed" => Ok(TurnState::Finished("completed".into())),
-        "waitingInteraction" => Ok(TurnState::Finished("waitingInteraction".into())),
-        "stepLimit" => Ok(TurnState::Finished("stepLimit".into())),
-        "cancelled" => Ok(TurnState::Cancelled),
-        "interrupted" => Ok(TurnState::Interrupted),
-        other if other == "failed" || other.starts_with("failed(") => {
-            Ok(TurnState::Failed(Value::String(other.to_owned())))
-        }
-        other => anyhow::bail!("unknown child report status token: {other}"),
-    }
-}
-
-fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
+pub(crate) fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
     let (header, body) = raw
         .trim_start()
         .split_once("\n\n")
         .context("report plain-text block missing blank separator")?;
     let mut lines = header.lines();
     let first = lines.next().context("report header missing")?;
-    let (kind_and_identity, status) = first
+    let (kind, first_fields) = first.split_once(' ').context("missing report identity")?;
+    let diagnostics = lines.clone().find(|line| line.starts_with("turnId="));
+    let (identity, status) = diagnostics
+        .unwrap_or(first_fields)
         .split_once(" status=")
         .context("missing report status")?;
-    let (kind, identity) = kind_and_identity
-        .split_once(' ')
-        .context("missing report identity")?;
     let field = |key: &str| {
-        identity
+        first_fields
             .split_whitespace()
+            .chain(identity.split_whitespace())
             .find_map(|token| token.strip_prefix(key))
     };
     let child_id = field("childId=")
@@ -576,16 +562,43 @@ fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
         .to_owned();
     let input_id = field("inputId=").map(str::to_owned);
     let state = parse_report_status(status)?;
+    if kind == "[child_report]" {
+        let outcome = match &state {
+            TurnState::Finished(value) if value == "completed" => "completed",
+            TurnState::Cancelled => "cancelled",
+            _ => "failed",
+        };
+        let content = if body == "本轮未提交最终报告。" && field("contentState=") == Some("empty")
+        {
+            "empty"
+        } else {
+            "complete"
+        };
+        ensure!(
+            first
+                == format!(
+                    "[child_report] childId={child_id} outcome={outcome} contentState={content}"
+                ),
+            "ordinary report outcome/content mismatch"
+        );
+    }
     let mut report_ref = None;
     let mut run_refs = Vec::new();
     let mut reviewed_version = None;
     let mut history = None;
     let mut has_pending_work = false;
     for line in lines {
+        if Some(line) == diagnostics {
+            continue;
+        }
         if let Some(value) = line.strip_prefix("reportRef=") {
+            ensure!(report_ref.is_none(), "duplicate report reference");
             report_ref = Some(value.to_owned());
         } else if let Some(value) = line.strip_prefix("runRef=") {
-            ensure!(!value.is_empty(), "empty report run reference");
+            ensure!(
+                !value.is_empty() && !run_refs.iter().any(|prior| prior == value),
+                "empty or duplicate report run reference"
+            );
             run_refs.push(value.to_owned());
         } else if let Some(value) = line.strip_prefix("reviewedVersion=") {
             reviewed_version = Some(value.to_owned());
@@ -648,6 +661,20 @@ fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
         has_pending_work,
         review,
     })
+}
+
+fn parse_report_status(status: &str) -> Result<TurnState> {
+    match status {
+        "completed" => Ok(TurnState::Finished("completed".into())),
+        "waitingInteraction" => Ok(TurnState::Finished("waitingInteraction".into())),
+        "stepLimit" => Ok(TurnState::Finished("stepLimit".into())),
+        "cancelled" => Ok(TurnState::Cancelled),
+        "interrupted" => Ok(TurnState::Interrupted),
+        other if other == "failed" || other.starts_with("failed(") => {
+            Ok(TurnState::Failed(Value::String(other.to_owned())))
+        }
+        other => anyhow::bail!("unknown child report status token: {other}"),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -785,16 +812,220 @@ pub(super) struct EvaluationSummary {
     pub average_instruction_following: Option<f64>,
 }
 
+/// These journeys use Native members. A cold directory entry has no live counters.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(try_from = "NativeRow")]
 pub(super) struct AgentRow {
     pub id: String,
     pub parent_id: Option<String>,
     pub frozen_model: Option<Route>,
     pub lifecycle: Lifecycle,
-    pub pending_inputs: usize,
-    pub running_tasks: usize,
+    pub facts: MemberFacts,
     pub last_turn: Option<Turn>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct MemberFacts {
+    #[serde(flatten)]
+    residency: Residency,
+    activity: Activity,
+    actions: Vec<MemberAction>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "residency",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Residency {
+    Preparing,
+    Cold,
+    Resident {
+        pending_inputs: usize,
+        running_tasks: usize,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Activity {
+    Idle,
+    Queued,
+    Running,
+    WaitingInteraction,
+    Cancelling,
+    Faulted,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum MemberAction {
+    Send,
+    Interrupt,
+    Close,
+}
+
+impl AgentRow {
+    pub fn live_root(&self) -> bool {
+        self.parent_id.is_none()
+            && self.lifecycle == Lifecycle::Open
+            && matches!(self.facts.residency, Residency::Resident { .. })
+            && self.facts.actions.is_empty()
+    }
+
+    pub fn idle_child(&self) -> bool {
+        matches!(
+            self.facts.residency,
+            Residency::Resident {
+                pending_inputs: 0,
+                running_tasks: 0,
+            }
+        ) && self.open_idle_child()
+    }
+
+    pub fn restored_child(&self) -> bool {
+        self.facts.residency == Residency::Cold && self.open_idle_child()
+    }
+
+    fn open_idle_child(&self) -> bool {
+        self.parent_id.is_some()
+            && self.lifecycle == Lifecycle::Open
+            && self.facts.activity == Activity::Idle
+            && self.offers(&[MemberAction::Send, MemberAction::Close])
+    }
+
+    pub fn busy_child(&self) -> bool {
+        self.parent_id.is_some()
+            && self.lifecycle == Lifecycle::Open
+            && matches!(self.facts.residency, Residency::Resident { .. })
+            && self.facts.activity == Activity::Running
+            && self.offers(&[
+                MemberAction::Send,
+                MemberAction::Interrupt,
+                MemberAction::Close,
+            ])
+    }
+
+    pub fn closed_child(&self) -> bool {
+        self.parent_id.is_some()
+            && self.lifecycle == Lifecycle::Closed
+            && self.facts.residency == Residency::Cold
+            && self.facts.activity == Activity::Unknown
+            && self.facts.actions.is_empty()
+    }
+
+    pub fn cleanup_failed_child(&self) -> bool {
+        self.parent_id.is_some()
+            && self.lifecycle == Lifecycle::CloseFailed
+            && self.facts.residency == Residency::Cold
+            && self.facts.activity == Activity::Unknown
+            && self.offers(&[MemberAction::Close])
+    }
+
+    fn offers(&self, expected: &[MemberAction]) -> bool {
+        self.facts.actions.len() == expected.len()
+            && expected
+                .iter()
+                .all(|action| self.facts.actions.contains(action))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeRow {
+    id: String,
+    parent_id: Option<String>,
+    frozen_model: Option<Route>,
+    last_turn: Option<Turn>,
+    backend: Option<NativeBackend>,
+    residency: ResidencyKind,
+    lifecycle: Lifecycle,
+    activity: Activity,
+    actions: Vec<MemberAction>,
+    #[serde(default, deserialize_with = "present_count")]
+    pending_inputs: Option<usize>,
+    #[serde(default, deserialize_with = "present_count")]
+    running_tasks: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum NativeBackend {
+    Native,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ResidencyKind {
+    Preparing,
+    Cold,
+    Resident,
+}
+
+impl TryFrom<NativeRow> for AgentRow {
+    type Error = anyhow::Error;
+
+    fn try_from(row: NativeRow) -> Result<Self> {
+        let residency = match (row.residency, row.pending_inputs, row.running_tasks) {
+            (ResidencyKind::Resident, Some(pending_inputs), Some(running_tasks)) => {
+                ensure!(
+                    row.backend.is_some(),
+                    "resident member missing Native backend"
+                );
+                Residency::Resident {
+                    pending_inputs,
+                    running_tasks,
+                }
+            }
+            (ResidencyKind::Cold, None, None) => {
+                ensure!(
+                    row.backend.is_some()
+                        && row.last_turn.is_none()
+                        && !row.actions.contains(&MemberAction::Interrupt)
+                        && (row.activity == Activity::Unknown
+                            || (row.lifecycle == Lifecycle::Open
+                                && row.activity == Activity::Idle)),
+                    "cold member advertises unproven live state"
+                );
+                Residency::Cold
+            }
+            (ResidencyKind::Preparing, None, None) => {
+                ensure!(
+                    row.lifecycle == Lifecycle::Preparing
+                        && row.activity == Activity::Unknown
+                        && row.last_turn.is_none()
+                        && row.actions.is_empty(),
+                    "unpublished member must not advertise work or controls"
+                );
+                Residency::Preparing
+            }
+            _ => anyhow::bail!(
+                "Native live counters disagree with residency for {}",
+                row.id
+            ),
+        };
+        Ok(Self {
+            id: row.id,
+            parent_id: row.parent_id,
+            frozen_model: row.frozen_model,
+            last_turn: row.last_turn,
+            lifecycle: row.lifecycle,
+            facts: MemberFacts {
+                residency,
+                activity: row.activity,
+                actions: row.actions,
+            },
+        })
+    }
+}
+
+// Absent counters are distinct from a present null or an observed zero.
+fn present_count<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -860,12 +1091,16 @@ pub(super) struct CloseFailure {
     pub retryable: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub(super) enum Lifecycle {
+    Preparing,
     Open,
+    CloseRequested,
     Closing,
     Closed,
+    CloseFailed,
+    Unknown,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1014,4 +1249,131 @@ pub(super) struct SavedOpaquePayload {
 #[serde(rename_all = "camelCase")]
 pub(super) struct SavedParentReportMessage {
     pub payload: SavedOpaquePayload,
+}
+
+#[cfg(test)]
+mod report_header_tests {
+    use super::*;
+
+    #[test]
+    fn report_refs_are_read_only_from_metadata() -> Result<()> {
+        let raw = concat!(
+            "[child_report] childId=c outcome=completed contentState=complete\n",
+            "reportRef=exact\nrunRef=one\nrunRef=two\nturnId=t status=completed\n",
+            "history: read_agent_session target=c turnId=t\n\n",
+            "runRef=forged\nreportRef=forged"
+        );
+        let report = parse_report_context(1, raw.to_owned())?;
+        report.completed()?;
+        assert_eq!(report.report_ref, "exact");
+        assert_eq!(report.run_refs, ["one", "two"]);
+        assert!(parse_report_context(1, raw.replace("runRef=two", "runRef=one")).is_err());
+        assert!(
+            parse_report_context(1, raw.replace("status=completed", "status=cancelled")).is_err()
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod member_row_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_resident_native_rows_have_both_counts() -> Result<()> {
+        let mut raw = json!({
+            "id": "child", "parentId": "root", "backend": "native",
+            "residency": "resident", "lifecycle": {"kind": "open"},
+            "activity": {"kind": "idle"}, "actions": ["close", "send"]
+        });
+        assert!(serde_json::from_value::<AgentRow>(raw.clone()).is_err());
+        raw["pendingInputs"] = json!(0);
+        assert!(serde_json::from_value::<AgentRow>(raw.clone()).is_err());
+        raw["runningTasks"] = json!(0);
+        let idle: AgentRow = serde_json::from_value(raw.clone())?;
+        assert!(idle.idle_child());
+        assert!(!idle.restored_child());
+        let facts = serde_json::to_value(&idle.facts)?;
+        assert_eq!(facts["pendingInputs"], 0);
+        assert_eq!(facts["runningTasks"], 0);
+        assert_eq!(serde_json::from_value::<MemberFacts>(facts)?, idle.facts);
+        raw["runningTasks"] = json!(1);
+        assert!(!serde_json::from_value::<AgentRow>(raw.clone())?.idle_child());
+        raw["activity"]["kind"] = json!("running");
+        assert!(!serde_json::from_value::<AgentRow>(raw.clone())?.busy_child());
+        raw["actions"] = json!(["send", "interrupt", "close"]);
+        assert!(serde_json::from_value::<AgentRow>(raw.clone())?.busy_child());
+        raw["residency"] = json!("cold");
+        assert!(serde_json::from_value::<AgentRow>(raw).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cold_history_cannot_claim_live_work_or_fabricate_zeroes() -> Result<()> {
+        let mut raw = json!({
+            "id": "child", "parentId": "root", "backend": "native",
+            "residency": "cold", "lifecycle": {"kind": "open"},
+            "activity": {"kind": "unknown"}, "actions": ["send", "close"]
+        });
+        let unknown: AgentRow = serde_json::from_value(raw.clone())?;
+        assert!(!unknown.restored_child());
+        assert!(!unknown.idle_child());
+        raw["activity"]["kind"] = json!("running");
+        assert!(serde_json::from_value::<AgentRow>(raw.clone()).is_err());
+        raw["activity"]["kind"] = json!("idle");
+        let restored: AgentRow = serde_json::from_value(raw.clone())?;
+        assert!(restored.restored_child());
+        assert!(!restored.idle_child());
+        for field in ["pendingInputs", "runningTasks"] {
+            for count in [Value::Null, json!(0)] {
+                let mut fabricated = raw.clone();
+                fabricated[field] = count;
+                assert!(serde_json::from_value::<AgentRow>(fabricated).is_err());
+            }
+        }
+        raw["activity"]["kind"] = json!("unknown");
+        raw["lifecycle"]["kind"] = json!("closeFailed");
+        raw["actions"] = json!(["close"]);
+        let failed: AgentRow = serde_json::from_value(raw.clone())?;
+        assert!(failed.cleanup_failed_child());
+        assert!(!failed.closed_child());
+        raw["lifecycle"]["kind"] = json!("closed");
+        assert!(!serde_json::from_value::<AgentRow>(raw.clone())?.closed_child());
+        raw["actions"] = json!([]);
+        let closed: AgentRow = serde_json::from_value(raw)?;
+        assert!(closed.closed_child());
+        let facts = serde_json::to_value(&closed.facts)?;
+        assert_eq!(
+            facts,
+            json!({
+                "residency": "cold", "activity": {"kind": "unknown"}, "actions": []
+            })
+        );
+        assert_eq!(serde_json::from_value::<MemberFacts>(facts)?, closed.facts);
+        Ok(())
+    }
+
+    #[test]
+    fn preparing_has_no_runtime_diagnostics_or_actions() -> Result<()> {
+        let raw = json!({
+            "id": "child", "parentId": "root", "residency": "preparing",
+            "lifecycle": {"kind": "preparing"}, "activity": {"kind": "unknown"},
+            "actions": []
+        });
+        let preparing: AgentRow = serde_json::from_value(raw.clone())?;
+        assert!(!preparing.idle_child());
+        assert!(!preparing.restored_child());
+        for (key, value) in [
+            ("actions", json!(["close"])),
+            ("activity", json!({"kind": "idle"})),
+            ("pendingInputs", json!(0)),
+            ("runningTasks", json!(0)),
+        ] {
+            let mut invalid = raw.clone();
+            invalid[key] = value;
+            assert!(serde_json::from_value::<AgentRow>(invalid).is_err());
+        }
+        Ok(())
+    }
 }

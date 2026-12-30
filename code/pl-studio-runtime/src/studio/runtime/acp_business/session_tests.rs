@@ -955,6 +955,40 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
 }
 
 #[tokio::test]
+async fn unavailable_first_reference_preserves_input_and_never_sends_prompt() -> Result<()> {
+    let fixture = Fixture::new("config").await?;
+    let runtime = &fixture.runtime;
+    let mut draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    draft
+        .content
+        .session_references
+        .push(crate::SessionReference {
+            thread_id: "missing-native-source".into(),
+            title: "unavailable".into(),
+            workspace_id: fixture.workspace.id.clone(),
+        });
+    let draft = runtime
+        .sessions()
+        .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
+        .await?;
+    let request = draft_request(&fixture, &draft, "invalid-first-reference");
+    let result = runtime.submit_session_draft(request, None).await;
+    let retry = runtime
+        .sessions()
+        .read_session_retry_input(draft.identity.thread_id.clone())
+        .await?;
+    let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    runtime.shutdown_runtime().await?;
+    assert!(!calls.lines().any(|call| call == "session/prompt"));
+    assert!(
+        matches!(&result, Ok(crate::DraftStartState::AcpNeedsInput { error, .. }) if error.message.contains("unavailable")),
+        "{result:?}"
+    );
+    assert_eq!(retry.context("retry")?.content, draft.content);
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_prompt() -> Result<()>
 {
     let fixture = Fixture::new("config").await?;

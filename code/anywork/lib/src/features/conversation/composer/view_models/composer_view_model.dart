@@ -68,7 +68,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
             enabled:
                 owner != null &&
                 !thread.executionClosed &&
-                thread.row?.isRootRow == true &&
+                thread.member.canSubmit &&
                 thread.activeInteraction == null,
             execution: thread.execution,
             continuation: thread.continuation,

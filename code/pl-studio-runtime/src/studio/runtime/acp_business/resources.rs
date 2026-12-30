@@ -228,6 +228,8 @@ pub(crate) struct AcpResources {
     pub(crate) workspace_id: String,
     pub(super) account_summary: AcpAccountSummary,
     pub(super) protocol_cwd: OnceLock<String>,
+    pub(in crate::studio) references:
+        OnceLock<Arc<crate::studio::runtime::session_references::Reader>>,
     turn_host_states: Arc<StateCell<TurnHostStates>>,
     ready_lsp_languages: StateCell<std::collections::BTreeSet<String>>,
     pub(crate) completion: super::AcpSessionCompletion,
@@ -266,6 +268,8 @@ pub(crate) struct AcpResources {
     /// the entire ACP process tree is joined, independently of this session's service.
     mcp_frontend: StateCell<Option<crate::host_mcp_assets::HostMcpAsset>>,
     mounted_mcp: OnceLock<MountedHostMcp>,
+    /// Immutable before publication, including if cancellation wins the race with delivery.
+    pub(crate) direct_report: Option<Arc<crate::session::host_agent_tools::once::DirectReport>>,
     report_delivery: OnceLock<AcpReportDelivery>,
     report_slot: StateCell<ReportSlot>,
     report_retry: Arc<tokio::sync::Notify>,
@@ -309,15 +313,18 @@ impl AcpResources {
         completion: super::AcpSessionCompletion,
         opens_headless: bool,
         permission_policy: AutomaticPermissionPolicy,
+        direct_report: Option<Arc<crate::session::host_agent_tools::once::DirectReport>>,
     ) -> Arc<Self> {
         let sdk_cleanup = pl_acp::auth::CleanupBudget::new(Duration::from_secs(5));
         let cancellation = CancellationToken::new();
         Arc::new(Self {
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            direct_report,
             generation: uuid::Uuid::new_v4().to_string(),
             workspace_id,
             account_summary,
             protocol_cwd: OnceLock::new(),
+            references: OnceLock::new(),
             turn_host_states: Arc::new(StateCell::new(TurnHostStates::default())),
             ready_lsp_languages: StateCell::new(std::collections::BTreeSet::new()),
             completion,
@@ -522,7 +529,7 @@ impl AcpResources {
             self.ensure_input_ready()?;
         }
         let session = self.session().map_err(|_| Error::NotReady)?;
-        self.ensure_report_slot(session)?;
+        self.ensure_report_slot(session, initial)?;
         let continuation = self.continuation.clone();
         let admitted = move |_| continuation.revoke();
         // The driver checks cancellation under the admission lock at commit, not
@@ -1398,6 +1405,48 @@ impl Drop for AcpResources {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn references_without_injected_host_mcp_never_send_plain_text() -> anyhow::Result<()> {
+        use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+        let fixture = Fixture::new("composer-submit").await?;
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let runtime = &fixture.runtime;
+        let resources = runtime
+            .session_commands
+            .domain
+            .table()
+            .get(&crate::SessionId::new(open.target.session_id.clone())?)
+            .context("owner")?
+            .resident_acp(&open.target.thread_id)?
+            .context("resources")?;
+        let injected = &resources.mounted_mcp.get().context("mounted")?.injected;
+        injected.store(false, Ordering::Release);
+        let result = runtime
+            .acp()
+            .submit_composer_request(crate::AcpSubmitComposerRequest {
+                target: open.target,
+                operation_id: "requires-mcp".into(),
+                text: "never send as plain text".into(),
+                attachments: vec![],
+                session_references: vec![crate::SessionReference {
+                    thread_id: "source".into(),
+                    title: "source".into(),
+                    workspace_id: fixture.workspace.id.clone(),
+                }],
+                expected_active_run: None,
+            })
+            .await;
+        injected.store(true, Ordering::Release);
+        let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+        runtime.shutdown_runtime().await?;
+        assert!(!calls.lines().any(|call| call == "session/prompt"));
+        assert!(result.unwrap_err().message.contains("Host MCP"));
+        Ok(())
+    }
+
     #[test]
     fn host_mcp_definition_retains_only_nonempty_sensitive_values() {
         let http = sdk::McpServer::Http(
@@ -1436,6 +1485,7 @@ mod tests {
             super::super::AcpSessionCompletion { publication },
             false,
             AutomaticPermissionPolicy::AllowAll,
+            None,
         )
     }
 

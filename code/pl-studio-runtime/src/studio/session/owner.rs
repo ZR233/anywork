@@ -12,11 +12,7 @@ use any_agent::tool::opaque::{CallContext, ToolError};
 use anyhow::{Context, Result};
 #[cfg(test)]
 use pl_agent_tool::Tool;
-use pl_studio_session::history_query::{
-    ReportStatus, SessionEvaluation, SessionInput, SessionQueryResult, report_from_frozen_context,
-    unavailable_report, validate_evaluation_input, validate_report_input,
-};
-use query::directory_snapshot;
+use pl_studio_session::history_query::{SessionInput, SessionQueryResult};
 use serde::Serialize;
 #[cfg(test)]
 use tokio_util::sync::CancellationToken;
@@ -54,29 +50,22 @@ impl std::fmt::Debug for StudioSessionOwner {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Profiles<'a> {
     delegation_mode: crate::DelegationMode,
-    profiles: Vec<crate::AgentProfile>,
+    profiles: Vec<DelegationProfile<'a>>,
     diagnostics: &'a [crate::config::AgentProfileDiagnostic],
 }
 
-pub(crate) use pl_studio_session::collaboration::ServiceError;
-
-fn project_profiles_for_delegation(
-    profiles: &[crate::AgentProfile],
-    delegation_mode: crate::DelegationMode,
-) -> Vec<crate::AgentProfile> {
-    let mut projected = profiles.to_vec();
-    for profile in &mut projected {
-        if let crate::AgentBinding::Native(native) = &mut profile.binding {
-            // Directory and profile-index projections omit full child instruction bodies.
-            native.system_instructions = None;
-            if delegation_mode == crate::DelegationMode::Automatic {
-                // A role's unused fixed route must not masquerade as the automatic choice.
-                native.route = None;
-            }
-        }
-    }
-    projected
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct DelegationProfile<'a> {
+    definition: &'a crate::AgentDefinitionSnapshot,
+    workspace_mode: crate::AgentWorkspaceMode,
+    /// Fixed roles expose their exact capabilities. In automatic mode the selected
+    /// account group owns this information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Vec<String>>,
 }
+
+pub(crate) use pl_studio_session::collaboration::ServiceError;
 
 impl super::agents::StudioAgentHost {
     pub(crate) fn query_services(
@@ -116,7 +105,17 @@ impl super::agents::StudioAgentHost {
     ) -> Result<serde_json::Value, pl_tool::collaboration::control::ControlError> {
         self.query_services(&context, false)?;
         let delegation_mode = self.delegation().mode;
-        let profiles = project_profiles_for_delegation(&self.catalog.profiles, delegation_mode);
+        let profiles = self
+            .eligible_profiles()
+            .map(|profile| DelegationProfile {
+                definition: &profile.definition,
+                workspace_mode: profile.workspace_mode,
+                capabilities: (delegation_mode == crate::DelegationMode::Profile).then(|| {
+                    self.role_capabilities(profile, profile.binding.backend())
+                        .labels()
+                }),
+            })
+            .collect();
         serde_json::to_value(Profiles {
             delegation_mode,
             profiles,
@@ -133,7 +132,7 @@ impl super::agents::StudioAgentHost {
         use pl_tool::collaboration::control::ControlError;
         let models = self
             .query_services(&context, true)?
-            .delegation_models(&self.catalog, &self.automatic_acp)
+            .delegation_models(&self.catalog, &self.automatic_acp, self.backend_kind())
             .map_err(|error| ControlError::service(ServiceError(error)))?;
         tokio::select! { biased;
             () = context.cancellation.cancelled() => Err(ControlError::Closed),
@@ -150,7 +149,7 @@ impl super::agents::StudioAgentHost {
         use pl_tool::collaboration::control::ControlError;
         let models = self
             .query_services(&context, true)?
-            .delegation_models(&self.catalog, &self.automatic_acp)
+            .delegation_models(&self.catalog, &self.automatic_acp, self.backend_kind())
             .map_err(|error| ControlError::service(ServiceError(error)))?;
         tokio::select! { biased;
             () = context.cancellation.cancelled() => Err(ControlError::Closed),
@@ -189,75 +188,15 @@ impl super::agents::StudioAgentHost {
                     .to_string()
             }
         };
-        let (target, target_binding, _) = services
-            .events
-            .agent_execution_identity(&resolved_thread)
-            .context("agent directory identity is missing")?;
-        let path = services
-            .product
-            .authorize(self.identity.thread_id.as_str(), &resolved_thread)?;
-        if input.evaluation_only {
-            validate_evaluation_input(&input)?;
-            let caller = self.identity.thread_id.as_str();
-            anyhow::ensure!(
-                matches!(target_binding, crate::AgentBinding::Native(_))
-                    && services.product.direct_child(caller, &resolved_thread)?,
-                "evaluationOnly target must be the caller's direct Native child"
-            );
-            let read = async {
-                services
-                    .recovery
-                    .ensure_thread_read_access(&services.product.record(&resolved_thread)?)?;
-                services
-                    .store
-                    .product()
-                    .evaluations()
-                    .saved_child_evaluation(caller, &resolved_thread)
-                    .await
-            };
-            let evaluation = tokio::select! {
-                biased;
-                _ = context.cancellation.cancelled() => anyhow::bail!("evaluation query cancelled"),
-                result = read => result?,
-            };
-            return Ok(SessionQueryResult::Evaluation(SessionEvaluation {
-                agent_id: target.agent_id,
-                evaluation,
-            }));
-        }
-        if matches!(target_binding, crate::AgentBinding::Acp(_)) {
-            let (reference, offset, max_bytes) = validate_report_input(&input)?;
-            let completed = tokio::select! {
-                biased;
-                _ = context.cancellation.cancelled() => anyhow::bail!("report query cancelled"),
-                result = super::acp::read_resident_report(&owner, &target, &reference) => result?,
-            };
-            let Some(completed) = completed else {
-                return Ok(SessionQueryResult::Report(unavailable_report(
-                    &reference, offset,
-                )));
-            };
-            let heading = if completed.result.is_err() {
-                "ACP terminal error"
-            } else {
-                "ACP terminal report"
-            };
-            let mut report = report_from_frozen_context(
-                &reference,
-                heading,
-                &completed.summary,
-                offset,
-                max_bytes,
-            )?;
-            if completed.truncated {
-                report.status = ReportStatus::Incomplete;
-                report.truncated = true;
+        let caller = self.identity.thread_id.as_str();
+        let path = services.product.authorize(caller, &resolved_thread)?;
+        tokio::select! {
+            biased;
+            () = context.cancellation.cancelled() => {
+                Err(any_agent::tool::opaque::ToolError::new(any_agent::thread::ThreadError::Cancelled).into())
             }
-            return Ok(SessionQueryResult::Report(report));
+            result = services.session_query(&owner, input, caller, &resolved_thread, path) => result,
         }
-        services
-            .session_query(input, resolved_thread, path, &context.cancellation)
-            .await
     }
 }
 
@@ -266,6 +205,7 @@ impl StudioSessionOwner {
         &self,
         profiles: &crate::config::AgentProfileCatalog,
         automatic_acp: &std::collections::BTreeMap<String, u64>,
+        parent_backend: crate::AgentBackendKind,
     ) -> Result<super::delegation_models::DelegationModels> {
         use super::delegation_models::{DelegationModels, SelectionScope};
         Ok(DelegationModels {
@@ -280,54 +220,9 @@ impl StudioSessionOwner {
                 self.acp_business
                     .as_ref()
                     .map(|business| business.account_runtime().clone()),
+                parent_backend,
             )?),
         })
-    }
-
-    pub(crate) async fn saved_agents(
-        &self,
-        caller: &str,
-        loaded: &std::collections::BTreeSet<String>,
-    ) -> Result<Vec<serde_json::Value>> {
-        let caller_identity = self.product.identity(caller)?;
-        let mut rows = Vec::new();
-        // 冷成员查询只消费已保存的目录摘要，不逐个激活成员或读取 Current。
-        // 摘要只有 durable status，因此这里只投影 lifecycle，不虚构 Turn/Task 运行态计数。
-        for (member, closed) in self.product.directory_rows_for_root(caller)? {
-            if loaded.contains(&member.agent_id) {
-                continue;
-            }
-            if member.session_id != caller_identity.session_id.as_str() {
-                continue;
-            }
-            let mut row = match member.backend {
-                crate::AgentBackend::Native { config, status } => {
-                    let mut row = super::agents::agent_row(
-                        &member.agent_id,
-                        member.parent_agent_id.as_deref(),
-                        &directory_snapshot(status),
-                    )?;
-                    if let Some(route) = config.route {
-                        row["frozenModel"] = serde_json::to_value(route)?;
-                    }
-                    row
-                }
-                crate::AgentBackend::Acp { .. } => {
-                    let mut row = serde_json::json!({
-                        "id":member.agent_id,
-                        "backend":"acp", "lifecycle":{"kind":if closed {"closed"} else {"cold"}},
-                    });
-                    if let Some(parent_id) = member.parent_agent_id {
-                        row["parentId"] = serde_json::json!(parent_id);
-                    }
-                    row
-                }
-            };
-            row["delegationMode"] = serde_json::to_value(member.delegation_mode)?;
-            row["delegationPreference"] = serde_json::to_value(member.delegation_preference)?;
-            rows.push(row);
-        }
-        Ok(rows)
     }
 
     pub(crate) async fn activate_child(
@@ -1451,7 +1346,7 @@ mod tests {
     }
 
     #[test]
-    fn list_agent_profiles_projection_omits_system_instructions_and_unused_automatic_routes() {
+    fn list_agent_profiles_projection_omits_all_binding_configuration() {
         let route = crate::NewThreadModelRoute {
             account_id: "deepseek".into(),
             model_id: "deepseek-flash".into(),
@@ -1471,27 +1366,21 @@ mod tests {
             enabled: true,
             workspace_mode: crate::AgentWorkspaceMode::Unrestricted,
             binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
-                route: Some(route.clone()),
+                route: Some(route),
                 system_instructions: Some("Long child system instructions body".into()),
             }),
         };
 
-        let auto_projected = project_profiles_for_delegation(
-            std::slice::from_ref(&profile),
-            crate::DelegationMode::Automatic,
-        );
-        let auto_json = serde_json::to_value(&auto_projected[0]).unwrap();
-        assert!(auto_json["binding"].get("systemInstructions").is_none());
-        assert!(auto_json["binding"].get("route").is_none());
-        assert_eq!(auto_json["definition"]["definitionId"], "explorer");
-
-        let fixed_projected =
-            project_profiles_for_delegation(&[profile], crate::DelegationMode::Profile);
-        let fixed_json = serde_json::to_value(&fixed_projected[0]).unwrap();
-        assert!(fixed_json["binding"].get("systemInstructions").is_none());
-        assert_eq!(
-            fixed_json["binding"]["route"],
-            serde_json::to_value(&route).unwrap()
-        );
+        let projected = DelegationProfile {
+            definition: &profile.definition,
+            workspace_mode: profile.workspace_mode,
+            capabilities: None,
+        };
+        let json = serde_json::to_value(projected).unwrap();
+        assert_eq!(json["definition"]["definitionId"], "explorer");
+        assert_eq!(json["workspaceMode"], "unrestricted");
+        assert!(json.get("binding").is_none());
+        assert!(json["definition"].get("systemInstructions").is_none());
+        assert!(json["definition"].get("route").is_none());
     }
 }

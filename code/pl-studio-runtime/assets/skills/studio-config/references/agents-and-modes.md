@@ -13,7 +13,7 @@ is stable, verify the affected behavior, using independent review when warranted
 Reuse applicable checks and supplement gaps with hands-on evidence where useful.
 This does not disable CI or override explicit user requests.
 
-For Native Profiles in automatic delegation, roles do not prescribe model tiers. Use the current catalog
+In automatic delegation, roles do not prescribe model tiers. Use the current catalog
 and `subagent-workflow` as needed. Compare suitable lightweight models for exploration,
 with concrete reasons for a more expensive model or higher effort. Existing child
 routes remain frozen. These defaults do not require a new configuration key.
@@ -23,7 +23,7 @@ routes remain frozen. These defaults do not require a new configuration key.
 Store each UTF-8 TOML file at `<studio-home>/agents/<profile-id>.toml`.
 The filename supplies the ID; use 1–64 lowercase ASCII letters, digits, `-` or `_`.
 Built-in child IDs and root IDs are reserved. Current schema is `3`.
-All four built-in child Profiles are Native. Custom ACP Profiles can
+Built-in Profiles store Native routes for fixed delegation. Custom ACP Profiles can
 be created and edited either in the GUI Agents settings or in these TOML files.
 
 ```toml
@@ -68,21 +68,21 @@ ACP roots can use an eligible ACP Profile as a direct child, including alongside
 Native children. Non-root members have no dispatch tools such as `spawn_agent` or
 `agent_once` and cannot create grandchildren.
 
-In both `profile` and `automatic` modes an ACP child uses the account bound to its
-Profile. In `automatic` mode, select a compatible Profile from the candidate
-account's `profileIds`. Pass `modelSelection` using that account's `accountId`,
-`modelId` and a listed `effort` when available. Copy tool IDs verbatim; do not
-write them back to account files. In automatic mode an enabled ACP account
-can receive tasks through a host-provided `directory` entry without a saved
-Profile. That entry requires `modelSelection`. A custom Profile can use the
-default of a service without model selection. In `profile` mode the route stays
-fixed. For custom ACP Profiles, choose
-`unrestricted`, `directory`, or `worktree`, not `review`. Do not pass
-`writablePaths`, `parallel=true`, `reviewTargetAgentId`,
-`reviewFeedback`, or Native workflow arguments to an ACP child.
+In `automatic` mode, use `executor` for ordinary directory tasks when it is in
+the selected account's `profileIds`. Pass `modelSelection` using that group's
+`accountId`, `modelId` and a listed `effort` when available. This works for
+both Native and ACP accounts without a user Profile. Copy tool IDs verbatim;
+do not write them back to account files. Check the combination's capabilities
+before requesting write restrictions, forked context or structured review.
+`parallel` concerns the parent's scheduling, not the selected model.
 
-Do not mix `modelSelection` and `acpConfig`. For explicit first-session options
-in fixed mode, use the optional ordered `spawn_agent.acpConfig`
+In `profile` mode the route stays fixed. A custom ACP Profile is always bound
+to its own account and can use a service default without model selection.
+Choose `unrestricted`, `directory`, or `worktree`, not `review`. The host
+cannot enforce `writablePaths` on tools owned by an external agent.
+
+For explicit first-session options in fixed mode, when supported, use the
+optional ordered `spawn_agent.sessionOptions`
 array, for example `[{"id":"model","value":"gemini-4-hydrogen"}]` if the service
 currently declares those IDs. Use a declared option ID and a declared value ID or
 boolean as appropriate. A new ACP child may inherit its parent's `DesiredConfig`

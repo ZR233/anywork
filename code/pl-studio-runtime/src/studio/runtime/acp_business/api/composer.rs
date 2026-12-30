@@ -2,7 +2,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use pl_model::attachment_delivery::{
     BoundMethods, Cause, FileFacts, FileMethod, Method, MethodFailure, Quote,
 };
-use pl_studio_session::prompt_input::input_fingerprint;
+use pl_studio_session::prompt_input::{
+    REFERENCE_INPUT_GUIDANCE, SessionReferenceCut, fingerprint_with_references, reference_ids,
+};
 use std::sync::Mutex;
 
 use crate::{
@@ -76,7 +78,8 @@ impl PreparedAcpComposer {
         text: String,
         attachments: Vec<ComposerAttachmentSource>,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
-        self.submit_with_expected_run(text, attachments, None).await
+        self.submit_with_expected_run(text, attachments, Vec::new(), None)
+            .await
     }
 
     /// Submits through the same Composer pipeline, optionally replacing the observed run.
@@ -84,6 +87,7 @@ impl PreparedAcpComposer {
         &self,
         text: String,
         attachments: Vec<ComposerAttachmentSource>,
+        session_references: Vec<crate::SessionReference>,
         expected_active_run: Option<AcpRunId>,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
         let prepared = {
@@ -110,6 +114,7 @@ impl PreparedAcpComposer {
                     operation_id: self.operation_id.clone(),
                     text,
                     attachments,
+                    session_references,
                     expected_active_run,
                 },
                 Some(prepared),
@@ -154,6 +159,7 @@ impl super::StudioAcpHandle<'_> {
             operation_id,
             text,
             attachments,
+            session_references: Vec::new(),
             expected_active_run: None,
         })
         .await
@@ -265,10 +271,15 @@ impl SessionCommandOwner {
                 operation_id,
                 text,
                 attachments,
+                session_references,
                 expected_active_run,
             } = request;
+            let ids: Vec<String> = reference_ids(&session_references)?
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             ensure!(
-                !text.trim().is_empty() || !attachments.is_empty(),
+                !text.trim().is_empty() || !attachments.is_empty() || !ids.is_empty(),
                 "prompt is empty"
             );
             ensure!(
@@ -302,7 +313,8 @@ impl SessionCommandOwner {
                     resources.composer_prepare_pause.reach(&target.thread_id).await;
                     let frozen_text = text.clone();
                     let frozen_sources = attachments.clone();
-                    tokio::task::spawn_blocking(move || input_fingerprint(&frozen_text, &frozen_sources)).await
+                    let frozen_ids = ids.clone();
+                    tokio::task::spawn_blocking(move || fingerprint_with_references(&frozen_text, &frozen_sources, &frozen_ids)).await
                 } => fingerprint?,
             };
             let (operation, admission) = match prepared {
@@ -327,12 +339,41 @@ impl SessionCommandOwner {
                     () = operation.cancellation().cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     capabilities = composer_capabilities(&resources, initial, expected_active_run) => capabilities?,
                 };
+                let cuts = if ids.is_empty() {
+                    Vec::new()
+                } else {
+                    ensure!(
+                        resources.references.get().is_some()
+                            && resources.host_mcp_summary().injected,
+                        AcpBusinessFailure {
+                            kind: AcpBusinessFailureKind::Unsupported,
+                            ..projection::preparation(
+                                "Session references require a desktop ACP root with Studio Host MCP enabled"
+                            )
+                        }
+                    );
+                    self.thread_factory
+                        .reference_history()?
+                        .freeze_sources(&target.thread_id, true, &ids, operation.cancellation())
+                        .await
+                        .map_err(|error| {
+                            if operation.cancellation().is_cancelled() {
+                                return projection::failure(sdk::Error::Cancelled);
+                            }
+                            AcpBusinessFailure {
+                                kind: AcpBusinessFailureKind::InvalidOption,
+                                ..projection::preparation(&format!("{error:#}"))
+                            }
+                        })?
+                };
                 let prepared_sources = sources(&operation, &attachments).await?;
                 let facts: Vec<_> = prepared_sources
                     .iter()
                     .map(|source| source.facts.clone())
                     .collect();
                 let io = AcpIo {
+                    reference_block: reference_block(&cuts)?,
+                    cuts,
                     target,
                     operation_id,
                     text,
@@ -364,6 +405,26 @@ impl Drop for SubmissionWaiter {
     fn drop(&mut self) {
         self.0.cancel();
     }
+}
+
+fn reference_block(cuts: &[SessionReferenceCut]) -> Result<Option<ContentBlock>> {
+    if cuts.is_empty() {
+        return Ok(None);
+    }
+    let ids = cuts
+        .iter()
+        .map(|cut| &cut.reference.thread_id)
+        .collect::<Vec<_>>();
+    let mut block = sdk::schema::TextContent::new(format!(
+        "Session references: {}",
+        serde_json::to_string(&ids)?
+    ));
+    let references = cuts.iter().map(|cut| &cut.reference).collect::<Vec<_>>();
+    block.meta = Some(serde_json::Map::from_iter([(
+        "anywork.dev/sessionReferences".to_owned(),
+        serde_json::to_value(references)?,
+    )]));
+    Ok(Some(ContentBlock::Text(block)))
 }
 
 fn composer_failure(error: anyhow::Error) -> AcpBusinessFailure {
@@ -449,6 +510,8 @@ struct AcpChannel<'a> {
 }
 
 struct AcpIo {
+    reference_block: Option<ContentBlock>,
+    cuts: Vec<SessionReferenceCut>,
     target: AcpSessionTarget,
     operation_id: String,
     text: String,
@@ -476,7 +539,14 @@ impl ComposerChannel for AcpChannel<'_> {
     type Receipt = AcpComposerReceipt;
 
     fn methods(&self, io: &AcpIo, _: &[FileFacts]) -> Result<BoundMethods<AcpIo, AcpPart>> {
-        let text_max_wire = (io.text.len() as u64) * 6;
+        let mut text_max_wire = (io.text.len() as u64) * 6;
+        if let Some(block) = &io.reference_block {
+            text_max_wire += serde_json::to_vec(block)?.len() as u64;
+            ensure!(
+                text_max_wire <= WIRE_BUDGET,
+                "ACP references exceed the submission budget"
+            );
+        }
         BoundMethods::new(
             vec![
                 Method::new(AcpInline(io.capabilities.clone())),
@@ -493,6 +563,8 @@ impl ComposerChannel for AcpChannel<'_> {
         let operation_id = io.operation_id.clone();
         let fingerprint = io.fingerprint.clone();
         let text = io.text.clone();
+        let cuts = io.cuts.clone();
+        let reference_block = io.reference_block.clone();
         let operation = io.operation.clone();
         let admission = io.admission.clone();
         let capabilities = io.capabilities.clone();
@@ -548,11 +620,19 @@ impl ComposerChannel for AcpChannel<'_> {
                     records.extend(part.record);
                     uploads.extend(part.temporary);
                 }
-                let (host_context, host_state) = tokio::select! {
+                content.extend(reference_block);
+                let (mut host_context, host_state) = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     prepared = turn_host_context(&resources) => prepared?,
                 };
+                if !cuts.is_empty() {
+                    host_context.push(ContentBlock::Text(
+                        sdk::schema::TextContent::new(REFERENCE_INPUT_GUIDANCE).annotations(
+                            sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]),
+                        ),
+                    ));
+                }
                 let publication = match studio.store.record_attachments(&target.thread_id, records, authorities).await {
                     Ok(publication) => publication,
                     Err(error) => {
@@ -590,6 +670,7 @@ impl ComposerChannel for AcpChannel<'_> {
                     let run = submit_acp_prompt(
                         &resources,
                         AcpPrompt::PreparedUser {
+                            cuts,
                             content,
                             host_context,
                             host_state,

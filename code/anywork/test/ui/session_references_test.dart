@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
+import 'package:anywork/src/features/conversation/acp/views/acp_start_composer_view.dart';
+import 'package:anywork/src/features/conversation/acp/views/acp_conversation_composer_view.dart';
 import 'package:anywork/src/features/conversation/composer/state/composer_input_state.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/composer_input_frame.dart';
@@ -22,6 +25,104 @@ const _source = SessionReference(
 const _field = StudioDriverKeys.composerInput;
 
 void main() {
+  for (final first in [true, false]) {
+    testWidgets('ACP ${first ? "首发" : "已有会话"}支持拖放和 @，仅引用可提交', (tester) async {
+      var references = <SessionReference>[];
+      var text = '';
+      var sends = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              children: [
+                const SessionReferenceDragSource(
+                  reference: _source,
+                  child: Text('source'),
+                ),
+                StatefulBuilder(
+                  builder: (context, setState) {
+                    void change(List<SessionReference> next) =>
+                        setState(() => references = next);
+                    void edit(String value) => setState(() => text = value);
+                    Widget catalog(
+                      String? query,
+                      Widget Function(SessionReferenceOptions) builder,
+                    ) => builder(
+                      SessionReferenceOptions(
+                        candidates: [
+                          if (query != null)
+                            SessionReferenceCandidate(
+                              reference: _source,
+                              projectName: 'Other',
+                              updatedAt: DateTime.utc(2026),
+                            ),
+                        ],
+                      ),
+                    );
+                    if (first) {
+                      return AcpStartComposerView(
+                        state: AcpStartComposerViewState(
+                          workspaceId: 'workspace',
+                          text: text,
+                          accountId: 'acp',
+                          ready: true,
+                          serviceEnabled: true,
+                          sessionReferences: references,
+                        ),
+                        onDraftChanged: edit,
+                        onSubmit: () => sends++,
+                        sessionCatalogBuilder: catalog,
+                        onSessionReferencesChanged: change,
+                      );
+                    }
+                    return AcpConversationComposerView(
+                      state: AcpComposerViewState(
+                        threadId: 'thread',
+                        draftText: text,
+                        canSend: true,
+                        sessionReferences: references,
+                      ),
+                      onDraftChanged: edit,
+                      onSubmit: () => sends++,
+                      sessionCatalogBuilder: catalog,
+                      onSessionReferencesChanged: change,
+                      onInterrupt: () {},
+                      onPickLocalAttachments: () async {},
+                      onAddRemoteAttachment: (_) async {},
+                      onRemoveAttachment: (_) async {},
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final field = find.byType(TextField);
+      final drag = await tester.startGesture(
+        tester.getCenter(find.text('source')),
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveBy(const Offset(20, 4));
+      await tester.pump();
+      await drag.moveTo(tester.getCenter(field));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(references, [_source]);
+      await tester.enterText(field, '@发布');
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(text, isEmpty);
+      expect(references, [_source]);
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      expect(sends, 1);
+    });
+  }
+
   testWidgets('真实鼠标拖入与 @ 选择产生同一结构化引用，去重且放下回焦', (tester) async {
     final host = await _mount(tester);
     await tester.showKeyboard(find.byKey(_field));

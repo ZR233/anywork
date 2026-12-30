@@ -106,7 +106,10 @@ class ListAgentsToolItem extends StructuredTimelineToolAdapter {
           jsonStringValue(map['agentName']) ??
           compactAgentTargetLabel(jsonStringValue(map['id'])) ??
           jsonStringValue(map['id']);
-      final acp = map['backend'] == 'acp' ? l10n.accountsAcp : null;
+      // Backend was a display annotation in historical artifacts only.
+      final legacy =
+          !map.containsKey('activity') && !map.containsKey('actions');
+      final acp = legacy && map['backend'] == 'acp' ? l10n.accountsAcp : null;
       if (name != null || acp != null) {
         values.add(
           ToolDetailText(
@@ -121,16 +124,33 @@ class ListAgentsToolItem extends StructuredTimelineToolAdapter {
         values.add(ToolDetailText(l10n.timelineToolDetailRole, role));
       }
       final lifecycle = jsonObject(map['lifecycle']);
-      final statusRaw =
-          jsonStringValue(map['status']) ??
-          jsonStringValue(map['state']) ??
-          jsonStringValue(lifecycle['kind']);
-      if (statusRaw != null) {
-        final localized = toolTaskStateValues(l10n, {'status': statusRaw});
-        final statusText = localized is Map && localized['status'] is String
-            ? localized['status'] as String
-            : statusRaw;
-        values.add(ToolDetailText(l10n.timelineToolDetailStatus, statusText));
+      final activity = jsonObject(map['activity']);
+      final statuses = [
+        ?jsonStringValue(map['residency']),
+        if (!legacy) ?jsonStringValue(lifecycle['kind']),
+        ?(jsonStringValue(activity['kind']) ??
+            jsonStringValue(map['status']) ??
+            jsonStringValue(map['state']) ??
+            (legacy ? jsonStringValue(lifecycle['kind']) : null)),
+      ];
+      if (statuses.isNotEmpty) {
+        final labels = statuses.map((value) {
+          final localized = toolTaskStateValues(l10n, {'status': value});
+          return localized is Map && localized['status'] is String
+              ? localized['status'] as String
+              : value;
+        });
+        values.add(
+          ToolDetailText(l10n.timelineToolDetailStatus, labels.join(' · ')),
+        );
+      }
+      if (map['actions'] case final List actions) {
+        values.add(
+          ToolDetailText(
+            l10n.timelineToolDetailAction,
+            actions.isEmpty ? '—' : actions.whereType<String>().join(', '),
+          ),
+        );
       }
       final lastCompleted = jsonObject(map['lastCompleted']);
       final summary =

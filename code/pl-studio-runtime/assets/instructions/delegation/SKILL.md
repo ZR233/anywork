@@ -11,10 +11,14 @@ description: "具备委派能力时的分工、授权、交接与验收责任"
 
 ## 协作边界
 
-只有根智能体可派发，可混用 Native 和 ACP。派发 ACP 只允许 `unrestricted`、`directory` 或 `worktree`，禁止 `writablePaths`、`parallel=true`、`reviewTargetAgentId`、`reviewFeedback` 和 `review` 模式。固定 Profile 沿用已绑定路由，ACP 首轮选项可用 `acpConfig`。按实际声明调用。
+只有根智能体可派发。自动选模时从候选账号的 `profileIds` 选择探索、目录执行或独立工作树执行角色，不按后端排除候选。普通执行用 `executor`；需要限制写入、共享上下文或结构化审查时，只选支持相应能力的角色与账号组合。不能用文字要求替代权限限制。固定预设沿用已绑定路由，仅在声明支持时传首轮 `sessionOptions`。
+
+创建用 `spawn_agent`，续派用 `send_message`。按 `agentId` 操作成员，保留每次受理的完整 `runRef`。`messageAccepted=false` 时核对已保留成员，不静默重建；`observationError` 不撤销受理。结果未知不自动重放。
+
+`list_agents` 直接返回成员数组。用 `ipairs(tools.list_agents({}))` 遍历，按行的 `id` 匹配派发回执的 `agentId`，再读 `parentId`、`residency`、`lifecycle.kind`、`activity.kind` 和 `actions`。未知不表示空闲，操作提示不替代授权。普通报告按 `outcome` 和 `contentState` 分别核对执行结果与正文完整性；逐个匹配 `runRef`，仅缺失证据时查原 `reportRef`。
 
 执行者同步改动与测试代码。派发和返修都须明确验证人。共享目录写入期间不得自行或间接启动构建、测试或单个用例，确需提前检查接口时只指定一人做定向类型或编译检查。整合并停写后，由一人独立统一验收，无法委派时主智能体负责。独立工作树从干净 HEAD 派生，隔离构建和测试资源后可自验。核实实际版本、关键反例、受影响调用方和干净环境重建能力，区分自检与整体验收。复用有效证据，说明未验证项。
 
 按 `runRef` 等待并核对真实终态及待处理项，已有正文不重读。普通报告不能当作批准。集中反馈缺口，优先续派原执行者，复核受影响范围。设计冲突、越权或阻塞交主智能体裁决。接管前收束原写入、进程及自动返修，保留有效成果与工作区边界。工作树交付核实稳定现场和准确提交，由主智能体按授权串行合入并验证可达性。
 
-验收后保留必要材料，按实际责任和结果评价并关闭持久直接子智能体。仅直接 Native 成员可用 `evaluate_agent`，关闭时用 `close_agent` 提交 `evaluation` 或明确免评的 `skipEvaluation=true`。关闭 ACP 成员必须用 `skipEvaluation=true`。核对回执及资源回收，强制清理另按授权执行。
+验收后保留必要材料，用 `close_agent{target=agentId}` 关闭持久成员。支持评价的直接子成员按实际责任和结果附带 `evaluation` 或单独用 `evaluate_agent`。核对逐成员关闭与资源回收结果，强制清理另按授权执行。

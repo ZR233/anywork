@@ -104,7 +104,9 @@ StudioDriverFacts queryStudioDriverFacts(
   );
   SessionDirectoryRow? rootRow;
   if (sessionId != null) {
-    if (row?.isRootRow == true && row?.sessionId == sessionId) {
+    if (row != null &&
+        projectThreadMember(observedThreadId ?? '', directoryRow: row).isRoot &&
+        row.sessionId == sessionId) {
       rootRow = row;
     } else {
       final rootThreadId = agents
@@ -128,7 +130,12 @@ StudioDriverFacts queryStudioDriverFacts(
     selection.selectedProjectId,
   );
   AgentWorkspaceView? workspace;
-  if (row != null && rootRow != null && row.backend is NativeAgentBackendView) {
+  if (row != null &&
+      row.threadId == observedThreadId &&
+      rootRow != null &&
+      rootRow.isRootRow &&
+      rootRow.sessionId == row.sessionId &&
+      row.backend is NativeAgentBackendView) {
     workspace = AgentWorkspaceView(
       row: row,
       rootRow: rootRow,
@@ -146,9 +153,6 @@ StudioDriverFacts queryStudioDriverFacts(
         session?.interactions ?? const [],
       ),
       composer: threadComposer,
-      composerMode: row.isChildRow
-          ? AgentComposerMode.runtimeDriven
-          : AgentComposerMode.editable,
       accounts: accounts,
       modeModelRoutes: canonical?.modeModelRoutes ?? const [],
       roles: canonical?.roles ?? const [],

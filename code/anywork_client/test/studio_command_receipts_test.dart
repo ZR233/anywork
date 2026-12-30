@@ -5299,6 +5299,69 @@ void main() {
     );
   });
 
+  test('recoverable fault is not idle and permits a new root prompt', () {
+    final row = _row(status: ThreadStatusView.faulted);
+    for (final member in [
+      projectThreadMember('thread', directoryRow: row),
+      projectAgentMember(_agent(threadId: 'thread'), directoryRow: row),
+    ]) {
+      expect(member.status, AgentMemberStatus.faulted);
+      expect(member.closeState, AgentMemberCloseState.open);
+      expect(member.canSubmit, isTrue);
+      expect(member.canChangeMode, isFalse);
+      expect(member.composerMode, AgentComposerMode.editable);
+      expect(member.stopTarget, isNull);
+    }
+  });
+
+  test('native activity is not replaced by an older thread summary', () {
+    final member = projectAgentMember(
+      _agent(threadId: 'thread'),
+      directoryRow: _row(status: ThreadStatusView.waitingInteraction),
+    );
+    expect(member.status, AgentMemberStatus.idle);
+    expect(member.interactionId, isNull);
+  });
+
+  test('only a matching member can authorize input or a directory stop', () {
+    final missing = projectThreadMember('thread');
+    expect(missing.identity, AgentMemberIdentity.unknown);
+    expect(missing.status, AgentMemberStatus.unknown);
+    expect(missing.inputDenial, AgentMemberDenial.unknown);
+    expect(missing.composerMode, AgentComposerMode.unavailable);
+
+    final root = projectThreadMember('thread', directoryRow: _row());
+    expect(root.isRoot, isTrue);
+    expect(root.canSubmit, isTrue);
+    expect(root.status, AgentMemberStatus.idle);
+    expect(root.composerMode, AgentComposerMode.editable);
+    final child = _agent(
+      threadId: 'child',
+      parentAgentId: 'thread',
+      execution: _execution(),
+    );
+    final member = projectAgentMember(child, directoryRow: _childThread());
+    expect(member.inputDenial, AgentMemberDenial.child);
+    expect(member.composerMode, AgentComposerMode.runtimeDriven);
+    expect(member.stopTarget?.executionId, 'execution-1');
+    for (final invalid in [
+      projectAgentMember(child, directoryRow: _row(id: 'child')),
+      projectAgentMember(child, isCurrent: false),
+      projectThreadMember('other', directoryRow: _row()),
+    ]) {
+      expect(invalid.identity, AgentMemberIdentity.unknown);
+      expect(invalid.canSubmit, isFalse);
+      expect(invalid.stopTarget, isNull);
+      expect(invalid.canSubmitFrozenStop, isFalse);
+    }
+    final closed = projectThreadMember(
+      'thread',
+      directoryRow: _row(status: ThreadStatusView.closed),
+    );
+    expect(closed.inputDenial, AgentMemberDenial.closed);
+    expect(closed.composerMode, AgentComposerMode.unavailable);
+  });
+
   test('continue is rejected for a child Thread before any request', () async {
     final transport = _Transport();
     final client = await _client(transport);

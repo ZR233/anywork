@@ -3559,6 +3559,8 @@
   "acpStatusWaitingForWake": "Waiting to resume",
   "acpStatusStopping": "Stopping",
   "acpStatusDisconnected": "Disconnected",
+  "acpClosedHistoryTitle": "Session history unavailable",
+  "acpClosedHistoryUnavailable": "Messages are not stored locally. After a close request, the app does not reopen this ACP session.",
   "acpStatusObservationEnded": "Ended",
   "acpStatusCompleted": "Completed · {reason}",
   "@acpStatusCompleted": {

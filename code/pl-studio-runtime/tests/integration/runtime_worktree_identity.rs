@@ -1678,12 +1678,12 @@ fn blocked_close_reply(
     let (payload, probe, assert_failure) = match evaluation {
         Some(evaluation) => (
             serde_json::json!({"target": child_id, "evaluation": evaluation}),
-            r#"local missing, why = pcall(tools.close_agent, {target=args.target, force=true})
-assert(not missing and why.code == "missing_evaluation" and why.path == "evaluation")"#,
+            r#"local old_ok = pcall(tools.close_agent, {target=args.target, skipEvaluation=true})
+assert(not old_ok, "legacy skipEvaluation input must be rejected")"#,
             r#"assert(not err.output and string.find(err.message, "child HEAD is not contained", 1, true), json.encode(err))"#,
         ),
         None => (
-            serde_json::json!({"target": child_id, "skipEvaluation": true}),
+            serde_json::json!({"target": child_id}),
             "",
             r#"assert(err.output and err.output.agents[1].executionClosed, json.encode(err))"#,
         ),

@@ -112,7 +112,8 @@ pub fn input_fingerprint(text: &str, attachments: &[ComposerAttachmentSource]) -
     fingerprint_with_references(text, attachments, &[])
 }
 
-fn fingerprint_with_references(
+/// Fingerprint the validated, ordered reference identities, never untrusted display hints.
+pub fn fingerprint_with_references(
     text: &str,
     attachments: &[ComposerAttachmentSource],
     references: &[String],

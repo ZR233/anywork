@@ -311,6 +311,7 @@ fn wire__crate__api__studio__handlers__acp_business__BridgeAcpPreparedComposer_s
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeAcpPreparedComposer>>>::sse_decode(&mut deserializer);
 let api_text = <String>::sse_decode(&mut deserializer);
 let api_attachments = <Vec<crate::api::studio::types::attachment::BridgeComposerAttachmentSource>>::sse_decode(&mut deserializer);
+let api_session_references = <Vec<crate::api::studio::types::attachment::BridgeSessionReference>>::sse_decode(&mut deserializer);
 let api_expected_active_run = <Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_decode(&mut deserializer);deserializer.end(); move |context| async move {
                     transform_result_sse::<_, crate::api::studio::types::acp_business::BridgeAcpBusinessError>((move || async move {
                         let mut api_that_guard = None;
@@ -322,7 +323,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::studio::handlers::acp_business::BridgeAcpPreparedComposer::submit_with_expected_run(&*api_that_guard, api_text, api_attachments, api_expected_active_run).await?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::studio::handlers::acp_business::BridgeAcpPreparedComposer::submit_with_expected_run(&*api_that_guard, api_text, api_attachments, api_session_references, api_expected_active_run).await?;   std::result::Result::Ok(output_ok)
                     })().await)
                 } })
 }
@@ -15252,8 +15253,12 @@ impl SseDecode for crate::api::studio::types::runtime::BridgeAgentActivity {
             }
             1 => {
                 let mut var_explicitlyClosed = <bool>::sse_decode(deserializer);
+                let mut var_closeStatus = <Option<
+                    crate::api::studio::types::thread_stream::BridgeThreadStatus,
+                >>::sse_decode(deserializer);
                 return crate::api::studio::types::runtime::BridgeAgentActivity::Acp {
                     explicitly_closed: var_explicitlyClosed,
+                    close_status: var_closeStatus,
                 };
             }
             _ => {
@@ -31998,6 +32003,21 @@ impl SseDecode for Option<crate::api::studio::types::thread_stream::BridgeThread
     }
 }
 
+impl SseDecode for Option<crate::api::studio::types::thread_stream::BridgeThreadStatus> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::studio::types::thread_stream::BridgeThreadStatus>::sse_decode(
+                    deserializer,
+                ),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::studio::types::thread_activity::BridgeThreadStorageState> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -39750,9 +39770,13 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::runtime::Bridg
                 awaiting_scheduling.into_into_dart().into_dart(),
             ]
             .into_dart(),
-            crate::api::studio::types::runtime::BridgeAgentActivity::Acp { explicitly_closed } => [
+            crate::api::studio::types::runtime::BridgeAgentActivity::Acp {
+                explicitly_closed,
+                close_status,
+            } => [
                 1.into_dart(),
                 explicitly_closed.into_into_dart().into_dart(),
+                close_status.into_into_dart().into_dart(),
             ]
             .into_dart(),
             _ => {
@@ -60387,9 +60411,16 @@ impl SseEncode for crate::api::studio::types::runtime::BridgeAgentActivity {
                 <bool>::sse_encode(can_stop, serializer);
                 <bool>::sse_encode(awaiting_scheduling, serializer);
             }
-            crate::api::studio::types::runtime::BridgeAgentActivity::Acp { explicitly_closed } => {
+            crate::api::studio::types::runtime::BridgeAgentActivity::Acp {
+                explicitly_closed,
+                close_status,
+            } => {
                 <i32>::sse_encode(1, serializer);
                 <bool>::sse_encode(explicitly_closed, serializer);
+                <Option<crate::api::studio::types::thread_stream::BridgeThreadStatus>>::sse_encode(
+                    close_status,
+                    serializer,
+                );
             }
             _ => {
                 unimplemented!("");
@@ -73598,6 +73629,18 @@ impl SseEncode for Option<crate::api::studio::types::thread_stream::BridgeThread
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::studio::types::thread_stream::BridgeThreadRuntimeUsage>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::studio::types::thread_stream::BridgeThreadStatus> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::types::thread_stream::BridgeThreadStatus>::sse_encode(
                 value, serializer,
             );
         }

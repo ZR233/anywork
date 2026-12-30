@@ -78,12 +78,11 @@ impl super::super::session_draft::FirstInputDriver {
         else {
             anyhow::bail!("ACP first input requires an ACP draft");
         };
+        pl_studio_session::prompt_input::reference_ids(&input.session_references)?;
         ensure!(
-            input.session_references.is_empty(),
-            crate::StudioError::invalid_argument("ACP does not support session references")
-        );
-        ensure!(
-            !input.text.trim().is_empty() || !input.attachments.is_empty(),
+            !input.text.trim().is_empty()
+                || !input.attachments.is_empty()
+                || !input.session_references.is_empty(),
             crate::StudioError::invalid_argument("prompt is empty")
         );
         ensure!(
@@ -209,6 +208,7 @@ impl super::super::session_draft::FirstInputDriver {
                     usage: None,
                     cancellation: Some(draft.cancellation().clone()),
                     headless: true,
+                    direct_report: None,
                     inherited_config: None,
                     remote_claim: None,
                 },
@@ -314,6 +314,7 @@ impl super::super::session_draft::FirstInputDriver {
                     operation_id: operation_id.clone(),
                     text: input.text,
                     attachments: input.attachments,
+                    session_references: input.session_references,
                     expected_active_run: None,
                 });
             tokio::pin!(submission);
@@ -839,6 +840,7 @@ impl SessionCommandOwner {
             usage: None,
             cancellation: None,
             headless,
+            direct_report: None,
             inherited_config: None,
             remote_claim,
         })?;
@@ -1361,6 +1363,7 @@ pub(super) enum AcpPrompt {
         run: AcpRunId,
     },
     PreparedUser {
+        cuts: Vec<pl_studio_session::prompt_input::SessionReferenceCut>,
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
         host_state: Option<AcpLatestTurnHostState>,
@@ -1377,6 +1380,7 @@ pub(super) async fn submit_acp_prompt(
     let session = resources
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?;
+    let mut references = Vec::new();
     let (content, (host_context, host_state), client_input_id, admission, expected_run) =
         match prompt {
             AcpPrompt::User(content) => (
@@ -1394,26 +1398,30 @@ pub(super) async fn submit_acp_prompt(
                 Some(run),
             ),
             AcpPrompt::PreparedUser {
+                cuts,
                 content,
                 host_context,
                 host_state,
                 operation_id,
                 admission,
                 expected_active_run,
-            } => (
-                content,
-                (host_context, host_state),
-                Some(operation_id),
-                Some(admission),
-                expected_active_run,
-            ),
+            } => {
+                references = cuts;
+                (
+                    content,
+                    (host_context, host_state),
+                    Some(operation_id),
+                    Some(admission),
+                    expected_active_run,
+                )
+            }
         };
     let _admission = resources
         .hold_business_prompt_admission()
         .await
         .map_err(projection::failure)?;
     resources
-        .ensure_report_slot(session)
+        .ensure_report_slot(session, false)
         .map_err(projection::failure)?;
     let bound = resources.has_parent_report_delivery();
     // This guard must drop before the gate on cancellation: a still-queued SDK
@@ -1429,7 +1437,11 @@ pub(super) async fn submit_acp_prompt(
         .or(admission);
     let continuation = resources.continuation.clone();
     let retain_host_state = resources.retain_host_state_on_admission(host_state);
+    let reader = resources.references.get().cloned();
     let admitted = move |run| {
+        if let Some(reader) = reader {
+            reader.admit(run, references);
+        }
         // Only actual SDK admission may supersede a park. Stale Replace,
         // cancelled Composer preparation, and definite Busy leave it intact.
         continuation.revoke();

@@ -19,37 +19,49 @@ class AgentListButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final Set<String> pendingInteractionThreadIds;
 
+  AgentMemberProjection _member(
+    StudioAgentView agent,
+    SessionDirectoryRow? row,
+  ) => projectAgentMember(agent, directoryRow: row);
+
   bool _hasPendingInteraction(StudioAgentView agent, SessionDirectoryRow? row) {
-    if (_isClosed(agent)) return false;
-    if (_isAcp(agent, row)) {
-      return _acpActivity(agent, row) ==
-          AcpDirectoryActivity.waitingInteraction;
-    }
-    return _nativeState(agent) is WaitingInteractionStudioAgent ||
-        pendingInteractionThreadIds.contains(agent.threadId);
+    final member = _member(agent, row);
+    return member.status == AgentMemberStatus.waitingInteraction ||
+        (member.status != AgentMemberStatus.stopping &&
+            member.closeState == AgentMemberCloseState.open &&
+            pendingInteractionThreadIds.contains(agent.threadId));
   }
 
   bool _isRunning(StudioAgentView agent, SessionDirectoryRow? row) =>
-      !_hasPendingInteraction(agent, row) &&
-      (_isAcp(agent, row)
-          ? _acpActivity(agent, row) == AcpDirectoryActivity.running
-          : _nativeState(agent) is RunningStudioAgent);
+      _member(agent, row).status == AgentMemberStatus.running &&
+      !_hasPendingInteraction(agent, row);
 
   _AgentTone _tone(StudioAgentView agent, SessionDirectoryRow? row) {
-    if (_isClosed(agent)) return _AgentTone.neutral;
-    if (!_isAcp(agent, row) && _nativeState(agent) is CloseFailedStudioAgent) {
+    final member = _member(agent, row);
+    if (member.closeState == AgentMemberCloseState.closed ||
+        member.closeState == AgentMemberCloseState.requested) {
+      return _AgentTone.neutral;
+    }
+    if (member.closeState == AgentMemberCloseState.failed) {
       return _AgentTone.error;
     }
     if (_hasPendingInteraction(agent, row)) return _AgentTone.warning;
-    if (_isAcp(agent, row)) {
-      if (row?.backend is! AcpAgentBackendView) return _AgentTone.neutral;
-      return _acpActivity(agent, row) == null
-          ? _AgentTone.idle
-          : _AgentTone.active;
-    }
-    return (_nativeState(agent)?.isActive ?? false)
-        ? _AgentTone.active
-        : _AgentTone.idle;
+    return switch (member.status) {
+      AgentMemberStatus.running ||
+      AgentMemberStatus.preparing ||
+      AgentMemberStatus.awaitingStorage ||
+      AgentMemberStatus.stopping ||
+      AgentMemberStatus.parked ||
+      AgentMemberStatus.closing => _AgentTone.active,
+      AgentMemberStatus.faulted => _AgentTone.error,
+      AgentMemberStatus.idle => _AgentTone.idle,
+      AgentMemberStatus.unknown ||
+      AgentMemberStatus.scheduled ||
+      AgentMemberStatus.closeFailed ||
+      AgentMemberStatus.closeRequested ||
+      AgentMemberStatus.closed ||
+      AgentMemberStatus.waitingInteraction => _AgentTone.neutral,
+    };
   }
 
   Widget _countBadge(
@@ -87,10 +99,18 @@ class AgentListButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final byThreadId = {for (final row in workspaceRows) row.threadId: row};
     var aggregateTone = _AgentTone.idle;
+    var count = 0;
     var running = 0;
     var waiting = 0;
     for (final agent in agents) {
       final row = byThreadId[agent.threadId];
+      final closeState = _member(agent, row).closeState;
+      // Count open members, not historical rows. A requested close prevents
+      // new work without claiming that cleanup has already completed.
+      if (closeState != AgentMemberCloseState.closed &&
+          closeState != AgentMemberCloseState.requested) {
+        count++;
+      }
       final tone = _tone(agent, row);
       if (tone.index > aggregateTone.index) aggregateTone = tone;
       if (_hasPendingInteraction(agent, row)) waiting++;
@@ -105,11 +125,7 @@ class AgentListButton extends StatelessWidget {
         children: [
           Icon(Icons.circle, size: 6, color: aggregateTone.colorOf(context)),
           const SizedBox(width: 8),
-          Text(
-            context.l10n.statusAgentsCount(
-              agents.where((agent) => !_isClosed(agent)).length,
-            ),
-          ),
+          Text(context.l10n.statusAgentsCount(count)),
           if (running > 0)
             _countBadge(
               context,
@@ -148,25 +164,3 @@ enum _AgentTone {
     error => context.colors.error,
   };
 }
-
-bool _isAcp(StudioAgentView agent, SessionDirectoryRow? row) =>
-    agent.activity is AcpStudioAgentActivity ||
-    row?.backend is AcpAgentBackendView;
-
-bool _isClosed(StudioAgentView agent) => switch (agent.activity) {
-  AcpStudioAgentActivity(:final explicitlyClosed) => explicitlyClosed,
-  NativeStudioAgentActivity(:final state) => state is ClosedStudioAgent,
-};
-
-AcpDirectoryActivity? _acpActivity(
-  StudioAgentView agent,
-  SessionDirectoryRow? row,
-) => !_isClosed(agent) && row?.backend is AcpAgentBackendView
-    ? row!.acpActivity
-    : null;
-
-StudioAgentState? _nativeState(StudioAgentView agent) =>
-    switch (agent.activity) {
-      NativeStudioAgentActivity(:final state) => state,
-      AcpStudioAgentActivity() => null,
-    };
