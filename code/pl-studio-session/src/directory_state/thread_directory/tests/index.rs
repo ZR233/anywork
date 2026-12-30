@@ -276,7 +276,7 @@ fn reverse_membership_tracks_replacement_migration_rejection_and_root_deletion()
     invalid.explicitly_closed = true;
     assert!(index.insert_agent(invalid).is_none());
     assert_eq!(index.get_agent("child-agent"), Some(&moved));
-    assert!(!index.explicitly_closed.contains("child-agent"));
+    assert!(!index.explicitly_closed.contains_key("child-agent"));
 
     let mut replacement = moved;
     replacement.agent_id = "replacement-agent".into();

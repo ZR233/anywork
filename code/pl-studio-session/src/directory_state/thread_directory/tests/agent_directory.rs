@@ -321,7 +321,8 @@ async fn cold_roots_and_children_preserve_backend_and_distinct_identities() -> R
                 assert_eq!(
                     actual.activity,
                     StudioAgentActivity::Acp {
-                        explicitly_closed: false
+                        explicitly_closed: false,
+                        close_status: None,
                     }
                 );
                 assert_eq!(
@@ -397,7 +398,8 @@ async fn acp_only_directory_add_close_ack_and_delete_publish_actual_changes() ->
             .unwrap()
             .activity,
         StudioAgentActivity::Acp {
-            explicitly_closed: true
+            explicitly_closed: true,
+            close_status: Some(ThreadStatus::Closing),
         }
     );
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
@@ -411,6 +413,24 @@ async fn acp_only_directory_add_close_ack_and_delete_publish_actual_changes() ->
     events.commit_explicit_close(&child.thread_id).await?;
     assert_eq!(events.read_agent_directory().await, intent);
     assert!(changes.changed().now_or_never().is_none());
+    close.worktree_cleanup = AgentWorktreeCleanup::NotApplicable;
+    close.changed()?;
+    events
+        .store
+        .save_agent_close(&close, crate::directory_state::test_support::validate_lease)
+        .await?;
+    events.commit_explicit_close(&child.thread_id).await?;
+    let completed = events.read_agent_directory().await;
+    assert_eq!(completed.state.revision(), intent.state.revision() + 1);
+    let entry = entries(&completed)
+        .iter()
+        .find(|entry| entry.agent_id == child.agent_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&entry.activity)?["closeStatus"],
+        "closed"
+    );
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
     events.writer.flush().await?;
     events
         .commit_directory(DirectoryDelta::delete_threads(vec![
@@ -418,7 +438,7 @@ async fn acp_only_directory_add_close_ack_and_delete_publish_actual_changes() ->
         ]))
         .await?;
     let removed = events.read_agent_directory().await;
-    assert_eq!(removed.state.revision(), intent.state.revision() + 1);
+    assert_eq!(removed.state.revision(), completed.state.revision() + 1);
     assert_eq!(entries(&removed).len(), 1);
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
     events.writer.flush().await?;
@@ -588,7 +608,8 @@ async fn backend_replacement_and_deletion_revoke_native_coverage() -> Result<()>
     assert_eq!(
         entries(&external)[0].activity,
         StudioAgentActivity::Acp {
-            explicitly_closed: false
+            explicitly_closed: false,
+            close_status: None,
         }
     );
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));

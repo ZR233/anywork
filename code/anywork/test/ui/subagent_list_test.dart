@@ -148,6 +148,27 @@ void main() {
       expect(closeRequested.closeState, AgentMemberCloseState.requested);
       expect(closeRequested.stopTarget, isNull);
 
+      for (final (progress, expected) in [
+        (ThreadStatusView.closing, AgentMemberStatus.closing),
+        (ThreadStatusView.closeFailed, AgentMemberStatus.closeFailed),
+        (ThreadStatusView.closed, AgentMemberStatus.closed),
+      ]) {
+        final member = _agent(
+          'acp-progress',
+          activity: AcpStudioAgentActivity(
+            explicitlyClosed: true,
+            closeStatus: progress,
+          ),
+        );
+        expect(member.memberProjection.status, expected);
+        expect(member.memberProjection.canSubmit, isFalse);
+        expect(member.memberProjection.stopTarget, isNull);
+        expect(
+          _list([member]).closed,
+          hasLength(progress == ThreadStatusView.closed ? 1 : 0),
+        );
+      }
+
       final closing = _agent(
         'native-closing',
         activity: const NativeStudioAgentActivity(

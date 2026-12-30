@@ -120,7 +120,7 @@ impl StudioAgentHost {
             members.insert(row.id.clone(), row);
         }
         if let Some(services) = services {
-            for (member, requested) in services
+            for (member, requested, close_status) in services
                 .product
                 .directory_rows_for_root(&caller)
                 .map_err(service_error)?
@@ -130,7 +130,7 @@ impl StudioAgentHost {
                 {
                     continue;
                 }
-                let mut row = cold_member(member, requested);
+                let mut row = cold_member(member, requested, close_status);
                 let descendant = self.identity.parent_agent_id.is_none() && row.parent_id.is_some();
                 row.scope(&self.identity, descendant);
                 members.insert(row.id.clone(), row);
@@ -333,7 +333,11 @@ async fn external_member(
     row
 }
 
-fn cold_member(member: crate::SessionDirectoryRow, requested: bool) -> Member {
+fn cold_member(
+    member: crate::SessionDirectoryRow,
+    requested: bool,
+    close_status: Option<ThreadStatus>,
+) -> Member {
     let mut diagnostics = json!({
         "delegationMode":member.delegation_mode,
         "delegationPreference":member.delegation_preference,
@@ -349,10 +353,12 @@ fn cold_member(member: crate::SessionDirectoryRow, requested: bool) -> Member {
         crate::AgentBackend::Acp { .. } => {
             diagnostics["backend"] = "acp".into();
             (
-                if requested {
-                    Lifecycle::CloseRequested
-                } else {
-                    Lifecycle::Open
+                match close_status {
+                    Some(ThreadStatus::Closed) => Lifecycle::Closed,
+                    Some(ThreadStatus::Closing) => Lifecycle::Closing,
+                    Some(ThreadStatus::CloseFailed) => Lifecycle::CloseFailed,
+                    _ if requested => Lifecycle::CloseRequested,
+                    _ => Lifecycle::Open,
                 },
                 Activity::Unknown,
             )
@@ -479,6 +485,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cold_acp_only_reports_closed_with_terminal_progress() {
+        for (progress, expected) in [
+            (None, "closeRequested"),
+            (Some(ThreadStatus::Closing), "closing"),
+            (Some(ThreadStatus::CloseFailed), "closeFailed"),
+            (Some(ThreadStatus::Closed), "closed"),
+        ] {
+            let mut member = directory_row(ThreadStatus::Idle);
+            member.backend = crate::AgentBackend::Acp {
+                reference: crate::AcpSessionReference {
+                    account_id: "account".into(),
+                    acp_session_id: "external".into(),
+                    cwd: "/workspace".into(),
+                },
+            };
+            let value = serde_json::to_value(cold_member(member, true, progress)).unwrap();
+            assert_eq!(value["lifecycle"]["kind"], expected);
+            assert_eq!(value["activity"]["kind"], "unknown");
+            assert_eq!(value["actions"], json!([]));
+        }
+    }
+
+    #[test]
     fn cold_native_does_not_inherit_counts_or_a_previous_execution() {
         for (status, requested, lifecycle, activity) in [
             (ThreadStatus::Idle, false, "open", "idle"),
@@ -488,7 +517,7 @@ mod tests {
             (ThreadStatus::CloseFailed, true, "closeFailed", "unknown"),
             (ThreadStatus::Closed, true, "closed", "unknown"),
         ] {
-            let row = cold_member(directory_row(status), requested);
+            let row = cold_member(directory_row(status), requested, None);
             let value = serde_json::to_value(row).unwrap();
             assert_eq!(value["residency"], "cold");
             assert_eq!(value["lifecycle"]["kind"], lifecycle);

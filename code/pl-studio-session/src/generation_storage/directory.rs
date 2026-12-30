@@ -64,7 +64,13 @@ impl GenerationProduct {
     pub fn directory_rows_for_root(
         &self,
         caller: &str,
-    ) -> anyhow::Result<Vec<(SessionDirectoryRow, bool)>> {
+    ) -> anyhow::Result<
+        Vec<(
+            SessionDirectoryRow,
+            bool,
+            Option<pl_studio_protocol::ThreadStatus>,
+        )>,
+    > {
         let caller = self
             .directory
             .directory_member(caller)
@@ -84,6 +90,7 @@ impl GenerationProduct {
                 (
                     row_projection(&member.session, &member.agent),
                     member.agent.explicitly_closed,
+                    self.directory.explicit_close_status(&member.agent.agent_id),
                 )
             })
             .collect())
@@ -95,7 +102,7 @@ impl GenerationProduct {
         target: &AgentId,
     ) -> Result<Vec<(usize, String, AgentBackendKind)>> {
         let mut scope = Vec::new();
-        for (member, _) in self.directory_rows_for_root(caller)? {
+        for (member, _, _) in self.directory_rows_for_root(caller)? {
             if member.thread_id != caller {
                 let path = self.authorize(caller, &member.thread_id)?;
                 if path.contains(target) {

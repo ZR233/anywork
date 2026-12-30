@@ -42,9 +42,13 @@ pub(crate) fn bridge_agent_directory_entry(
                 can_stop,
                 awaiting_scheduling,
             },
-            StudioAgentActivity::Acp { explicitly_closed } => {
-                BridgeAgentActivity::Acp { explicitly_closed }
-            }
+            StudioAgentActivity::Acp {
+                explicitly_closed,
+                close_status,
+            } => BridgeAgentActivity::Acp {
+                explicitly_closed,
+                close_status: close_status.map(super::super::thread_stream::bridge_thread_status),
+            },
         },
         updated_at: agent.updated_at,
     }

@@ -43,8 +43,16 @@ StudioAgentView _agentDirectoryEntryFromFrb(
           canStop: canStop,
           awaitingScheduling: awaitingScheduling,
         ),
-      frb.BridgeAgentActivity_Acp(:final explicitlyClosed) =>
-        AcpStudioAgentActivity(explicitlyClosed: explicitlyClosed),
+      frb.BridgeAgentActivity_Acp(
+        :final explicitlyClosed,
+        :final closeStatus,
+      ) =>
+        AcpStudioAgentActivity(
+          explicitlyClosed: explicitlyClosed,
+          closeStatus: closeStatus == null
+              ? null
+              : _threadStatusFromFrb(closeStatus),
+        ),
     },
     updatedAt: dateFromUnix(agent.updatedAt),
   );

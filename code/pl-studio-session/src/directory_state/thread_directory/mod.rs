@@ -692,6 +692,16 @@ impl StudioDirectoryState {
             .session_cost_directory_sample(session_id)
     }
 
+    pub(crate) fn explicit_close_status(&self, agent_id: &str) -> Option<ThreadStatus> {
+        self.thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .explicitly_closed
+            .get(agent_id)
+            .copied()
+            .flatten()
+    }
+
     pub fn directory_member(
         &self,
         thread_id: &str,

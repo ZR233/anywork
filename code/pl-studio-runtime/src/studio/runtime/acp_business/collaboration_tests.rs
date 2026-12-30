@@ -1312,6 +1312,15 @@ async fn open_session_rejects_explicitly_closed_acp_child() -> Result<()> {
             assert!(result.error.is_none(), "{result:?}");
             assert!(result.agents[0].execution_closed);
 
+            let rows = host.list(call(&host, &caller, "after-close")).await?;
+            let member = rows
+                .iter()
+                .find(|row| row["id"] == child.agent_id.as_str())
+                .context("closed child")?;
+            assert_eq!(member["lifecycle"]["kind"], "closed", "{member}");
+            assert_eq!(member["residency"], "cold");
+            assert_eq!(member["actions"], serde_json::json!([]));
+
             let closed = fixture
                 .runtime
                 .acp()

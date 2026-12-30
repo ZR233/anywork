@@ -157,18 +157,23 @@ final class NativeStudioAgentActivity extends StudioAgentActivity {
 
 /// 显式关闭意图不等于执行或工作树清理已完成。
 final class AcpStudioAgentActivity extends StudioAgentActivity {
-  const AcpStudioAgentActivity({required this.explicitlyClosed});
+  const AcpStudioAgentActivity({
+    required this.explicitlyClosed,
+    this.closeStatus,
+  });
 
   final bool explicitlyClosed;
+  final ThreadStatusView? closeStatus;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is AcpStudioAgentActivity &&
-          explicitlyClosed == other.explicitlyClosed;
+          explicitlyClosed == other.explicitlyClosed &&
+          closeStatus == other.closeStatus;
 
   @override
-  int get hashCode => Object.hash(runtimeType, explicitlyClosed);
+  int get hashCode => Object.hash(runtimeType, explicitlyClosed, closeStatus);
 }
 
 enum AgentMemberStatus {
@@ -427,12 +432,15 @@ AgentMemberProjection projectThreadMember(
   final rowStatus = backend is NativeAgentBackendView ? backend.status : null;
   final native = activity is NativeStudioAgentActivity ? activity : null;
   final state = native?.state;
-  final closing = switch (state) {
-    ClosedStudioAgent() => ThreadStatusView.closed,
-    ClosingStudioAgent() => ThreadStatusView.closing,
-    CloseFailedStudioAgent() => ThreadStatusView.closeFailed,
-    _ => null,
-  };
+  final closing =
+      activity is AcpStudioAgentActivity && activity.explicitlyClosed
+      ? activity.closeStatus
+      : switch (state) {
+          ClosedStudioAgent() => ThreadStatusView.closed,
+          ClosingStudioAgent() => ThreadStatusView.closing,
+          CloseFailedStudioAgent() => ThreadStatusView.closeFailed,
+          _ => null,
+        };
   final closed = rowStatus == ThreadStatusView.closed
       ? rowStatus
       : closing ?? (rowStatus?.blocksNewExecution == true ? rowStatus : null);

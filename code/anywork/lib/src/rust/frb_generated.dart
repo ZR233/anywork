@@ -13292,6 +13292,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadStatus dco_decode_box_autoadd_bridge_thread_status(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_thread_status(raw);
+  }
+
+  @protected
   BridgeThreadStorageState dco_decode_box_autoadd_bridge_thread_storage_state(
     dynamic raw,
   ) {
@@ -17168,6 +17174,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 1:
         return BridgeAgentActivity_Acp(
           explicitlyClosed: dco_decode_bool(raw[1]),
+          closeStatus: dco_decode_opt_box_autoadd_bridge_thread_status(raw[2]),
         );
       default:
         throw Exception("unreachable");
@@ -28233,6 +28240,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadStatus? dco_decode_opt_box_autoadd_bridge_thread_status(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_bridge_thread_status(raw);
+  }
+
+  @protected
   BridgeThreadStorageState?
   dco_decode_opt_box_autoadd_bridge_thread_storage_state(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
@@ -31988,6 +32005,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_thread_runtime_usage(deserializer));
+  }
+
+  @protected
+  BridgeThreadStatus sse_decode_box_autoadd_bridge_thread_status(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_thread_status(deserializer));
   }
 
   @protected
@@ -36993,7 +37018,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
       case 1:
         var var_explicitlyClosed = sse_decode_bool(deserializer);
-        return BridgeAgentActivity_Acp(explicitlyClosed: var_explicitlyClosed);
+        var var_closeStatus = sse_decode_opt_box_autoadd_bridge_thread_status(
+          deserializer,
+        );
+        return BridgeAgentActivity_Acp(
+          explicitlyClosed: var_explicitlyClosed,
+          closeStatus: var_closeStatus,
+        );
       default:
         throw UnimplementedError('');
     }
@@ -52023,6 +52054,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadStatus? sse_decode_opt_box_autoadd_bridge_thread_status(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bridge_thread_status(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   BridgeThreadStorageState?
   sse_decode_opt_box_autoadd_bridge_thread_storage_state(
     SseDeserializer deserializer,
@@ -56255,6 +56299,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_bridge_thread_status(
+    BridgeThreadStatus self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_thread_status(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_bridge_thread_storage_state(
     BridgeThreadStorageState self,
     SseSerializer serializer,
@@ -60371,9 +60424,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
         sse_encode_bool(canStop, serializer);
         sse_encode_bool(awaitingScheduling, serializer);
-      case BridgeAgentActivity_Acp(explicitlyClosed: final explicitlyClosed):
+      case BridgeAgentActivity_Acp(
+        explicitlyClosed: final explicitlyClosed,
+        closeStatus: final closeStatus,
+      ):
         sse_encode_i_32(1, serializer);
         sse_encode_bool(explicitlyClosed, serializer);
+        sse_encode_opt_box_autoadd_bridge_thread_status(
+          closeStatus,
+          serializer,
+        );
     }
   }
 
@@ -72463,6 +72523,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bridge_thread_runtime_usage(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_thread_status(
+    BridgeThreadStatus? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bridge_thread_status(self, serializer);
     }
   }
 

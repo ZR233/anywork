@@ -293,6 +293,7 @@ pub enum BridgeAgentActivity {
     },
     Acp {
         explicitly_closed: bool,
+        close_status: Option<super::BridgeThreadStatus>,
     },
 }
 
