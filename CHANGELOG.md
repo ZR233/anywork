@@ -22,6 +22,17 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.124.0](https://github.com/ZR233/anywork/compare/v6.123.0...v6.124.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 自动派发不再使用 automatic-acp:* 角色或公开 binding。固定模式首轮选项使用 sessionOptions。close_agent 默认不评价，不再接受 skipEvaluation。
+
+### Refactoring
+
+* **studio:** 统一智能体角色派发与成员操作契约 ([#1041](https://github.com/ZR233/anywork/issues/1041)) ([153f358](https://github.com/ZR233/anywork/commit/153f35818d5de04f012fb374fa090847b711bd08))
+
 ## [6.123.0](https://github.com/ZR233/anywork/compare/v6.122.0...v6.123.0) (2026-12-29)
 
 
