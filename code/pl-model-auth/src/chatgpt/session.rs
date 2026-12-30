@@ -1051,10 +1051,17 @@ impl pl_protocol::credential::BearerCredential for ChatGptSession {
         Box::pin(async move {
             self.validate_resource(resource)
                 .map_err(|error| pl_protocol::PureError::ConfigError(error.to_string()))?;
-            self.access_token()
-                .await
-                .map_err(|error| pl_protocol::PureError::ConfigError(error.to_string()))
+            self.access_token().await.map_err(credential_error)
         })
+    }
+}
+
+fn credential_error(error: ChatGptAuthError) -> pl_protocol::PureError {
+    match error {
+        ChatGptAuthError::Network | ChatGptAuthError::RequestNotSent => {
+            pl_protocol::PureError::HttpError(error.to_string())
+        }
+        _ => pl_protocol::PureError::ConfigError(error.to_string()),
     }
 }
 

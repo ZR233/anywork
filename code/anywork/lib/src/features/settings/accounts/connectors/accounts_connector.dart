@@ -8,6 +8,10 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../app/routing/app_route.dart';
 import '../state/account_inspector_selection.dart';
 import '../state/account_presentations.dart';
+import '../state/account_view_state.dart' show AccountAcpKey;
+import '../view_models/account_details_view_model.dart';
+import '../view_models/account_models_view_model.dart';
+import '../view_models/acp_account_view_model.dart';
 import '../view_models/accounts_view_model.dart';
 import '../view_models/account_card_view_model.dart';
 import '../views/accounts_list_view.dart';
@@ -224,7 +228,7 @@ class _AccountCardConnector extends ConsumerWidget {
       );
 }
 
-class _AccountInspectorConnector extends ConsumerWidget {
+class _AccountInspectorConnector extends ConsumerStatefulWidget {
   const _AccountInspectorConnector({
     required this.account,
     required this.canSelectPrev,
@@ -247,27 +251,113 @@ class _AccountInspectorConnector extends ConsumerWidget {
   final ValueChanged<AccountRowAction> onAction;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => ref
-      .watch(accountCardViewModelProvider(account))
-      .when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (_, _) => Center(
-          child: Text(AppLocalizations.of(context).accountsQueryFailed),
-        ),
-        data: (value) => value == null
-            ? const SizedBox.shrink()
-            : AccountsInspectorPanel(
-                value: value,
-                canSelectPrev: canSelectPrev,
-                canSelectNext: canSelectNext,
-                onPrev: onPrev,
-                onNext: onNext,
-                onClose: onClose,
-                onOpenDetails: onOpenDetails,
-                onEnabledChanged: (enabled) => ref
-                    .read(accountsViewModelProvider.notifier)
-                    .setEnabled(account, enabled),
-                onAction: onAction,
-              ),
-      );
+  ConsumerState<_AccountInspectorConnector> createState() =>
+      _AccountInspectorConnectorState();
+}
+
+class _AccountInspectorConnectorState
+    extends ConsumerState<_AccountInspectorConnector> {
+  ({
+    String locale,
+    AccountDisplayKey account,
+    AccountAcpKey? acp,
+    bool chatGpt,
+  })?
+  _localized;
+
+  @override
+  Widget build(BuildContext context) {
+    final account = widget.account;
+    return ref
+        .watch(accountCardViewModelProvider(account))
+        .when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (_, _) => Center(
+            child: Text(AppLocalizations.of(context).accountsQueryFailed),
+          ),
+          data: (row) =>
+              row == null ? const SizedBox.shrink() : _buildPanel(context, row),
+        );
+  }
+
+  Widget _buildPanel(BuildContext context, AccountRowPresentation row) {
+    final account = widget.account;
+    final isChatGpt = switch (row.content) {
+      NativeAccountRowContent(chatGptConnection: Object()) => true,
+      _ => false,
+    };
+    final acpKey = account.kind == AccountKind.acp
+        ? ref
+              .watch(accountDetailsViewModelProvider(account))
+              .asData
+              ?.value
+              .acpKey
+        : null;
+    final acpProvider = acpKey == null
+        ? null
+        : acpAccountViewModelProvider(acpKey);
+    final modelsProvider = isChatGpt
+        ? accountModelsViewModelProvider(account)
+        : null;
+    final acp = acpProvider == null
+        ? null
+        : ref.watch(acpProvider).asData?.value.panel;
+    final catalog = modelsProvider == null
+        ? null
+        : ref.watch(modelsProvider).asData?.value.catalog;
+    _localizeRecovery(AppLocalizations.of(context), account, acpKey, isChatGpt);
+    return AccountsInspectorPanel(
+      value: row,
+      acp: acp,
+      chatGptCatalog: catalog,
+      canSelectPrev: widget.canSelectPrev,
+      canSelectNext: widget.canSelectNext,
+      onPrev: widget.onPrev,
+      onNext: widget.onNext,
+      onClose: widget.onClose,
+      onOpenDetails: widget.onOpenDetails,
+      onEnabledChanged: (enabled) => ref
+          .read(accountsViewModelProvider.notifier)
+          .setEnabled(account, enabled),
+      onAction: widget.onAction,
+      onAcpAction: acpKey == null
+          ? null
+          : (action) =>
+                unawaited(performAcpAction(context, ref, acpKey, action)),
+      onLoginMethodChanged: acpProvider == null
+          ? null
+          : (method) => ref.read(acpProvider.notifier).selectMethod(method),
+      onRefreshChatGptLogin: modelsProvider == null
+          ? null
+          : () => ref.read(modelsProvider.notifier).sync(refreshLogin: true),
+    );
+  }
+
+  void _localizeRecovery(
+    AppLocalizations l10n,
+    AccountDisplayKey account,
+    AccountAcpKey? acp,
+    bool isChatGpt,
+  ) {
+    final key = (
+      locale: l10n.localeName,
+      account: account,
+      acp: acp,
+      chatGpt: isChatGpt,
+    );
+    if (_localized == key) return;
+    _localized = key;
+    scheduleMicrotask(() {
+      if (!mounted || _localized != key) return;
+      final strings = accountStrings(l10n);
+      if (acp != null) {
+        ref.read(acpAccountViewModelProvider(acp).notifier).setStrings(strings);
+      }
+      if (isChatGpt) {
+        ref
+            .read(accountModelsViewModelProvider(account).notifier)
+            .setStrings(strings);
+      }
+    });
+  }
 }

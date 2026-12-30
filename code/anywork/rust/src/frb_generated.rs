@@ -11297,6 +11297,7 @@ impl SseDecode for crate::api::studio::types::acp::BridgeAcpAuthAction {
         return match inner {
             0 => crate::api::studio::types::acp::BridgeAcpAuthAction::Check,
             1 => crate::api::studio::types::acp::BridgeAcpAuthAction::QueryUsage,
+            2 => crate::api::studio::types::acp::BridgeAcpAuthAction::Restart,
             _ => unreachable!("Invalid variant for BridgeAcpAuthAction: {}", inner),
         };
     }
@@ -35139,6 +35140,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::acp::BridgeAcp
         match self {
             Self::Check => 0.into_dart(),
             Self::QueryUsage => 1.into_dart(),
+            Self::Restart => 2.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -57528,6 +57530,7 @@ impl SseEncode for crate::api::studio::types::acp::BridgeAcpAuthAction {
             match self {
                 crate::api::studio::types::acp::BridgeAcpAuthAction::Check => 0,
                 crate::api::studio::types::acp::BridgeAcpAuthAction::QueryUsage => 1,
+                crate::api::studio::types::acp::BridgeAcpAuthAction::Restart => 2,
                 _ => {
                     unimplemented!("");
                 }

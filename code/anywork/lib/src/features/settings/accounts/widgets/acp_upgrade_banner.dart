@@ -171,58 +171,53 @@ class AcpUpgradeBanner extends StatelessWidget {
           ),
           borderColor: accent.withValues(alpha: 0.34),
           embedded: embedded,
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 10,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(
-                      Icons.system_update_alt_rounded,
-                      size: 17,
-                      color: accent,
-                    ),
+          child: AccountActionLayout(
+            minInlineWidth: 380,
+            information: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
                   ),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+                  child: Icon(
+                    Icons.system_update_alt_rounded,
+                    size: 17,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.acpUpgradeAvailableTitle,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                      if (versionDelta != null) ...[
+                        const SizedBox(height: 2),
                         Text(
-                          l10n.acpUpgradeAvailableTitle,
-                          style: theme.textTheme.labelLarge?.copyWith(
+                          versionDelta,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: accent,
                             fontWeight: FontWeight.w600,
-                            color: scheme.onSurface,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
-                        if (versionDelta != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            versionDelta,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: accent,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ],
                       ],
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
+            ),
+            actions: [
               if (upgrade.canUpgrade && onUpgrade != null)
                 FilledButton.icon(
                   key: upgradeButtonKey,
@@ -431,6 +426,7 @@ class AcpUpgradeBanner extends StatelessWidget {
                 children: [
                   if (upgrade.canUpgrade && onUpgrade != null)
                     FilledButton(
+                      style: accountActionButtonStyle(context),
                       key: upgradeButtonKey,
                       onPressed: onUpgrade,
                       child: Text(
@@ -440,11 +436,20 @@ class AcpUpgradeBanner extends StatelessWidget {
                       ),
                     ),
                   if (upgrade.canCheck && onCheckUpdate != null)
-                    TextButton(
-                      key: checkButtonKey,
-                      onPressed: onCheckUpdate,
-                      child: Text(l10n.acpUpgradeRetryCheck),
-                    ),
+                    if (upgrade.canUpgrade && onUpgrade != null)
+                      TextButton(
+                        style: accountActionButtonStyle(context),
+                        key: checkButtonKey,
+                        onPressed: onCheckUpdate,
+                        child: Text(l10n.acpUpgradeRetryCheck),
+                      )
+                    else
+                      FilledButton.tonal(
+                        style: accountActionButtonStyle(context),
+                        key: checkButtonKey,
+                        onPressed: onCheckUpdate,
+                        child: Text(l10n.acpUpgradeRetryCheck),
+                      ),
                 ],
               ),
             ],
@@ -474,6 +479,12 @@ class AcpManagedVersionCard extends StatelessWidget {
     final busy =
         upgrade.phase == AcpUpgradePhase.checking ||
         upgrade.phase == AcpUpgradePhase.upgrading;
+    final retryInBanner =
+        upgrade.phase == AcpUpgradePhase.failed && !upgrade.canUpgrade;
+    final checkKey = ValueKey<String>(
+      AccountViewKeyValues.acpAction(AcpAccountAction.checkUpdate.name),
+    );
+    void checkUpdate() => onAction(AcpAccountAction.checkUpdate);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLowest,
@@ -487,76 +498,28 @@ class AcpManagedVersionCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.inventory_2_outlined,
-                      size: 20,
-                      color: scheme.primary,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      l10n.acpManagedServerTitle,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    if (currentVersion != null &&
-                        currentVersion.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          l10n.acpVersionTag(currentVersion),
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                OutlinedButton.icon(
-                  style: accountActionButtonStyle(context),
-                  key: ValueKey<String>(
-                    AccountViewKeyValues.acpAction(
-                      AcpAccountAction.checkUpdate.name,
+            AccountActionLayout(
+              minInlineWidth: 360,
+              information: _versionLabel(context, l10n, currentVersion),
+              actions: [
+                if (!retryInBanner)
+                  OutlinedButton.icon(
+                    style: accountActionButtonStyle(context),
+                    key: checkKey,
+                    onPressed: !busy && upgrade.canCheck ? checkUpdate : null,
+                    icon: busy
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.update_rounded, size: 18),
+                    label: Text(
+                      upgrade.phase == AcpUpgradePhase.checking
+                          ? l10n.acpUpgradeChecking
+                          : l10n.acpUpgradeCheck,
                     ),
                   ),
-                  onPressed: (!busy && upgrade.canCheck)
-                      ? () => onAction(AcpAccountAction.checkUpdate)
-                      : null,
-                  icon: busy
-                      ? SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: scheme.primary,
-                          ),
-                        )
-                      : const Icon(Icons.update_rounded, size: 18),
-                  label: Text(
-                    upgrade.phase == AcpUpgradePhase.checking
-                        ? l10n.acpUpgradeChecking
-                        : l10n.acpUpgradeCheck,
-                  ),
-                ),
               ],
             ),
             const Divider(height: 20),
@@ -573,10 +536,53 @@ class AcpManagedVersionCard extends StatelessWidget {
               ),
               onUpgrade: () => onAction(AcpAccountAction.upgrade),
               onCancel: () => onAction(AcpAccountAction.cancelPreparation),
+              checkButtonKey: checkKey,
+              onCheckUpdate: retryInBanner ? checkUpdate : null,
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _versionLabel(
+    BuildContext context,
+    AppLocalizations l10n,
+    String? currentVersion,
+  ) {
+    final theme = Theme.of(context);
+    return Row(
+      spacing: 8,
+      children: [
+        Icon(
+          Icons.inventory_2_outlined,
+          size: 20,
+          color: theme.colorScheme.primary,
+        ),
+        Flexible(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                l10n.acpManagedServerTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (currentVersion != null && currentVersion.isNotEmpty)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(l10n.acpVersionTag(currentVersion)),
+                  labelStyle: theme.textTheme.labelMedium?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

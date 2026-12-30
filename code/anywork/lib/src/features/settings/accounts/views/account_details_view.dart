@@ -8,7 +8,7 @@ import '../widgets/account_details_header.dart';
 import '../widgets/account_models_view.dart';
 import '../widgets/account_quota_restrictions.dart';
 import '../widgets/account_sections.dart';
-import '../widgets/chatgpt_connection_labels.dart';
+import '../widgets/chatgpt_account_recovery.dart';
 import '../widgets/account_usage_metrics.dart';
 import '../widgets/account_usage_view.dart';
 import '../widgets/account_usage_refresh_frame.dart';
@@ -27,6 +27,7 @@ class AccountDetailsView extends StatelessWidget {
     required this.onBillingChanged,
     required this.onResetBilling,
     required this.onSyncModels,
+    this.onManageChatGptUsage,
     this.onAddModel,
     required this.modelActions,
     required this.onAcpAction,
@@ -45,6 +46,7 @@ class AccountDetailsView extends StatelessWidget {
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
+  final VoidCallback? onManageChatGptUsage;
   final VoidCallback? onAddModel;
   final AccountModelActions modelActions;
   final ValueChanged<AcpAccountAction> onAcpAction;
@@ -54,7 +56,13 @@ class AccountDetailsView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
+    final secondaryRestart = switch (value.content) {
+      AcpAccountDetailsContent(:final value)
+          when value.primaryAction != AcpAccountAction.restart &&
+              value.availableActions.contains(AcpAccountAction.restart) =>
+        () => onAcpAction(AcpAccountAction.restart),
+      _ => null,
+    };
     return ListView(
       key: PageStorageKey<String>(
         AccountViewKeyValues.detailsScroll(value.key.kind.name, value.key.id),
@@ -62,22 +70,14 @@ class AccountDetailsView extends StatelessWidget {
       controller: scrollController,
       padding: const EdgeInsets.all(24),
       children: [
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton.icon(
-            key: const ValueKey<String>('account-back'),
-            onPressed: onBack,
-            icon: const Icon(Icons.arrow_back),
-            label: Text(l10n.accountsBack),
-          ),
-        ),
-        const SizedBox(height: 16),
         AccountDetailsHeader(
           value: value,
+          onBack: onBack,
           onEdit: onEdit,
           onDelete: onDelete,
           onSetDefault: onSetDefault,
           onEnabledChanged: onEnabledChanged,
+          onRestart: secondaryRestart,
         ),
         const SizedBox(height: 24),
         if (value.loading) const LinearProgressIndicator(minHeight: 2),
@@ -86,11 +86,13 @@ class AccountDetailsView extends StatelessWidget {
         switch (value.content) {
           NativeAccountDetailsContent(:final value) => _NativeDetails(
             value: value,
+            enabled: this.value.enabled != false,
             onEdit: this.value.canEdit ? onEdit : null,
             onRefreshUsage: onRefreshUsage,
             onBillingChanged: onBillingChanged,
             onResetBilling: onResetBilling,
             onSyncModels: onSyncModels,
+            onManageChatGptUsage: onManageChatGptUsage,
             onAddModel: onAddModel,
             modelActions: modelActions,
           ),
@@ -134,14 +136,6 @@ class _AcpDetails extends StatelessWidget {
         value.usage.failed ||
         value.usage.lastSuccessfulUsage != null ||
         value.usage.quotaRestrictions.isNotEmpty;
-    final hasUsageDataOrAction =
-        canQueryUsage ||
-        value.usage.queried ||
-        value.usage.busy ||
-        value.usage.failed ||
-        value.usage.groups.isNotEmpty ||
-        value.usage.lastSuccessfulUsage != null ||
-        value.usage.quotaRestrictions.isNotEmpty;
     final usageSection = Card(
       elevation: 0,
       color: theme.colorScheme.surfaceContainerLow,
@@ -159,56 +153,33 @@ class _AcpDetails extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 16,
-                runSpacing: 8,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.pie_chart_outline,
-                        size: 20,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
+              AccountActionLayout(
+                minInlineWidth: 290,
+                information: Row(
+                  spacing: 8,
+                  children: [
+                    Icon(
+                      Icons.pie_chart_outline,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                    Flexible(
+                      child: Text(
                         l10n.acpUsageTitle,
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                    ],
-                  ),
-                  if (canQueryUsage || value.usage.busy)
-                    OutlinedButton.icon(
-                      style: accountActionButtonStyle(context),
-                      key: ValueKey<String>(
-                        AccountViewKeyValues.acpAction(
-                          AcpAccountAction.queryUsage.name,
-                        ),
-                      ),
-                      onPressed: canQueryUsage && !value.usage.busy
-                          ? () => onAcpAction(AcpAccountAction.queryUsage)
-                          : null,
-                      icon: const Icon(Icons.refresh, size: 18),
-                      label: Text(
-                        value.usage.queried
-                            ? l10n.acpUsageRefresh
-                            : l10n.acpUsageQuery,
-                      ),
                     ),
+                  ],
+                ),
+                actions: [
+                  if (canQueryUsage || value.usage.busy)
+                    _quotaAction(context, l10n, canQueryUsage: canQueryUsage),
                 ],
               ),
               const SizedBox(height: 16),
-              AcpUsageMetrics(
-                value: value.usage,
-                onRetry: canQueryUsage && !value.usage.busy
-                    ? () => onAcpAction(AcpAccountAction.queryUsage)
-                    : null,
-              ),
+              AcpUsageMetrics(value: value.usage),
             ],
           ),
         ),
@@ -216,7 +187,27 @@ class _AcpDetails extends StatelessWidget {
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 16,
       children: [
+        AccountSection(
+          title: l10n.acpAccountConnectionTitle,
+          child: AcpAccountPanel(
+            value: value,
+            onAction: onAcpAction,
+            onLoginMethodChanged: onLoginMethodChanged,
+            omitQueryUsageAction: true,
+            showMaintenance: false,
+            showSecondaryRestart: false,
+          ),
+        ),
+        if (showUsageSection) usageSection,
+        if (value.upgrade != null ||
+            value.availableActions.contains(AcpAccountAction.openGuide) ||
+            value.availableActions.contains(AcpAccountAction.openTerms))
+          AcpAccountMaintenance(
+            value: value.copyWith(facts: const []),
+            onAction: onAcpAction,
+          ),
         AccountSection(
           title: l10n.costCurrentPolicy,
           child: BillingPolicySummary(
@@ -224,53 +215,61 @@ class _AcpDetails extends StatelessWidget {
             explicit: value.billingPolicy != null,
           ),
         ),
-        const SizedBox(height: 16),
-        if (showUsageSection && hasUsageDataOrAction)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 24),
-            child: usageSection,
-          ),
-        AccountSection(
-          title: l10n.acpServiceInfoSectionTitle,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              AcpAccountPanel(
-                value: value,
-                onAction: onAcpAction,
-                onLoginMethodChanged: onLoginMethodChanged,
-                showUsage: false,
-                omitQueryUsageAction: true,
-              ),
-              const Divider(height: 24),
-              ExpansionTile(
-                key: const PageStorageKey<String>('account-advanced-expanded'),
-                title: Text(
-                  l10n.accountsAdvancedSection,
-                  style: theme.textTheme.bodyLarge?.copyWith(fontSize: 16),
+        ExpansionTile(
+          key: const PageStorageKey<String>('account-advanced-expanded'),
+          title: Text(l10n.accountsAdvancedSection),
+          children: [
+            AccountFacts(
+              facts: [
+                AccountDisplayFact(
+                  label: l10n.settingsAccountId,
+                  value: accountKey.id,
                 ),
-                tilePadding: EdgeInsets.zero,
-                children: [
-                  AccountFacts(
-                    facts: [
-                      AccountDisplayFact(
-                        label: l10n.settingsAccountId,
-                        value: accountKey.id,
-                      ),
-                      AccountDisplayFact(
-                        label: l10n.settingsAccountProtocol,
-                        value: 'ACP',
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
+                AccountDisplayFact(
+                  label: l10n.settingsAccountProtocol,
+                  value: 'ACP',
+                ),
+              ],
+            ),
+            AcpAccountMaintenance(
+              value: value.copyWith(upgrade: null, availableActions: const []),
+              onAction: onAcpAction,
+            ),
+          ],
         ),
-        if (showUsageSection && !hasUsageDataOrAction)
-          Padding(padding: const EdgeInsets.only(top: 24), child: usageSection),
       ],
+    );
+  }
+
+  Widget _quotaAction(
+    BuildContext context,
+    AppLocalizations l10n, {
+    required bool canQueryUsage,
+  }) {
+    final style = accountActionButtonStyle(context);
+    const action = AcpAccountAction.queryUsage;
+    final key = ValueKey<String>(AccountViewKeyValues.acpAction(action.name));
+    final onPressed = canQueryUsage && !value.usage.busy
+        ? () => onAcpAction(action)
+        : null;
+    const icon = Icon(Icons.refresh, size: 18);
+    if (value.usage.failed) {
+      return FilledButton.tonalIcon(
+        style: style,
+        key: key,
+        onPressed: onPressed,
+        icon: icon,
+        label: Text(l10n.accountsRetry),
+      );
+    }
+    return OutlinedButton.icon(
+      style: style,
+      key: key,
+      onPressed: onPressed,
+      icon: icon,
+      label: Text(
+        value.usage.queried ? l10n.acpUsageRefresh : l10n.acpUsageQuery,
+      ),
     );
   }
 }
@@ -278,33 +277,56 @@ class _AcpDetails extends StatelessWidget {
 class _NativeDetails extends StatelessWidget {
   const _NativeDetails({
     required this.value,
+    required this.enabled,
     required this.onEdit,
     required this.onRefreshUsage,
     required this.onBillingChanged,
     required this.onResetBilling,
     required this.onSyncModels,
+    this.onManageChatGptUsage,
     this.onAddModel,
     required this.modelActions,
   });
   final NativeAccountDetailsPresentation value;
+  final bool enabled;
   final VoidCallback? onEdit;
   final VoidCallback onRefreshUsage;
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
+  final VoidCallback? onManageChatGptUsage;
   final VoidCallback? onAddModel;
   final AccountModelActions modelActions;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final connection = value.chatGptConnection;
+    final connection =
+        value.authentication == AccountAuthenticationMethod.chatGpt
+        ? value.chatGptConnection ?? ChatGptConnectionState.unregistered
+        : value.chatGptConnection;
     final showUsageCard =
         connection == null &&
         value.usage.phase != AccountQueryPhase.unsupported;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (connection != null)
+          AccountSection(
+            title: l10n.accountsChatGptIdentity,
+            child: ChatGptAccountRecovery(
+              connection: connection,
+              catalog: value.catalog,
+              enabled: enabled,
+              identity: value.identityLabel,
+              onRefresh: onSyncModels,
+              onSignIn: onEdit,
+              onManageUsage:
+                  connection == ChatGptConnectionState.connectedWithSubscription
+                  ? onManageChatGptUsage
+                  : null,
+            ),
+          ),
         if (!showUsageCard && value.usage.quotaRestrictions.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 24),
@@ -333,63 +355,10 @@ class _NativeDetails extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 16,
-                        runSpacing: 8,
-                        children: [
-                          Wrap(
-                            spacing: 16,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                l10n.accountsBalanceColumn,
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                              if (value.usage.balanceHealth !=
-                                  AccountBalanceHealth.unknown)
-                                Text(
-                                  value.usage.balanceHealth ==
-                                          AccountBalanceHealth.sufficient
-                                      ? l10n.settingsUsageBalanceSufficient
-                                      : l10n.settingsUsageBalanceInsufficient,
-                                  style: Theme.of(context).textTheme.labelSmall,
-                                ),
-                            ],
-                          ),
-                          Wrap(
-                            spacing: 12,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (value.usage.updatedLabel != null)
-                                Text(
-                                  l10n.settingsUsageUpdated(
-                                    value.usage.updatedLabel!,
-                                  ),
-                                  style: Theme.of(context).textTheme.bodyMedium
-                                      ?.copyWith(fontSize: 14),
-                                ),
-                              IconButton(
-                                key: const ValueKey<String>(
-                                  'account-usage-check',
-                                ),
-                                tooltip: l10n.settingsRefreshUsage,
-                                onPressed: value.usage.canRefresh
-                                    ? onRefreshUsage
-                                    : null,
-                                icon: const Icon(Icons.refresh),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                      _usageHeading(context, l10n),
                       const SizedBox(height: 16),
                       AccountUsageView(
                         value: value.usage,
-                        onRetry: onRefreshUsage,
                         showUpdated: false,
                         showHealth: false,
                       ),
@@ -404,46 +373,19 @@ class _NativeDetails extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Icon(
-                    value.authentication == AccountAuthenticationMethod.chatGpt
-                        ? Icons.account_circle_outlined
-                        : Icons.key_outlined,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: AccountFacts(
-                      facts: [
-                        AccountDisplayFact(
-                          label: connection != null
-                              ? l10n.accountsAuthChatGpt
-                              : l10n.settingsApiKey,
-                          value: connection == null
-                              ? (value.credentialReady
-                                    ? l10n.settingsConfigured
-                                    : l10n.settingsMissing)
-                              : chatGptConnectionLabel(l10n, connection),
-                        ),
-                        if (value.identityLabel case final identity?)
-                          AccountDisplayFact(
-                            label: l10n.accountsChatGptIdentity,
-                            value: identity,
-                          ),
-                      ],
+              if (connection == null) ...[
+                AccountFacts(
+                  facts: [
+                    AccountDisplayFact(
+                      label: l10n.settingsApiKey,
+                      value: value.credentialReady
+                          ? l10n.settingsConfigured
+                          : l10n.settingsMissing,
                     ),
-                  ),
-                  IconButton(
-                    key: const ValueKey('account-details-edit'),
-                    tooltip: l10n.settingsEditAccount,
-                    onPressed: onEdit,
-                    icon: const Icon(Icons.edit_outlined),
-                  ),
-                ],
-              ),
-              const Divider(),
+                  ],
+                ),
+                const Divider(),
+              ],
               AccountBillingControl(
                 value: value.billing,
                 onChanged: onBillingChanged,
@@ -469,10 +411,64 @@ class _NativeDetails extends StatelessWidget {
         ),
         AccountModelsView(
           value: value.catalog,
+          showCatalogControls: connection == null,
           actions: modelActions,
           onSync: onSyncModels,
           onAddModel: onAddModel,
         ),
+      ],
+    );
+  }
+
+  Widget _usageHeading(BuildContext context, AppLocalizations l10n) {
+    const key = ValueKey<String>('account-usage-check');
+    const icon = Icon(Icons.refresh, size: 18);
+    final theme = Theme.of(context);
+    final failed = value.usage.phase == AccountQueryPhase.failed;
+    return AccountActionLayout(
+      minInlineWidth: 280,
+      information: Column(
+        spacing: 4,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            l10n.accountsBalanceColumn,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (value.usage.balanceHealth != AccountBalanceHealth.unknown)
+            Text(
+              value.usage.balanceHealth == AccountBalanceHealth.sufficient
+                  ? l10n.settingsUsageBalanceSufficient
+                  : l10n.settingsUsageBalanceInsufficient,
+              style: theme.textTheme.labelSmall,
+            ),
+          if ((!failed || !value.usage.hasLastGood) &&
+              value.usage.updatedLabel != null)
+            Text(
+              l10n.settingsUsageUpdated(value.usage.updatedLabel!),
+              style: theme.textTheme.bodySmall,
+            ),
+        ],
+      ),
+      actions: [
+        if (failed && value.usage.canRetry)
+          FilledButton.tonalIcon(
+            key: key,
+            style: accountActionButtonStyle(context),
+            onPressed: onRefreshUsage,
+            icon: icon,
+            label: Text(l10n.accountsRetry),
+          )
+        else
+          IconButton(
+            key: key,
+            style: accountToolbarIconStyle,
+            tooltip: l10n.settingsRefreshUsage,
+            onPressed: value.usage.canRefresh ? onRefreshUsage : null,
+            icon: icon,
+          ),
       ],
     );
   }

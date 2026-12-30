@@ -72,6 +72,9 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
   Ref? _accountActionsLifetime;
   String? _syncError;
   bool _syncAdmitting = false;
+  ModelSyncAdmission? _loginRefreshAdmission;
+  String? _loginRefreshPreviousOperation;
+  bool _loginRefreshSawTerminal = false;
   AccountDemand? _modelDemand;
 
   @override
@@ -180,12 +183,13 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
       !hasUnconfirmedCompactSave() &&
       _pending.isEmpty &&
       !_syncAdmitting &&
+      !_awaitingLoginRefresh &&
       _models.state.value.accounts[_identity]?.value?.status.probing != true &&
       !_deletionBlocked;
   AccountModelIdentity _model(String id) =>
       AccountModelIdentity(account: _identity, modelId: id);
 
-  Future<void> sync() async {
+  Future<void> sync({bool refreshLogin = false}) async {
     if (_deletionBlocked) return;
     final resource = _models.state.value.accounts[_identity];
     if (resource?.loaded != true) {
@@ -194,25 +198,72 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
       return;
     }
     if (resource?.value?.status.supported != true) return;
-    if (_syncAdmitting ||
-        _models.state.value.accounts[_identity]?.value?.status.probing ==
-            true) {
+    final status = resource?.value?.status;
+    if (_syncAdmitting || _awaitingLoginRefresh || status?.probing == true) {
       return;
     }
+    final owner = _owner;
+    final lifetime = ref;
     _syncAdmitting = true;
     _syncError = null;
+    if (refreshLogin) {
+      _loginRefreshAdmission = null;
+      _loginRefreshPreviousOperation = status?.operationId;
+      _loginRefreshSawTerminal = false;
+    }
     _publish();
     try {
-      // Admission is not catalog success; only canonical status ends progress.
-      await _models.sync(_identity);
+      final admission = await _models.sync(_identity);
+      if (refreshLogin && lifetime.mounted && identical(owner, _owner)) {
+        _loginRefreshAdmission = admission;
+        _reconcileLoginRefresh();
+      }
     } catch (error) {
-      if (ref.mounted) _syncError = safeAccountError(error, _strings);
+      if (lifetime.mounted && identical(owner, _owner)) {
+        _syncError = safeAccountError(error, _strings);
+      }
     } finally {
-      if (ref.mounted) {
+      if (lifetime.mounted && identical(owner, _owner)) {
         _syncAdmitting = false;
         _publish();
       }
     }
+  }
+
+  bool get _awaitingLoginRefresh {
+    final admission = _loginRefreshAdmission;
+    final resource = _models.state.value.accounts[_identity];
+    if (admission == null || resource?.stale == true) return false;
+    final status = resource?.value?.status;
+    return !_matchesLoginRefresh(status) || status!.probing;
+  }
+
+  void _reconcileLoginRefresh() {
+    final admission = _loginRefreshAdmission;
+    final resource = _models.state.value.accounts[_identity];
+    if (admission == null || resource?.loaded != true) return;
+    final status = resource?.value?.status;
+    if (_matchesLoginRefresh(status)) {
+      _loginRefreshSawTerminal = !status!.probing;
+      return;
+    }
+    if (status == null ||
+        status.queryGeneration > admission.queryGeneration ||
+        (status.operationId != null &&
+            status.operationId != _loginRefreshPreviousOperation)) {
+      _loginRefreshAdmission = null;
+      if (!_loginRefreshSawTerminal) {
+        _syncError = _strings['chatGptRefreshUnknown'];
+      }
+    }
+  }
+
+  bool _matchesLoginRefresh(ModelCatalogStatusView? status) {
+    final admission = _loginRefreshAdmission;
+    return admission != null &&
+        status != null &&
+        status.operationId == admission.operationId.value &&
+        status.queryGeneration == admission.queryGeneration;
   }
 
   Future<void> setEnabled(String id, bool enabled) async {
@@ -669,6 +720,15 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
     final resource = _models.state.value.accounts[_identity];
     final configuration = _models.state.value.configurations[_identity];
     final status = resource?.value?.status;
+    final loginRefreshSettled =
+        resource?.loaded == true &&
+        status != null &&
+        !status.probing &&
+        _matchesLoginRefresh(status);
+    final loginRefreshResult = _loginRefreshResult(
+      resource?.loaded == true ? status : null,
+      settled: loginRefreshSettled,
+    );
     return AccountModelsViewState(
       stale: resource?.stale == true || configuration?.stale == true,
       readouts: Map.of(_readouts),
@@ -684,6 +744,7 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
             status?.supported == true,
         syncing:
             _syncAdmitting ||
+            _awaitingLoginRefresh ||
             status?.probing == true ||
             (resource?.stamp == null && resource?.failure == null),
         canRetry:
@@ -693,6 +754,11 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
         checkedLabel: status?.checkedAt == null
             ? null
             : _strings.date(status?.checkedAt),
+        loginRefreshResult: loginRefreshResult,
+        loginRefreshCheckedLabel:
+            loginRefreshSettled && status.checkedAt != null
+            ? _strings.date(status.checkedAt)
+            : null,
         sourceLabel: status == null
             ? null
             : _strings['source.${status.source.name}'],
@@ -704,6 +770,39 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
                   (status?.error == null ? null : _strings['catalogFailed']),
       ),
     );
+  }
+
+  ChatGptLoginRefreshResult? _loginRefreshResult(
+    ModelCatalogStatusView? status, {
+    required bool settled,
+  }) {
+    if (status == null ||
+        status.probing ||
+        _syncAdmitting ||
+        _awaitingLoginRefresh ||
+        _syncError != null) {
+      return null;
+    }
+    final error = status.error;
+    if (error == null) {
+      return settled &&
+              status.source == ModelCatalogSource.online &&
+              status.checkedAt != null &&
+              status.lastSuccessAt != null
+          ? ChatGptLoginRefreshResult.succeeded
+          : null;
+    }
+    return switch (error) {
+      ModelCatalogErrorView(httpStatus: 401) =>
+        ChatGptLoginRefreshResult.unauthorized,
+      ModelCatalogErrorView(httpStatus: 403) =>
+        ChatGptLoginRefreshResult.forbidden,
+      ModelCatalogErrorView(
+        kind: ModelCatalogFailure.timeout || ModelCatalogFailure.transport,
+      ) =>
+        ChatGptLoginRefreshResult.network,
+      _ => null,
+    };
   }
 
   AccountModelPresentation _projectModel(
@@ -852,6 +951,9 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
         _retireCommand(entry.key, entry.value);
       }
       _owner = Object();
+      _syncAdmitting = false;
+      _loginRefreshAdmission = null;
+      _syncError = null;
       _pending.clear();
       _pendingAttempts.clear();
       _errors.clear();
@@ -859,6 +961,7 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
         draft.error = _strings['stale'];
       }
     }
+    _reconcileLoginRefresh();
     for (final id in _readoutBindings.keys.toList()) {
       if (_readoutBindings[id] == _readoutBinding() &&
           resourceModelLoaded(id)) {

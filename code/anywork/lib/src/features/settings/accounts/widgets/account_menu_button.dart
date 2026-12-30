@@ -11,12 +11,14 @@ class AccountMenuButton extends StatelessWidget {
     required this.menuChildren,
     this.buttonKey,
     this.label,
+    this.iconStyle,
     super.key,
   });
   final String tooltip;
   final List<Widget> menuChildren;
   final Key? buttonKey;
   final String? label;
+  final ButtonStyle? iconStyle;
 
   @override
   Widget build(BuildContext context) => label == null
@@ -25,6 +27,7 @@ class AccountMenuButton extends StatelessWidget {
           tooltip: tooltip,
           consumeOutsideTap: true,
           menuChildren: menuChildren,
+          buttonStyle: iconStyle,
           icon: const Icon(Icons.more_horiz),
         )
       : StudioMenuButton(

@@ -129,12 +129,39 @@ pub struct RemoveAcpAccountRequest {
 
 /// 一个显式认证动作。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", tag = "action", deny_unknown_fields)]
+#[serde(
+    rename_all = "camelCase",
+    tag = "action",
+    try_from = "AcpAuthActionWire"
+)]
 pub enum AcpAuthAction {
     /// 只检查连接与当前凭据状态。
     Check,
     /// 在受控探测会话中执行固定 `/usage`，不调用语言模型。
     QueryUsage,
+    /// 显式回收空闲实例，在新实例上检查认证或查询一次额度。
+    Restart,
+}
+
+// Internally tagged unit variants do not reject extra fields themselves. Decode
+// through a strict object while preserving the public variants and serialized wire.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcpAuthActionWire {
+    action: String,
+}
+
+impl TryFrom<AcpAuthActionWire> for AcpAuthAction {
+    type Error = &'static str;
+
+    fn try_from(wire: AcpAuthActionWire) -> Result<Self, Self::Error> {
+        match wire.action.as_str() {
+            "check" => Ok(Self::Check),
+            "queryUsage" => Ok(Self::QueryUsage),
+            "restart" => Ok(Self::Restart),
+            _ => Err("unknown ACP authentication action"),
+        }
+    }
 }
 
 /// 认证方法的实现类型；`terminal` 在本阶段没有专门实现，不能当作 agent 方法发送。
@@ -595,6 +622,66 @@ pub struct CancelAcpAuthRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_roundtrips_as_an_auth_action_and_active_operation() {
+        let action = serde_json::json!({"action": "restart"});
+        assert_eq!(
+            serde_json::from_value::<AcpAuthAction>(action.clone()).unwrap(),
+            AcpAuthAction::Restart
+        );
+        assert_eq!(
+            serde_json::to_value(AcpAuthAction::Restart).unwrap(),
+            action
+        );
+        let operation = AcpAuthActiveOperation {
+            operation_id: "restart-one".into(),
+            connection_revision: 7,
+            action: AcpAuthAction::Restart,
+        };
+        let wire = serde_json::to_value(&operation).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AcpAuthActiveOperation>(wire).unwrap(),
+            operation
+        );
+        assert!(
+            serde_json::from_value::<AcpAuthAction>(
+                serde_json::json!({"action":"restart", "unexpected":true})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn auth_actions_keep_wire_shape_and_reject_unknown_or_duplicate_fields() {
+        for (action, tag) in [
+            (AcpAuthAction::Check, "check"),
+            (AcpAuthAction::QueryUsage, "queryUsage"),
+            (AcpAuthAction::Restart, "restart"),
+        ] {
+            let wire = serde_json::json!({"action": tag});
+            assert_eq!(serde_json::to_value(&action).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<AcpAuthAction>(wire).unwrap(),
+                action
+            );
+            assert!(
+                serde_json::from_value::<AcpAuthAction>(
+                    serde_json::json!({"action": tag, "unexpected": true})
+                )
+                .is_err()
+            );
+        }
+        assert!(serde_json::from_value::<AcpAuthAction>(serde_json::json!({})).is_err());
+        assert!(
+            serde_json::from_value::<AcpAuthAction>(serde_json::json!({"action": "unknown"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<AcpAuthAction>(r#"{"action":"check","action":"restart"}"#)
+                .is_err()
+        );
+    }
 
     #[test]
     fn connection_and_active_operation_are_required_observation_fields() {

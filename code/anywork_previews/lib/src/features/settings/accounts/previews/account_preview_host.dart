@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/app/theme/studio_semantic_colors.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/settings/accounts/accounts_views.dart';
 import 'package:anywork/src/features/settings/accounts/state/account_gemini_connection.dart';
@@ -55,6 +56,7 @@ Widget accountAcpEditorPreviewHost(AcpAccountEditorPresentation value) =>
 Widget accountDetailsPreviewHost(
   AccountDetailsPresentation value, {
   double textScale = 1,
+  Locale locale = const Locale('zh'),
 }) => accountPreviewHost(
   (record) => AccountDetailsView(
     value: value,
@@ -67,7 +69,8 @@ Widget accountDetailsPreviewHost(
     onRefreshUsage: () => record('refresh usage'),
     onBillingChanged: (billing) => record('billing: ${billing.kind.name}'),
     onResetBilling: () => record('reset billing'),
-    onSyncModels: () => record('sync models'),
+    onSyncModels: () => record('refresh directory'),
+    onManageChatGptUsage: () => record('open ChatGPT usage'),
     modelActions: accountPreviewModelActions(record),
     onAcpAction: (action) => record('ACP: ${action.name}'),
     onLoginMethodChanged: (id) => record('login method: $id'),
@@ -75,6 +78,7 @@ Widget accountDetailsPreviewHost(
   ),
   scenarioIdentity: value,
   textScale: textScale,
+  locale: locale,
 );
 
 AccountModelActions accountPreviewModelActions(ValueChanged<String> record) =>
@@ -136,6 +140,8 @@ class _PreviewHostState extends State<_PreviewHost> {
     scaffoldMessengerKey: _messengerKey,
     locale: widget.locale,
     theme: pureStudioTheme(locale: widget.locale),
+    // Exercise the Previewer's brightness switch without changing Studio's light theme.
+    darkTheme: _accountPreviewDarkTheme,
     localizationsDelegates: [
       AppLocalizations.delegate,
       ...GlobalMaterialLocalizations.delegates,
@@ -267,25 +273,56 @@ class _ListScenarioState extends State<_ListScenario> {
             onAction: onAction,
           ),
       inspectorBuilder:
-          (context, key, canPrev, canNext, onPrev, onNext, onClose) =>
-              AccountsInspectorPanel(
-                value: rows.singleWhere((row) => row.key == key),
-                canSelectPrev: canPrev,
-                canSelectNext: canNext,
-                onPrev: onPrev,
-                onNext: onNext,
-                onClose: onClose,
-                onAction: (action) => widget.record(
-                  'inspector ${key.kind.name}/${key.id}: ${action.name}',
-                ),
-                onEnabledChanged: (enabled) =>
-                    widget.record('inspector ${key.id}: $enabled'),
-                onOpenDetails: () =>
-                    widget.record('open details: ${key.kind.name}/${key.id}'),
+          (context, key, canPrev, canNext, onPrev, onNext, onClose) {
+            final acp = widget.initial.acpInspectors[key];
+            final chatGptCatalog = widget.initial.chatGptCatalogs[key];
+            return AccountsInspectorPanel(
+              value: rows.singleWhere((row) => row.key == key),
+              acp: acp,
+              chatGptCatalog: chatGptCatalog,
+              canSelectPrev: canPrev,
+              canSelectNext: canNext,
+              onPrev: onPrev,
+              onNext: onNext,
+              onClose: onClose,
+              onAction: (action) => widget.record(
+                'inspector ${key.kind.name}/${key.id}: ${action.name}',
               ),
+              onEnabledChanged: (enabled) =>
+                  widget.record('inspector ${key.id}: $enabled'),
+              onOpenDetails: () =>
+                  widget.record('open details: ${key.kind.name}/${key.id}'),
+              onAcpAction: acp == null
+                  ? null
+                  : (action) =>
+                        widget.record('inspector ${key.id}: ${action.name}'),
+              onLoginMethodChanged: acp == null
+                  ? null
+                  : (id) =>
+                        widget.record('inspector ${key.id}: login method $id'),
+              onRefreshChatGptLogin: chatGptCatalog == null
+                  ? null
+                  : () => widget.record('inspector ${key.id}: refresh login'),
+            );
+          },
     );
   }
 }
+
+final _accountPreviewDarkTheme = ThemeData.dark(useMaterial3: true).copyWith(
+  extensions: [
+    for (final extension in pureStudioTheme().extensions.values)
+      if (extension is StudioSemanticColors)
+        extension.copyWith(
+          success: Colors.green.shade200,
+          successContainer: Colors.green.shade900,
+          warning: Colors.amber.shade200,
+          warningContainer: Colors.brown.shade800,
+        )
+      else
+        extension,
+  ],
+);
 
 class _NativeEditorScenario extends StatefulWidget {
   const _NativeEditorScenario({

@@ -5,6 +5,8 @@ import 'package:anywork/src/features/settings/accounts/state/account_presentatio
 final class AccountListPreviewData {
   const AccountListPreviewData({
     this.rows = const [],
+    this.acpInspectors = const {},
+    this.chatGptCatalogs = const {},
     this.phase = AccountListPhase.ready,
     this.search = '',
     this.category = AccountListCategory.all,
@@ -19,6 +21,8 @@ final class AccountListPreviewData {
   });
 
   final List<AccountRowPresentation> rows;
+  final Map<AccountDisplayKey, AcpAccountPresentation> acpInspectors;
+  final Map<AccountDisplayKey, AccountCatalogPresentation> chatGptCatalogs;
   final AccountListPhase phase;
   final String search;
   final AccountListCategory category;
@@ -106,6 +110,8 @@ final class AccountListPreviewData {
     bool? disabledExpanded,
   }) => AccountListPreviewData(
     rows: rows ?? this.rows,
+    acpInspectors: acpInspectors,
+    chatGptCatalogs: chatGptCatalogs,
     phase: phase,
     search: search,
     category: category ?? this.category,

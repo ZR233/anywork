@@ -10694,4 +10694,50 @@ class AppLocalizationsEn extends AppLocalizations {
   String accountsQuotaNextCheck(String time) {
     return 'Next check $time';
   }
+
+  @override
+  String get acpAccountConnectionTitle => 'Connection & sign-in';
+
+  @override
+  String get acpAccountRestart => 'Restart and retry';
+
+  @override
+  String get acpAccountRestarting => 'Restarting connection…';
+
+  @override
+  String get acpAccountRestartBusy =>
+      'Restart did not run: the connection was in use or closing. Finish the active work or wait for it to close, then retry. No conversation was interrupted.';
+
+  @override
+  String get accountsChatGptRefreshLogin => 'Refresh login status';
+
+  @override
+  String get accountsChatGptRefreshingLogin => 'Checking login status…';
+
+  @override
+  String get accountsChatGptLoginRefreshed => 'Online login check succeeded';
+
+  @override
+  String get accountsChatGptRefreshUnauthorized =>
+      'ChatGPT did not authorize the online check. Refresh again to retry.';
+
+  @override
+  String get accountsChatGptRefreshForbidden =>
+      'ChatGPT denied access. Check this account’s permissions or subscription, then retry.';
+
+  @override
+  String get accountsChatGptRefreshUnknown =>
+      'Could not verify the result of this online check. Refresh again to retry.';
+
+  @override
+  String get accountsChatGptRefreshNetwork =>
+      'Could not reach ChatGPT. Check your network, then retry.';
+
+  @override
+  String get accountsChatGptSignInAgain => 'Sign in again';
+
+  @override
+  String accountsUsageAttemptFailedAt(String time) {
+    return 'Failed at $time';
+  }
 }

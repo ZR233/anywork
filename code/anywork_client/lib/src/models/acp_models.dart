@@ -999,6 +999,18 @@ final class AcpQueryUsageActionView extends AcpAuthActionView {
   int get hashCode => 0x0213;
 }
 
+/// 账号级重启并重试：回收空闲实例后在新实例上检查当前登录状态。
+///
+/// 它是用户显式提交的新操作，不修改连接修订或账号配置，也不隐式由检查、
+/// 额度刷新或自动复查触发；与 [AcpCheckActionView] 共用同一操作、观察与去重。
+final class AcpRestartActionView extends AcpAuthActionView {
+  const AcpRestartActionView();
+  @override
+  bool operator ==(Object other) => other is AcpRestartActionView;
+  @override
+  int get hashCode => 0x0214;
+}
+
 /// 本次保存的结算与保存确认后的检查结果；检查受理不代表已认证。
 final class AcpSaveAndConnectResult {
   const AcpSaveAndConnectResult({

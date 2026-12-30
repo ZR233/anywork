@@ -124,6 +124,8 @@ enum AccountConnection { automatic, http, webSocket }
 
 enum AccountAuthenticationMethod { apiKey, chatGpt }
 
+enum ChatGptLoginRefreshResult { succeeded, unauthorized, forbidden, network }
+
 /// Presentation-only counterpart of the SDK connection state.
 enum ChatGptConnectionState {
   unregistered,
@@ -199,6 +201,7 @@ enum AcpAccountAction {
   login,
   cancelAuthentication,
   retry,
+  restart,
   queryUsage,
   openGuide,
   openTerms,
@@ -634,6 +637,8 @@ abstract class AccountCatalogPresentation with _$AccountCatalogPresentation {
     @Default(false) bool syncing,
     @Default(false) bool canRetry,
     String? checkedLabel,
+    ChatGptLoginRefreshResult? loginRefreshResult,
+    String? loginRefreshCheckedLabel,
     String? sourceLabel,
     String? error,
   }) = _AccountCatalogPresentation;
@@ -702,7 +707,8 @@ abstract class AcpAccountPresentation with _$AcpAccountPresentation {
         AcpAccountAction.upgrade ||
         AcpAccountAction.check ||
         AcpAccountAction.login ||
-        AcpAccountAction.retry => true,
+        AcpAccountAction.retry ||
+        AcpAccountAction.restart => true,
         _ => false,
       };
 }

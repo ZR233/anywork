@@ -402,6 +402,9 @@ impl AcpAccountRuntime {
                     for (id, slot) in &mut registry.slots {
                         if slot.connection.is_none()
                             && !retiring.contains(id)
+                            && !slot.operation.as_ref().is_some_and(|operation| {
+                                matches!(operation.action, AcpAuthAction::Restart)
+                            })
                             && matches!(slot.lifecycle.state, AcpConnectionState::Stopping)
                         {
                             slot.lifecycle.state = AcpConnectionState::Stopped;

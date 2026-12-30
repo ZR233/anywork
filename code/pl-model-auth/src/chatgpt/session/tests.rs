@@ -3,6 +3,26 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
+#[test]
+fn delegated_credential_preserves_transient_failures_without_claiming_logout() {
+    for error in [ChatGptAuthError::Network, ChatGptAuthError::RequestNotSent] {
+        assert!(matches!(
+            credential_error(error),
+            pl_protocol::PureError::HttpError(_)
+        ));
+    }
+    for error in [
+        ChatGptAuthError::ReauthorizationRequired,
+        ChatGptAuthError::Revoked,
+        ChatGptAuthError::MissingPlanPermission,
+    ] {
+        assert!(matches!(
+            credential_error(error),
+            pl_protocol::PureError::ConfigError(_)
+        ));
+    }
+}
+
 struct Storage {
     record: Mutex<ChatGptCredentialRecord>,
     reads: AtomicUsize,
