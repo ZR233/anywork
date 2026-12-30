@@ -19,7 +19,6 @@ Widget acpWorkActivityComparisonPreview() => _shell(
         hasConversationalContent: true,
         serviceName: '上传重试',
       ),
-      showEmptySessionPrompt: false,
       rows: [
         AcpTimelineMessageRow(_thought('thinking', active: true)),
         _stage('running', [

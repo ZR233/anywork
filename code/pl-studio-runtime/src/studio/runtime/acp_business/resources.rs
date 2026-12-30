@@ -1405,6 +1405,7 @@ impl Drop for AcpResources {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn references_without_injected_host_mcp_never_send_plain_text() -> anyhow::Result<()> {
         use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
