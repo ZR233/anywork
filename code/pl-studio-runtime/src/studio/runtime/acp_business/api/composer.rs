@@ -345,12 +345,26 @@ impl SessionCommandOwner {
                     ensure!(
                         resources.references.get().is_some()
                             && resources.host_mcp_summary().injected,
-                        "Session references require a desktop ACP root with Studio Host MCP enabled"
+                        AcpBusinessFailure {
+                            kind: AcpBusinessFailureKind::Unsupported,
+                            ..projection::preparation(
+                                "Session references require a desktop ACP root with Studio Host MCP enabled"
+                            )
+                        }
                     );
                     self.thread_factory
                         .reference_history()?
                         .freeze_sources(&target.thread_id, true, &ids, operation.cancellation())
-                        .await?
+                        .await
+                        .map_err(|error| {
+                            if operation.cancellation().is_cancelled() {
+                                return projection::failure(sdk::Error::Cancelled);
+                            }
+                            AcpBusinessFailure {
+                                kind: AcpBusinessFailureKind::InvalidOption,
+                                ..projection::preparation(&format!("{error:#}"))
+                            }
+                        })?
                 };
                 let prepared_sources = sources(&operation, &attachments).await?;
                 let facts: Vec<_> = prepared_sources

@@ -1401,6 +1401,47 @@ impl Drop for AcpResources {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn references_without_injected_host_mcp_never_send_plain_text() -> anyhow::Result<()> {
+        use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+        let fixture = Fixture::new("composer-submit").await?;
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let runtime = &fixture.runtime;
+        let resources = runtime
+            .session_commands
+            .domain
+            .table()
+            .get(&crate::SessionId::new(open.target.session_id.clone())?)
+            .context("owner")?
+            .resident_acp(&open.target.thread_id)?
+            .context("resources")?;
+        let injected = &resources.mounted_mcp.get().context("mounted")?.injected;
+        injected.store(false, Ordering::Release);
+        let result = runtime
+            .acp()
+            .submit_composer_request(crate::AcpSubmitComposerRequest {
+                target: open.target,
+                operation_id: "requires-mcp".into(),
+                text: "never send as plain text".into(),
+                attachments: vec![],
+                session_references: vec![crate::SessionReference {
+                    thread_id: "source".into(),
+                    title: "source".into(),
+                    workspace_id: fixture.workspace.id.clone(),
+                }],
+                expected_active_run: None,
+            })
+            .await;
+        injected.store(true, Ordering::Release);
+        let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+        runtime.shutdown_runtime().await?;
+        assert!(!calls.lines().any(|call| call == "session/prompt"));
+        assert!(result.unwrap_err().message.contains("Host MCP"));
+        Ok(())
+    }
+
     #[test]
     fn host_mcp_definition_retains_only_nonempty_sensitive_values() {
         let http = sdk::McpServer::Http(
