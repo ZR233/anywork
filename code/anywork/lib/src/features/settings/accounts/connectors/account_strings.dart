@@ -10,6 +10,7 @@ AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings(
 
 Map<String, String> _accountLabels(AppLocalizations l10n) => {
   'responseIdleTimeoutRange': l10n.accountResponseIdleTimeoutRange,
+  'responseIdleTimeoutHelper': l10n.accountResponseIdleTimeoutHelper,
   'acpInvalidCommand': l10n.acpInvalidCommand,
   'acpInvalidEnvironment': l10n.acpInvalidEnvironment,
   'failed': l10n.acpAuthCommandUnavailable,

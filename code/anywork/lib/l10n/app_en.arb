@@ -2760,6 +2760,14 @@
   "timelineWaitStatusCancelled": "Cancelled",
   "timelineWaitStatusInterrupted": "Stopped",
   "conversationActivityWaitingApi": "Waiting for response",
+  "conversationActivityWaitingDuration": "Waited {duration}",
+  "@conversationActivityWaitingDuration": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
   "conversationActivitySteering": "Resuming with new input",
   "conversationActivityWaitingTools": "Waiting for tools",
   "conversationActivityWaitingMessages": "Waiting for a subagent or new message",
@@ -5256,6 +5264,7 @@
   "accountResponseIdleTimeout": "Response idle timeout (seconds)",
   "accountResponseIdleTimeoutUnit": "s",
   "accountResponseIdleTimeoutRange": "Enter a whole number from 15 to 3600 seconds.",
+  "accountResponseIdleTimeoutHelper": "Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.",
   "acpModelPriceInput": "In",
   "acpModelPriceOutput": "Out",
   "acpModelPricePlanner": "Planner",
