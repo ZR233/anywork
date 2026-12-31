@@ -355,6 +355,14 @@ void main() {
         'acp.connected': 'Connected',
         'acp.cancelled': 'Cancelled',
         'acp': 'ACP',
+        'acpFailureCode.preparationRequired': 'Preparation required',
+        'acpFailureCode.cleanup': 'Cleanup failed',
+        'acpFailureStage.prepare': 'during preparation',
+        'acpFailureStage.cleanup': 'during cleanup',
+        'acpFailureCleanupLocalProcessPipe':
+            'Local ACP process or pipe cleanup failed.',
+        'acpFailureCleanupRemoteProbeClose':
+            'Could not close the remote ACP probe session.',
       }),
     );
     await h.container.pump();
@@ -410,9 +418,37 @@ void main() {
         (_row(h, _alpha).content as AcpAccountRowContent).status,
         'Failed',
       );
-      expect(_row(h, _alpha).operationError, failure.message);
+      expect(_row(h, _alpha).operationError, switch (failure.code) {
+        AcpAuthFailureCodeView.preparationRequired =>
+          'Preparation required (during preparation)',
+        AcpAuthFailureCodeView.cleanup =>
+          'Local ACP process or pipe cleanup failed.',
+        _ => fail('Unexpected typed ACP failure ${failure.code}'),
+      });
       expect(_usage(h, _alpha)!.groups.single.quotas.single.remaining, '40%');
     }
+    const remoteProbeClose = AcpAuthFailureView(
+      code: AcpAuthFailureCodeView.cleanup,
+      stage: AcpAuthStageView.close,
+      message: 'Remote probe close fixture detail',
+      retryable: true,
+    );
+    _auth(
+      h,
+      accounts: [
+        const AcpAuthAccountView(
+          connection: AcpConnectionBlockedState(failure: remoteProbeClose),
+          accountId: 'alpha',
+          connectionRevision: 1,
+          state: AcpUncheckedState(),
+          usage: _quota,
+        ),
+      ],
+    );
+    expect(
+      _row(h, _alpha).operationError,
+      'Could not close the remote ACP probe session.',
+    );
     _auth(
       h,
       accounts: [

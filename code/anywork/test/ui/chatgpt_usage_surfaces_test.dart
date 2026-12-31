@@ -9,6 +9,7 @@ import 'package:anywork/src/features/settings/accounts/state/account_presentatio
         ChatGptConnectionState,
         ChatGptLoginRefreshResult;
 import 'package:anywork/src/features/settings/accounts/widgets/chatgpt_account_recovery.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/chatgpt_connection_labels.dart';
 import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -25,6 +26,29 @@ Widget _host(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('unregistered ChatGPT account label is localized', (
+    tester,
+  ) async {
+    for (final locale in const [Locale('zh'), Locale('en')]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: locale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const SizedBox(),
+        ),
+      );
+      final context = tester.element(find.byType(SizedBox));
+      final l10n = AppLocalizations.of(context);
+      expect(
+        chatGptConnectionLabel(l10n, ChatGptConnectionState.unregistered),
+        locale.languageCode == 'zh'
+            ? '尚未关联 ChatGPT 账号'
+            : 'No ChatGPT account linked',
+      );
+    }
+  });
+
   testWidgets('login check failures do not replace the saved login state', (
     tester,
   ) async {

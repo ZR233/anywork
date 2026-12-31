@@ -15,10 +15,11 @@ import '../state/account_presentations.dart';
 /// Keeping this value Dart-only also makes locale changes independent of form
 /// identity and of the lifetime of the Widget carrying the form.
 final class AccountStrings {
-  const AccountStrings(this.values, {this.retryCount});
-  const AccountStrings.empty() : values = const {}, retryCount = null;
+  const AccountStrings(this.values, {this.retryCount, this.authFailureSummary});
+  const AccountStrings.empty() : this(const {});
   final Map<String, String> values;
   final String Function(int)? retryCount;
+  final String Function(String, String)? authFailureSummary;
   String operator [](String key) => values[key] ?? '';
   String retryValue(int count) => retryCount?.call(count) ?? count.toString();
   String date(int? seconds) => seconds == null || seconds <= 0
@@ -27,6 +28,40 @@ final class AccountStrings {
             .toLocal()
             .toString()
             .substring(0, 16);
+}
+
+String? projectAcpAuthFailure(
+  AcpConnectionStateView? connection,
+  AcpAuthStateView? auth,
+  AccountStrings strings,
+) {
+  final failure = switch ((connection, auth)) {
+    (AcpConnectionBlockedState(:final failure), _) => failure,
+    (_, AcpFailedState(:final failure)) => failure,
+    _ => null,
+  };
+  if (failure == null) return null;
+
+  if (failure.code == AcpAuthFailureCodeView.cleanup) {
+    final message = failure.stage == AcpAuthStageView.close
+        ? strings['acpFailureCleanupRemoteProbeClose']
+        : strings['acpFailureCleanupLocalProcessPipe'];
+    if (message.isNotEmpty) return message;
+  }
+
+  final reason = strings['acpFailureCode.${failure.code.name}'];
+  final stage = strings['acpFailureStage.${failure.stage.name}'];
+  if (reason.isEmpty || stage.isEmpty) {
+    return '${failure.code.name} (${failure.stage.name})';
+  }
+
+  final summary =
+      strings.authFailureSummary?.call(reason, stage) ?? '$reason ($stage)';
+  if (failure.code != AcpAuthFailureCodeView.missingExecutable) {
+    return summary;
+  }
+  final recovery = strings['acpFailureMissingExecutableRecovery'];
+  return recovery.isEmpty ? summary : '$summary $recovery';
 }
 
 /// No rounding, decimal, exponent or sign is accepted for token budgets.

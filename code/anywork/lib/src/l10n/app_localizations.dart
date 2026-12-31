@@ -10803,7 +10803,7 @@ abstract class AppLocalizations {
   /// No description provided for @acpFailureStageInitialize.
   ///
   /// In en, this message translates to:
-  /// **'during initialize'**
+  /// **'during initialization'**
   String get acpFailureStageInitialize;
 
   /// No description provided for @acpFailureStageAuthenticate.
@@ -10829,6 +10829,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'during cleanup'**
   String get acpFailureStageCleanup;
+
+  /// No description provided for @acpFailureMissingExecutableRecovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the configured executable path.'**
+  String get acpFailureMissingExecutableRecovery;
+
+  /// No description provided for @acpFailureCleanupRemoteProbeClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not close the remote ACP probe session.'**
+  String get acpFailureCleanupRemoteProbeClose;
+
+  /// No description provided for @acpFailureCleanupLocalProcessPipe.
+  ///
+  /// In en, this message translates to:
+  /// **'Local ACP process or pipe cleanup failed.'**
+  String get acpFailureCleanupLocalProcessPipe;
 
   /// No description provided for @studioFailureCodeNotInitialized.
   ///
@@ -12381,7 +12399,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptNotConnected.
   ///
   /// In en, this message translates to:
-  /// **'Not registered'**
+  /// **'No ChatGPT account linked'**
   String get accountsChatGptNotConnected;
 
   /// No description provided for @accountsChatGptPreparing.
