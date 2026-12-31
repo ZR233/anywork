@@ -75,6 +75,114 @@ async fn siwc_ws_reuses_exact_prefix_and_recovers_only_an_explicit_expired_id() 
 }
 
 #[tokio::test]
+async fn siwc_ws_renews_between_requests_without_interrupting_the_active_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let session = ModelSession::default();
+    let client = async {
+        let context = scoped(&session, "same-scope");
+        let mut request = prompt();
+        for turn in 0..4 {
+            if turn == 1 {
+                advance_connection_age(55 * 60 - 2).await;
+            }
+            let response = runtime
+                .complete(request.clone(), context.clone())
+                .await
+                .unwrap();
+            assert_eq!(response.settlements.len(), 1);
+            request.input.push(request.input[0].clone());
+        }
+        let stats = session.orchestration_snapshot();
+        assert_eq!(stats.continuation_attempts, 2);
+        assert_eq!(stats.continuation_used, 2);
+        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+        session.close().await.unwrap();
+    };
+    let server = async {
+        let (mut old, affinity, trace) = upgrade(&listener, "synthetic-access").await;
+        let first = receive(&mut old).await;
+        assert_full(&first);
+        send(&mut old, empty_completion("first")).await;
+        assert_eq!(receive(&mut old).await["previous_response_id"], "first");
+        // Cross the renewal threshold while a response is still pending.
+        advance_connection_age(2).await;
+        send(&mut old, empty_completion("second")).await;
+        assert!(matches!(
+            old.next().await,
+            None | Some(Err(_) | Ok(Message::Close(_)))
+        ));
+        let (mut new, next_affinity, next_trace) = upgrade(&listener, "synthetic-access").await;
+        assert_eq!(affinity, next_affinity);
+        assert_ne!(trace, next_trace);
+        let full = receive(&mut new).await;
+        assert_full(&full);
+        assert_eq!(input_len(&full), input_len(&first) + 2);
+        send(&mut new, empty_completion("third")).await;
+        let incremental = receive(&mut new).await;
+        assert_eq!(incremental["previous_response_id"], "third");
+        assert_eq!(input_len(&incremental), 1);
+        send(&mut new, empty_completion("fourth")).await;
+    };
+    tokio::time::timeout(Duration::from_secs(55 * 60 + 8), async {
+        tokio::join!(client, server);
+    })
+    .await
+    .expect("connection renewal stalled");
+}
+
+#[tokio::test]
+async fn siwc_ws_idle_hour_close_starts_a_fresh_connection_without_replaying() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let session = ModelSession::default();
+    let context = scoped(&session, "same-scope");
+    let first = async {
+        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+        let request = receive(&mut socket).await;
+        send(&mut socket, empty_completion("expired")).await;
+        (socket, input_len(&request))
+    };
+    let (response, (mut old, count)) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(runtime.complete(prompt(), context.clone()), first)
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().settlements.len(), 1);
+    advance_connection_age(60 * 60).await;
+    old.close(Some(CloseFrame {
+        code: CloseCode::Normal,
+        reason: "expired".into(),
+    }))
+    .await
+    .unwrap();
+
+    let client = async {
+        let second = runtime.complete(follow_up(), context).await.unwrap();
+        assert_eq!(second.settlements.len(), 1);
+        assert_eq!(session.orchestration_snapshot().continuation_attempts, 0);
+        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+        session.close().await.unwrap();
+    };
+    let server = async {
+        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+        let request = receive(&mut socket).await;
+        assert_full(&request);
+        assert_eq!(input_len(&request), count + 1);
+        send(&mut socket, empty_completion("new")).await;
+    };
+    bounded(client, server).await;
+}
+
+async fn advance_connection_age(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
 async fn siwc_ws_continues_after_bound_reasoning_with_output_status() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, runtime) = ws_fixture(&listener);

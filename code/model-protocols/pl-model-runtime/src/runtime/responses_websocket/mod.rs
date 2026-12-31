@@ -27,7 +27,8 @@ use crate::runtime::invocation::AttemptDispatch;
 use crate::runtime::openai::sent_model_from_wire_body;
 use crate::runtime::openai::sse::SseStreamEvent;
 use crate::runtime::session::{
-    ResponsesWebSocketConnection, ResponsesWebSocketSession, SubscriptionConnectionAuth,
+    ActiveResponsesConnection, ResponsesContinuation, ResponsesWebSocketConnection,
+    ResponsesWebSocketSession, SubscriptionConnectionAuth,
 };
 use crate::runtime::transport_policy::{
     RESPONSES_WEBSOCKET_CONNECT_TIMEOUT, RESPONSES_WEBSOCKET_SEND_TIMEOUT,
@@ -143,13 +144,9 @@ pub(super) async fn stream_responses(
         diagnostics: diagnostics.clone(),
         is_subscription,
     };
-    if state.guard.connection_key.as_ref() != Some(&connection_key)
-        || state.guard.subscription_auth != subscription_auth
-        || state
-            .guard
-            .connection
-            .as_ref()
-            .is_none_or(|connection| connection.is_closed())
+    if !state
+        .guard
+        .can_reuse(&connection_key, subscription_auth.as_ref())
     {
         state.guard.invalidate();
         state.guard.reap_retired().await?;
@@ -162,22 +159,24 @@ pub(super) async fn stream_responses(
             admit()?;
         }
         dispatch.submission.connecting();
-        state.guard.connection = Some(
-            connect(
-                request,
-                #[cfg(test)]
-                fixture_origin,
-                ErrorPolicyBinding {
-                    policy: error_policy,
-                    wire_api: crate::protocol::WireApi::Responses,
-                    endpoint: Some(endpoint),
-                },
-                &diagnostics,
-            )
-            .await?,
-        );
-        state.guard.connection_key = Some(connection_key);
-        state.guard.subscription_auth = subscription_auth;
+        let socket = connect(
+            request,
+            #[cfg(test)]
+            fixture_origin,
+            ErrorPolicyBinding {
+                policy: error_policy,
+                wire_api: crate::protocol::WireApi::Responses,
+                endpoint: Some(endpoint),
+            },
+            &diagnostics,
+        )
+        .await?;
+        state.guard.active = Some(ActiveResponsesConnection {
+            key: connection_key,
+            subscription_auth,
+            socket,
+            continuation: None,
+        });
     }
 
     let body = &state.full_request;
@@ -482,14 +481,16 @@ fn incremental_request(
     session: &ResponsesWebSocketSession,
     current: &Map<String, Value>,
 ) -> std::result::Result<Map<String, Value>, IncrementalRequestFallbackReason> {
-    let previous = session
-        .last_request
+    let active = session
+        .active
         .as_ref()
         .ok_or(IncrementalRequestFallbackReason::MissingPreviousRequest)?;
-    let response_id = session
-        .last_response_id
-        .as_deref()
-        .ok_or(IncrementalRequestFallbackReason::MissingPreviousResponseId)?;
+    let continuation = active
+        .continuation
+        .as_ref()
+        .ok_or(IncrementalRequestFallbackReason::MissingPreviousRequest)?;
+    let previous = &continuation.request;
+    let response_id = &continuation.response_id;
     let mut incremental = request_properties(current);
     if request_properties(previous) != incremental {
         return Err(IncrementalRequestFallbackReason::RequestPropertiesChanged);
@@ -505,12 +506,12 @@ fn incremental_request(
     // Compare the two borrowed slices without cloning prior turns or media.
     let Some(suffix) = current_items
         .strip_prefix(previous_items.as_slice())
-        .and_then(|rest| rest.strip_prefix(session.last_response_items.as_slice()))
+        .and_then(|rest| rest.strip_prefix(continuation.items.as_slice()))
     else {
-        let previous_prefix_items = previous_items.len() + session.last_response_items.len();
+        let previous_prefix_items = previous_items.len() + continuation.items.len();
         let first_differing_index = previous_items
             .iter()
-            .chain(&session.last_response_items)
+            .chain(&continuation.items)
             .zip(current_items)
             .position(|(previous, current)| previous != current)
             .unwrap_or_else(|| previous_prefix_items.min(current_items.len()));
@@ -519,7 +520,7 @@ fn incremental_request(
             first_differing_index,
         });
     };
-    if session.subscription_auth.is_some() && suffix.is_empty() {
+    if active.subscription_auth.is_some() && suffix.is_empty() {
         return Err(IncrementalRequestFallbackReason::NoNewInput);
     }
     incremental.insert("input".to_string(), Value::Array(suffix.to_vec()));
@@ -533,7 +534,6 @@ fn incremental_request(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IncrementalRequestFallbackReason {
     MissingPreviousRequest,
-    MissingPreviousResponseId,
     RequestPropertiesChanged,
     PreviousInputNotArray,
     CurrentInputNotArray,
@@ -548,7 +548,6 @@ impl IncrementalRequestFallbackReason {
     const fn as_str(self) -> &'static str {
         match self {
             Self::MissingPreviousRequest => "missingPreviousRequest",
-            Self::MissingPreviousResponseId => "missingPreviousResponseId",
             Self::RequestPropertiesChanged => "requestPropertiesChanged",
             Self::PreviousInputNotArray => "previousInputNotArray",
             Self::CurrentInputNotArray => "currentInputNotArray",
@@ -600,10 +599,7 @@ async fn send_request(
     admission: Option<super::ModelRequestAdmission>,
     is_subscription: bool,
 ) -> Result<()> {
-    let connection = session
-        .connection
-        .as_mut()
-        .ok_or_else(|| connection_error("connection is unavailable"))?;
+    let connection = &mut active_connection(session)?.socket;
     if cancellation.is_cancelled() {
         return Err(PureError::LlmError(
             "model invocation cancelled before WebSocket send".into(),
@@ -651,14 +647,7 @@ struct WebSocketEventState {
 impl WebSocketEventState {
     async fn next_event(&mut self) -> Result<RawSseFrame> {
         loop {
-            let next = {
-                let connection = self
-                    .guard
-                    .connection
-                    .as_mut()
-                    .ok_or_else(|| connection_error("connection is unavailable"))?;
-                connection.next().await
-            };
+            let next = active_connection(&mut self.guard)?.socket.next().await;
             let (message, observed_at) = match next {
                 Some(Ok(message)) => message,
                 Some(Err(error)) => return Err(self.invalidate_with_connection_error(error)),
@@ -749,6 +738,19 @@ impl WebSocketEventState {
         error
     }
 
+    fn finish_completed_response(&mut self) -> Result<()> {
+        let ResponsesStreamState::Completed(completed) = &self.state else {
+            return Ok(());
+        };
+        let event = completed.as_ref().clone();
+        self.commit_completed_response(&event)?;
+        if self.used_continuation {
+            self.model_session.record_continuation_used();
+        }
+        self.state = ResponsesStreamState::Closed;
+        Ok(())
+    }
+
     fn commit_completed_response(&mut self, event: &SseStreamEvent) -> Result<()> {
         let response = event.response.as_ref();
         let response_id = response
@@ -770,38 +772,32 @@ impl WebSocketEventState {
             || response
                 .and_then(|response| response.get("output"))
                 .is_some_and(Value::is_array);
-        if let Some(response_id) = response_id.filter(|_| complete_output) {
-            self.guard.last_request = Some(std::mem::take(&mut self.full_request));
-            self.guard.last_response_id = Some(response_id);
-            self.guard.last_response_items = response_items
-                .into_iter()
-                .map(|item| {
-                    pl_model_openai_wire::openai::project_responses_history_item(
-                        item,
-                        self.is_subscription,
-                    )
-                })
-                .collect();
-        } else {
-            self.guard.last_request = None;
-            self.guard.last_response_id = None;
-            self.guard.last_response_items.clear();
-        }
+        active_connection(&mut self.guard)?.continuation = response_id
+            .filter(|_| complete_output)
+            .map(|response_id| ResponsesContinuation {
+                request: std::mem::take(&mut self.full_request),
+                response_id,
+                items: response_items
+                    .into_iter()
+                    .map(|item| {
+                        pl_model_openai_wire::openai::project_responses_history_item(
+                            item,
+                            self.is_subscription,
+                        )
+                    })
+                    .collect(),
+            });
         Ok(())
     }
+}
 
-    fn finish_completed_response(&mut self) -> Result<()> {
-        let ResponsesStreamState::Completed(completed) = &self.state else {
-            return Ok(());
-        };
-        let event = completed.as_ref().clone();
-        self.commit_completed_response(&event)?;
-        if self.used_continuation {
-            self.model_session.record_continuation_used();
-        }
-        self.state = ResponsesStreamState::Closed;
-        Ok(())
-    }
+fn active_connection(
+    session: &mut ResponsesWebSocketSession,
+) -> Result<&mut ActiveResponsesConnection> {
+    session
+        .active
+        .as_mut()
+        .ok_or_else(|| connection_error("connection is unavailable"))
 }
 
 impl Drop for WebSocketEventState {
