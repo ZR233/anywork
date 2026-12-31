@@ -185,7 +185,7 @@ impl StreamAttemptExecution<'_> {
                     is_compaction,
                 );
                 let on_stream_end = || inference_timer.mark_terminal();
-                let result = crate::stream::collect_completion_event_stream_with_idle_timeout(
+                let result = crate::stream::collect_completion_event_stream(
                     tracked_stream,
                     StreamCollectContext {
                         observer: context.observer.as_ref(),
@@ -208,7 +208,6 @@ impl StreamAttemptExecution<'_> {
                             .as_ref()
                             .map_or(0, |p| p.latest().observation().generation),
                     },
-                    opened.idle_timeout,
                     Some(accumulator),
                     current.as_deref_mut(),
                 )

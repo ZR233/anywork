@@ -141,7 +141,6 @@ impl Connection<'_> {
                 progress,
             ),
             sent_model: self.prepared.sent_model,
-            idle_timeout: None,
         })
     }
 
@@ -289,7 +288,6 @@ impl Connection<'_> {
         Ok(OpenedCompletionStream {
             events: opened.events,
             sent_model: opened.sent_model,
-            idle_timeout: None,
         })
     }
 }

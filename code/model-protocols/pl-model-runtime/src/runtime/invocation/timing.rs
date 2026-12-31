@@ -200,8 +200,7 @@ mod tests {
     async fn non_event_stream_end_preserves_content_timing_and_freezes_once() {
         use crate::completion::ModelTextChannel;
         use crate::stream::{
-            CompletionEventStream, StreamCollectContext,
-            collect_completion_event_stream_with_idle_timeout,
+            CompletionEventStream, StreamCollectContext, collect_completion_event_stream,
         };
         use pl_protocol::PureError;
         use tokio_util::sync::CancellationToken;
@@ -215,6 +214,22 @@ mod tests {
                 })
                 .boxed(),
                 "eof" => stream::empty().boxed(),
+                "timeout" => stream::once(async {
+                    let mut timeout = crate::stream::progress::ProgressTimeout::start(Some(
+                        Duration::from_millis(1),
+                    ));
+                    timeout.observe(&[ModelStreamEvent::text_delta(
+                        "text".into(),
+                        ModelTextChannel::Final,
+                        "observed content".into(),
+                        None,
+                    )]);
+                    match timeout.next(&mut stream::pending().boxed()).await {
+                        Some(Err(error)) => Err(error),
+                        _ => panic!("pending provider did not time out"),
+                    }
+                })
+                .boxed(),
                 _ => stream::pending().boxed(),
             };
             let events = stream::iter([
@@ -245,7 +260,7 @@ mod tests {
             })
             .boxed();
             let on_stream_end = || timer.mark_terminal();
-            let failure = collect_completion_event_stream_with_idle_timeout(
+            let failure = collect_completion_event_stream(
                 events,
                 StreamCollectContext {
                     observer: None,
@@ -258,7 +273,6 @@ mod tests {
                     generation: 0,
                     pending_reconnect: None,
                 },
-                Some(Duration::from_millis(1)),
                 None,
                 None,
             )
@@ -607,9 +621,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn terminal_collection_sees_the_already_frozen_response_time() {
-        use crate::stream::{
-            StreamCollectContext, collect_completion_event_stream_with_idle_timeout,
-        };
+        use crate::stream::{StreamCollectContext, collect_completion_event_stream};
         use std::sync::Mutex;
 
         let timer = InferenceTimer::start();
@@ -638,7 +650,7 @@ mod tests {
             observations.lock().unwrap().push(timer.finish());
             timer.mark_terminal();
         };
-        let result = collect_completion_event_stream_with_idle_timeout(
+        let result = collect_completion_event_stream(
             events,
             StreamCollectContext {
                 observer: None,
@@ -650,7 +662,6 @@ mod tests {
                 generation: 0,
                 pending_reconnect: None,
             },
-            None,
             None,
             None,
         )

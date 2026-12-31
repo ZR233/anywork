@@ -208,11 +208,8 @@ async fn all_accounts_response_timeouts_share_a_single_retry_across_http_phases(
     for subscription in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_temp, mut runtime) = wire_fixture(subscription, &listener);
-        runtime.http_client =
-            crate::runtime::client::inference_http_client(Duration::from_millis(250))
-                .no_proxy()
-                .build()
-                .unwrap();
+        runtime.response_idle_timeout = Some(Duration::from_millis(250));
+        runtime.http_client = super::mock_client(None);
         let session = ModelSession::default();
         let client = async {
             let failed = runtime
@@ -261,10 +258,8 @@ async fn all_accounts_response_timeouts_share_a_single_retry_across_http_phases(
 async fn siwc_http_response_timeout_can_recover_plain_generation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, mut runtime) = wire_fixture(true, &listener);
-    runtime.http_client = crate::runtime::client::inference_http_client(Duration::from_millis(250))
-        .no_proxy()
-        .build()
-        .unwrap();
+    runtime.response_idle_timeout = Some(Duration::from_millis(250));
+    runtime.http_client = super::mock_client(None);
     let client = async {
         let response = runtime
             .complete(prompt(), ModelInvocationContext::default())
@@ -288,7 +283,7 @@ async fn siwc_http_response_timeout_can_recover_plain_generation() {
 async fn siwc_ws_timeout_and_disconnect_share_the_ambiguous_replay_allowance() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, mut runtime) = ws_fixture(&listener);
-    runtime.response_idle_timeout = Duration::from_millis(250);
+    runtime.response_idle_timeout = Some(Duration::from_millis(250));
     let session = ModelSession::default();
     let client = async {
         let failed = runtime
@@ -320,11 +315,8 @@ async fn response_timeout_allowance_survives_context_compaction() {
     for subscription in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_temp, mut runtime) = wire_fixture(subscription, &listener);
-        runtime.http_client =
-            crate::runtime::client::inference_http_client(Duration::from_millis(250))
-                .no_proxy()
-                .build()
-                .unwrap();
+        runtime.response_idle_timeout = Some(Duration::from_millis(250));
+        runtime.http_client = super::mock_client(None);
         let session = ModelSession::default();
         let ready = tokio::sync::Notify::new();
         let client = async {
@@ -356,6 +348,7 @@ async fn response_timeout_allowance_survives_context_compaction() {
             );
             assert!(copied.is_consumed());
             assert_eq!(report.retry, Some(2));
+            assert_eq!(report.retry_limit(), Some(2));
             assert_eq!(
                 report.stop,
                 Some(crate::runtime::ModelRecoveryStopReason::BudgetExhausted)
@@ -384,11 +377,8 @@ async fn response_timeout_does_not_add_to_five_shared_retries() {
     for subscription in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_temp, mut runtime) = wire_fixture(subscription, &listener);
-        runtime.http_client =
-            crate::runtime::client::inference_http_client(Duration::from_millis(250))
-                .no_proxy()
-                .build()
-                .unwrap();
+        runtime.response_idle_timeout = Some(Duration::from_millis(250));
+        runtime.http_client = super::mock_client(None);
         let ready = tokio::sync::Notify::new();
         let client = async {
             let mut report = crate::runtime::invocation::InvocationReport::default();
@@ -428,10 +418,8 @@ async fn response_timeout_does_not_add_to_five_shared_retries() {
 async fn siwc_native_compaction_timeout_never_replays_an_unknown_checkpoint() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, mut runtime) = wire_fixture(true, &listener);
-    runtime.http_client = crate::runtime::client::inference_http_client(Duration::from_millis(250))
-        .no_proxy()
-        .build()
-        .unwrap();
+    runtime.response_idle_timeout = Some(Duration::from_millis(250));
+    runtime.http_client = super::mock_client(None);
     let ready = tokio::sync::Notify::new();
     let client = async {
         let failure = runtime
@@ -476,6 +464,7 @@ async fn siwc_uncertain_replay_allowance_survives_context_compaction() {
             .unwrap_err();
         assert_eq!(failure.settlements.len(), 1);
         assert_eq!(report.retry, Some(2));
+        assert_eq!(report.retry_limit(), Some(2));
         assert_eq!(
             report.stop,
             Some(crate::runtime::ModelRecoveryStopReason::BudgetExhausted)

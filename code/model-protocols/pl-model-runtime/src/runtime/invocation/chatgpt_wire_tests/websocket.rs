@@ -178,7 +178,12 @@ async fn siwc_ws_reset_during_incremental_request_replays_full_input_once() {
             receipts[0].logical_request_id,
             receipts[1].logical_request_id
         );
-        assert_ne!(receipts[0].attempt_id, receipts[1].attempt_id);
+        assert_eq!(receipts[0].attempt_id, receipts[1].attempt_id);
+        assert_eq!((receipts[0].generation, receipts[1].generation), (0, 1));
+        assert_ne!(
+            receipts[0].billing.inference_id,
+            receipts[1].billing.inference_id
+        );
         let failure = receipts[0].provider_failure.as_ref().unwrap();
         assert_eq!(failure.kind, ProviderFailureKind::Transport);
         assert_eq!(failure.context.stage, ProviderFailureStage::Stream);

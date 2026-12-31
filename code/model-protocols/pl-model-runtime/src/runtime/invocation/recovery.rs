@@ -33,6 +33,20 @@ pub(crate) struct InvocationReport {
     pub(crate) usage_is_terminal: bool,
 }
 
+impl InvocationReport {
+    pub(crate) fn retry_limit(&self) -> Option<u32> {
+        // A timeout or uncertain delivery can exhaust its allowance before
+        // reaching the shared ceiling. Report the effective cap at that point.
+        self.retry.map(|retry| {
+            if self.stop == Some(ModelRecoveryStopReason::BudgetExhausted) {
+                retry
+            } else {
+                MODEL_MAX_RETRIES
+            }
+        })
+    }
+}
+
 struct PendingReconnect {
     incident_id: u32,
     disconnected_at: std::time::Instant,
@@ -546,7 +560,7 @@ impl<'a> Invocation<'a> {
         self.retry += 1;
         self.response_timeout_retried |= response_timeout;
         self.uncertain_replay_used |= uncertain_replay;
-        let plan = self.plan_retry(&error, transport, preparation_failed, can_fallback);
+        let plan = self.plan_retry(&error, transport, response_timeout, can_fallback);
         self.retry_after(error, transport, preparation_failed, plan)
             .await
     }
@@ -555,7 +569,7 @@ impl<'a> Invocation<'a> {
         &mut self,
         error: &CompletionFailure,
         transport: ConnectionMode,
-        preparation_failed: bool,
+        response_timeout: bool,
         can_fallback: bool,
     ) -> RetryPlan {
         let failure = error
@@ -567,10 +581,6 @@ impl<'a> Invocation<'a> {
         let logical_id = self.logical_id;
         let now = Instant::now();
         let frame_fallback = can_fallback && is_frame_fault(failure);
-        let timeout_failure = !preparation_failed
-            && (failure.context.stage == ProviderFailureStage::Stream
-                || transport == ConnectionMode::Http)
-            && is_timeout_failure(failure);
         let deadline = failure
             .retry_deadline()
             .map(Instant::from_std)
@@ -578,7 +588,7 @@ impl<'a> Invocation<'a> {
                 if frame_fallback {
                     now
                 } else {
-                    now + model_request_retry_delay(retry, logical_id, timeout_failure)
+                    now + model_request_retry_delay(retry, logical_id, response_timeout)
                 }
             });
         let is_connection_failure = failure.kind == ProviderFailureKind::Transport;
