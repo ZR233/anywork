@@ -18941,6 +18941,84 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Next check {time}'**
   String accountsQuotaNextCheck(String time);
+
+  /// No description provided for @acpAccountConnectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection & sign-in'**
+  String get acpAccountConnectionTitle;
+
+  /// No description provided for @acpAccountRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart and retry'**
+  String get acpAccountRestart;
+
+  /// No description provided for @acpAccountRestarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Restarting connection…'**
+  String get acpAccountRestarting;
+
+  /// No description provided for @acpAccountRestartBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart did not run: the connection was in use or closing. Finish the active work or wait for it to close, then retry. No conversation was interrupted.'**
+  String get acpAccountRestartBusy;
+
+  /// No description provided for @accountsChatGptRefreshLogin.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh login status'**
+  String get accountsChatGptRefreshLogin;
+
+  /// No description provided for @accountsChatGptRefreshingLogin.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking login status…'**
+  String get accountsChatGptRefreshingLogin;
+
+  /// No description provided for @accountsChatGptLoginRefreshed.
+  ///
+  /// In en, this message translates to:
+  /// **'Online login check succeeded'**
+  String get accountsChatGptLoginRefreshed;
+
+  /// No description provided for @accountsChatGptRefreshUnauthorized.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT did not authorize the online check. Refresh again to retry.'**
+  String get accountsChatGptRefreshUnauthorized;
+
+  /// No description provided for @accountsChatGptRefreshForbidden.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT denied access. Check this account’s permissions or subscription, then retry.'**
+  String get accountsChatGptRefreshForbidden;
+
+  /// No description provided for @accountsChatGptRefreshUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify the result of this online check. Refresh again to retry.'**
+  String get accountsChatGptRefreshUnknown;
+
+  /// No description provided for @accountsChatGptRefreshNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not reach ChatGPT. Check your network, then retry.'**
+  String get accountsChatGptRefreshNetwork;
+
+  /// No description provided for @accountsChatGptSignInAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in again'**
+  String get accountsChatGptSignInAgain;
+
+  /// No description provided for @accountsUsageAttemptFailedAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed at {time}'**
+  String accountsUsageAttemptFailedAt(String time);
 }
 
 class _AppLocalizationsDelegate

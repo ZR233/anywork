@@ -143,12 +143,8 @@ impl AcpAgentStrategy {
         }
     }
 
-    pub(super) fn supports_usage(self) -> bool {
-        matches!(self, Self::Antigravity | Self::AgyCli)
-    }
-
     pub(super) fn action(self, action: &AcpAuthAction) -> Option<pl_acp::auth::AuthAction> {
-        match (self, action) {
+        match (self, self.operation_action(action)) {
             (_, AcpAuthAction::Check) => Some(pl_acp::auth::AuthAction::Check),
             (Self::Antigravity, AcpAuthAction::QueryUsage) => Some(
                 pl_acp::auth::AuthAction::Probe(pl_acp::auth::ProbeRequest {
@@ -159,7 +155,21 @@ impl AcpAgentStrategy {
             ),
             (Self::AgyCli, AcpAuthAction::QueryUsage) => Some(pl_acp::auth::AuthAction::Check),
             (Self::Generic, AcpAuthAction::QueryUsage) => None,
+            (_, AcpAuthAction::Restart) => unreachable!("Restart is normalized above"),
         }
+    }
+
+    /// Preserve Restart in the owner identity, but execute exactly one ordinary strategy flow.
+    pub(super) fn operation_action(self, action: &AcpAuthAction) -> AcpAuthAction {
+        match action {
+            AcpAuthAction::Restart if self.supports_usage() => AcpAuthAction::QueryUsage,
+            AcpAuthAction::Restart => AcpAuthAction::Check,
+            action => action.clone(),
+        }
+    }
+
+    pub(super) fn supports_usage(self) -> bool {
+        matches!(self, Self::Antigravity | Self::AgyCli)
     }
 
     pub(super) fn report(self, report: pl_acp::auth::ProbeReport) -> Option<ParsedUsageReport> {

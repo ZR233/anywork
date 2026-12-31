@@ -5,14 +5,22 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../shared/widgets/account_brand.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
+import 'account_menu_button.dart';
 import 'account_quota_display.dart';
 import 'account_quota_restrictions.dart';
 import 'account_row_helpers.dart';
-import 'account_sections.dart' show AccountInlineError;
+import 'account_sections.dart'
+    show
+        AccountActionLayout,
+        AccountInlineError,
+        accountActionButtonStyle,
+        accountToolbarIconStyle;
 import 'account_usage_refresh_frame.dart';
 import 'account_usage_view.dart'
     show AccountBillingBadge, AccountStatusLabelLayout;
+import 'acp_account_panel.dart';
 import 'acp_upgrade_banner.dart';
+import 'chatgpt_account_recovery.dart';
 
 /// Right-hand inspector sharing the exact same [AccountRowPresentation] owner
 /// as the table row. Never creates a second observation or initial refresh.
@@ -27,6 +35,11 @@ class AccountsInspectorPanel extends StatelessWidget {
     required this.onAction,
     this.onEnabledChanged,
     this.onOpenDetails,
+    this.acp,
+    this.chatGptCatalog,
+    this.onAcpAction,
+    this.onLoginMethodChanged,
+    this.onRefreshChatGptLogin,
     this.horizontalPadding = 22,
     super.key,
   });
@@ -41,6 +54,11 @@ class AccountsInspectorPanel extends StatelessWidget {
   final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback? onOpenDetails;
   final double horizontalPadding;
+  final AcpAccountPresentation? acp;
+  final AccountCatalogPresentation? chatGptCatalog;
+  final ValueChanged<AcpAccountAction>? onAcpAction;
+  final ValueChanged<String>? onLoginMethodChanged;
+  final VoidCallback? onRefreshChatGptLogin;
 
   @override
   Widget build(BuildContext context) {
@@ -49,10 +67,22 @@ class AccountsInspectorPanel extends StatelessWidget {
     final caps = accountRowCapabilities(value, onEnabledChanged);
     final restrictions = accountRowRestrictions(value);
     final refreshing = accountRowRefreshing(value);
-    final updatedLabel = accountRowUpdatedLabel(value);
-    final acp = value.content is AcpAccountRowContent
+    final updatedLabel = switch (value.content) {
+      AcpAccountRowContent(usage: AcpUsagePresentation(failed: true)) => null,
+      _ => accountRowUpdatedLabel(value),
+    };
+    final upgradeRow = value.content is AcpAccountRowContent
         ? value.content as AcpAccountRowContent
         : null;
+    final chatGpt = switch (value.content) {
+      NativeAccountRowContent(:final chatGptConnection) => chatGptConnection,
+      _ => null,
+    };
+    final upgrade = upgradeRow?.upgrade;
+    final restart =
+        acp?.availableActions.contains(AcpAccountAction.restart) == true &&
+        acp?.primaryAction != AcpAccountAction.restart &&
+        onAcpAction != null;
     final isMeteredBalance = switch (value.content) {
       NativeAccountRowContent(:final usage) =>
         usage.balances.isNotEmpty && usage.quotas.isEmpty,
@@ -60,8 +90,7 @@ class AccountsInspectorPanel extends StatelessWidget {
     };
     final showUsageSection = switch (value.content) {
       NativeAccountRowContent(:final usage) =>
-        caps.canManageChatGptUsage ||
-            usage.phase != AccountQueryPhase.unsupported ||
+        usage.phase != AccountQueryPhase.unsupported ||
             usage.balances.isNotEmpty ||
             usage.quotas.isNotEmpty ||
             usage.error != null,
@@ -75,12 +104,6 @@ class AccountsInspectorPanel extends StatelessWidget {
                     usage.lastSuccessfulUsage != null ||
                     usage.status != null)),
     };
-    final showActions =
-        onOpenDetails != null ||
-        caps.canSetDefault ||
-        caps.canToggle ||
-        caps.canCheckUpdate ||
-        caps.canDelete;
 
     return Semantics(
       container: true,
@@ -111,13 +134,51 @@ class AccountsInspectorPanel extends StatelessWidget {
                 children: [
                   _InspectorProfile(
                     value: value,
-                    onEdit: caps.canEdit
-                        ? () => onAction(AccountRowAction.edit)
-                        : null,
+                    showConnection:
+                        value.enabled == false ||
+                        (chatGpt == null && acp == null),
+                    actions: _InspectorActions(
+                      value: value,
+                      caps: caps,
+                      onAction: onAction,
+                      onEnabledChanged: onEnabledChanged,
+                      onOpenDetails: onOpenDetails,
+                      onRestart: restart
+                          ? () => onAcpAction!(AcpAccountAction.restart)
+                          : null,
+                    ),
                   ),
-                  const SizedBox(height: 18),
+                  if (acp case final connection? when onAcpAction != null) ...[
+                    const SizedBox(height: 12),
+                    AcpAccountPanel(
+                      value: connection,
+                      onAction: onAcpAction!,
+                      onLoginMethodChanged: onLoginMethodChanged ?? (_) {},
+                      showMaintenance: false,
+                      omitQueryUsageAction: true,
+                      showSecondaryRestart: false,
+                    ),
+                  ],
+                  if (chatGpt != null) ...[
+                    const SizedBox(height: 12),
+                    ChatGptAccountRecovery(
+                      connection: chatGpt,
+                      catalog:
+                          chatGptCatalog ?? const AccountCatalogPresentation(),
+                      enabled: value.enabled != false,
+                      onRefresh: onRefreshChatGptLogin,
+                      onSignIn: caps.canEdit
+                          ? () => onAction(AccountRowAction.edit)
+                          : null,
+                      onManageUsage: caps.canManageChatGptUsage
+                          ? () => onAction(AccountRowAction.manageChatGptUsage)
+                          : null,
+                    ),
+                  ],
+                  const SizedBox(height: 14),
                   Divider(height: 1, color: scheme.outlineVariant),
-                  if (value.operationError case final error?) ...[
+                  if (value.operationError case final error?
+                      when error != acp?.error) ...[
                     const SizedBox(height: 14),
                     AccountInlineError(message: error, callout: true),
                   ],
@@ -125,43 +186,12 @@ class AccountsInspectorPanel extends StatelessWidget {
                     const SizedBox(height: 14),
                     AccountQuotaRestrictionsCallout(restrictions: restrictions),
                   ],
-                  if (accountShowUpgradeBanner(acp?.upgrade) &&
-                      acp?.upgrade != null) ...[
-                    const SizedBox(height: 14),
-                    AcpUpgradeBanner(
-                      upgrade: acp!.upgrade!,
-                      compact: true,
-                      upgradeButtonKey: ValueKey<String>(
-                        AccountViewKeyValues.inspectorUpgrade(
-                          value.key.kind.name,
-                          value.key.id,
-                        ),
-                      ),
-                      cancelButtonKey: ValueKey<String>(
-                        AccountViewKeyValues.inspectorCancelUpgrade(
-                          value.key.kind.name,
-                          value.key.id,
-                        ),
-                      ),
-                      checkButtonKey: ValueKey<String>(
-                        AccountViewKeyValues.inspectorCheckUpdate(
-                          value.key.kind.name,
-                          value.key.id,
-                        ),
-                      ),
-                      onUpgrade: () => onAction(AccountRowAction.upgrade),
-                      onCancel: () => onAction(AccountRowAction.cancelUpgrade),
-                      onCheckUpdate: () =>
-                          onAction(AccountRowAction.checkUpdate),
-                    ),
-                  ],
                   if (showUsageSection) ...[
                     const SizedBox(height: 18),
                     _InspectorUsageSection(
                       value: value,
                       isMeteredBalance: isMeteredBalance,
                       canRefresh: caps.canRefresh,
-                      canManageChatGptUsage: caps.canManageChatGptUsage,
                       refreshing: refreshing,
                       onAction: onAction,
                     ),
@@ -192,16 +222,33 @@ class AccountsInspectorPanel extends StatelessWidget {
                       ],
                     ),
                   ],
-                  if (showActions) ...[
-                    const SizedBox(height: 20),
-                    Divider(height: 1, color: scheme.outlineVariant),
+                  if (accountShowUpgradeBanner(upgrade) && upgrade != null) ...[
                     const SizedBox(height: 14),
-                    _InspectorActions(
-                      value: value,
-                      caps: caps,
-                      onAction: onAction,
-                      onEnabledChanged: onEnabledChanged,
-                      onOpenDetails: onOpenDetails,
+                    AcpUpgradeBanner(
+                      upgrade: upgrade,
+                      compact: true,
+                      upgradeButtonKey: ValueKey<String>(
+                        AccountViewKeyValues.inspectorUpgrade(
+                          value.key.kind.name,
+                          value.key.id,
+                        ),
+                      ),
+                      cancelButtonKey: ValueKey<String>(
+                        AccountViewKeyValues.inspectorCancelUpgrade(
+                          value.key.kind.name,
+                          value.key.id,
+                        ),
+                      ),
+                      checkButtonKey: ValueKey<String>(
+                        AccountViewKeyValues.inspectorCheckUpdate(
+                          value.key.kind.name,
+                          value.key.id,
+                        ),
+                      ),
+                      onUpgrade: () => onAction(AccountRowAction.upgrade),
+                      onCancel: () => onAction(AccountRowAction.cancelUpgrade),
+                      onCheckUpdate: () =>
+                          onAction(AccountRowAction.checkUpdate),
                     ),
                   ],
                 ],
@@ -246,8 +293,8 @@ class _InspectorHeaderBar extends StatelessWidget {
     ]) => IconButton(
       key: ValueKey<String>(key),
       tooltip: tooltip,
-      visualDensity: VisualDensity.compact,
-      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+      visualDensity: VisualDensity.standard,
+      constraints: const BoxConstraints.tightFor(width: 44, height: 44),
       padding: EdgeInsets.zero,
       onPressed: onPressed,
       icon: Icon(icon, size: size),
@@ -303,10 +350,15 @@ class _InspectorHeaderBar extends StatelessWidget {
 }
 
 class _InspectorProfile extends StatelessWidget {
-  const _InspectorProfile({required this.value, this.onEdit});
+  const _InspectorProfile({
+    required this.value,
+    required this.showConnection,
+    required this.actions,
+  });
 
   final AccountRowPresentation value;
-  final VoidCallback? onEdit;
+  final bool showConnection;
+  final Widget actions;
 
   @override
   Widget build(BuildContext context) {
@@ -383,38 +435,25 @@ class _InspectorProfile extends StatelessWidget {
                 ],
               ),
             ),
-            if (onEdit != null) ...[
-              const SizedBox(width: 8),
-              IconButton.filledTonal(
-                key: const ValueKey<String>(AccountViewKeyValues.inspectorEdit),
-                tooltip: l10n.settingsEditAccount,
-                style: IconButton.styleFrom(
-                  backgroundColor: scheme.surfaceContainerHigh,
-                  foregroundColor: scheme.onSurfaceVariant,
-                  minimumSize: const Size(34, 34),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(StudioRadii.sm),
-                  ),
-                ),
-                onPressed: onEdit,
-                icon: const Icon(Icons.edit_outlined, size: 17),
-              ),
-            ],
           ],
         ),
-        const SizedBox(height: 14),
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            buildAccountConnectionBadge(context, l10n, value),
-            AccountBillingBadge(
-              billing: accountRowBilling(value),
-              labelLayout: AccountStatusLabelLayout.wrap,
-            ),
-          ],
+        const SizedBox(height: 6),
+        AccountActionLayout(
+          minInlineWidth: 246,
+          information: Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (showConnection)
+                buildAccountConnectionBadge(context, l10n, value),
+              AccountBillingBadge(
+                billing: accountRowBilling(value),
+                labelLayout: AccountStatusLabelLayout.wrap,
+              ),
+            ],
+          ),
+          actions: [actions],
         ),
       ],
     );
@@ -426,7 +465,6 @@ class _InspectorUsageSection extends StatelessWidget {
     required this.value,
     required this.isMeteredBalance,
     required this.canRefresh,
-    required this.canManageChatGptUsage,
     required this.refreshing,
     required this.onAction,
   });
@@ -434,7 +472,6 @@ class _InspectorUsageSection extends StatelessWidget {
   final AccountRowPresentation value;
   final bool isMeteredBalance;
   final bool canRefresh;
-  final bool canManageChatGptUsage;
   final bool refreshing;
   final ValueChanged<AccountRowAction> onAction;
 
@@ -442,6 +479,16 @@ class _InspectorUsageSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.colors;
+    final (failed, canRetry) = switch (value.content) {
+      AcpAccountRowContent(:final usage) => (usage?.failed == true, canRefresh),
+      NativeAccountRowContent(:final usage) => (
+        usage.phase == AccountQueryPhase.failed,
+        usage.canRetry,
+      ),
+    };
+    final refresh = refreshing
+        ? null
+        : () => onAction(AccountRowAction.refresh);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -459,21 +506,29 @@ class _InspectorUsageSection extends StatelessWidget {
                 ),
               ),
             ),
-            if (canRefresh)
+            if (failed && canRetry)
+              FilledButton.tonalIcon(
+                key: const ValueKey<String>(
+                  AccountViewKeyValues.inspectorRefresh,
+                ),
+                style: accountActionButtonStyle(context),
+                onPressed: refresh,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: Text(l10n.accountsRetry),
+              )
+            else if (canRefresh && !failed)
               IconButton(
                 key: const ValueKey<String>(
                   AccountViewKeyValues.inspectorRefresh,
                 ),
                 tooltip: l10n.settingsRefreshUsage,
-                visualDensity: VisualDensity.compact,
+                visualDensity: VisualDensity.standard,
                 constraints: const BoxConstraints.tightFor(
-                  width: 30,
-                  height: 30,
+                  width: 44,
+                  height: 44,
                 ),
                 padding: EdgeInsets.zero,
-                onPressed: refreshing
-                    ? null
-                    : () => onAction(AccountRowAction.refresh),
+                onPressed: refresh,
                 icon: Icon(
                   Icons.refresh,
                   size: 16,
@@ -521,11 +576,6 @@ class _InspectorUsageSection extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (canManageChatGptUsage)
-              ChatGptUsageActionButton(
-                outlined: true,
-                onPressed: () => onAction(AccountRowAction.manageChatGptUsage),
-              ),
             if (usage.phase == AccountQueryPhase.failed) ...[
               AccountInlineError(
                 callout: true,
@@ -534,9 +584,6 @@ class _InspectorUsageSection extends StatelessWidget {
                   if (usage.hasLastGood) l10n.accountsUsageLastGood,
                   ?usage.error,
                 ].join('\n'),
-                onRetry: usage.canRetry
-                    ? () => onAction(AccountRowAction.refresh)
-                    : null,
               ),
               if (hasContent) const SizedBox(height: 12),
             ],
@@ -557,9 +604,7 @@ class _InspectorUsageSection extends StatelessWidget {
                 emptyLabel: usage.quotas.isEmpty ? usage.emptyLabel : null,
               ),
             ],
-            if (!hasContent &&
-                usage.phase != AccountQueryPhase.failed &&
-                !canManageChatGptUsage)
+            if (!hasContent && usage.phase != AccountQueryPhase.failed)
               Text(
                 switch (usage.phase) {
                   AccountQueryPhase.idle => l10n.accountsQueryIdle,
@@ -614,12 +659,9 @@ class _InspectorUsageSection extends StatelessWidget {
                 callout: true,
                 message: [
                   usage.status!,
-                  if (lastGood != null && usage.updatedLabel != null)
-                    l10n.settingsUsageUpdated(usage.updatedLabel!),
+                  if (usage.updatedLabel case final failedAt?)
+                    l10n.accountsUsageAttemptFailedAt(failedAt),
                 ].join('\n'),
-                onRetry: canRefresh && !usage.busy
-                    ? () => onAction(AccountRowAction.refresh)
-                    : null,
               ),
               if (hasContent) const SizedBox(height: 12),
             ] else if (showStatus) ...[
@@ -691,6 +733,7 @@ class _InspectorActions extends StatelessWidget {
     required this.onAction,
     this.onEnabledChanged,
     this.onOpenDetails,
+    this.onRestart,
   });
 
   final AccountRowPresentation value;
@@ -698,82 +741,112 @@ class _InspectorActions extends StatelessWidget {
   final ValueChanged<AccountRowAction> onAction;
   final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback? onOpenDetails;
+  final VoidCallback? onRestart;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.colors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final enabled = value.enabled;
+    final showUpdate =
+        caps.canCheckUpdate &&
+        switch (value.content) {
+          AcpAccountRowContent(:final upgrade) => !accountShowUpgradeBanner(
+            upgrade,
+          ),
+          _ => true,
+        };
+    final showManagement = caps.canSetDefault || caps.canEdit || caps.canToggle;
+    final actions = [
+      if (onRestart != null)
+        _menuItem(Icons.restart_alt, l10n.acpAccountRestart, onRestart!),
+      if (showUpdate)
+        _menuItem(
+          Icons.system_update_alt,
+          l10n.acpUpgradeCheck,
+          () => onAction(AccountRowAction.checkUpdate),
+        ),
+      if ((onRestart != null || showUpdate) && showManagement)
+        const Divider(height: 9),
+      if (caps.canSetDefault)
+        _menuItem(
+          Icons.star_outline,
+          l10n.settingsSetAsDefaultAccount,
+          () => onAction(AccountRowAction.setDefault),
+        ),
+      if (caps.canToggle && enabled == false)
+        _menuItem(
+          Icons.play_arrow_outlined,
+          l10n.accountsEnableAccount,
+          () => onEnabledChanged!(true),
+        ),
+      if (caps.canEdit)
+        _menuItem(
+          Icons.edit_outlined,
+          l10n.settingsEditAccount,
+          () => onAction(AccountRowAction.edit),
+        ),
+      if (caps.canToggle && enabled == true)
+        _menuItem(
+          Icons.pause_outlined,
+          l10n.accountsDisableAccount,
+          () => onEnabledChanged!(false),
+        ),
+      if (caps.canDelete) ...[
+        if (onRestart != null || showUpdate || showManagement)
+          const Divider(height: 9),
+        MenuItemButton(
+          style: MenuItemButton.styleFrom(
+            foregroundColor: scheme.error,
+            iconColor: scheme.error,
+          ),
+          leadingIcon: const Icon(Icons.delete_outline, size: 18),
+          onPressed: () => onAction(AccountRowAction.delete),
+          child: Text(l10n.settingsDeleteAccount),
+        ),
+      ],
+    ];
+    return Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 0,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (onOpenDetails != null)
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: FilledButton.tonalIcon(
-              key: const ValueKey<String>(
-                AccountViewKeyValues.inspectorOpenDetails,
+          TextButton(
+            key: const ValueKey<String>(
+              AccountViewKeyValues.inspectorOpenDetails,
+            ),
+            style: accountActionButtonStyle(context).copyWith(
+              padding: const WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 8),
               ),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                minimumSize: const Size(0, 36),
-                backgroundColor: scheme.surfaceContainerHigh,
-                foregroundColor: scheme.onSurface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(StudioRadii.sm),
-                ),
-              ),
-              onPressed: onOpenDetails,
-              icon: const Icon(Icons.open_in_new, size: 15),
-              label: Text(l10n.accountsInspectorOpenDetails),
+            ),
+            onPressed: onOpenDetails,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 4,
+              children: [
+                Flexible(child: Text(l10n.accountsInspectorOpenDetails)),
+                const Icon(Icons.arrow_forward, size: 16),
+              ],
             ),
           ),
-        if (caps.canSetDefault ||
-            caps.canCheckUpdate ||
-            caps.canToggle ||
-            caps.canDelete) ...[
-          if (onOpenDetails != null) const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              if (caps.canSetDefault)
-                TextButton.icon(
-                  onPressed: () => onAction(AccountRowAction.setDefault),
-                  icon: const Icon(Icons.star_outline, size: 16),
-                  label: Text(l10n.settingsSetAsDefaultAccount),
-                ),
-              if (caps.canCheckUpdate)
-                TextButton.icon(
-                  onPressed: () => onAction(AccountRowAction.checkUpdate),
-                  icon: const Icon(Icons.system_update_alt, size: 16),
-                  label: Text(l10n.acpUpgradeCheck),
-                ),
-              if (caps.canToggle && value.enabled != null)
-                TextButton.icon(
-                  onPressed: () => onEnabledChanged!(!value.enabled!),
-                  icon: Icon(
-                    value.enabled!
-                        ? Icons.pause_outlined
-                        : Icons.play_arrow_outlined,
-                    size: 16,
-                  ),
-                  label: Text(
-                    value.enabled!
-                        ? l10n.accountsDisableAccount
-                        : l10n.accountsEnableAccount,
-                  ),
-                ),
-              if (caps.canDelete)
-                TextButton.icon(
-                  style: TextButton.styleFrom(foregroundColor: scheme.error),
-                  onPressed: () => onAction(AccountRowAction.delete),
-                  icon: const Icon(Icons.delete_outline, size: 16),
-                  label: Text(l10n.settingsDeleteAccount),
-                ),
-            ],
+        if (actions.isNotEmpty)
+          AccountMenuButton(
+            tooltip: l10n.settingsAccountActions,
+            buttonKey: const ValueKey<String>('accounts-inspector-menu'),
+            iconStyle: accountToolbarIconStyle,
+            menuChildren: actions,
           ),
-        ],
       ],
     );
   }
+
+  Widget _menuItem(IconData icon, String label, VoidCallback onPressed) =>
+      MenuItemButton(
+        leadingIcon: Icon(icon, size: 18),
+        onPressed: onPressed,
+        child: Text(label),
+      );
 }

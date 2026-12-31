@@ -312,6 +312,11 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
                       label: _strings['accountId'],
                       value: _key.id,
                     ),
+                    if (native?.templateId case final template?)
+                      AccountDisplayFact(
+                        label: _strings['template'],
+                        value: template,
+                      ),
                     if (native != null)
                       AccountDisplayFact(
                         label: _strings['protocol'],

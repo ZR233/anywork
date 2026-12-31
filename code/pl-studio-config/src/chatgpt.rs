@@ -153,6 +153,49 @@ impl CredentialDocument {
         .map_err(|error| PureError::ConfigError(error.to_string()))
     }
 
+    /// Refresh only the existing registration's in-memory projection. This is not a
+    /// credential commit: the strict store remains the only writer of rotated secrets.
+    pub(crate) fn project_chatgpt_credentials(
+        &self,
+        account_id: &str,
+        account: &mut pl_model::config::AccountConfig,
+    ) -> Result<()> {
+        if !account.uses_chatgpt_subscription() || account.chatgpt_needs_migration {
+            return Ok(());
+        }
+        let Some(expected) = account.chatgpt_credentials.as_ref() else {
+            return Ok(());
+        };
+        let files = self.files();
+        let _lock = files.lock_accounts([account_id.to_owned()])?;
+        let path = files.lock_path(account_id)?;
+        let mut record = self
+            .chatgpt_account_storage(account_id, &path)
+            .load()
+            .map_err(|error| PureError::ConfigError(error.to_string()))?;
+        if record.credential_generation != expected.credential_generation
+            || !record
+                .account
+                .as_ref()
+                .zip(expected.account.as_ref())
+                .is_some_and(|(a, b)| same_chatgpt_identity(a, b))
+        {
+            return Err(PureError::ConfigError(
+                "ChatGPT registration changed; reload configuration before checking login".into(),
+            ));
+        }
+        record.redact_signing_out();
+        if (record.state == ChatGptCredentialState::SigningOut
+            || record.state.sign_out_result().is_some())
+            && let Some(session) = account.chatgpt_session.take()
+        {
+            session.revoke_local();
+        }
+        account.chatgpt_account = record.account.clone();
+        account.chatgpt_credentials = Some(record);
+        Ok(())
+    }
+
     /// Check the stored generation before opening a browser from a possibly stale config
     /// snapshot. The caller must omit the ID-token hint when the durable state is signed out.
     pub fn chatgpt_login_state(

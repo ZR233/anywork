@@ -456,6 +456,83 @@ void main() {
     expect(transport.startCalls, 2);
   });
 
+  test(
+    'an external restart busy facet is joined without a second query',
+    () async {
+      final transport = _AcpUsageTransport()
+        ..scriptStartFailure(
+          'acp-1',
+          _busyFailure(
+            _busyDetails(
+              accountId: 'acp-1',
+              connectionRevision: 7,
+              snapshotRevision: 4,
+              operationId: 'ext-restart',
+              activeConnectionRevision: 7,
+              action: 'restart',
+            ),
+          ),
+        );
+      final client = _client(transport, accounts: [_account]);
+      final request = client.domains.acp.requestUsageRefresh(
+        _identity,
+        connectionRevision: 7,
+      );
+      expect(await request.result, AcpUsageRefreshDisposition.joined);
+      expect(transport.startCalls, 1);
+      expect(
+        transport.startRequests.single.action,
+        isA<AcpQueryUsageActionView>(),
+        reason: '被拒的首次尝试仍是额度查询；随后合并同修订的外部重启',
+      );
+      await _pump();
+      expect(transport.startCalls, 1, reason: '同修订已有重启在途：不得再发第二次取数');
+    },
+  );
+
+  test(
+    'refresh joins a local in-flight restart instead of a second query',
+    () async {
+      final transport = _AcpUsageTransport()..holdStartAccounts.add('acp-1');
+      final client = _client(transport, accounts: [_account]);
+      final service = client.domains.acp;
+      final restart = service.restart(_identity);
+      await _entered(transport, 'acp-1');
+      final request = service.requestUsageRefresh(
+        _identity,
+        connectionRevision: 7,
+      );
+      expect(transport.startCalls, 1, reason: '在途重启不触发第二次取数');
+      transport.releaseStart('acp-1');
+      await restart;
+      await _pump();
+      expect(await request.result, AcpUsageRefreshDisposition.joined);
+      expect(transport.startCalls, 1);
+      expect(
+        transport.startRequests.single.action,
+        isA<AcpRestartActionView>(),
+      );
+      // 终态到达后也不补发第二次取数。
+      _applyAuth(
+        client,
+        const AcpAuthSnapshotView(
+          revision: 5,
+          updatedAt: 5,
+          accounts: [
+            AcpAuthAccountView(
+              connection: const AcpConnectionReadyState(),
+              accountId: 'acp-1',
+              connectionRevision: 7,
+              state: AcpVerifiedState(checkedAt: 5, server: null),
+            ),
+          ],
+        ),
+      );
+      await _pump();
+      expect(transport.startCalls, 1);
+    },
+  );
+
   for (final (label, failure) in [
     ('no details', _busyFailure(null)),
     ('malformed json', _busyFailure('not-json')),

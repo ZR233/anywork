@@ -243,7 +243,15 @@ class BridgeAcpAuthAccount {
 }
 
 /// 认证命令输入动作。
-enum BridgeAcpAuthAction { check, queryUsage }
+enum BridgeAcpAuthAction {
+  check,
+  queryUsage,
+
+  /// 账号级重启并重试：回收空闲实例后在新实例上检查认证或查询一次额度。
+  ///
+  /// 与其他动作共用身份、去重、取消与连接修订保护；不修改连接修订或账号配置。
+  restart,
+}
 
 /// 进行中认证操作在 FRB 镜像中的身份：ID、启动时冻结的连接修订与真实动作。
 ///

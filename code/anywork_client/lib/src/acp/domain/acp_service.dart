@@ -78,6 +78,13 @@ abstract interface class AcpService {
   Future<AcpAuthSnapshotView> check(AcpAccountIdentity identity);
   Future<AcpAuthSnapshotView> queryUsage(AcpAccountIdentity identity);
 
+  /// 账号级重启并重试：与 [check] 共用同一操作槽位、观察租约、去重与取消。
+  ///
+  /// 已启用的通用 ACP 同样可用，不要求额度能力；支持额度的账号在重启中复用一次
+  /// 正常额度查询。受理快照随命令返回并由 `acpAuth` 观察发布；准入错误（含运行期
+  /// Busy：操作在途、业务会话占用或连接仍在清理）原样抛出，不排队、不抢占，也不重发。
+  Future<AcpAuthSnapshotView> restart(AcpAccountIdentity identity);
+
   /// 为账号卡片登记一次额度刷新意图，按冻结的 [connectionRevision] 限定资格。
   ///
   /// 同账号同连接已有额度查询时共享原查询；其他认证操作在途时等待其结算，

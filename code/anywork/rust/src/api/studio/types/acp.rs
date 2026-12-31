@@ -279,6 +279,10 @@ pub struct BridgeAcpAuthSnapshot {
 pub enum BridgeAcpAuthAction {
     Check,
     QueryUsage,
+    /// 账号级重启并重试：回收空闲实例后在新实例上检查认证或查询一次额度。
+    ///
+    /// 与其他动作共用身份、去重、取消与连接修订保护；不修改连接修订或账号配置。
+    Restart,
 }
 
 /// 认证命令的受理回执与受理时快照。

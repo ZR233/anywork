@@ -178,31 +178,43 @@ class ChatGptUsageActionButton extends StatelessWidget {
   const ChatGptUsageActionButton({
     required this.onPressed,
     this.outlined = false,
+    this.buttonStyle,
     super.key,
   });
 
   final VoidCallback onPressed;
   final bool outlined;
+  final ButtonStyle? buttonStyle;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final child = outlined
         ? OutlinedButton.icon(
+            style: buttonStyle,
             onPressed: onPressed,
             icon: const Icon(Icons.open_in_new, size: 16),
             label: Text(l10n.accountsChatGptUsage),
           )
         : TextButton.icon(
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              foregroundColor: context.colors.primary,
-            ),
+            style:
+                buttonStyle ??
+                TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  foregroundColor: context.colors.primary,
+                ),
             onPressed: onPressed,
             icon: const Icon(Icons.open_in_new, size: 15),
             label: Text(l10n.accountsChatGptUsage),
           );
-    return Align(alignment: AlignmentDirectional.centerStart, child: child);
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      widthFactor: 1,
+      child: child,
+    );
   }
 }

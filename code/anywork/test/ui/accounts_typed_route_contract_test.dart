@@ -31,6 +31,7 @@ import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/studio_client.dart'
     show OperationPhase, OperationState, ResourceStamp;
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -1073,13 +1074,14 @@ void main() {
         final sourceElement = tester.element(find.byType(AccountDetailsView));
         final sourceRoute = ModalRoute.of(sourceElement)!;
         expect(sourceRoute.isCurrent, isTrue);
-        await tester.tap(find.byKey(const ValueKey('account-details-delete')));
+        await _tapAccountDelete(tester);
         await pumpClientUntil(
           tester,
           () => find.byType(AccountDeleteDialog).evaluate().isNotEmpty,
           'real account delete confirmation',
         );
         await tester.pumpAndSettle();
+        expect(h.accounts.removals, isEmpty);
         final dialogRoute = ModalRoute.of(
           tester.element(find.byType(AccountDeleteDialog)),
         )!;
@@ -1112,7 +1114,7 @@ void main() {
           id: 'current-source-delete-rejected',
           error: StateError('delete admission control rejected'),
         );
-        await tester.tap(find.byKey(const ValueKey('account-details-delete')));
+        await _tapAccountDelete(tester);
         await pumpClientUntil(
           tester,
           () => find.byType(AccountDeleteDialog).evaluate().isNotEmpty,
@@ -1585,7 +1587,7 @@ void main() {
             .models
             .single
             .compact!;
-        await tester.tap(find.byKey(const ValueKey('account-details-delete')));
+        await _tapAccountDelete(tester);
         await _deleteDialog(tester);
         await _cancelDeleteIfOpen(tester);
         expect(h.accounts.removals, isEmpty);
@@ -1622,7 +1624,7 @@ void main() {
         }
 
         await leaveDraftAndReenter();
-        await tester.tap(find.byKey(const ValueKey('account-details-delete')));
+        await _tapAccountDelete(tester);
         await _deleteDialog(tester);
         models.changeCompact('model', '1400');
         await tester.pump();
@@ -1642,7 +1644,7 @@ void main() {
           admitted.complete();
           return deletion.future;
         };
-        await tester.tap(find.byKey(const ValueKey('account-details-delete')));
+        await _tapAccountDelete(tester);
         await _deleteDialog(tester);
         await _confirmDeleteIfEnabled(tester);
         await pumpClientFuture(
@@ -1681,12 +1683,19 @@ void main() {
         );
         await pumpClientUntil(
           tester,
-          () => find
-              .byKey(const ValueKey('account-details-delete'))
-              .evaluate()
-              .isNotEmpty,
+          () => tester
+              .widget<AccountDetailsView>(find.byType(AccountDetailsView))
+              .value
+              .canDelete,
           'rejected deletion releases its own blocking',
         );
+        await tester.pumpAndSettle();
+        await _openAccountManagement(tester);
+        expect(
+          find.byKey(const ValueKey('account-details-delete')).hitTestable(),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(h.router.state.uri.toString(), details.location);
         expect(compact().raw, cleanRaw);
@@ -1743,11 +1752,7 @@ void main() {
           admitted.complete();
           return completion.future;
         };
-        final delete = find.byKey(const ValueKey('account-details-delete'));
-        await tester.ensureVisible(delete);
-        await tester.pump();
-        expect(delete.hitTestable(), findsOneWidget);
-        await tester.tap(delete);
+        await _tapAccountDelete(tester);
         await _deleteDialog(tester);
         await _confirmDeleteIfEnabled(tester);
         await pumpClientFuture(
@@ -2586,10 +2591,48 @@ Future<void> _openManualDelete(WidgetTester tester) async {
   await _deleteDialog(tester);
 }
 
-Future<void> _tryAccountDelete(WidgetTester tester) async {
+Future<void> _tapAccountDelete(WidgetTester tester) async {
+  await _openAccountManagement(tester);
   final button = find.byKey(const ValueKey('account-details-delete'));
-  if (button.evaluate().isEmpty ||
-      tester.widget<IconButton>(button).onPressed == null) {
+  expect(button.hitTestable(), findsOneWidget);
+  await tester.tap(button);
+}
+
+Future<void> _openAccountManagement(WidgetTester tester) async {
+  await _revealAccountToolbar(tester);
+  final more = find.byKey(const ValueKey('account-details-menu'));
+  await tester.ensureVisible(more);
+  await tester.pump();
+  expect(more.hitTestable(), findsOneWidget);
+  await tester.tap(more);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _revealAccountToolbar(WidgetTester tester) async {
+  final back = find.byKey(const ValueKey('account-back'));
+  if (back.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(
+      back,
+      -240,
+      scrollable: find
+          .descendant(
+            of: find.byType(AccountDetailsView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+  }
+}
+
+Future<void> _tryAccountDelete(WidgetTester tester) async {
+  await _revealAccountToolbar(tester);
+  final more = find.byKey(const ValueKey('account-details-menu'));
+  if (more.evaluate().isEmpty) return;
+  await _openAccountManagement(tester);
+  final button = find.byKey(const ValueKey('account-details-delete'));
+  if (button.evaluate().isEmpty) {
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
     return;
   }
   await tester.tap(button);

@@ -10,7 +10,6 @@ import 'account_menu_button.dart';
 import 'account_quota_display.dart';
 import 'account_quota_restrictions.dart';
 import 'account_row_helpers.dart';
-import 'account_sections.dart' show AccountInlineError;
 import 'account_usage_refresh_frame.dart';
 import 'account_usage_view.dart';
 import 'acp_upgrade_banner.dart';
@@ -259,7 +258,17 @@ class AccountListItem extends StatelessWidget {
           ],
           if (value.operationError case final error?) ...[
             const SizedBox(height: 10),
-            AccountInlineError(message: error),
+            Tooltip(
+              message: error,
+              child: Text(
+                error,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.text.bodySmall?.copyWith(
+                  color: context.colors.error,
+                ),
+              ),
+            ),
           ],
           if (accountShowUpgradeBanner(acp?.upgrade) &&
               acp?.upgrade != null &&

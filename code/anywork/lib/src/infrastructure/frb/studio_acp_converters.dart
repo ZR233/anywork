@@ -325,6 +325,7 @@ AcpAuthActionView _acpAuthActionFromFrb(frb.BridgeAcpAuthAction action) =>
     switch (action) {
       frb.BridgeAcpAuthAction.check => const AcpCheckActionView(),
       frb.BridgeAcpAuthAction.queryUsage => const AcpQueryUsageActionView(),
+      frb.BridgeAcpAuthAction.restart => const AcpRestartActionView(),
     };
 
 AcpUsageObservationView _acpUsageFromFrb(
@@ -403,6 +404,7 @@ frb.BridgeAcpAuthAction _acpAuthActionToFrb(AcpAuthActionView action) =>
     switch (action) {
       AcpCheckActionView() => frb.BridgeAcpAuthAction.check,
       AcpQueryUsageActionView() => frb.BridgeAcpAuthAction.queryUsage,
+      AcpRestartActionView() => frb.BridgeAcpAuthAction.restart,
     };
 
 // ---------------------------------------------------------------------------

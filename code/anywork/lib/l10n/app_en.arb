@@ -5301,5 +5301,25 @@
         "type": "String"
       }
     }
+  },
+  "acpAccountConnectionTitle": "Connection & sign-in",
+  "acpAccountRestart": "Restart and retry",
+  "acpAccountRestarting": "Restarting connection…",
+  "acpAccountRestartBusy": "Restart did not run: the connection was in use or closing. Finish the active work or wait for it to close, then retry. No conversation was interrupted.",
+  "accountsChatGptRefreshLogin": "Refresh login status",
+  "accountsChatGptRefreshingLogin": "Checking login status…",
+  "accountsChatGptLoginRefreshed": "Online login check succeeded",
+  "accountsChatGptRefreshUnauthorized": "ChatGPT did not authorize the online check. Refresh again to retry.",
+  "accountsChatGptRefreshForbidden": "ChatGPT denied access. Check this account’s permissions or subscription, then retry.",
+  "accountsChatGptRefreshUnknown": "Could not verify the result of this online check. Refresh again to retry.",
+  "accountsChatGptRefreshNetwork": "Could not reach ChatGPT. Check your network, then retry.",
+  "accountsChatGptSignInAgain": "Sign in again",
+  "accountsUsageAttemptFailedAt": "Failed at {time}",
+  "@accountsUsageAttemptFailedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
   }
 }

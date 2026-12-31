@@ -332,7 +332,7 @@ impl ModelCatalogQuery {
             .endpoint
             .resolve_bearer_token()
             .await
-            .map_err(|_| ModelCatalogQueryError::Authentication)?;
+            .map_err(|error| catalog_credential_error(error, self.subscription))?;
         let headers = self
             .endpoint
             .request_headers(token.as_deref(), &HashMap::new())
@@ -444,6 +444,19 @@ pub(crate) fn subscription_catalog_identity(
     Ok(hex::encode(hash.finalize()))
 }
 
+fn catalog_credential_error(
+    error: pl_protocol::PureError,
+    subscription: bool,
+) -> ModelCatalogQueryError {
+    match error {
+        pl_protocol::PureError::HttpError(_) if subscription => ModelCatalogQueryError::Transport {
+            kind: ProviderFailureKind::Transport,
+            http_status: None,
+        },
+        _ => ModelCatalogQueryError::Authentication,
+    }
+}
+
 pub(crate) use pl_model_wire::discovery::valid_discovery_transport;
 
 /// Length-prefixed canonical query identity; vendor protocol is part of the current version.
@@ -513,6 +526,35 @@ fn discovery_transport_id(profile: &crate::model::ModelTransportProfile) -> &'st
 mod tests {
     use crate::model::CatalogModel;
     use crate::model::ModelTransportProfile;
+
+    #[test]
+    fn subscription_credential_transport_failure_does_not_revoke_cached_eligibility() {
+        use super::{ModelCatalogQuery, ModelCatalogQueryError, catalog_credential_error};
+        let mut query =
+            ModelCatalogQuery::for_account(&crate::config::AccountConfig::deepseek_template())
+                .unwrap();
+        query.subscription = true;
+        let network = catalog_credential_error(
+            pl_protocol::PureError::HttpError("synthetic network failure".into()),
+            true,
+        );
+        assert!(matches!(network, ModelCatalogQueryError::Transport { .. }));
+        assert!(!query.invalidates_cached_catalog(&network));
+        let authentication = catalog_credential_error(
+            pl_protocol::PureError::ConfigError("synthetic invalid grant".into()),
+            true,
+        );
+        assert_eq!(authentication, ModelCatalogQueryError::Authentication);
+        assert!(query.invalidates_cached_catalog(&authentication));
+        assert_eq!(
+            catalog_credential_error(
+                pl_protocol::PureError::HttpError("synthetic delegated API failure".into()),
+                false,
+            ),
+            ModelCatalogQueryError::Authentication,
+            "the existing API credential mapping is unchanged",
+        );
+    }
 
     #[test]
     fn subscription_catalog_never_advertises_native_audio() {

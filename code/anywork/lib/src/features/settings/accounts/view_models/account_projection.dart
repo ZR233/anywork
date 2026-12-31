@@ -96,20 +96,29 @@ AcpPresentationPhase projectAcpPhase(
   AcpConnectionStateView? connection,
   AcpAuthStateView? auth,
 ) => switch ((connection, auth)) {
-  (AcpConnectionRetryingState(), _) => AcpPresentationPhase.reconnecting,
-  (AcpConnectionStartingState(), _) => AcpPresentationPhase.checking,
   (AcpConnectionStoppingState(), _) => AcpPresentationPhase.closing,
   (AcpConnectionBlockedState(), _) => AcpPresentationPhase.failed,
-  (_, AcpCheckingState()) => AcpPresentationPhase.checking,
   (_, AcpRequiredState()) => AcpPresentationPhase.needsLogin,
   (_, AcpAuthenticatingState()) => AcpPresentationPhase.authenticating,
   (_, AcpVerifyingState()) => AcpPresentationPhase.verifying,
-  (_, AcpVerifiedState()) => AcpPresentationPhase.connected,
   (_, AcpCancellingState()) => AcpPresentationPhase.cancelling,
   (_, AcpClosingState()) => AcpPresentationPhase.closing,
+  (AcpConnectionRetryingState(), _) => AcpPresentationPhase.reconnecting,
+  (AcpConnectionStartingState(), _) => AcpPresentationPhase.checking,
+  (_, AcpCheckingState()) => AcpPresentationPhase.checking,
+  (_, AcpVerifiedState()) => AcpPresentationPhase.connected,
   (_, AcpFailedState()) => AcpPresentationPhase.failed,
   _ => AcpPresentationPhase.idle,
 };
+
+bool acpRestartOpening(
+  AcpAuthStateView? auth,
+  AcpAuthActiveOperationView? operation,
+) =>
+    operation?.action is AcpRestartActionView &&
+    (auth is AcpCheckingState ||
+        auth is AcpUncheckedState ||
+        auth is AcpVerifiedState);
 
 String safeAccountError(Object error, AccountStrings strings) =>
     error is StudioFailure ? error.message : strings['failed'];
@@ -290,9 +299,8 @@ AcpUsagePresentation projectAcpUsage({
       account != null &&
       auth is! AcpRequiredState &&
       (account.activeOperation?.action is AcpQueryUsageActionView ||
-          (auth != null &&
-              auth.isBusy &&
-              account.activeOperation?.action is! AcpCheckActionView));
+          account.activeOperation?.action is AcpRestartActionView ||
+          (account.activeOperation == null && auth?.isBusy == true));
   final usage = observation?.state;
   final status = switch (usage) {
     null => strings['acpUsage.notQueried'],

@@ -3,6 +3,12 @@ import 'package:anywork/src/features/conversation/composer/state/start_backend_v
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_outcome_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_outcome_card.dart';
+import 'package:anywork/src/features/settings/accounts/state/account_presentations.dart'
+    show
+        AccountCatalogPresentation,
+        ChatGptConnectionState,
+        ChatGptLoginRefreshResult;
+import 'package:anywork/src/features/settings/accounts/widgets/chatgpt_account_recovery.dart';
 import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -19,6 +25,133 @@ Widget _host(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('login check failures do not replace the saved login state', (
+    tester,
+  ) async {
+    var signIns = 0;
+    var refreshes = 0;
+    const refreshKey = ValueKey('account-chatgpt-refresh-login');
+    const signInKey = ValueKey('account-chatgpt-sign-in');
+
+    Future<void> show(
+      ChatGptConnectionState connection,
+      ChatGptLoginRefreshResult result,
+    ) => tester.pumpWidget(
+      _host(
+        ChatGptAccountRecovery(
+          connection: connection,
+          catalog: AccountCatalogPresentation(
+            canSync: true,
+            loginRefreshResult: result,
+          ),
+          onRefresh: () => refreshes++,
+          onSignIn: () => signIns++,
+          onManageUsage: () {},
+        ),
+      ),
+    );
+
+    for (final result in [
+      ChatGptLoginRefreshResult.unauthorized,
+      ChatGptLoginRefreshResult.forbidden,
+      ChatGptLoginRefreshResult.network,
+    ]) {
+      await show(ChatGptConnectionState.connectedWithSubscription, result);
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(ChatGptAccountRecovery)),
+      );
+      final expected = switch (result) {
+        ChatGptLoginRefreshResult.unauthorized =>
+          l10n.accountsChatGptRefreshUnauthorized,
+        ChatGptLoginRefreshResult.forbidden =>
+          l10n.accountsChatGptRefreshForbidden,
+        ChatGptLoginRefreshResult.network => l10n.accountsChatGptRefreshNetwork,
+        _ => fail('Unexpected check result $result'),
+      };
+      expect(find.text(expected), findsOneWidget);
+      expect(find.byKey(signInKey), findsNothing);
+      expect(find.byKey(refreshKey), findsOneWidget);
+      await tester.tap(find.byKey(refreshKey));
+    }
+    expect(refreshes, 3);
+
+    await show(
+      ChatGptConnectionState.reauthorizationRequired,
+      ChatGptLoginRefreshResult.unauthorized,
+    );
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatGptAccountRecovery)),
+    );
+    expect(find.byKey(refreshKey), findsNothing);
+    expect(find.text(l10n.accountsChatGptRefreshUnauthorized), findsNothing);
+    expect(find.textContaining('Refresh again to retry'), findsNothing);
+    await tester.tap(find.byKey(signInKey));
+    expect(signIns, 1);
+
+    await show(
+      ChatGptConnectionState.reauthorizationRequired,
+      ChatGptLoginRefreshResult.succeeded,
+    );
+    expect(find.text(l10n.accountsChatGptLoginRefreshed), findsNothing);
+    expect(find.text(l10n.accountsChatGptSignInAgain), findsOneWidget);
+
+    for (final state in [
+      ChatGptConnectionState.unregistered,
+      ChatGptConnectionState.pendingVerification,
+      ChatGptConnectionState.connectedWithoutSubscription,
+    ]) {
+      await show(state, ChatGptLoginRefreshResult.forbidden);
+      expect(find.byKey(signInKey), findsOneWidget);
+      if (state != ChatGptConnectionState.connectedWithoutSubscription) {
+        expect(find.byKey(refreshKey), findsNothing);
+      }
+      await tester.tap(find.byKey(signInKey));
+    }
+    expect(signIns, 4);
+    expect(refreshes, 3);
+  });
+
+  testWidgets('login refresh and manage usage share a row only when they fit', (
+    tester,
+  ) async {
+    Future<void> show(double width) => tester.pumpWidget(
+      _host(
+        Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: width,
+            child: ChatGptAccountRecovery(
+              connection: ChatGptConnectionState.connectedWithSubscription,
+              catalog: const AccountCatalogPresentation(canSync: true),
+              onRefresh: () {},
+              onManageUsage: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.binding.setSurfaceSize(const Size(960, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await show(960);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatGptAccountRecovery)),
+    );
+    final refresh = find.text(l10n.accountsChatGptRefreshLogin);
+    final usage = find.text(l10n.accountsChatGptUsage);
+    expect(
+      tester.getCenter(usage).dy,
+      closeTo(tester.getCenter(refresh).dy, 4),
+    );
+    expect(tester.getCenter(usage).dx, lessThan(tester.getCenter(refresh).dx));
+
+    await show(245);
+    expect(
+      tester.getCenter(refresh).dy,
+      greaterThan(tester.getCenter(usage).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('composer follows the selected admitted route', (tester) async {
     ModelSelectionAccount account(
       String id,

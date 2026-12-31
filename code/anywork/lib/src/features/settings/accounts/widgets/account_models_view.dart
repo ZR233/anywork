@@ -33,12 +33,14 @@ class AccountModelsView extends StatelessWidget {
     required this.actions,
     required this.onSync,
     this.onAddModel,
+    this.showCatalogControls = true,
     super.key,
   });
   final AccountCatalogPresentation value;
   final AccountModelActions actions;
   final VoidCallback onSync;
   final VoidCallback? onAddModel;
+  final bool showCatalogControls;
 
   @override
   Widget build(BuildContext context) {
@@ -46,69 +48,48 @@ class AccountModelsView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          spacing: 12,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Wrap(
-              spacing: 16,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  l10n.settingsAccountModelsTitle,
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                if (onAddModel != null)
-                  TextButton.icon(
-                    key: const ValueKey('account-model-add'),
-                    onPressed: onAddModel,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: Text(l10n.settingsAddModel),
-                  ),
-                if (value.canSync || value.canRetry)
-                  OutlinedButton.icon(
-                    style: accountActionButtonStyle(context),
-                    key: const ValueKey<String>('account-model-sync'),
-                    onPressed: value.syncing ? null : onSync,
-                    icon: const Icon(Icons.sync),
-                    label: Text(
-                      value.syncing
-                          ? l10n.accountsSyncingModels
-                          : value.error != null
-                          ? l10n.accountsRetry
-                          : l10n.accountsSyncModels,
-                    ),
-                  ),
-              ],
-            ),
-            if (value.sourceLabel != null || value.checkedLabel != null)
-              Wrap(
-                spacing: 16,
-                runSpacing: 4,
-                alignment: WrapAlignment.end,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (value.sourceLabel != null)
-                    Text(
-                      '${l10n.accountsSource} · ${value.sourceLabel}',
-                      style: Theme.of(context).textTheme.bodyMedium
-                          ?.copyWith(fontSize: 14),
-                    ),
-                  if (value.checkedLabel != null)
-                    Text(
-                      '${l10n.settingsModelCatalogChecked} ${value.checkedLabel}',
-                      style: Theme.of(context).textTheme.bodyMedium
-                          ?.copyWith(fontSize: 14),
-                    ),
-                ],
+        AccountActionLayout(
+          minInlineWidth: showCatalogControls ? 420 : 260,
+          information: Text(
+            l10n.settingsAccountModelsTitle,
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          actions: [
+            if (showCatalogControls && (value.canSync || value.canRetry))
+              _syncAction(context, l10n),
+            if (onAddModel != null)
+              TextButton.icon(
+                style: accountActionButtonStyle(context),
+                key: const ValueKey('account-model-add'),
+                onPressed: onAddModel,
+                icon: const Icon(Icons.add, size: 18),
+                label: Text(l10n.settingsAddModel),
               ),
           ],
         ),
-        if (!value.canSync && !value.canRetry && !value.syncing)
+        if (showCatalogControls &&
+            (value.sourceLabel != null || value.checkedLabel != null))
+          Wrap(
+            spacing: 16,
+            runSpacing: 4,
+            children: [
+              if (value.sourceLabel != null)
+                Text(
+                  '${l10n.accountsSource} · ${value.sourceLabel}',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              if (value.checkedLabel != null)
+                Text(
+                  '${l10n.settingsModelCatalogChecked} ${value.checkedLabel}',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+            ],
+          ),
+        if (showCatalogControls &&
+            !value.canSync &&
+            !value.canRetry &&
+            !value.syncing)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
@@ -116,12 +97,10 @@ class AccountModelsView extends StatelessWidget {
               style: Theme.of(context).textTheme.bodyLarge,
             ),
           ),
-        if (value.syncing) const LinearProgressIndicator(minHeight: 2),
-        if (value.error != null)
-          AccountInlineError(
-            message: value.error!,
-            onRetry: value.canRetry && !value.syncing ? onSync : null,
-          ),
+        if (showCatalogControls && value.syncing)
+          const LinearProgressIndicator(minHeight: 2),
+        if (showCatalogControls && value.error != null)
+          AccountInlineError(message: value.error!),
         if (value.models.isEmpty)
           Padding(
             padding: const EdgeInsets.all(16),
@@ -166,6 +145,31 @@ class AccountModelsView extends StatelessWidget {
             ),
           ],
       ],
+    );
+  }
+
+  Widget _syncAction(BuildContext context, AppLocalizations l10n) {
+    const key = ValueKey<String>('account-model-sync');
+    final style = accountActionButtonStyle(context);
+    final onPressed = value.syncing ? null : onSync;
+    const icon = Icon(Icons.sync, size: 18);
+    if (!value.syncing && value.error != null) {
+      return FilledButton.tonalIcon(
+        key: key,
+        style: style,
+        onPressed: onPressed,
+        icon: icon,
+        label: Text(l10n.accountsRetry),
+      );
+    }
+    return OutlinedButton.icon(
+      key: key,
+      style: style,
+      onPressed: onPressed,
+      icon: icon,
+      label: Text(
+        value.syncing ? l10n.accountsSyncingModels : l10n.accountsSyncModels,
+      ),
     );
   }
 }

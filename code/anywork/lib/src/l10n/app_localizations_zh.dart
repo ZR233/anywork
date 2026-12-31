@@ -10100,4 +10100,46 @@ class AppLocalizationsZh extends AppLocalizations {
   String accountsQuotaNextCheck(String time) {
     return '下次复查 $time';
   }
+
+  @override
+  String get acpAccountConnectionTitle => '连接与登录';
+
+  @override
+  String get acpAccountRestart => '重启并重试';
+
+  @override
+  String get acpAccountRestarting => '正在重启连接…';
+
+  @override
+  String get acpAccountRestartBusy =>
+      '未重启：连接正在使用或关闭。请先结束当前操作或等待连接关闭，再重试；未中断任何对话。';
+
+  @override
+  String get accountsChatGptRefreshLogin => '刷新登录状态';
+
+  @override
+  String get accountsChatGptRefreshingLogin => '正在检查登录状态…';
+
+  @override
+  String get accountsChatGptLoginRefreshed => '在线登录检查通过';
+
+  @override
+  String get accountsChatGptRefreshUnauthorized => 'ChatGPT 未授权本次在线检查。可再次刷新重试。';
+
+  @override
+  String get accountsChatGptRefreshForbidden => 'ChatGPT 拒绝访问。请检查账号权限或订阅状态后重试。';
+
+  @override
+  String get accountsChatGptRefreshUnknown => '无法确认本次在线检查的结果，可再次刷新重试。';
+
+  @override
+  String get accountsChatGptRefreshNetwork => '无法连接到 ChatGPT，请检查网络后重试。';
+
+  @override
+  String get accountsChatGptSignInAgain => '重新登录';
+
+  @override
+  String accountsUsageAttemptFailedAt(String time) {
+    return '失败时间：$time';
+  }
 }

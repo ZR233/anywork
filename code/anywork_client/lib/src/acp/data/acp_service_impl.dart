@@ -665,6 +665,10 @@ final class AcpServiceImpl implements AcpService {
   Future<AcpAuthSnapshotView> queryUsage(AcpAccountIdentity identity) =>
       _startAuth(identity, const AcpQueryUsageActionView());
   @override
+  Future<AcpAuthSnapshotView> restart(AcpAccountIdentity identity) =>
+      _startAuth(identity, const AcpRestartActionView());
+
+  @override
   Future<AcpAuthSnapshotView> login(
     AcpAccountIdentity identity, {
     required String methodId,
@@ -1243,7 +1247,7 @@ final class AcpServiceImpl implements AcpService {
           business.generation != queue.generation ||
           !business.owner.isCurrent ||
           business.connectionRevision != connectionRevision ||
-          business.action is! AcpQueryUsageActionView) {
+          !_coversUsageQuery(business.action)) {
         continue;
       }
       // 已发布失败的业务继续持有原观察；等待者排在它后面，不加入失败事实。
@@ -1372,9 +1376,10 @@ final class AcpServiceImpl implements AcpService {
           _notifyUsageRefresh(queue.identity);
           return;
         }
-        if (facet.activeAction is AcpQueryUsageActionView &&
+        if (_coversUsageQuery(facet.activeAction) &&
             facet.activeConnectionRevision == attempt.targetRevision) {
-          // 当前连接上已有真实额度查询：观察它即可，即使 busy 帧被跳过。
+          // 当前连接上已有真实额度查询，或包含该查询的重启：观察它即可，
+          // 即使 busy 帧被跳过；不再发第二次取数。
           for (final waiter in attempt.participants.toList()) {
             waiter.settleJoined();
           }
@@ -1871,6 +1876,11 @@ final class AcpServiceImpl implements AcpService {
   }
 }
 
+/// 该动作在同连接上会产出一次真实额度查询：额度查询本身，以及支持额度的账号
+/// 在重启中复用的一次正常额度查询。等待者据此合并既有操作，不再发第二次取数。
+bool _coversUsageQuery(AcpAuthActionView action) =>
+    action is AcpQueryUsageActionView || action is AcpRestartActionView;
+
 const _busy = StudioFailure(
   code: StudioFailureCode.busy,
   message: 'An ACP intent is already in flight',
@@ -2220,6 +2230,8 @@ _AcpAuthBusyFacet? _decodeAcpAuthBusyFacet(String? detailsJson) {
     activeAction = const AcpCheckActionView();
   } else if (actionKind == 'queryUsage') {
     activeAction = const AcpQueryUsageActionView();
+  } else if (actionKind == 'restart') {
+    activeAction = const AcpRestartActionView();
   } else {
     return null;
   }

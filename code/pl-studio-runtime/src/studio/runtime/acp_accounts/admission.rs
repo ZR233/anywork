@@ -679,31 +679,10 @@ fn configuration_slot<'a>(
     Ok(slot)
 }
 
-fn configuration_fresh(slot: &super::registry::Slot) -> bool {
-    !slot.configuration_stale
-        && slot.initial_configuration.as_ref().is_some_and(|entry| {
-            entry.is_fresh_at(
-                crate::studio::unix_seconds(),
-                super::config_cache::FRESH_SECONDS,
-            )
-        })
-}
-
 fn observation_id(slot: &super::registry::Slot) -> Option<uuid::Uuid> {
     slot.initial_configuration
         .as_ref()
         .map(|entry| entry.observation_id)
-}
-
-fn fresh_model_observation(
-    slot: &super::registry::Slot,
-    previous: Option<Option<u64>>,
-) -> Option<&super::config_cache::ConfigurationObservation> {
-    slot.initial_configuration.as_ref().filter(|entry| {
-        !slot.configuration_stale
-            && entry.models_are_fresh_at(crate::studio::unix_seconds())
-            && previous.is_none_or(|previous| previous != entry.probe_generation)
-    })
 }
 
 enum ConfigurationRefresh {
@@ -715,19 +694,6 @@ enum ConfigurationRefresh {
     Models {
         previous: Option<Option<u64>>,
     },
-}
-
-impl ConfigurationRefresh {
-    fn probe_needed(&self, slot: &super::registry::Slot) -> bool {
-        let backing_off = slot.configuration_retry_at > crate::studio::unix_seconds();
-        match *self {
-            Self::Settings { force } => force || (!configuration_fresh(slot) && !backing_off),
-            Self::Models { previous } => {
-                fresh_model_observation(slot, previous).is_none()
-                    && (previous.is_some() || !backing_off)
-            }
-        }
-    }
 }
 
 fn configuration_state(slot: &super::registry::Slot) -> crate::AcpConfigCacheState {
@@ -848,11 +814,13 @@ impl AcpAccountInner {
         };
         let identity = ConnectionIdentity::of(&account);
         let (authentication, commands) = tokio::sync::mpsc::channel(1);
-        let plan = OperationPlan {
+        let mut plan = OperationPlan {
             definition: account.definition.clone(),
-            action: request.action.clone(),
+            action: super::strategy::AcpAgentStrategy::for_definition(&account.definition)
+                .operation_action(&request.action),
             read_configuration: configuration_refresh.is_some(),
             commands,
+            restart_previous: None,
         };
 
         let mut registry = inner.lock();
@@ -930,7 +898,62 @@ impl AcpAccountInner {
             (slot.revision, busy)
         };
         if let Some(busy) = busy {
+            if matches!(request.action, crate::AcpAuthAction::Restart) {
+                return Err(anyhow::Error::new(
+                    crate::StudioError::new(
+                        StudioErrorCode::Busy,
+                        "该接入已有进行中的认证操作，请等待完成或取消原操作后再重启",
+                        true,
+                    )
+                    .with_details(serde_json::to_value(busy).expect("busy details serialize")),
+                ));
+            }
             return Err(super::mapping::acp_busy_error(busy));
+        }
+
+        if matches!(request.action, crate::AcpAuthAction::Restart) {
+            let slot = &registry.slots[&request.account_id];
+            if matches!(slot.lifecycle.state, crate::AcpConnectionState::Stopping)
+                || registry
+                    .retiring
+                    .iter()
+                    .any(|connection| connection.account_id == request.account_id)
+            {
+                return Err(acp_error(
+                    StudioErrorCode::Busy,
+                    "ACP 连接正在清理，请等待清理完成后再重启",
+                    true,
+                ));
+            }
+            if let Some(connection) = slot.connection.as_ref()
+                && !connection.seal_idle_for_restart()
+            {
+                return Err(acp_error(
+                    StudioErrorCode::Busy,
+                    "ACP 连接仍有业务会话或正在清理，请先关闭会话并等待清理完成后再重启",
+                    true,
+                ));
+            }
+            // No fallible admission remains after sealing. Keep physical reclamation with
+            // the original account supervisor; only this operation may release the handoff.
+            let slot = registry
+                .slots
+                .get_mut(&request.account_id)
+                .expect("validated slot");
+            plan.restart_previous = slot.connection.take();
+            slot.lifecycle.reset();
+            slot.lifecycle.state = crate::AcpConnectionState::Stopping;
+            if let Some(usage) = slot.usage.take()
+                && matches!(usage.state, crate::AcpUsageState::Ready { .. })
+            {
+                slot.last_successful_usage = Some(usage);
+            }
+            slot.initial_configuration = None;
+            slot.config_cache_loaded = true;
+            slot.configuration_stale = true;
+            if let Some(connection) = plan.restart_previous.as_ref() {
+                registry.retiring.push(connection.clone());
+            }
         }
 
         let generation = registry.mint_generation();
@@ -975,7 +998,10 @@ impl AcpAccountInner {
             }
             if !background {
                 slot.lifecycle.retry_at = None;
-                if !matches!(slot.lifecycle.state, crate::AcpConnectionState::Ready) {
+                if !matches!(slot.lifecycle.state, crate::AcpConnectionState::Ready)
+                    && !(matches!(request.action, crate::AcpAuthAction::Restart)
+                        && matches!(slot.lifecycle.state, crate::AcpConnectionState::Stopping))
+                {
                     slot.lifecycle.state = crate::AcpConnectionState::Starting;
                 }
                 if let Some(connection) = slot.connection.as_ref() {
@@ -1007,6 +1033,40 @@ impl AcpAccountInner {
     }
 }
 
+impl ConfigurationRefresh {
+    fn probe_needed(&self, slot: &super::registry::Slot) -> bool {
+        let backing_off = slot.configuration_retry_at > crate::studio::unix_seconds();
+        match *self {
+            Self::Settings { force } => force || (!configuration_fresh(slot) && !backing_off),
+            Self::Models { previous } => {
+                fresh_model_observation(slot, previous).is_none()
+                    && (previous.is_some() || !backing_off)
+            }
+        }
+    }
+}
+
+fn configuration_fresh(slot: &super::registry::Slot) -> bool {
+    !slot.configuration_stale
+        && slot.initial_configuration.as_ref().is_some_and(|entry| {
+            entry.is_fresh_at(
+                crate::studio::unix_seconds(),
+                super::config_cache::FRESH_SECONDS,
+            )
+        })
+}
+
+fn fresh_model_observation(
+    slot: &super::registry::Slot,
+    previous: Option<Option<u64>>,
+) -> Option<&super::config_cache::ConfigurationObservation> {
+    slot.initial_configuration.as_ref().filter(|entry| {
+        !slot.configuration_stale
+            && entry.models_are_fresh_at(crate::studio::unix_seconds())
+            && previous.is_none_or(|previous| previous != entry.probe_generation)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::test_runtime;
@@ -1020,85 +1080,13 @@ mod tests {
     use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
 
-    async fn test_account_runtime() -> Result<(tempfile::TempDir, StudioRuntime)> {
-        test_runtime(|paths| {
-            std::fs::create_dir_all(paths.acp_dir())?;
-            std::fs::write(
-                paths.acp_dir().join("account.toml"),
-                AcpServiceDefinition::template(
-                    "account".into(),
-                    "Antigravity".into(),
-                    AcpProvider::Antigravity,
-                )
-                .encode()?,
-            )?;
-            Ok(())
-        })
-        .await
-    }
-
-    /// 用真实受理身份的冻结字段占用槽位；busy 状态与占用操作保持一致。
-    fn occupy_slot(runtime: &StudioRuntime, action: AcpAuthAction) -> (u64, u64) {
-        let mut registry = runtime.accounts.acp_accounts.inner.lock();
-        let generation = registry.mint_generation();
-        let slot = registry
-            .slots
-            .get_mut("account")
-            .expect("configured account");
-        let frozen_revision = slot.revision;
-        let (sender, _commands) = tokio::sync::mpsc::channel(1);
-        slot.operation = Some(Arc::new(Operation {
-            operation_id: "flow".into(),
-            account_id: "account".into(),
-            connection_revision: frozen_revision,
-            generation,
-            action,
-            is_quota_recheck: false,
-            cancel_on_auth_required: false,
-            auth_required_aborted: AtomicBool::new(false),
-            cancel: CancellationToken::new(),
-            cancel_requested: AtomicBool::new(false),
-            authentication: sender,
-            join: AcpTaskSlot::default(),
-        }));
-        slot.state = AcpAuthState::Checking {
-            operation_id: "flow".into(),
-        };
-        (frozen_revision, generation)
-    }
-
-    fn busy_rejection(
-        runtime: &StudioRuntime,
-        expected_connection_revision: u64,
-    ) -> crate::AcpAuthBusyRejection {
-        let error = match runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
-            operation_id: "second".into(),
-            account_id: "account".into(),
-            expected_connection_revision,
-            action: AcpAuthAction::QueryUsage,
-        }) {
-            Ok(_) => panic!("occupied slot must reject a new start"),
-            Err(error) => error,
-        };
-        let error = error
-            .downcast_ref::<StudioError>()
-            .expect("admission errors are typed StudioError");
-        assert_eq!(error.code, StudioErrorCode::Busy);
-        assert!(error.retryable);
-        assert_eq!(error.message, "该接入已有进行中的认证操作");
-        serde_json::from_value(
-            error
-                .details
-                .as_deref()
-                .expect("busy rejection carries details")
-                .clone(),
-        )
-        .expect("typed busy rejection details")
-    }
-
     #[tokio::test]
     async fn busy_rejection_carries_the_atomic_slot_slice() -> Result<()> {
-        for action in [AcpAuthAction::Check, AcpAuthAction::QueryUsage] {
+        for action in [
+            AcpAuthAction::Check,
+            AcpAuthAction::QueryUsage,
+            AcpAuthAction::Restart,
+        ] {
             let (home, runtime) = test_account_runtime().await?;
             let (revision, generation) = occupy_slot(&runtime, action.clone());
             let snapshot_revision = runtime.accounts.acp_accounts.inner.lock().revision;
@@ -1252,5 +1240,80 @@ mod tests {
         assert!(stale.details.is_none());
         runtime.shutdown_runtime().await?;
         Ok(())
+    }
+    async fn test_account_runtime() -> Result<(tempfile::TempDir, StudioRuntime)> {
+        test_runtime(|paths| {
+            std::fs::create_dir_all(paths.acp_dir())?;
+            std::fs::write(
+                paths.acp_dir().join("account.toml"),
+                AcpServiceDefinition::template(
+                    "account".into(),
+                    "Antigravity".into(),
+                    AcpProvider::Antigravity,
+                )
+                .encode()?,
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 用真实受理身份的冻结字段占用槽位；busy 状态与占用操作保持一致。
+    fn occupy_slot(runtime: &StudioRuntime, action: AcpAuthAction) -> (u64, u64) {
+        let mut registry = runtime.accounts.acp_accounts.inner.lock();
+        let generation = registry.mint_generation();
+        let slot = registry
+            .slots
+            .get_mut("account")
+            .expect("configured account");
+        let frozen_revision = slot.revision;
+        let (sender, _commands) = tokio::sync::mpsc::channel(1);
+        slot.operation = Some(Arc::new(Operation {
+            operation_id: "flow".into(),
+            account_id: "account".into(),
+            connection_revision: frozen_revision,
+            generation,
+            action,
+            is_quota_recheck: false,
+            cancel_on_auth_required: false,
+            auth_required_aborted: AtomicBool::new(false),
+            cancel: CancellationToken::new(),
+            cancel_requested: AtomicBool::new(false),
+            authentication: sender,
+            join: AcpTaskSlot::default(),
+        }));
+        slot.state = AcpAuthState::Checking {
+            operation_id: "flow".into(),
+        };
+        (frozen_revision, generation)
+    }
+
+    fn busy_rejection(
+        runtime: &StudioRuntime,
+        expected_connection_revision: u64,
+    ) -> crate::AcpAuthBusyRejection {
+        let error = match runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
+            operation_id: "second".into(),
+            account_id: "account".into(),
+            expected_connection_revision,
+            action: AcpAuthAction::QueryUsage,
+        }) {
+            Ok(_) => panic!("occupied slot must reject a new start"),
+            Err(error) => error,
+        };
+        let error = error
+            .downcast_ref::<StudioError>()
+            .expect("admission errors are typed StudioError");
+        assert_eq!(error.code, StudioErrorCode::Busy);
+        assert!(error.retryable);
+        assert_eq!(error.message, "该接入已有进行中的认证操作");
+        serde_json::from_value(
+            error
+                .details
+                .as_deref()
+                .expect("busy rejection carries details")
+                .clone(),
+        )
+        .expect("typed busy rejection details")
     }
 }

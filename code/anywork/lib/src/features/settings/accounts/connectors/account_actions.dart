@@ -265,6 +265,8 @@ Future<void> performAcpAction(
       await owner.authenticate();
     case AcpAccountAction.retry:
       await owner.retry();
+    case AcpAccountAction.restart:
+      await owner.restart();
     case AcpAccountAction.login:
       await owner.authenticate(login: true);
     case AcpAccountAction.cancelAuthentication:

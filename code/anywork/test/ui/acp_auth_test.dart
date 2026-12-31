@@ -235,9 +235,13 @@ void main() {
       await canonical((state) => state is AcpVerifiedState);
       expect(panel().phase, AcpPresentationPhase.connected);
       expect(transport.starts, 2);
-      final delete = find.byKey(const ValueKey('account-details-delete'));
-      await tester.ensureVisible(delete);
+      final more = find.byKey(const ValueKey('account-details-menu'));
+      await tester.ensureVisible(more);
       await tester.pump();
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      final delete = find.byKey(const ValueKey('account-details-delete'));
+      expect(delete.hitTestable(), findsOneWidget);
       await tester.tap(delete);
       await tester.pumpAndSettle();
       final returned = Completer<void>();

@@ -490,6 +490,7 @@ class VmModels implements ModelsRepository {
   @override
   final LatestValue<ModelDirectoryState> state;
   final demands = <VmDemand>[];
+  Future<ModelSyncAdmission> Function(NativeAccountIdentity)? syncCatalog;
   final compactCalls = <(AccountModelIdentity, AutoCompactIntent)>[];
   final compactDrafts = <DraftStamp?>[];
   final connections = <(AccountModelIdentity, ModelConnectionIntent)>[];
@@ -530,6 +531,10 @@ class VmModels implements ModelsRepository {
     removed.add(id);
     return removeWrite?.call() ?? savedVmOperation();
   }
+
+  @override
+  Future<ModelSyncAdmission> sync(NativeAccountIdentity identity) =>
+      syncCatalog!(identity);
 
   @override
   Future<DelegationModelDetail> performance(AccountModelIdentity id) =>
@@ -711,6 +716,7 @@ class VmAcp implements AcpService {
   final cancels = <Completer<AcpInstallSnapshotView>>[];
   final updateChecks = <Completer<AcpInstallSnapshotView>>[];
   final authStarts = <Completer<AcpAuthSnapshotView>>[];
+  final restarts = <Completer<AcpAuthSnapshotView>>[];
   final authCancels = <Completer<AcpAuthSnapshotView>>[];
   final usageQueries = <Completer<AcpAuthSnapshotView>>[];
   final usageRefreshRequests = <VmAcpUsageRefreshRequest>[];
@@ -780,6 +786,13 @@ class VmAcp implements AcpService {
   Future<AcpAuthSnapshotView> check(AcpAccountIdentity identity) {
     final work = Completer<AcpAuthSnapshotView>();
     authStarts.add(work);
+    return work.future;
+  }
+
+  @override
+  Future<AcpAuthSnapshotView> restart(AcpAccountIdentity identity) {
+    final work = Completer<AcpAuthSnapshotView>();
+    restarts.add(work);
     return work.future;
   }
 
@@ -1096,6 +1109,167 @@ DelegationModelDetail vmPerformance() => DelegationModelDetail(
 );
 
 void main() {
+  test('ChatGPT login refresh waits for the admitted catalog result', () async {
+    final h = AccountsVmHarness();
+    addTearDown(h.dispose);
+    final owner = await h.modelOwner();
+    const identity = NativeAccountIdentity('native');
+    final provider = accountModelsViewModelProvider(nativeKey);
+    AccountCatalogPresentation catalog() =>
+        h.container.read(provider).requireValue.catalog;
+    void publish(ModelCatalogStatusView status) {
+      final snapshot = h.models.state.value;
+      h.models.state.publish(
+        ModelDirectoryState(
+          accounts: {
+            identity: AccountResource(
+              stamp: vmStamp,
+              value: AccountModelCatalog(
+                identity: identity,
+                models: snapshot.accounts[identity]!.value!.models,
+                status: status,
+              ),
+            ),
+          },
+          configurations: snapshot.configurations,
+        ),
+      );
+    }
+
+    publish(
+      const ModelCatalogStatusView(
+        supported: true,
+        source: ModelCatalogSource.online,
+        operationId: 'previous',
+        queryGeneration: 1,
+        checkedAt: 1,
+        lastSuccessAt: 1,
+      ),
+    );
+    expect(catalog().loginRefreshResult, isNull);
+
+    final admission = Completer<ModelSyncAdmission>();
+    var submissions = 0;
+    h.models.syncCatalog = (target) {
+      expect(target, identity);
+      submissions++;
+      return admission.future;
+    };
+    final refresh = owner.sync(refreshLogin: true);
+    expect(catalog().syncing, isTrue);
+    admission.complete(
+      const ModelSyncAdmission(
+        operationId: OperationId('fresh-check'),
+        account: identity,
+        queryGeneration: 1,
+        joinedExisting: false,
+      ),
+    );
+    await refresh;
+    expect(catalog().syncing, isTrue);
+    expect(catalog().loginRefreshResult, isNull);
+    await owner.sync(refreshLogin: true);
+    expect(submissions, 1);
+
+    publish(
+      const ModelCatalogStatusView(
+        supported: true,
+        source: ModelCatalogSource.online,
+        operationId: 'fresh-check',
+        queryGeneration: 1,
+        checkedAt: 2,
+        lastSuccessAt: 1,
+        error: ModelCatalogErrorView(ModelCatalogFailure.http, httpStatus: 403),
+      ),
+    );
+    await h.container.pump();
+    expect(catalog().syncing, isFalse);
+    expect(catalog().models, isNotEmpty);
+    expect(catalog().loginRefreshResult, ChatGptLoginRefreshResult.forbidden);
+
+    h.models.syncCatalog = (target) async => const ModelSyncAdmission(
+      operationId: OperationId('successful-retry'),
+      account: identity,
+      queryGeneration: 1,
+      joinedExisting: false,
+    );
+    await owner.sync(refreshLogin: true);
+    publish(
+      const ModelCatalogStatusView(
+        supported: true,
+        source: ModelCatalogSource.online,
+        operationId: 'successful-retry',
+        queryGeneration: 1,
+        checkedAt: 3,
+        lastSuccessAt: 3,
+      ),
+    );
+    await h.container.pump();
+    expect(catalog().syncing, isFalse);
+    expect(catalog().loginRefreshResult, ChatGptLoginRefreshResult.succeeded);
+  });
+
+  test(
+    'ACP restart submits one command and keeps Busy feedback recoverable',
+    () async {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      const failure = AcpAuthFailureView(
+        code: AcpAuthFailureCodeView.transport,
+        stage: AcpAuthStageView.initialize,
+        message: 'Disconnected',
+        retryable: true,
+      );
+      publishVmAcp(h, const AcpFailedState(failure: failure));
+      final owner = await listenVmAcp(h, vmAcpKey);
+      final provider = acpAccountViewModelProvider(vmAcpKey);
+      AcpAccountPresentation panel() =>
+          h.container.read(provider).requireValue.panel;
+      owner.setStrings(
+        const AccountStrings({'acp.restartBusy': 'Wait and retry'}),
+      );
+      expect(panel().primaryAction, AcpAccountAction.restart);
+      final first = owner.restart();
+      await owner.restart();
+      expect(h.acp.restarts, hasLength(1));
+      h.acp.restarts.single.completeError(
+        const StudioFailure(
+          code: StudioFailureCode.busy,
+          message: 'Not a user-facing explanation',
+          retryable: true,
+          correlationId: 'acp-restart',
+        ),
+      );
+      await first;
+      expect(panel().error, 'Wait and retry');
+      expect(panel().primaryAction, AcpAccountAction.restart);
+
+      final retry = owner.restart();
+      publishVmAcp(
+        h,
+        const AcpVerifiedState(checkedAt: 3, server: null),
+        activeOperation: const AcpAuthActiveOperationView(
+          operationId: 'restart-op',
+          connectionRevision: 1,
+          action: AcpRestartActionView(),
+        ),
+      );
+      await h.container.pump();
+      expect(panel().usage.busy, isTrue);
+      expect(
+        panel().availableActions,
+        isNot(contains(AcpAccountAction.queryUsage)),
+      );
+      publishVmAcp(h, const AcpVerifiedState(checkedAt: 4, server: null));
+      h.acp.restarts.last.complete(const AcpAuthSnapshotView.empty());
+      await retry;
+      expect(h.acp.restarts, hasLength(2));
+      expect(h.acp.authStarts, isEmpty);
+      expect(h.acp.usageQueries, isEmpty);
+      expect(panel().primaryAction, AcpAccountAction.check);
+    },
+  );
+
   test('ACP editor submits changed billing and automatic clear as distinct intents', () async {
     const subscription = BillingPolicy.subscription(OveragePolicy.unknown());
     const metered = BillingPolicy.metered(AccountTariff.unknown());

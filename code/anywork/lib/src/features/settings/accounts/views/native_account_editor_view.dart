@@ -131,7 +131,9 @@ class NativeAccountEditorView extends StatelessWidget {
         ],
         if (value.error != null) AccountInlineError(message: value.error!),
         AccountSection(
-          title: l10n.accountsConnectionBillingTitle,
+          title: usesChatGpt
+              ? l10n.accountsChatGptIdentity
+              : l10n.accountsConnectionBillingTitle,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -183,15 +185,26 @@ class NativeAccountEditorView extends StatelessWidget {
                 value: value,
                 onChanged: onFieldChanged,
                 hideApiCredentials: usesChatGpt,
-                billingControl: AccountBillingControl(
+                billingControl: usesChatGpt
+                    ? null
+                    : AccountBillingControl(
+                        value: value.billing,
+                        onChanged: onBillingChanged,
+                        onReset: onResetBilling,
+                        fieldLayout: true,
+                      ),
+                onRemoteCompactionPolicyChanged:
+                    onRemoteCompactionPolicyChanged,
+              ),
+              if (usesChatGpt) ...[
+                const Divider(height: 28),
+                AccountBillingControl(
                   value: value.billing,
                   onChanged: onBillingChanged,
                   onReset: onResetBilling,
                   fieldLayout: true,
                 ),
-                onRemoteCompactionPolicyChanged:
-                    onRemoteCompactionPolicyChanged,
-              ),
+              ],
               if (value.showSetDefaultOnCreate) ...[
                 const SizedBox(height: 16),
                 Card.filled(
@@ -357,7 +370,8 @@ class _ChatGptConnection extends StatelessWidget {
       ChatGptConnectionState.needsMigration => l10n.accountsChatGptMigrate,
       ChatGptConnectionState.pendingVerification =>
         l10n.accountsChatGptRetryVerification,
-      ChatGptConnectionState.reauthorizationRequired ||
+      ChatGptConnectionState.reauthorizationRequired =>
+        l10n.accountsChatGptSignInAgain,
       ChatGptConnectionState.connectedWithSubscription ||
       ChatGptConnectionState.connectedWithoutSubscription =>
         l10n.accountsChatGptReauthorize,

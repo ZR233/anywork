@@ -336,7 +336,7 @@ void main() {
 
       Future<void> openEditor() async {
         await openDetails();
-        await tap('account-details-edit');
+        await tap('account-edit');
         await tester.pumpAndSettle();
       }
 
@@ -501,7 +501,7 @@ void main() {
       expect(transport.patched!.secret.action, AccountSecretAction.preserve);
       router.go(detailsLocation);
       await tester.pumpAndSettle();
-      await tap('account-details-edit');
+      await tap('account-edit');
       await tester.pumpAndSettle();
       await method('API 密钥');
       expect(editor().credential.raw, isEmpty);
@@ -526,6 +526,8 @@ void main() {
       router.go(detailsLocation);
       await tester.pumpAndSettle();
 
+      await tap('account-details-menu');
+      await tester.pumpAndSettle();
       await tap('account-details-delete');
       await tester.pumpAndSettle();
       await tester.tap(
