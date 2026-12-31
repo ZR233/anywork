@@ -167,6 +167,7 @@ cargo bench --locked -p pl-studio-runtime --features benchmarks --bench statisti
 - **机器人与外部协议**：本地模拟对端、平台真实授权与实际终端消息渲染分属不同边界，详见 [27](./27-bots.md#279-验收边界)；本地模拟通过不代表真实外部平台兼容。
 - **ACP 安装与真实登录**：受控安装与真实官方授权验收边界详见 [28](./28-acp.md#2810-登录验收)；真实登录需在独立数据目录中依次完成授权登录与重启重检，不得复用未声明的个人凭据。
 - **ChatGPT 真实登录**：通过显式启用的 `chatgpt_real_login` 在隔离主目录先后执行官方浏览器授权登录与重启后的连接状态、模型目录重检并核对退出与撤销结果，导出截图前对个人隐私信息进行脱敏，并独立确认真实退出与进程回收状态。
+- **ChatGPT 订阅传输**：`pl-studio-runtime` 的 `live_siwc_transport` 仅在获授权消耗订阅额度后，以 `live-tests`、`--ignored --test-threads=1`、`ANYWORK_LIVE_SIWC=1`、明确的 `ANYWORK_LIVE_LUNA_ACCOUNT_ID` 和 `ANYWORK_LIVE_LUNA_MODEL_ID=gpt-6-luna` 运行。只使用选定账号和临时模型会话，不改日常连接偏好。用合成对话和无副作用工具核对实际模型、请求模式、发送量、续接及回退次数；建连失败与流读取超时为受控触发，不能算作官方服务故障。不得记录凭据、请求正文或回答。
 
 ## 24.7 流式输出的现实规模基准
 

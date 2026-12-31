@@ -129,9 +129,25 @@ impl ModelSession {
     /// Resets physical continuation without changing session fallback policy.
     pub(crate) async fn reset_transport(&self) -> Result<(), pl_protocol::PureError> {
         let _lease = self.admit().await?;
+        self.discard_responses_websocket().await
+    }
+
+    // Invocation callers already hold the model session's admission permit.
+    pub(super) async fn discard_responses_websocket(&self) -> Result<(), pl_protocol::PureError> {
         let mut transport = self.lock_responses_websocket().await;
         transport.invalidate();
         transport.reap_retired().await
+    }
+
+    pub(super) async fn discard_subscription_websocket(
+        &self,
+    ) -> Result<(), pl_protocol::PureError> {
+        let mut transport = self.lock_responses_websocket().await;
+        if transport.subscription_auth.is_some() {
+            transport.invalidate();
+            transport.reap_retired().await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn admit(
@@ -222,6 +238,7 @@ impl ModelSession {
 #[derive(Default)]
 pub(crate) struct ResponsesWebSocketSession {
     pub(super) connection_key: Option<(u64, super::cache_key::SessionAffinity)>,
+    pub(super) subscription_auth: Option<SubscriptionConnectionAuth>,
     pub(crate) connection: Option<ResponsesWebSocketConnection>,
     retired: Vec<ResponsesWebSocketConnection>,
     pub(crate) last_request: Option<Map<String, Value>>,
@@ -229,9 +246,19 @@ pub(crate) struct ResponsesWebSocketSession {
     pub(crate) last_response_items: Vec<Value>,
 }
 
+/// In-memory only, with no debug representation. Compare the exact sensitive
+/// authorization header rather than publishing a derivative credential ID.
+#[derive(PartialEq, Eq)]
+pub(super) struct SubscriptionConnectionAuth {
+    pub(super) subscription: pl_model_wire::protocol::chatgpt::ChatGptSubscription,
+    pub(super) authorization: reqwest::header::HeaderValue,
+    pub(super) credential_workspace: Option<String>,
+}
+
 impl ResponsesWebSocketSession {
     pub(crate) fn invalidate(&mut self) {
         self.connection_key = None;
+        self.subscription_auth = None;
         if let Some(connection) = self.connection.take() {
             connection.retire();
             self.retired.push(connection);

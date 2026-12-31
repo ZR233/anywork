@@ -1,6 +1,6 @@
 use pl_model_wire::provider_error::{
-    ClassifiedProviderError, ErrorObservedAt, ErrorPolicyBinding, ObservedRetry,
-    ProviderErrorContext, RetryHint, request_id, transport_failure,
+    ErrorObservedAt, ErrorPolicyBinding, ObservedRetry, ProviderErrorContext, RetryHint,
+    request_id, transport_failure,
 };
 use pl_model_wire::transport::RequestDiagnostics;
 use pl_protocol::{
@@ -16,10 +16,10 @@ pub(super) fn handshake_error(
     binding: ErrorPolicyBinding<'_>,
     diagnostics: &RequestDiagnostics,
 ) -> PureError {
-    let redact = |text: &str| diagnostics.redact_text(text);
     if let TungsteniteError::Http(response) = &error {
         let status = response.status().as_u16();
         let observed_at = ErrorObservedAt::now();
+        let redact = |text: &str| diagnostics.redact_text(text);
         let context = ProviderErrorContext {
             stage: ProviderFailureStage::Handshake,
             request_id: request_id(response.headers()),
@@ -29,23 +29,14 @@ pub(super) fn handshake_error(
             redact: &redact,
         };
         let body = response.body().as_deref().unwrap_or_default();
-        let mut failure = pl_model_wire::transport::response_failure(
+        let failure = pl_model_wire::transport::response_failure(
             Some(binding),
             &body[..body.len().min(16_384)],
             &context,
         );
-        // A rejected upgrade is a transport capability fact. A recognized business error on
-        // the same response still takes precedence.
-        if status == 426 && failure.kind == ProviderFailureKind::Unknown {
-            let mut upgrade = ClassifiedProviderError::new(
-                ProviderFailureKind::Transport,
-                false,
-                "WebSocket upgrade required",
-            );
-            upgrade.recovery = ProviderRecovery::HttpFallback;
-            failure = upgrade.into_failure(&context);
-        }
-        return failure.with_source(error).into();
+        return classify_upgrade_rejection(failure, context.header_retry)
+            .with_source(error)
+            .into();
     }
     let failure = if is_connection_error(&error) {
         transport_failure(
@@ -59,6 +50,23 @@ pub(super) fn handshake_error(
         )
     };
     failure.with_source(error).into()
+}
+
+// A rejected upgrade is a transport capability fact. A recognized business
+// error on the same response still takes precedence.
+pub(super) fn classify_upgrade_rejection(
+    mut failure: ProviderFailure,
+    retry: ObservedRetry,
+) -> ProviderFailure {
+    if failure.http_status == Some(426) && failure.kind == ProviderFailureKind::Unknown {
+        failure.kind = ProviderFailureKind::Transport;
+        failure.message = "WebSocket upgrade required".into();
+        failure.context.recovery = ProviderRecovery::HttpFallback;
+        if matches!(retry, ObservedRetry::Unrepresentable { .. }) {
+            failure.retry = RetryDisposition::WaitUnrepresentable;
+        }
+    }
+    failure
 }
 
 pub(super) fn handshake_timeout_error(source: tokio::time::error::Elapsed) -> PureError {

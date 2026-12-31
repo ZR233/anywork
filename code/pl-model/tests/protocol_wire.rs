@@ -4344,7 +4344,10 @@ fn siwc_resolves_native_compaction_and_rejects_unbound_checkpoints() {
     account
         .set_chatgpt_catalog_overlay(
             query.identity(),
-            vec![model(model_id, ModelTransportProfile::responses_http())],
+            vec![model(
+                model_id,
+                pl_model::protocol::chatgpt::transport_profile(),
+            )],
         )
         .unwrap();
     account.commit_chatgpt_catalog_overlay().unwrap();

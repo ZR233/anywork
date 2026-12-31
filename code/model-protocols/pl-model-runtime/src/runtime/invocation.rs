@@ -20,7 +20,7 @@ use crate::runtime::current::{CurrentInvocation, CurrentProducer};
 use crate::stream::CompletionEventStream;
 use pl_model_types::model::{ApiStatsObservation, ModelStreamSender, ModelTelemetry};
 use pl_protocol::PureError;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -224,40 +224,77 @@ enum DispatchStage {
 
 // The opening future can be dropped by cancellation. Keep the last actual transport boundary
 // outside that future so cancellation and opening errors retain the same evidence.
-pub(super) struct AttemptDispatch<'a> {
-    stage: AtomicU8,
+pub(super) struct AttemptDispatch {
     http: OnceLock<http_failure::HttpAttempt>,
-    budget: Option<&'a super::RunBudget>,
-    stream: Option<&'a pl_model_types::model::ModelStreamSender>,
+    pub(super) submission: Arc<AttemptSubmission>,
+    // The decoder can prove a pure first-frame refusal; recovery still checks
+    // whether the provider rejected this specific operation before generation.
+    pub(super) subscription_rejection: Option<Arc<AtomicBool>>,
+}
+
+pub(super) struct AttemptSubmission {
+    stage: AtomicU8,
+    budget: Option<super::RunBudget>,
+    stream: Option<pl_model_types::model::ModelStreamSender>,
     telemetry: Option<Arc<TransportTelemetry>>,
 }
 
-impl<'a> AttemptDispatch<'a> {
+impl AttemptDispatch {
     fn new(
-        stream: Option<&'a pl_model_types::model::ModelStreamSender>,
+        stream: Option<&pl_model_types::model::ModelStreamSender>,
         generation: u32,
-        budget: Option<&'a super::RunBudget>,
+        budget: Option<&super::RunBudget>,
+        subscription: bool,
     ) -> Self {
         Self {
-            budget,
             http: OnceLock::new(),
-            stage: AtomicU8::new(DispatchStage::Unsent as u8),
-            stream,
-            telemetry: stream
-                .and_then(pl_model_types::model::ModelStreamSender::api_telemetry)
-                .map(|sink| {
-                    Arc::new(TransportTelemetry {
-                        sink: sink.clone(),
-                        generation,
-                        connecting: OnceLock::new(),
-                        submitted: OnceLock::new(),
-                    })
-                }),
+            subscription_rejection: subscription.then(|| Arc::new(AtomicBool::new(false))),
+            submission: Arc::new(AttemptSubmission {
+                budget: budget.cloned(),
+                stage: AtomicU8::new(DispatchStage::Unsent as u8),
+                stream: stream.cloned(),
+                telemetry: stream
+                    .and_then(pl_model_types::model::ModelStreamSender::api_telemetry)
+                    .map(|sink| {
+                        Arc::new(TransportTelemetry {
+                            sink: sink.clone(),
+                            generation,
+                            connecting: OnceLock::new(),
+                            submitted: OnceLock::new(),
+                        })
+                    }),
+            }),
         }
+    }
+}
+
+impl AttemptSubmission {
+    pub(super) fn connecting(&self) {
+        self.mark(DispatchStage::Connecting);
+    }
+
+    pub(super) fn submitting(&self) -> pl_protocol::Result<()> {
+        // No charge for the handshake, validation, or a frame the pump could
+        // not take ownership of. This runs before the first socket write.
+        if let Some(budget) = &self.budget {
+            budget
+                .admit()
+                .map_err(|reason| PureError::LlmError(reason.to_string()))?;
+        }
+        self.mark(DispatchStage::Submitted);
+        Ok(())
+    }
+
+    fn started(&self) -> bool {
+        self.stage.load(Ordering::Acquire) != DispatchStage::Unsent as u8
+    }
+
+    fn submitted(&self) -> bool {
+        self.stage.load(Ordering::Acquire) == DispatchStage::Submitted as u8
     }
 
     fn mark(&self, stage: DispatchStage) {
-        let previous = self.stage.swap(stage as u8, Ordering::Relaxed);
+        let previous = self.stage.swap(stage as u8, Ordering::AcqRel);
         if let Some(telemetry) = &self.telemetry
             && previous != stage as u8
         {
@@ -274,33 +311,10 @@ impl<'a> AttemptDispatch<'a> {
             }
         }
         if previous == DispatchStage::Unsent as u8
-            && let Some(stream) = self.stream
+            && let Some(stream) = &self.stream
         {
             stream.start_recovery_send();
         }
-    }
-
-    pub(super) fn connecting(&self) {
-        self.mark(DispatchStage::Connecting);
-    }
-    pub(super) fn submitting(&self) -> pl_protocol::Result<()> {
-        // Charge here only. A WebSocket handshake and repeated route validation
-        // are not additional model requests.
-        if let Some(budget) = self.budget {
-            budget
-                .admit()
-                .map_err(|reason| PureError::LlmError(reason.to_string()))?;
-        }
-        self.mark(DispatchStage::Submitted);
-        Ok(())
-    }
-
-    fn started(&self) -> bool {
-        self.stage.load(Ordering::Relaxed) != DispatchStage::Unsent as u8
-    }
-
-    fn submitted(&self) -> bool {
-        self.stage.load(Ordering::Relaxed) == DispatchStage::Submitted as u8
     }
 }
 

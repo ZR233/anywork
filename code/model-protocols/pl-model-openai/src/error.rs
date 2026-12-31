@@ -60,6 +60,20 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                 return Ok(Some(classified));
             }
             let code = error.code.as_deref();
+            if subscription.is_some()
+                && code == Some("websocket_connection_limit_reached")
+                && matches!(status, Some(401 | 402 | 403 | 407 | 429))
+            {
+                // An authentication, access, or rate-limit status cannot
+                // become a connection-lifetime failure eligible for fallback.
+                let fallback = official_http_fallback(status, http_bad_gateway);
+                let kind = if status == Some(429) {
+                    Kind::RateLimit
+                } else {
+                    fallback.kind
+                };
+                return Ok(Some(error.classify(kind, fallback.retryable)));
+            }
             let recovery = match (code, error.param.as_deref(), input.entry, status) {
                 (Some("file_not_found" | "file_expired"), _, _, _) => {
                     ProviderRecovery::RefreshAttachments
@@ -96,7 +110,20 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
             {
                 attach_usage_limit_reset(&mut classified, resets_at, resets_in_seconds);
             }
-            classified.recovery = recovery;
+            classified.recovery = if subscription.is_some()
+                && recovery == ProviderRecovery::FullContext
+                && (!matches!(status, None | Some(400 | 404))
+                    || classified.kind != Kind::InvalidRequest
+                    || input
+                        .payload
+                        .and_then(|value| value.get("type"))
+                        .and_then(Value::as_str)
+                        != Some("error"))
+            {
+                ProviderRecovery::None
+            } else {
+                recovery
+            };
             return Ok(Some(classified));
         }
         if subscription.is_some()
@@ -778,6 +805,90 @@ mod tests {
         );
         assert_eq!(compatible.kind, Kind::Unknown);
         assert!(compatible.retry.is_retryable());
+    }
+
+    #[test]
+    fn siwc_connection_limit_code_cannot_override_protected_status() {
+        let endpoint = subscription_endpoint();
+        for entry in [
+            ProviderErrorEntry::HttpResponse,
+            ProviderErrorEntry::WebSocket,
+        ] {
+            for (status, kind, retryable) in [
+                (401, Kind::Authentication, false),
+                (402, Kind::Unknown, false),
+                (403, Kind::Authorization, false),
+                (407, Kind::Unknown, false),
+                (429, Kind::RateLimit, true),
+            ] {
+                let body = json!({
+                    "type":"error",
+                    "status":if entry == ProviderErrorEntry::HttpResponse { 400 } else { status },
+                    "error":{"code":"websocket_connection_limit_reached","message":"connection limit"}
+                });
+                let input = ProviderErrorInput {
+                    entry,
+                    event_name: None,
+                    wire_api: Some(WireApi::Responses),
+                    endpoint: Some(&endpoint),
+                    http_status: (entry == ProviderErrorEntry::HttpResponse).then_some(status),
+                    payload: Some(&body),
+                };
+                let siwc = OpenAiErrorPolicy.decode_error(input).unwrap().unwrap();
+                assert_eq!(siwc.kind, kind, "{entry:?} {status}");
+                assert_eq!(siwc.retryable, retryable, "{entry:?} {status}");
+                assert_eq!(siwc.recovery, ProviderRecovery::None, "{entry:?} {status}");
+
+                let api_key = OpenAiErrorPolicy
+                    .decode_error(ProviderErrorInput {
+                        endpoint: None,
+                        ..input
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(api_key.kind, Kind::Transport, "{entry:?} {status}");
+                assert!(api_key.retryable, "{entry:?} {status}");
+            }
+        }
+    }
+
+    #[test]
+    fn siwc_continuation_rejection_never_overrides_auth_or_rate_limit_status() {
+        let endpoint = subscription_endpoint();
+        let observed_at = ErrorObservedAt::now();
+        let context = StreamFrameContext {
+            policy: crate::adapter::ADAPTER.error_policy,
+            entry: ProviderErrorEntry::WebSocket,
+            event_name: None,
+            wire_api: WireApi::Responses,
+            endpoint: Some(&endpoint),
+            failure: ProviderErrorContext {
+                stage: ProviderFailureStage::Stream,
+                request_id: None,
+                http_status: None,
+                observed_at,
+                header_retry: ObservedRetry::Absent,
+                redact: &str::to_owned,
+            },
+        };
+        for status in [400, 404, 401, 403, 429] {
+            let decoded = context
+                .decode_failure(&json!({
+                    "type":"error",
+                    "status":status,
+                    "error":{"code":"previous_response_not_found","message":"expired"}
+                }))
+                .unwrap();
+            assert_eq!(decoded.http_status, Some(status));
+            assert_eq!(
+                decoded.context.recovery,
+                if matches!(status, 400 | 404) {
+                    ProviderRecovery::FullContext
+                } else {
+                    ProviderRecovery::None
+                }
+            );
+        }
     }
 
     #[test]

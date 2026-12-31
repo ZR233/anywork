@@ -37,15 +37,18 @@ pub trait ModelRequestObserver: Send + Sync {
     fn begin(&self) -> Option<Box<dyn ModelInvocationGuard>>;
 }
 
-/// One frozen account/model route and its shared HTTP client.
+/// One frozen account/model route and its shared transport clients.
 #[derive(Clone)]
 pub struct ModelRuntime {
     pub(super) account_id: String,
     pub(super) endpoint: ProtocolEndpoint,
     pub(super) response_idle_timeout: Duration,
     pub(super) http_client: reqwest::Client,
+    pub(super) subscription_upgrade_client: Option<reqwest::Client>,
     #[cfg(test)]
     pub(super) http_fixture_origin: Option<reqwest::Url>,
+    #[cfg(test)]
+    pub(super) subscription_upgrade_fixture_origin: Option<reqwest::Url>,
     pub(super) model: CatalogModel,
     pub(super) codec: &'static dyn WireCodec,
     pub(super) error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
@@ -167,13 +170,18 @@ impl ModelRuntime {
                 "account id cannot be empty".to_string(),
             ));
         }
-        let http_client = reqwest::Client::builder()
-            .retry(reqwest::retry::never())
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(super::transport_policy::HTTP_CONNECT_TIMEOUT)
-            .read_timeout(response_idle_timeout)
+        let http_client = inference_http_client(response_idle_timeout)
             .build()
             .map_err(|e| PureError::HttpError(e.to_string()))?;
+        let subscription_upgrade_client = endpoint
+            .chatgpt_subscription()
+            .map(|_| {
+                inference_http_client(response_idle_timeout)
+                    .http1_only()
+                    .build()
+                    .map_err(|e| PureError::HttpError(e.to_string()))
+            })
+            .transpose()?;
 
         let mut context =
             model.resolve_context(None, crate::model::AutoCompactDefaultPolicy::Bundled);
@@ -190,9 +198,12 @@ impl ModelRuntime {
             account_id: account_id.clone(),
             endpoint,
             http_client,
+            subscription_upgrade_client,
             response_idle_timeout,
             #[cfg(test)]
             http_fixture_origin: None,
+            #[cfg(test)]
+            subscription_upgrade_fixture_origin: None,
             files: Arc::new(files),
             location_resolver: None,
             run_budget: None,
@@ -418,6 +429,16 @@ impl RemoteCompaction<'_> {
     }
 }
 
+pub(super) fn inference_http_client(
+    response_idle_timeout: std::time::Duration,
+) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(super::transport_policy::HTTP_CONNECT_TIMEOUT)
+        .read_timeout(response_idle_timeout)
+}
+
 #[cfg(test)]
 mod proxy_tests {
     use super::super::invocation::chatgpt_tests::fixture_for;
@@ -431,19 +452,22 @@ mod proxy_tests {
         if let Ok(url) = std::env::var(PROBE_ORIGIN) {
             for subscription in [false, true] {
                 let (_temp, runtime) = fixture_for(subscription);
-                // Exercise the actual client retained by each binding, against a
+                // Exercise the actual clients retained by each binding, against a
                 // loopback origin. No subscription credential or public request is used.
-                let result = runtime
-                    .http_client
-                    .get(&url)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await
-                    .unwrap()
-                    .text()
-                    .await
-                    .unwrap();
-                assert_eq!(result, "proxy", "subscription={subscription}");
+                for client in std::iter::once(&runtime.http_client)
+                    .chain(runtime.subscription_upgrade_client.iter())
+                {
+                    let result = client
+                        .get(&url)
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await
+                        .unwrap()
+                        .text()
+                        .await
+                        .unwrap();
+                    assert_eq!(result, "proxy", "subscription={subscription}");
+                }
             }
             return;
         }
@@ -474,6 +498,7 @@ mod proxy_tests {
                 output = &mut child => output,
                 _ = origin.accept() => panic!("model client bypassed proxy"),
                 () = async {
+                    respond_once(&proxy).await;
                     respond_once(&proxy).await;
                     respond_once(&proxy).await;
                 } => child.await,

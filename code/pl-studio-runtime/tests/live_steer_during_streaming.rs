@@ -21,30 +21,27 @@
 )]
 mod support;
 
+#[path = "support/live_siwc.rs"]
+mod live_siwc_support;
+
 #[path = "live_steer_during_streaming/resume.rs"]
 mod resume;
 
 use std::{
     num::NonZeroU32,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use pl_model::config::{AccountCapabilitySelection, AccountConfig, ModelRouteConfig};
-use pl_studio_config::{
-    credential::SystemCredentialStore,
-    credential_commit::{CredentialDocument, recovery_required},
-    ports::AgentDefinitionCatalog,
-};
+use live_siwc_support::{installed_account, prepare_account};
+use pl_model::config::ModelRouteConfig;
 use pl_studio_protocol::prelude::ThreadActivityKind;
 use pl_studio_runtime::{
-    AccountId, AgentKey, ChatTerminalOutcome, ConfigStore, CreateThreadRequest, HistoryQuery,
+    AccountId, AgentKey, ChatTerminalOutcome, CreateThreadRequest, HistoryQuery,
     NewThreadModelRoute, ObservationUnit, RunBudget, SkillSearchOptions, Source, StudioConfig,
-    StudioConfigurationSource, StudioHostKind, StudioPaths, StudioPromptInput, StudioRuntime,
+    StudioConfigurationSource, StudioHostKind, StudioPromptInput, StudioRuntime,
     StudioRuntimeOptions, SubmitPromptRequest, ThreadTextChannel, ThreadWorkspaceMode, Turn,
     TurnState, WebSearchMode,
-    config::BuiltinAgentIds,
     history::{
         EVENT_SCHEMA, HISTORY_PROTOCOL_VERSION, HistoryBusinessRowHead, HistoryDemand,
         HistoryEntityState, HistoryEventKind, HistoryEventsQuery, HistorySource,
@@ -214,92 +211,6 @@ async fn isolated_config(route: &NewThreadModelRoute) -> Result<StudioConfig> {
     config.deepseek_web_search.enabled = false;
     config.deepseek_web_search.fetch_enabled = false;
     Ok(config)
-}
-
-async fn prepare_account(account: &mut AccountConfig) -> Result<()> {
-    let mut services = account
-        .service_capabilities()
-        .ok()
-        .context("read account capabilities")?;
-    services.image_generation = None;
-    account.capabilities = AccountCapabilitySelection::Explicit(services);
-    if account.uses_chatgpt_subscription() {
-        // Transient hosts have no on-disk discovery cache. Stage this registration's
-        // current inventory and let startup commit it after validating declarations.
-        use pl_model::protocol::discovery::{ModelCatalogQuery, ModelCatalogQueryResult};
-        let query = ModelCatalogQuery::for_account(account)
-            .ok()
-            .context("subscription catalog query")?;
-        let ModelCatalogQueryResult::Updated {
-            identity, models, ..
-        } = query
-            .execute(None)
-            .await
-            .ok()
-            .context("subscription model discovery")?
-        else {
-            bail!("missing subscription inventory");
-        };
-        account.set_chatgpt_catalog_overlay(&identity, models)?;
-    } else {
-        ensure!(account.resolved_bearer_token().is_some(), "missing API key");
-    }
-    Ok(())
-}
-
-fn installed_account(id: &AccountId) -> Result<AccountConfig> {
-    // ConfigStore::load may replay a credential transaction. Read the current document
-    // without recovery, then hydrate only the selected account using the normal guards.
-    // Never propagate config, provider, tool or response payloads to the test harness.
-    let paths = StudioPaths::resolve(None)
-        .ok()
-        .context("resolve Studio home")?
-        .config_paths();
-    ConfigStore::check_schema_journal(&paths)
-        .ok()
-        .context("pending config migration")?;
-    let path = paths.config_file();
-    #[cfg(feature = "config-document-migration")]
-    let document = pl_studio_migration::config::document_migration::load_main(
-        path,
-        &std::fs::read_to_string(path).context("read installed config")?,
-    )
-    .ok()
-    .context("decode installed config in memory")?
-    .document;
-    #[cfg(not(feature = "config-document-migration"))]
-    let document = pl_studio_config::current_document::store::read_current_main(path, false, true)
-        .ok()
-        .flatten()
-        .context("read current installed config")?;
-    let mut config = document
-        .into_desired_config(|| BuiltinAgentIds.child_ids())
-        .ok()
-        .context("validate installed config")?;
-    config.models.accounts.retain(|key, _| key == id);
-    ensure!(
-        config
-            .models
-            .accounts
-            .get(id)
-            .is_some_and(|account| account.enabled),
-        "missing or disabled account"
-    );
-    CredentialDocument::new(
-        paths.config_dir().to_owned(),
-        false,
-        Arc::new(SystemCredentialStore::default()),
-        Arc::new(BuiltinAgentIds),
-        |_| Err(recovery_required()),
-    )
-    .hydrate_credentials(&mut config)
-    .ok()
-    .context("read selected credentials without recovery")?;
-    config
-        .models
-        .accounts
-        .remove(id)
-        .context("missing selected account")
 }
 
 /// One isolated Studio, its temporary project and the ceiling of the paid attempts it may make.

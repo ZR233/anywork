@@ -60,7 +60,7 @@ pub enum ChatGptAuthError {
     ReauthorizationRequired,
     #[error("ChatGPT credential owner was replaced or revoked")]
     Revoked,
-    #[error("ChatGPT credentials may only be used with official Responses HTTP and models")]
+    #[error("ChatGPT credentials may only be used with official Responses and models")]
     UnsupportedResource,
 }
 

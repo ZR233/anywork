@@ -502,15 +502,7 @@ impl ProtocolEndpoint {
                     "ChatGPT request.model must match the selected official catalog slug".into(),
                 ));
             }
-            let transport = &model.binding.transport();
-            if transport.protocol != WireApi::Responses
-                || transport.default_connection_mode != ConnectionMode::Http
-                || transport.supported_connection_modes.as_slice() != [ConnectionMode::Http]
-            {
-                return Err(crate::PureError::ConfigError(
-                    "ChatGPT requires Responses over HTTP".into(),
-                ));
-            }
+            chatgpt::validate_transport(&model.binding.transport())?;
         }
         Ok(())
     }

@@ -36,6 +36,10 @@ required-features = ["live-tests"]
 name = "live_steer_during_streaming"
 required-features = ["live-tests"]
 
+[[test]]
+name = "live_siwc_transport"
+required-features = ["live-tests"]
+
 [dev-dependencies]
 pl-studio-statistics = { workspace = true, features = ["test-support"] }
 pl-studio-session = { workspace = true, features = ["test-support"] }

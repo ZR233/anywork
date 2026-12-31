@@ -691,6 +691,18 @@ fn responses_terminal_conflict(
         return Some("Responses terminal event contradicts its SSE event name");
     }
     let kind = payload_type.or(context.event_name)?;
+    // A standalone rejection cannot also describe a generation. Otherwise
+    // decoding just the error would hide its output from the replay guard.
+    if kind == "error"
+        && context
+            .endpoint
+            .is_some_and(|endpoint| endpoint.chatgpt_subscription().is_some())
+        && ["response", "output", "item", "delta"]
+            .iter()
+            .any(|field| value.get(field).is_some_and(|value| !value.is_null()))
+    {
+        return Some("ChatGPT error event also contains a response or output");
+    }
     let status = match kind {
         kind::COMPLETED => "completed",
         kind::FAILED => "failed",
@@ -822,6 +834,7 @@ mod siwc_tests {
     use super::*;
     use crate::completion::ToolCallerMode;
     use pl_model_wire::model::ModelTransportProfile;
+    use pl_model_wire::protocol::ConnectionMode;
     use pl_model_wire::protocol::chatgpt::{ChatGptSubscription, RESOURCE};
 
     struct Credential;
@@ -841,33 +854,46 @@ mod siwc_tests {
     }
 
     #[test]
-    fn siwc_encodes_public_responses_with_local_tool_declarations() {
-        let mut endpoint = ProtocolEndpoint::new(
-            pl_model_wire::protocol::ProtocolId::from_static("open_ai"),
-            "OpenAI",
-            RESOURCE,
-        );
-        endpoint.authorization = Some(pl_model_wire::protocol::EndpointAuthorization::new(
-            Credential,
-        ));
-        let availability = pl_model_wire::protocol::chatgpt::ChatGptAvailability::default();
-        availability
-            .publish_catalog(
-                "test-registration".into(),
-                "test-generation".into(),
-                [("allowed".into(), false)].into(),
-            )
+    fn only_a_bound_subscription_can_upgrade_a_delegated_responses_request() {
+        let (mut endpoint, model) = subscription(ModelTransportProfile::responses_websocket());
+        let mut request = OPENAI_WIRE_CODEC
+            .encode_http_request(EncodeHttpRequestInput {
+                endpoint: &endpoint,
+                model: &model,
+                request: &CompletionRequest::builder().build(),
+                prompt_cache_key: None,
+                compaction_body: None,
+                is_compaction: false,
+            })
             .unwrap();
-        endpoint.service_capabilities.chatgpt_subscription = Some(ChatGptSubscription::new(
-            "test-registration".into(),
-            "test-generation".into(),
-            availability,
-            false,
-        ));
-        let mut model = pl_model_wire::model::CatalogModel::compatible("allowed").spec;
-        model
-            .binding
-            .set_transport(ModelTransportProfile::responses_http());
+        let check = |endpoint: &ProtocolEndpoint, request: &PreparedHttpRequest, api, mode| {
+            request.validate_route(endpoint, api, mode, &model.binding.request.headers)
+        };
+        let ws = ConnectionMode::WebSocket;
+        for mode in [ws, ConnectionMode::Http] {
+            check(&endpoint, &request, WireApi::Responses, mode).unwrap();
+            assert!(check(&endpoint, &request, WireApi::ChatCompletions, mode).is_err());
+        }
+        request.extra_headers.push(("x-test".into(), "test".into()));
+        assert!(check(&endpoint, &request, WireApi::Responses, ws).is_err());
+        request.extra_headers.clear();
+        request.path_and_query = "/responses?target=other".into();
+        assert!(check(&endpoint, &request, WireApi::Responses, ws).is_err());
+        request.path_and_query = "/responses".into();
+        endpoint.service_capabilities.chatgpt_subscription = None;
+        assert!(check(&endpoint, &request, WireApi::Responses, ws).is_err());
+        check(
+            &endpoint,
+            &request,
+            WireApi::Responses,
+            ConnectionMode::Http,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn siwc_encodes_public_responses_with_local_tool_declarations() {
+        let (endpoint, model) = subscription(ModelTransportProfile::responses_http());
         let request = CompletionRequest::builder()
             .parallel_tool_calls(true)
             .tools(vec![ToolSpec::Function {
@@ -919,6 +945,8 @@ mod siwc_tests {
             ("truncation", Value::Null),
             ("user", Value::Null),
             ("previous_response_id", Value::Null),
+            ("stream_id", Value::String("other-lane".into())),
+            ("type", Value::String("response.create".into())),
             ("programmatic_tool_calling", Value::Null),
             ("input", serde_json::json!("not an array")),
             ("store", Value::Bool(true)),
@@ -949,5 +977,33 @@ mod siwc_tests {
                 .to_string()
                 .contains("checkpoint")
         );
+    }
+
+    fn subscription(transport: ModelTransportProfile) -> (ProtocolEndpoint, ModelSpec) {
+        let mut endpoint = ProtocolEndpoint::new(
+            pl_model_wire::protocol::ProtocolId::from_static("open_ai"),
+            "OpenAI",
+            RESOURCE,
+        );
+        endpoint.authorization = Some(pl_model_wire::protocol::EndpointAuthorization::new(
+            Credential,
+        ));
+        let availability = pl_model_wire::protocol::chatgpt::ChatGptAvailability::default();
+        availability
+            .publish_catalog(
+                "test-registration".into(),
+                "test-generation".into(),
+                [("allowed".into(), false)].into(),
+            )
+            .unwrap();
+        endpoint.service_capabilities.chatgpt_subscription = Some(ChatGptSubscription::new(
+            "test-registration".into(),
+            "test-generation".into(),
+            availability,
+            false,
+        ));
+        let mut model = pl_model_wire::model::CatalogModel::compatible("allowed").spec;
+        model.binding.set_transport(transport);
+        (endpoint, model)
     }
 }
