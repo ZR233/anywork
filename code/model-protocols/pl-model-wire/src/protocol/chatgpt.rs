@@ -1,19 +1,24 @@
 //! Runtime-only SIWC policy selected by the account authentication binding.
 
-use super::{ApiKeyHeaderScheme, ProtocolEndpoint};
+use super::{ApiKeyHeaderScheme, ConnectionMode, ProtocolEndpoint};
+use crate::model::{CatalogModel, ModelTransportProfile, ProtocolModel};
 use crate::{PureError, Result};
-use reqwest::{Method, Request, header};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::{Method, Request, Version, header};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// SIWC preview limits constrain native inputs, never the user's ability to share a location.
-/// <https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations>
-pub fn supports_input(modality: crate::model::ModelModality) -> bool {
-    use crate::model::ModelModality::*;
-    matches!(modality, Text | Image | File)
-}
+pub const RESOURCE: &str = "https://api.openai.com/v1";
+pub const MANAGE_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
 
-pub fn restrict_inputs(model: &mut crate::model::CatalogModel) {
+/// Apply the same service boundaries to discovery, restored observations and
+/// model declarations. Account connection preferences are resolved afterwards.
+pub fn bind_model(model: &mut CatalogModel) {
+    model.spec.binding.set_transport(transport_profile());
+    model.spec.capabilities.tools.programmatic_tool_calling = false;
+    if let ProtocolModel::Responses(options) = &mut model.spec.binding.request.protocol {
+        options.programmatic_tool_calling = false;
+    }
     model
         .spec
         .capabilities
@@ -27,8 +32,32 @@ pub fn restrict_inputs(model: &mut crate::model::CatalogModel) {
         .retain(|profile| supports_input(profile.modality));
 }
 
-pub const RESOURCE: &str = "https://api.openai.com/v1";
-pub const MANAGE_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
+/// The catalog advertises both transports, independently of a model's saved preference.
+pub fn transport_profile() -> ModelTransportProfile {
+    ModelTransportProfile::responses_websocket()
+}
+
+/// SIWC preview limits constrain native inputs, never the user's ability to share a location.
+/// <https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations>
+pub fn supports_input(modality: crate::model::ModelModality) -> bool {
+    use crate::model::ModelModality::*;
+    matches!(modality, Text | Image | File)
+}
+
+pub(super) fn validate_transport(transport: &ModelTransportProfile) -> Result<()> {
+    let profile = transport_profile();
+    let modes = &transport.supported_connection_modes;
+    if transport.protocol != profile.protocol
+        || !modes.contains(&transport.default_connection_mode)
+        || (*modes != profile.supported_connection_modes
+            && modes.as_slice() != [ConnectionMode::Http])
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT requires Responses with HTTP available for fallback".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// Account-owned availability; shared by frozen routes, scoped by issued registration.
 #[derive(Clone, Default)]
@@ -267,6 +296,55 @@ pub fn validate_responses_request(request: &Request) -> Result<()> {
     Ok(())
 }
 
+/// SIWC upgrades the same HTTPS resource as inference. Check transport-owned headers
+/// before adding runtime affinity; user or model headers are never merged here.
+pub fn validate_websocket_request(request: &Request) -> Result<()> {
+    if request.method() != Method::GET
+        || request.url().as_str().strip_prefix(RESOURCE) != Some("/responses")
+        || request.version() != Version::HTTP_11
+        || request.body().is_some()
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT requires an HTTPS upgrade on the official Responses endpoint".into(),
+        ));
+    }
+    validate_wire_headers(
+        request,
+        &[
+            "authorization",
+            "host",
+            "connection",
+            "upgrade",
+            "sec-websocket-version",
+            "sec-websocket-key",
+        ],
+    )?;
+    let headers = request.headers();
+    let matches = |name: header::HeaderName, expected: &[u8]| {
+        headers
+            .get(name)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(expected))
+    };
+    if headers
+        .get(header::HOST)
+        .is_some_and(|host| request.url().host_str() != host.to_str().ok())
+        || !matches(header::CONNECTION, b"upgrade")
+        || !matches(header::UPGRADE, b"websocket")
+        || !matches(header::SEC_WEBSOCKET_VERSION, b"13")
+        || !headers.get(header::SEC_WEBSOCKET_KEY).is_some_and(|key| {
+            key.as_bytes().len() == 24
+                && STANDARD
+                    .decode(key.as_bytes())
+                    .is_ok_and(|bytes| bytes.len() == 16)
+        })
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT requires a valid WebSocket upgrade".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_catalog_request(request: &Request) -> Result<()> {
     if request.method() != Method::GET
         || request.url().as_str().strip_prefix(RESOURCE) != Some("/models")
@@ -324,6 +402,78 @@ pub(super) fn validate_endpoint(endpoint: &ProtocolEndpoint) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_allows_http_preference_but_not_websocket_only() {
+        let mut profile = transport_profile();
+        assert_eq!(profile.default_connection_mode, ConnectionMode::WebSocket);
+        validate_transport(&profile).unwrap();
+        profile.default_connection_mode = ConnectionMode::Http;
+        validate_transport(&profile).unwrap();
+        validate_transport(&ModelTransportProfile::responses_http()).unwrap();
+
+        let mut ws_only = transport_profile();
+        ws_only.supported_connection_modes = vec![ConnectionMode::WebSocket];
+        assert!(validate_transport(&ws_only).is_err());
+        assert!(validate_transport(&ModelTransportProfile::chat_completions_http()).is_err());
+    }
+
+    #[test]
+    fn upgrade_is_scoped_to_one_official_resource_and_one_bearer() {
+        let request = upgrade();
+        validate_websocket_request(&request).unwrap();
+        assert!(validate_responses_request(&request).is_err());
+        assert!(validate_catalog_request(&request).is_err());
+        for url in [
+            "http://api.openai.com/v1/responses",
+            "https://api.openai.com.example.org/v1/responses",
+            "https://api.openai.com/v1/responses?target=other",
+            "https://api.openai.com/v1/models",
+            "https://chatgpt.com/backend-api/codex/responses",
+        ] {
+            let mut request = upgrade();
+            *request.url_mut() = url.parse().unwrap();
+            assert!(validate_websocket_request(&request).is_err(), "{url}");
+        }
+        for (name, value) in [
+            ("host", "other.invalid"),
+            ("x-codex-beta-features", "other"),
+            ("chatgpt-account-id", "other"),
+            ("openai-beta", "other"),
+            ("connection", "close"),
+            ("upgrade", "other"),
+            ("sec-websocket-version", "12"),
+            ("sec-websocket-key", "invalid"),
+        ] {
+            let mut request = upgrade();
+            request.headers_mut().insert(name, value.parse().unwrap());
+            assert!(validate_websocket_request(&request).is_err(), "{name}");
+        }
+        let mut request = upgrade();
+        request
+            .headers_mut()
+            .append(header::AUTHORIZATION, "Bearer duplicate".parse().unwrap());
+        assert!(validate_websocket_request(&request).is_err());
+        request.headers_mut().remove(header::AUTHORIZATION);
+        assert!(validate_websocket_request(&request).is_err());
+    }
+
+    fn upgrade() -> Request {
+        let mut request = Request::new(
+            Method::GET,
+            format!("{RESOURCE}/responses").parse().unwrap(),
+        );
+        for (name, value) in [
+            (header::AUTHORIZATION, "Bearer fake"),
+            (header::CONNECTION, "Upgrade"),
+            (header::UPGRADE, "websocket"),
+            (header::SEC_WEBSOCKET_VERSION, "13"),
+            (header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="),
+        ] {
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        request
+    }
 
     #[test]
     fn late_denial_cannot_pause_a_replacement_credential() {

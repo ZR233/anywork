@@ -24,10 +24,13 @@ impl Invocation<'_> {
                 .provider_failure_ref()
                 .is_some_and(|failure| failure.kind == ProviderFailureKind::Transport)
         {
-            // A hosted side effect forbids replaying this request, but a broken
-            // WebSocket still needs a durable boundary and next-turn HTTP fallback.
+            // Keep the durable boundary. The ordinary WS policy can opt into
+            // next-turn fallback; an uncertain SIWC send must not change routes.
             let mut fallback_transport = None;
-            if transport == ConnectionMode::WebSocket && self.runtime.supports_http_fallback() {
+            if transport == ConnectionMode::WebSocket
+                && self.runtime.endpoint.chatgpt_subscription().is_none()
+                && self.runtime.supports_http_fallback()
+            {
                 let activate = context
                     .session
                     .activate_responses_http_fallback(self.runtime.connection_fingerprint());

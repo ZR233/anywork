@@ -561,7 +561,7 @@ mod tests {
     use crate::catalog_probe::{Observation, SuccessCache};
     use crate::{StudioConfig, StudioModelCatalogError, StudioModelCatalogSource};
     use pl_model::config::{AccountAuthenticationMethod, AccountId, builtin_account_catalog};
-    use pl_model::model::{CatalogModel, ModelTransportProfile};
+    use pl_model::model::CatalogModel;
     use pl_model::protocol::discovery::ModelCatalogQuery;
     use pl_model_auth::chatgpt::{
         CHATGPT_ISSUER, CHATGPT_RESOURCE, ChatGptAccountInfo, ChatGptAuthError,
@@ -913,10 +913,7 @@ mod tests {
 
     fn observed(slug: &str) -> CatalogModel {
         let mut model = CatalogModel::compatible(slug);
-        model
-            .spec
-            .binding
-            .set_transport(ModelTransportProfile::responses_http());
+        pl_model::protocol::chatgpt::bind_model(&mut model);
         model
     }
 

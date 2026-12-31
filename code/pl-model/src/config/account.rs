@@ -996,24 +996,7 @@ impl AccountConfig {
             let mut entry = AccountModelEntry::new(model, origin);
             if subscription {
                 self.apply_model_config(&mut entry, policy)?;
-                entry
-                    .model
-                    .spec
-                    .binding
-                    .set_transport(crate::model::ModelTransportProfile::responses_http());
-                // Never advertise an override that broadens a SIWC service capability.
-                pl_model_wire::protocol::chatgpt::restrict_inputs(&mut entry.model);
-                entry
-                    .model
-                    .spec
-                    .capabilities
-                    .tools
-                    .programmatic_tool_calling = false;
-                if let crate::model::ProtocolModel::Responses(options) =
-                    &mut entry.model.spec.binding.request.protocol
-                {
-                    options.programmatic_tool_calling = false;
-                }
+                pl_model_wire::protocol::chatgpt::bind_model(&mut entry.model);
                 subscription_entries.push(entry);
             } else {
                 entries.insert(entry.model.spec.metadata.model_id.clone(), entry);
@@ -1173,7 +1156,7 @@ impl AccountConfig {
         if self.uses_chatgpt_subscription() {
             return Ok(
                 (!self.chatgpt_needs_migration).then(|| super::ModelCatalogDiscovery {
-                    transport: crate::model::ModelTransportProfile::responses_http(),
+                    transport: pl_model_wire::protocol::chatgpt::transport_profile(),
                 }),
             );
         }

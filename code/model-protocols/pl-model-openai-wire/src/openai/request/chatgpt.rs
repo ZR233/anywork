@@ -27,6 +27,8 @@ const FORBIDDEN: &[&str] = &[
     "truncation",
     "user",
     "previous_response_id",
+    "stream_id",
+    "type",
     "programmatic_tool_calling",
 ];
 

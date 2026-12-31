@@ -107,9 +107,9 @@ impl PreparedHttpRequest {
         use crate::protocol::ConnectionMode;
         if endpoint.chatgpt_subscription().is_some() {
             endpoint.validate_service_capabilities()?;
-            if mode != ConnectionMode::Http || self.path_and_query != "/responses" {
+            if api != WireApi::Responses || self.path_and_query != "/responses" {
                 return Err(pl_protocol::PureError::ConfigError(
-                    "ChatGPT requires the official Responses HTTP inference endpoint".into(),
+                    "ChatGPT requires the official Responses inference endpoint".into(),
                 ));
             }
             if !self.extra_headers.is_empty() {
@@ -117,7 +117,8 @@ impl PreparedHttpRequest {
                     "ChatGPT Responses does not permit additional wire headers".into(),
                 ));
             }
-            endpoint.validate_bound_headers(model_headers)?;
+            // Only the verified SIWC binding may use a delegated token for WS.
+            return endpoint.validate_bound_headers(model_headers);
         }
         if endpoint.authorization.is_some()
             && (mode != ConnectionMode::Http || api != WireApi::Responses)
@@ -139,12 +140,16 @@ impl PreparedHttpRequest {
         let Some(subscription) = endpoint.chatgpt_subscription() else {
             return Ok(());
         };
-        let web_search = self
-            .body
+        subscription.validate_model(&self.sent_model, self.uses_web_search())
+    }
+
+    /// Capture only the admission fact needed by an asynchronous socket writer,
+    /// not a second copy of the conversation or inline media.
+    pub fn uses_web_search(&self) -> bool {
+        self.body
             .get("tools")
             .and_then(Value::as_array)
-            .is_some_and(|tools| tools.iter().any(|tool| tool["type"] == "web_search"));
-        subscription.validate_model(&self.sent_model, web_search)
+            .is_some_and(|tools| tools.iter().any(|tool| tool["type"] == "web_search"))
     }
 }
 #[derive(Debug, Clone)]

@@ -38,7 +38,8 @@ and connection settings so their typed validation remains visible.
 `authentication = "chatGpt"` on the Native `openai` template (`protocol = "open_ai"`)
 means OpenAI's official Sign in with ChatGPT (SIWC) for open-source clients. The
 account is bound to `base_url = "https://api.openai.com/v1"`: inference uses
-Responses over HTTP (`/v1/responses`), and model discovery uses `/v1/models`
+Responses over WebSocket first (`wss://api.openai.com/v1/responses`), with
+HTTP/SSE fallback when safe. Model discovery uses `/v1/models`
 without a client-version parameter. There is no Codex endpoint or API Key
 fallback. Custom URLs, `bearer_token` and `bearer_token_env` are rejected. For an
 enabled `chatGpt` account, `http_headers` and model `headers` accept no custom
@@ -50,6 +51,13 @@ Declarations on a disabled or `chatgpt_needs_migration` account stay inert so th
 file still loads; enabling the account or saving a connected one reports the same
 error. Use a separate API Key connection when you need an API credential or custom
 endpoint.
+
+Leave the model connection unset for the default. To force HTTP, set
+`connection = "http"` in the account's `catalog.models."<model-id>"` table
+for a model returned by the official catalog. Remove the override to restore
+WebSocket preference and start a new session. Only an uninterrupted authenticated
+socket can send just the appended input. HTTP always sends the full context.
+If delivery is uncertain, check the interrupted turn before retrying it.
 
 In Settings, open or add a Native OpenAI account and start **Sign in with ChatGPT**.
 Complete authorization in the system browser on the Studio host. The app chooses

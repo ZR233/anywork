@@ -1,3 +1,5 @@
+mod websocket;
+
 use super::chatgpt_tests::fixture_for;
 use crate::completion::{CompletionRequest, Message, MessageContent, MessageRole};
 use crate::runtime::{
@@ -37,6 +39,8 @@ fn wire_fixture(subscription: bool, listener: &TcpListener) -> (tempfile::TempDi
     runtime.http_fixture_origin =
         Some(Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap());
     if subscription {
+        // These fixtures exercise the explicitly selected HTTP path.
+        runtime.model.spec.binding.default_connection_mode = crate::protocol::ConnectionMode::Http;
         runtime.endpoint.authorization = Some(EndpointAuthorization::new(FixtureCredential));
     }
     (dir, runtime)
@@ -187,6 +191,204 @@ async fn request_observer_reports_quota_and_success_without_non_quota_or_unsent_
     assert_eq!(rate_limit_then_ok.begins.load(Ordering::SeqCst), 1);
     assert_eq!(rate_limit_then_ok.successes.load(Ordering::SeqCst), 1);
     assert!(rate_limit_then_ok.failures.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn siwc_http_does_not_replay_an_ambiguous_post() {
+    for (status, body, expected_status) in [
+        ("503 Service Unavailable", "", 503),
+        (
+            "503 Service Unavailable",
+            r#"{"error":{"code":"server_error"}}"#,
+            503,
+        ),
+        ("408 Request Timeout", "", 408),
+        (
+            "499 Client Closed Request",
+            r#"{"error":{"code":"request_timeout"}}"#,
+            499,
+        ),
+        ("504 Gateway Timeout", "", 504),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, runtime) = wire_fixture(true, &listener);
+        let mut report = super::InvocationReport::default();
+        let failure = no_second_post(
+            &listener,
+            runtime.complete_with_report(prompt(), ModelInvocationContext::default(), &mut report),
+            status,
+            Some("application/json"),
+            body,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.settlements.len(), 1);
+        assert_eq!(
+            failure.source.provider_failure_ref().unwrap().http_status,
+            Some(expected_status)
+        );
+        assert_eq!(
+            report.stop,
+            Some(crate::runtime::ModelRecoveryStopReason::SideEffects)
+        );
+    }
+}
+
+#[tokio::test]
+async fn siwc_http_retries_both_explicit_subscription_service_refusals() {
+    for code in [
+        "subscription_sharing_usage_unavailable",
+        "subscription_sharing_user_unavailable",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, runtime) = wire_fixture(true, &listener);
+        let body = format!(r#"{{"error":{{"code":"{code}"}}}}"#);
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                runtime.complete(prompt(), ModelInvocationContext::default()),
+                async {
+                    reply(
+                        &listener,
+                        "503 Service Unavailable",
+                        Some("application/json"),
+                        &body,
+                    )
+                    .await;
+                    record(&listener, false).await;
+                }
+            )
+            .0
+        })
+        .await
+        .expect("confirmed refusal must retry")
+        .unwrap();
+        assert_eq!(result.settlements.len(), 2);
+        assert_eq!(result.content.as_deref(), Some("fixture output"));
+    }
+}
+
+#[tokio::test]
+async fn siwc_http_only_a_first_frame_context_rejection_opens_the_compaction_path() {
+    use crate::completion::CompletionTraceContext;
+    use crate::runtime::ModelRecoveryStopReason::{ContextCompactionRequired, SideEffects};
+    use pl_model_types::model::ModelStreamSender;
+    use pl_protocol::ProviderFailureKind;
+    use serde_json::json;
+
+    let rejection =
+        json!({"type":"error","error":{"code":"context_length_exceeded","message":"too large"}});
+    let created =
+        json!({"type":"response.created","response":{"id":"started","model":"fixture-model"}});
+    let with_usage = json!({"type":"error","error":{"code":"context_length_exceeded"},
+        "usage":{"input_tokens":8,"output_tokens":1,"total_tokens":9}});
+    let mut with_output =
+        pl_provider_fixture::responses_text("accepted text", "started", "fixture-model");
+    assert_eq!(with_output.pop().unwrap()["type"], "response.completed");
+    let interrupted = with_output.clone();
+    with_output.push(rejection.clone());
+
+    for (case, events, expected_stop) in [
+        (
+            "first frame",
+            vec![rejection.clone()],
+            ContextCompactionRequired,
+        ),
+        (
+            "after acceptance",
+            vec![created, rejection.clone()],
+            SideEffects,
+        ),
+        (
+            "after ignored frame",
+            vec![json!({"type":"fixture.ignored"}), rejection],
+            SideEffects,
+        ),
+        ("failure frame with usage", vec![with_usage], SideEffects),
+        ("after output", with_output, SideEffects),
+        ("interrupted after output", interrupted, SideEffects),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, runtime) = wire_fixture(true, &listener);
+        let context = ModelInvocationContext::default()
+            .with_trace_metadata(CompletionTraceContext {
+                session_id: "siwc-http-thread".into(),
+                turn_id: "siwc-http-turn".into(),
+                inference_id: "siwc-http-attempt".into(),
+            })
+            .with_stream(Some(
+                ModelStreamSender::detached(128 * 1024).with_member_observer(
+                    AcceptMembers,
+                    None,
+                    None,
+                ),
+            ));
+        let body: String = events
+            .into_iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect();
+        let mut report = super::InvocationReport::default();
+        let failure = no_second_post(
+            &listener,
+            runtime.complete_with_report(prompt(), context, &mut report),
+            "200 OK",
+            Some("text/event-stream"),
+            &body,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(report.stop, Some(expected_stop), "{case}");
+        assert_eq!(
+            report.recovery.is_some(),
+            expected_stop == ContextCompactionRequired,
+            "{case}"
+        );
+        assert_eq!(failure.settlements.len(), 1, "{case}");
+        if case != "interrupted after output" {
+            assert_eq!(
+                failure.source.provider_failure_ref().unwrap().kind,
+                ProviderFailureKind::ContextLimit,
+                "{case}"
+            );
+        }
+        if case == "failure frame with usage" {
+            assert_eq!(failure.accounting.usage.total_tokens, Some(9));
+        }
+    }
+}
+
+async fn no_second_post<F: Future>(
+    listener: &TcpListener,
+    call: F,
+    status: &str,
+    mime: Option<&str>,
+    body: &str,
+) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = call => result,
+            () = async {
+                let post = reply(listener, status, mime, body).await;
+                assert!(post.starts_with("POST /v1/responses HTTP/1.1\r\n"));
+                listener.accept().await.unwrap();
+            } => panic!("a submitted POST was unexpectedly replayed"),
+        }
+    })
+    .await
+    .expect("controlled HTTP exchange did not finish")
+}
+
+#[derive(Debug)]
+struct AcceptMembers;
+
+impl pl_model_types::model::ModelMemberObserver for AcceptMembers {
+    fn admit<'a>(
+        &'a self,
+        _observation: pl_model_types::model::ModelMemberObservation,
+        _cancellation: Option<&'a pl_model_types::model::CancellationToken>,
+    ) -> futures::future::BoxFuture<'a, Result<(), pl_model_types::model::ModelMemberError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 fn prompt() -> CompletionRequest {

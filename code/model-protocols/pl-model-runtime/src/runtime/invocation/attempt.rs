@@ -80,6 +80,7 @@ impl ModelRuntime {
             context.stream.as_ref(),
             execution.generation,
             self.run_budget.as_ref(),
+            self.endpoint.chatgpt_subscription().is_some(),
         );
 
         let (logical_id, generation, retry) =
@@ -118,26 +119,38 @@ impl StreamAttemptExecution<'_> {
         runtime: &ModelRuntime,
         body: pl_model_wire::wire_codec::PreparedAttempt,
         context: &ModelInvocationContext,
-        dispatch: &AttemptDispatch<'_>,
+        dispatch: &AttemptDispatch,
     ) -> pl_protocol::Result<super::OpenedCompletionStream> {
-        let opening =
-            runtime.stream_events(body, context, self.transport, self.trace.clone(), dispatch);
         let token = context
             .cancellation
             .as_ref()
             .expect("complete installs cancellation");
-        tokio::select! {
-            biased;
-            _ = token.cancelled() => Err(PureError::LlmError("model invocation cancelled".into())),
-            result = opening => result,
+        let outcome = {
+            let opening =
+                runtime.stream_events(body, context, self.transport, self.trace.clone(), dispatch);
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => Err(PureError::LlmError("model invocation cancelled".into())),
+                result = opening => result,
+            }
+        };
+        if outcome.is_err()
+            && token.is_cancelled()
+            && runtime.endpoint.chatgpt_subscription().is_some()
+        {
+            // The dropped opening future may have retired a pump in the middle of
+            // submission. Join it before reading the attempt's submission facts.
+            // A successful opening still owns the guard; collection owns its cancellation.
+            let _ = context.session.discard_responses_websocket().await;
         }
+        outcome
     }
 
     async fn collect(
         self,
         opened: pl_protocol::Result<super::OpenedCompletionStream>,
         context: &ModelInvocationContext,
-        dispatch: &AttemptDispatch<'_>,
+        dispatch: &AttemptDispatch,
         mut model_observation: crate::completion::InferenceModelObservation,
         has_hosted_tools: bool,
     ) -> StreamAttempt {
@@ -147,11 +160,12 @@ impl StreamAttemptExecution<'_> {
             mut current,
             generation,
             pending_reconnect,
+            transport,
             ..
         } = self;
         let mut accumulator =
             crate::stream::StreamCompletionAccumulator::new(Some(model_observation.clone()));
-        let started = dispatch.started();
+        let started = dispatch.submission.started();
         if started && let Some(current) = current.as_deref_mut() {
             current.begin_generation(generation);
         }
@@ -198,9 +212,15 @@ impl StreamAttemptExecution<'_> {
                     current.as_deref_mut(),
                 )
                 .await;
+                let replay_safe = if let Some(rejected) = &dispatch.subscription_rejection {
+                    rejected.load(Ordering::Acquire)
+                        && subscription_stream_rejected(transport, &result, &context.purpose)
+                } else {
+                    !replay_unsafe.load(Ordering::Acquire)
+                };
                 StreamAttempt {
                     result,
-                    replay_safe: !replay_unsafe.load(Ordering::Acquire),
+                    replay_safe,
                     started,
                 }
             }
@@ -214,6 +234,12 @@ impl StreamAttemptExecution<'_> {
                     .cancellation
                     .as_ref()
                     .is_some_and(|token| token.is_cancelled());
+                let replay_safe = !cancelled
+                    && (!dispatch.submission.submitted()
+                        || (!has_hosted_tools
+                            && (dispatch.subscription_rejection.is_none()
+                                || (transport == crate::protocol::ConnectionMode::Http
+                                    && subscription_http_rejected(&error)))));
                 let failure = if cancelled {
                     CompletionFailure::cancelled(error, Box::default())
                 } else {
@@ -221,7 +247,7 @@ impl StreamAttemptExecution<'_> {
                 };
                 StreamAttempt {
                     result: Err(failure.with_model_observation(model_observation)),
-                    replay_safe: !cancelled && (!has_hosted_tools || !dispatch.submitted()),
+                    replay_safe,
                     started,
                 }
             }
@@ -233,14 +259,14 @@ fn track_events(
     events: CompletionEventStream,
     context: &ModelInvocationContext,
     inference_timer: &InferenceTimer,
-    dispatch: &AttemptDispatch<'_>,
+    dispatch: &AttemptDispatch,
     replay_unsafe: Arc<AtomicBool>,
     is_compaction: bool,
 ) -> CompletionEventStream {
     events
         .map({
             let inference_timer = inference_timer.clone();
-            let telemetry = dispatch.telemetry.clone();
+            let telemetry = dispatch.submission.telemetry.clone();
             let http = dispatch.http.get().map(|http| http.exchange.clone());
             let mut first_output_observed = false;
             let mut progress = crate::runtime::thread_model::progress::ProgressProjection::new(
@@ -306,9 +332,66 @@ fn track_events(
         })
         .boxed()
 }
-fn finish_attempt(attempt: &StreamAttempt, dispatch: &AttemptDispatch<'_>) {
-    if let Some(budget) = dispatch.budget
-        && dispatch.submitted()
+
+fn subscription_stream_rejected(
+    transport: crate::protocol::ConnectionMode,
+    result: &super::Outcome,
+    purpose: &InvocationPurpose,
+) -> bool {
+    use crate::protocol::ConnectionMode;
+    use pl_protocol::{ProviderFailureKind, ProviderRecovery};
+
+    let Some(failure) = result
+        .as_ref()
+        .err()
+        .and_then(|error| error.source.provider_failure_ref())
+    else {
+        return false;
+    };
+    match transport {
+        // The WS transport grants this hint only for an explicit first-frame
+        // rejection of the ID it supplied, before any generation.
+        ConnectionMode::WebSocket => failure.context.recovery == ProviderRecovery::FullContext,
+        ConnectionMode::Http => {
+            failure.kind == ProviderFailureKind::ContextLimit
+                && matches!(purpose, InvocationPurpose::Completion)
+        }
+    }
+}
+
+fn subscription_http_rejected(error: &PureError) -> bool {
+    error.provider_failure_ref().is_some_and(|failure| {
+        if failure.context.stage != pl_protocol::ProviderFailureStage::Request {
+            return false;
+        }
+        match failure.http_status {
+            Some(400..=407 | 409..=498) => true,
+            // A bare 503 (or a generic server error) can be returned after
+            // accepting a POST. Only these documented SIWC admission refusals
+            // confirm that no inference started.
+            Some(503) => {
+                failure.kind == pl_protocol::ProviderFailureKind::ServiceBusy
+                    && matches!(
+                        failure.code.as_deref(),
+                        Some(
+                            "subscription_sharing_usage_unavailable"
+                                | "subscription_sharing_user_unavailable"
+                        )
+                    )
+            }
+            None => failure
+                .sources()
+                .filter_map(|source| source.downcast_ref::<reqwest::Error>())
+                .any(reqwest::Error::is_connect),
+            // A timeout, proxy-abandoned POST, or generic 5xx is not a rejection proof.
+            _ => false,
+        }
+    })
+}
+
+fn finish_attempt(attempt: &StreamAttempt, dispatch: &AttemptDispatch) {
+    if let Some(budget) = &dispatch.submission.budget
+        && dispatch.submission.submitted()
     {
         let usage = match &attempt.result {
             Ok(response) => &response.accounting.usage,
@@ -321,7 +404,7 @@ fn finish_attempt(attempt: &StreamAttempt, dispatch: &AttemptDispatch<'_>) {
             budget.settle_output(output);
         }
     }
-    if let Some(telemetry) = &dispatch.telemetry {
+    if let Some(telemetry) = &dispatch.submission.telemetry {
         let outcome = match &attempt.result {
             Ok(_) => ApiAttemptOutcome::Succeeded,
             Err(error) if error.is_cancelled() => ApiAttemptOutcome::Cancelled,

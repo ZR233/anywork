@@ -7,9 +7,13 @@
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::VecDeque;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use pl_model_wire::transport::RawSseFrame;
-use pl_model_wire::wire_codec::{VisibleOutputProtocol, WireStreamDecoder};
+use pl_model_wire::wire_codec::{DecodedSseFrame, VisibleOutputProtocol, WireStreamDecoder};
 use pl_protocol::Result;
 
 use crate::protocol::{ProtocolEndpoint, WireApi};
@@ -23,6 +27,7 @@ use crate::stream::tagged_output::{TaggedOutputDiagnostics, TaggedVisibleOutputA
 pub(crate) type CompletionEventStream = BoxStream<'static, Result<ModelStreamEvent>>;
 pub(crate) struct StreamErrorBinding {
     pub entry: ProviderErrorEntry,
+    pub initial_rejection: Option<Arc<AtomicBool>>,
     pub api: WireApi,
     pub endpoint: ProtocolEndpoint,
     pub policy: &'static dyn ProviderErrorPolicy,
@@ -120,6 +125,14 @@ pub(crate) fn decode_wire_stream(
                     return Some((Err(error), state));
                 }
             };
+            // Inspect the very first wire frame, not the first visible event.
+            // An ignored frame still consumes the slot. Usage or output in the
+            // failure frame makes delivery uncertain, even on an expired ID.
+            if let Some(proof) = state.binding.initial_rejection.take()
+                && is_pure_rejection(&decoded)
+            {
+                proof.store(true, Ordering::Release);
+            }
             if let Some(usage) = decoded.usage_capture.as_ref()
                 && let Err(error) = crate::runtime::wire_capture::capture_usage_observation(
                     usage,
@@ -145,6 +158,20 @@ pub(crate) fn decode_wire_stream(
         }
     })
     .boxed()
+}
+
+fn is_pure_rejection(frame: &DecodedSseFrame) -> bool {
+    if !frame.reached_terminal || frame.usage_capture.is_some() {
+        return false;
+    }
+    let mut events = frame.events.iter().filter(|event| {
+        !matches!(
+            event,
+            ModelStreamEvent::ResponseModelObserved { .. }
+                | ModelStreamEvent::ResponseServiceTierObserved { .. }
+        )
+    });
+    matches!(events.next(), Some(ModelStreamEvent::Failed { .. })) && events.next().is_none()
 }
 
 struct WireStreamDecodeState {

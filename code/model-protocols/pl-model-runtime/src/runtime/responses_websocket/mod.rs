@@ -3,9 +3,12 @@ use pl_model_wire::provider_error::{
     ErrorPolicyBinding, ProviderErrorEntry, ProviderErrorPolicy, transport_failure,
 };
 use pl_model_wire::transport::{RawSseFrame, RequestDiagnostics};
-use pl_model_wire::wire_codec::{VisibleOutputProtocol, WireStreamDecoder};
+use pl_model_wire::wire_codec::{PreparedHttpRequest, WireStreamDecoder};
 use pl_protocol::{ProviderFailureStage, ProviderRecovery, RetryDisposition};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, atomic::Ordering},
+};
 
 use futures::StreamExt;
 use pl_protocol::{PureError, Result};
@@ -23,7 +26,9 @@ use crate::runtime::ModelSession;
 use crate::runtime::invocation::AttemptDispatch;
 use crate::runtime::openai::sent_model_from_wire_body;
 use crate::runtime::openai::sse::SseStreamEvent;
-use crate::runtime::session::{ResponsesWebSocketConnection, ResponsesWebSocketSession};
+use crate::runtime::session::{
+    ResponsesWebSocketConnection, ResponsesWebSocketSession, SubscriptionConnectionAuth,
+};
 use crate::runtime::transport_policy::{
     RESPONSES_WEBSOCKET_CONNECT_TIMEOUT, RESPONSES_WEBSOCKET_SEND_TIMEOUT,
 };
@@ -33,6 +38,7 @@ use crate::stream::{CompletionEventStream, StreamErrorBinding, decode_wire_strea
 
 mod dialer;
 pub(crate) mod error;
+mod subscription;
 
 use error::{
     close_error, connection_error, handshake_error, handshake_timeout_error, protocol_error,
@@ -47,21 +53,22 @@ enum ResponsesStreamState {
 
 pub(super) struct StreamResponsesInput<'a> {
     pub api_base: String,
+    pub upgrade_client: Option<&'a reqwest::Client>,
+    #[cfg(test)]
+    pub fixture_origin: Option<&'a reqwest::Url>,
     pub token: Option<String>,
     pub provider_headers: Option<&'a HashMap<String, String>>,
     pub model_headers: &'a HashMap<String, String>,
     pub affinity: super::cache_key::SessionAffinity,
     pub connection_key: u64,
     pub model_session: ModelSession,
-    pub body: Map<String, Value>,
-    pub expected_sent_model: String,
+    pub prepared: PreparedHttpRequest,
     pub trace: Option<CompletionTraceContext>,
     pub endpoint: &'a crate::protocol::ProtocolEndpoint,
     pub error_policy: &'static dyn ProviderErrorPolicy,
     pub decoder: Box<dyn WireStreamDecoder>,
-    pub visible_output: VisibleOutputProtocol,
     pub cancellation: tokio_util::sync::CancellationToken,
-    pub dispatch: &'a AttemptDispatch<'a>,
+    pub dispatch: &'a AttemptDispatch,
     pub admission: Option<super::ModelRequestAdmission>,
 }
 
@@ -73,43 +80,71 @@ pub(super) struct OpenedResponsesStream {
 pub(super) async fn stream_responses(
     input: StreamResponsesInput<'_>,
 ) -> Result<OpenedResponsesStream> {
+    let mut request = handshake_request(&input)?;
     let StreamResponsesInput {
-        api_base,
-        token,
-        provider_headers,
-        model_headers,
+        #[cfg(test)]
+        fixture_origin,
         affinity,
         connection_key,
         model_session,
-        mut body,
-        expected_sent_model,
+        prepared,
         trace,
         endpoint,
         error_policy,
         decoder,
-        visible_output,
         cancellation,
         dispatch,
         admission,
+        ..
     } = input;
-    let (url, mut request) =
-        handshake_request(&api_base, token.as_deref(), provider_headers, model_headers)?;
+    let is_subscription = endpoint.chatgpt_subscription().is_some();
+    let subscription_auth = endpoint
+        .chatgpt_subscription()
+        .cloned()
+        .map(|subscription| SubscriptionConnectionAuth {
+            subscription,
+            authorization: request.headers()[AUTHORIZATION].clone(),
+            credential_workspace: endpoint
+                .authorization
+                .as_ref()
+                .and_then(|auth| auth.workspace_id())
+                .map(str::to_owned),
+        });
     affinity.apply(request.headers_mut())?;
     let connection_key = (connection_key, affinity);
     let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
-    normalize_websocket_request_body(&mut body);
+    let initial_rejection = dispatch.subscription_rejection.clone();
+    let visible_output = prepared.visible_output;
+    let expected_sent_model = prepared.sent_model.clone();
+    let admission = if let Some(subscription) = endpoint.chatgpt_subscription().cloned() {
+        let web_search = prepared.uses_web_search();
+        let model = prepared.sent_model;
+        let validate: super::ModelRequestAdmission = Arc::new(move || {
+            if let Some(admit) = &admission {
+                admit()?;
+            }
+            subscription.validate_model(&model, web_search)
+        });
+        Some(validate)
+    } else {
+        admission
+    };
+    let mut body = prepared.body;
+    normalize_websocket_request_body(&mut body, is_subscription);
 
     // Own invalidation before the first await that can publish/send a request.
     let mut state = WebSocketEventState {
         guard: model_session.lock_responses_websocket().await,
         state: ResponsesStreamState::Open,
         used_continuation: false,
-        full_request: body.clone(),
+        full_request: body,
         model_session: model_session.clone(),
         replay: ReplayCollector::default(),
         diagnostics: diagnostics.clone(),
+        is_subscription,
     };
     if state.guard.connection_key.as_ref() != Some(&connection_key)
+        || state.guard.subscription_auth != subscription_auth
         || state
             .guard
             .connection
@@ -126,11 +161,12 @@ pub(super) async fn stream_responses(
         if let Some(admit) = &admission {
             admit()?;
         }
-        dispatch.connecting();
+        dispatch.submission.connecting();
         state.guard.connection = Some(
             connect(
                 request,
-                &url,
+                #[cfg(test)]
+                fixture_origin,
                 ErrorPolicyBinding {
                     policy: error_policy,
                     wire_api: crate::protocol::WireApi::Responses,
@@ -141,14 +177,16 @@ pub(super) async fn stream_responses(
             .await?,
         );
         state.guard.connection_key = Some(connection_key);
+        state.guard.subscription_auth = subscription_auth;
     }
 
+    let body = &state.full_request;
     let (mut wire_body, used_continuation, fallback_reason) =
-        match incremental_request(&state.guard, &body) {
+        match incremental_request(&state.guard, body) {
             Ok(incremental) => (incremental, true, None),
             Err(reason) => (body.clone(), false, Some(reason)),
         };
-    if used_continuation {
+    if used_continuation && !is_subscription {
         model_session.record_continuation_attempt();
     }
     state.used_continuation = used_continuation;
@@ -199,11 +237,20 @@ pub(super) async fn stream_responses(
         cancellation,
         dispatch,
         admission,
+        is_subscription,
     )
     .await
     {
         state.guard.invalidate();
+        if is_subscription {
+            // A timed-out send may have already reached the pump. Join it
+            // before recovery reads the submission boundary.
+            let _ = state.guard.reap_retired().await;
+        }
         return Err(error);
+    }
+    if used_continuation && is_subscription {
+        model_session.record_continuation_attempt();
     }
 
     let stream: BoxStream<'static, Result<RawSseFrame>> =
@@ -235,6 +282,7 @@ pub(super) async fn stream_responses(
         trace,
         StreamErrorBinding {
             entry: ProviderErrorEntry::WebSocket,
+            initial_rejection: initial_rejection.clone(),
             api: WireApi::Responses,
             endpoint: endpoint.clone(),
             policy: error_policy,
@@ -250,7 +298,11 @@ pub(super) async fn stream_responses(
         if let Some(failure) = failure
             && failure.context.recovery == ProviderRecovery::FullContext
         {
-            if used_continuation {
+            if used_continuation
+                && initial_rejection
+                    .as_ref()
+                    .is_none_or(|proof| proof.load(Ordering::Acquire))
+            {
                 model_session.record_continuation_invalid();
             } else {
                 failure.context.recovery = ProviderRecovery::None;
@@ -263,126 +315,30 @@ pub(super) async fn stream_responses(
     Ok(OpenedResponsesStream { events, sent_model })
 }
 
-fn normalize_websocket_request_body(body: &mut Map<String, Value>) {
-    body.remove("previous_response_id");
-    // WS continuation 只属于当前物理连接；供应商会拒绝把该响应持久化到服务端。
-    body.insert("store".to_string(), Value::Bool(false));
-    // Responses WebSocket v2 的 `response.create` schema 要求显式携带 tools；
-    // HTTP Responses 接受省略空工具列表，但兼容 WS 代理可能直接关闭连接。
-    body.entry("tools".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-}
-
-fn response_create_text(body: &mut Map<String, Value>) -> Result<String> {
-    body.insert(
-        "type".to_string(),
-        Value::String("response.create".to_string()),
-    );
-    serde_json::to_string(body).map_err(|error| PureError::ConfigError(error.to_string()))
-}
-
-fn incremental_request(
-    session: &ResponsesWebSocketSession,
-    current: &Map<String, Value>,
-) -> std::result::Result<Map<String, Value>, IncrementalRequestFallbackReason> {
-    let previous = session
-        .last_request
-        .as_ref()
-        .ok_or(IncrementalRequestFallbackReason::MissingPreviousRequest)?;
-    let response_id = session
-        .last_response_id
-        .as_deref()
-        .ok_or(IncrementalRequestFallbackReason::MissingPreviousResponseId)?;
-    if request_properties(previous) != request_properties(current) {
-        return Err(IncrementalRequestFallbackReason::RequestPropertiesChanged);
-    }
-    let mut previous_items = previous
-        .get("input")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or(IncrementalRequestFallbackReason::PreviousInputNotArray)?;
-    previous_items.extend(session.last_response_items.iter().cloned());
-    let current_items = current
-        .get("input")
-        .and_then(Value::as_array)
-        .ok_or(IncrementalRequestFallbackReason::CurrentInputNotArray)?;
-    if !current_items.starts_with(&previous_items) {
-        let first_differing_index = previous_items
-            .iter()
-            .zip(current_items)
-            .position(|(previous, current)| previous != current)
-            .unwrap_or_else(|| previous_items.len().min(current_items.len()));
-        return Err(IncrementalRequestFallbackReason::InputPrefixMismatch {
-            previous_prefix_items: previous_items.len(),
-            first_differing_index,
-        });
-    }
-    let mut incremental = current.clone();
-    incremental.insert(
-        "input".to_string(),
-        Value::Array(current_items[previous_items.len()..].to_vec()),
-    );
-    incremental.insert(
-        "previous_response_id".to_string(),
-        Value::String(response_id.to_string()),
-    );
-    Ok(incremental)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IncrementalRequestFallbackReason {
-    MissingPreviousRequest,
-    MissingPreviousResponseId,
-    RequestPropertiesChanged,
-    PreviousInputNotArray,
-    CurrentInputNotArray,
-    InputPrefixMismatch {
-        previous_prefix_items: usize,
-        first_differing_index: usize,
-    },
-}
-
-impl IncrementalRequestFallbackReason {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::MissingPreviousRequest => "missingPreviousRequest",
-            Self::MissingPreviousResponseId => "missingPreviousResponseId",
-            Self::RequestPropertiesChanged => "requestPropertiesChanged",
-            Self::PreviousInputNotArray => "previousInputNotArray",
-            Self::CurrentInputNotArray => "currentInputNotArray",
-            Self::InputPrefixMismatch { .. } => "inputPrefixMismatch",
-        }
-    }
-
-    const fn prefix_mismatch(self) -> Option<InputPrefixMismatchDiagnostics> {
-        match self {
-            Self::InputPrefixMismatch {
-                previous_prefix_items,
-                first_differing_index,
-            } => Some(InputPrefixMismatchDiagnostics {
-                previous_prefix_items,
-                first_differing_index,
-            }),
-            _ => None,
-        }
+fn handshake_request<'a>(input: &StreamResponsesInput<'a>) -> Result<HandshakeRequest<'a>> {
+    if input.endpoint.chatgpt_subscription().is_some() {
+        let client = input.upgrade_client.ok_or_else(|| {
+            PureError::ConfigError("missing ChatGPT WebSocket upgrade client".into())
+        })?;
+        let request = subscription::handshake_request(
+            client,
+            input.endpoint,
+            input.token.as_deref(),
+            input.model_headers,
+        )?;
+        Ok(HandshakeRequest::Subscription(client, request))
+    } else {
+        let (url, request) = standard_handshake_request(
+            &input.api_base,
+            input.token.as_deref(),
+            input.provider_headers,
+            input.model_headers,
+        )?;
+        Ok(HandshakeRequest::Standard(url, request))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct InputPrefixMismatchDiagnostics {
-    previous_prefix_items: usize,
-    first_differing_index: usize,
-}
-
-fn request_properties(body: &Map<String, Value>) -> Map<String, Value> {
-    let mut properties = body.clone();
-    properties.remove("input");
-    properties.remove("previous_response_id");
-    properties.remove("type");
-    properties
-}
-
-fn handshake_request(
+fn standard_handshake_request(
     api_base: &str,
     token: Option<&str>,
     provider_headers: Option<&HashMap<String, String>>,
@@ -412,22 +368,6 @@ fn handshake_request(
     insert_headers(request.headers_mut(), model_headers)?;
 
     Ok((url, request))
-}
-
-async fn connect(
-    request: tokio_tungstenite::tungstenite::handshake::client::Request,
-    url: &reqwest::Url,
-    error_policy: ErrorPolicyBinding<'_>,
-    diagnostics: &RequestDiagnostics,
-) -> Result<ResponsesWebSocketConnection> {
-    let (connection, _) = timeout(
-        RESPONSES_WEBSOCKET_CONNECT_TIMEOUT,
-        dialer::connect(request, url),
-    )
-    .await
-    .map_err(handshake_timeout_error)?
-    .map_err(|error| handshake_error(error, error_policy, diagnostics))?;
-    Ok(ResponsesWebSocketConnection::new(connection))
 }
 
 fn responses_websocket_url(api_base: &str) -> Result<reqwest::Url> {
@@ -467,12 +407,198 @@ fn insert_headers(
     Ok(())
 }
 
+enum HandshakeRequest<'a> {
+    Standard(
+        reqwest::Url,
+        tokio_tungstenite::tungstenite::handshake::client::Request,
+    ),
+    Subscription(&'a reqwest::Client, reqwest::Request),
+}
+
+impl HandshakeRequest<'_> {
+    fn headers(&self) -> &reqwest::header::HeaderMap {
+        match self {
+            Self::Standard(_, request) => request.headers(),
+            Self::Subscription(_, request) => request.headers(),
+        }
+    }
+
+    fn headers_mut(&mut self) -> &mut reqwest::header::HeaderMap {
+        match self {
+            Self::Standard(_, request) => request.headers_mut(),
+            Self::Subscription(_, request) => request.headers_mut(),
+        }
+    }
+}
+
+fn normalize_websocket_request_body(body: &mut Map<String, Value>, is_subscription: bool) {
+    body.remove("previous_response_id");
+    if is_subscription {
+        body.remove("stream");
+        body.remove("stream_id");
+    }
+    // WS continuation 只属于当前物理连接；供应商会拒绝把该响应持久化到服务端。
+    body.insert("store".to_string(), Value::Bool(false));
+    // Responses WebSocket v2 的 `response.create` schema 要求显式携带 tools；
+    // HTTP Responses 接受省略空工具列表，但兼容 WS 代理可能直接关闭连接。
+    body.entry("tools".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+}
+
+async fn connect(
+    request: HandshakeRequest<'_>,
+    #[cfg(test)] fixture_origin: Option<&reqwest::Url>,
+    error_policy: ErrorPolicyBinding<'_>,
+    diagnostics: &RequestDiagnostics,
+) -> Result<ResponsesWebSocketConnection> {
+    match request {
+        HandshakeRequest::Subscription(client, request) => {
+            #[cfg(test)]
+            let request = {
+                let mut request = request;
+                if let Some(mut origin) = fixture_origin.cloned() {
+                    origin.set_path(request.url().path());
+                    origin.set_query(request.url().query());
+                    *request.url_mut() = origin;
+                }
+                request
+            };
+            subscription::connect(client, request, error_policy, diagnostics).await
+        }
+        HandshakeRequest::Standard(url, request) => {
+            let (connection, _) = timeout(
+                RESPONSES_WEBSOCKET_CONNECT_TIMEOUT,
+                dialer::connect(request, &url),
+            )
+            .await
+            .map_err(handshake_timeout_error)?
+            .map_err(|error| handshake_error(error, error_policy, diagnostics))?;
+            Ok(ResponsesWebSocketConnection::new(connection))
+        }
+    }
+}
+
+fn incremental_request(
+    session: &ResponsesWebSocketSession,
+    current: &Map<String, Value>,
+) -> std::result::Result<Map<String, Value>, IncrementalRequestFallbackReason> {
+    let previous = session
+        .last_request
+        .as_ref()
+        .ok_or(IncrementalRequestFallbackReason::MissingPreviousRequest)?;
+    let response_id = session
+        .last_response_id
+        .as_deref()
+        .ok_or(IncrementalRequestFallbackReason::MissingPreviousResponseId)?;
+    let mut incremental = request_properties(current);
+    if request_properties(previous) != incremental {
+        return Err(IncrementalRequestFallbackReason::RequestPropertiesChanged);
+    }
+    let previous_items = previous
+        .get("input")
+        .and_then(Value::as_array)
+        .ok_or(IncrementalRequestFallbackReason::PreviousInputNotArray)?;
+    let current_items = current
+        .get("input")
+        .and_then(Value::as_array)
+        .ok_or(IncrementalRequestFallbackReason::CurrentInputNotArray)?;
+    // Compare the two borrowed slices without cloning prior turns or media.
+    let Some(suffix) = current_items
+        .strip_prefix(previous_items.as_slice())
+        .and_then(|rest| rest.strip_prefix(session.last_response_items.as_slice()))
+    else {
+        let previous_prefix_items = previous_items.len() + session.last_response_items.len();
+        let first_differing_index = previous_items
+            .iter()
+            .chain(&session.last_response_items)
+            .zip(current_items)
+            .position(|(previous, current)| previous != current)
+            .unwrap_or_else(|| previous_prefix_items.min(current_items.len()));
+        return Err(IncrementalRequestFallbackReason::InputPrefixMismatch {
+            previous_prefix_items,
+            first_differing_index,
+        });
+    };
+    if session.subscription_auth.is_some() && suffix.is_empty() {
+        return Err(IncrementalRequestFallbackReason::NoNewInput);
+    }
+    incremental.insert("input".to_string(), Value::Array(suffix.to_vec()));
+    incremental.insert(
+        "previous_response_id".to_string(),
+        Value::String(response_id.to_string()),
+    );
+    Ok(incremental)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IncrementalRequestFallbackReason {
+    MissingPreviousRequest,
+    MissingPreviousResponseId,
+    RequestPropertiesChanged,
+    PreviousInputNotArray,
+    CurrentInputNotArray,
+    NoNewInput,
+    InputPrefixMismatch {
+        previous_prefix_items: usize,
+        first_differing_index: usize,
+    },
+}
+
+impl IncrementalRequestFallbackReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingPreviousRequest => "missingPreviousRequest",
+            Self::MissingPreviousResponseId => "missingPreviousResponseId",
+            Self::RequestPropertiesChanged => "requestPropertiesChanged",
+            Self::PreviousInputNotArray => "previousInputNotArray",
+            Self::CurrentInputNotArray => "currentInputNotArray",
+            Self::NoNewInput => "noNewInput",
+            Self::InputPrefixMismatch { .. } => "inputPrefixMismatch",
+        }
+    }
+
+    const fn prefix_mismatch(self) -> Option<InputPrefixMismatchDiagnostics> {
+        match self {
+            Self::InputPrefixMismatch {
+                previous_prefix_items,
+                first_differing_index,
+            } => Some(InputPrefixMismatchDiagnostics {
+                previous_prefix_items,
+                first_differing_index,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InputPrefixMismatchDiagnostics {
+    previous_prefix_items: usize,
+    first_differing_index: usize,
+}
+
+fn request_properties(body: &Map<String, Value>) -> Map<String, Value> {
+    body.iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "input" | "previous_response_id" | "type"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn response_create_text(body: &mut Map<String, Value>) -> Result<String> {
+    body.insert(
+        "type".to_string(),
+        Value::String("response.create".to_string()),
+    );
+    serde_json::to_string(body).map_err(|error| PureError::ConfigError(error.to_string()))
+}
+
 async fn send_request(
     session: &mut OwnedMutexGuard<ResponsesWebSocketSession>,
     request_text: &str,
     cancellation: tokio_util::sync::CancellationToken,
-    dispatch: &AttemptDispatch<'_>,
+    dispatch: &AttemptDispatch,
     admission: Option<super::ModelRequestAdmission>,
+    is_subscription: bool,
 ) -> Result<()> {
     let connection = session
         .connection
@@ -486,13 +612,19 @@ async fn send_request(
     if let Some(admit) = &admission {
         admit()?;
     }
-    dispatch.submitting()?;
+    let submission = if is_subscription {
+        Some(dispatch.submission.clone())
+    } else {
+        dispatch.submission.submitting()?;
+        None
+    };
     timeout(
         RESPONSES_WEBSOCKET_SEND_TIMEOUT,
         connection.send(
             Message::Text(request_text.to_string().into()),
             cancellation,
             admission,
+            submission,
         ),
     )
     .await
@@ -513,6 +645,7 @@ struct WebSocketEventState {
     model_session: ModelSession,
     replay: ReplayCollector,
     diagnostics: Arc<RequestDiagnostics>,
+    is_subscription: bool,
 }
 
 impl WebSocketEventState {
@@ -576,8 +709,9 @@ impl WebSocketEventState {
     }
 
     fn observe_frame(&mut self, value: Value) -> Result<()> {
+        let kind = value.get("type").and_then(Value::as_str);
         if matches!(
-            value.get("type").and_then(Value::as_str),
+            kind,
             Some("error" | "response.failed" | "response.incomplete")
         ) {
             self.guard.invalidate();
@@ -637,12 +771,15 @@ impl WebSocketEventState {
                 .and_then(|response| response.get("output"))
                 .is_some_and(Value::is_array);
         if let Some(response_id) = response_id.filter(|_| complete_output) {
-            self.guard.last_request = Some(self.full_request.clone());
+            self.guard.last_request = Some(std::mem::take(&mut self.full_request));
             self.guard.last_response_id = Some(response_id);
             self.guard.last_response_items = response_items
                 .into_iter()
                 .map(|item| {
-                    pl_model_openai_wire::openai::project_responses_history_item(item, false)
+                    pl_model_openai_wire::openai::project_responses_history_item(
+                        item,
+                        self.is_subscription,
+                    )
                 })
                 .collect();
         } else {

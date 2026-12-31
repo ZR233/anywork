@@ -303,7 +303,9 @@ impl ModelCatalogQuery {
             defaults,
         )?;
         if self.subscription {
-            bind_subscription_transport(&mut restored, &self.discovery.transport);
+            for model in &mut restored {
+                pl_model_wire::protocol::chatgpt::bind_model(model);
+            }
         }
         let mut model = restored.pop().ok_or(ModelCatalogQueryError::Protocol)?;
         if let Some(facts) = &mut model.observation {
@@ -409,26 +411,15 @@ impl ModelCatalogQuery {
             &self.defaults,
         )?;
         if self.subscription {
-            bind_subscription_transport(&mut models, &self.discovery.transport);
+            for model in &mut models {
+                pl_model_wire::protocol::chatgpt::bind_model(model);
+            }
         }
         Ok(ModelCatalogQueryResult::Updated {
             identity: self.identity.clone(),
             etag,
             models,
         })
-    }
-}
-
-/// A SIWC subscription reaches models only through the public Responses endpoint, so every
-/// observed member must bind that transport even when its slug matches a bundled definition
-/// declared for another protocol or connection mode.
-fn bind_subscription_transport(
-    models: &mut [CatalogModel],
-    transport: &crate::model::ModelTransportProfile,
-) {
-    for model in models {
-        model.spec.binding.set_transport(transport.clone());
-        pl_model_wire::protocol::chatgpt::restrict_inputs(model);
     }
 }
 
@@ -533,7 +524,6 @@ fn discovery_transport_id(profile: &crate::model::ModelTransportProfile) -> &'st
 
 #[cfg(test)]
 mod tests {
-    use super::bind_subscription_transport;
     use crate::model::CatalogModel;
     use crate::model::ModelTransportProfile;
 
@@ -568,8 +558,7 @@ mod tests {
 
     #[test]
     fn subscription_catalog_never_advertises_native_audio() {
-        let mut models = vec![CatalogModel::compatible("gpt-6.3-astra")];
-        let model = &mut models[0];
+        let mut model = CatalogModel::compatible("gpt-6.3-astra");
         model
             .spec
             .capabilities
@@ -581,8 +570,7 @@ mod tests {
             .request
             .media
             .push(pl_model_wire::discovery::responses_audio_profile());
-        bind_subscription_transport(&mut models, &ModelTransportProfile::responses_http());
-        let model = &models[0];
+        pl_model_wire::protocol::chatgpt::bind_model(&mut model);
         assert!(
             !model
                 .spec
@@ -604,15 +592,15 @@ mod tests {
     fn subscription_observation_binds_the_responses_transport() {
         // A slug that also exists as a bundled Chat Completions definition must still be bound
         // to Responses once it is observed through a SIWC subscription catalog.
-        let mut models = vec![CatalogModel::compatible("gpt-image-2")];
-        models[0]
+        let mut model = CatalogModel::compatible("gpt-image-2");
+        model
             .spec
             .binding
             .set_transport(ModelTransportProfile::chat_completions_http());
-        bind_subscription_transport(&mut models, &ModelTransportProfile::responses_http());
+        pl_model_wire::protocol::chatgpt::bind_model(&mut model);
         assert_eq!(
-            models[0].spec.binding.transport(),
-            ModelTransportProfile::responses_http()
+            model.spec.binding.transport(),
+            pl_model_wire::protocol::chatgpt::transport_profile()
         );
     }
 }

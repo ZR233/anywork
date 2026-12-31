@@ -488,6 +488,10 @@ fn read_cache_file(
         if !cache.is_verified() {
             return Err(CacheWarning::Identity);
         }
+        // The prior SIWC profile was Responses HTTP-only. Accept exactly that legacy
+        // observation only inside the current-registration cache identity; arbitrary
+        // narrowed or malformed profiles remain invalid below.
+        normalize_legacy_subscription_transport(&mut cache.models);
         account
             .validate_chatgpt_catalog_overlay(identity, &cache.models)
             .map_err(|_| CacheWarning::Declaration)?;
@@ -502,6 +506,15 @@ fn read_cache_file(
         bytes,
         converted: schema != u64::from(CACHE_SCHEMA),
     }))
+}
+
+fn normalize_legacy_subscription_transport(models: &mut [pl_model::model::CatalogModel]) {
+    let legacy = pl_model::model::ModelTransportProfile::responses_http();
+    for model in models {
+        if model.spec.binding.transport() == legacy {
+            pl_model::protocol::chatgpt::bind_model(model);
+        }
+    }
 }
 
 /// 在明确的缓存升级边界为当前查询身份认领退役查询身份的快照。
@@ -649,6 +662,27 @@ pub fn query_error(error: ModelCatalogQueryError) -> Result<CatalogError> {
 mod tests {
     use super::*;
     use pl_model::{config::ModelCatalogId, protocol::providers::openai};
+
+    #[test]
+    fn legacy_subscription_transport_normalization_is_exact() {
+        let mut legacy = CatalogModel::compatible("legacy-http-only");
+        legacy
+            .spec
+            .binding
+            .set_transport(pl_model::model::ModelTransportProfile::responses_http());
+        let mut forged = CatalogModel::compatible("forged-http-only");
+        let mut profile = pl_model::protocol::chatgpt::transport_profile();
+        profile.supported_connection_modes = vec![pl_model::protocol::ConnectionMode::Http];
+        forged.spec.binding.set_transport(profile.clone());
+
+        let mut models = [legacy, forged];
+        normalize_legacy_subscription_transport(&mut models);
+        assert_eq!(
+            models[0].spec.binding.transport(),
+            pl_model::protocol::chatgpt::transport_profile()
+        );
+        assert_eq!(models[1].spec.binding.transport(), profile);
+    }
 
     #[test]
     fn native_cache_replays_open_values_without_inherited_prices_or_instructions() {

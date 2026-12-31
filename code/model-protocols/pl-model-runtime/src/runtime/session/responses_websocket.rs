@@ -1,14 +1,14 @@
 use futures::{SinkExt, StreamExt};
 use pl_protocol::PureError;
 use std::sync::Arc;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::runtime::invocation::AttemptSubmission;
 use crate::runtime::responses_websocket::error::{connection_error, protocol_error, socket_error};
 
-type RawResponsesWebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const MAX_QUEUED_BYTES: u32 = 64 * 1024 * 1024;
 
 enum WebSocketCommand {
@@ -16,6 +16,7 @@ enum WebSocketCommand {
         message: Message,
         cancellation: tokio_util::sync::CancellationToken,
         admission: Option<super::super::ModelRequestAdmission>,
+        submission: Option<Arc<AttemptSubmission>>,
         result: oneshot::Sender<std::result::Result<(), PureError>>,
     },
 }
@@ -39,7 +40,10 @@ pub(crate) struct ResponsesWebSocketConnection {
 }
 
 impl ResponsesWebSocketConnection {
-    pub(crate) fn new(mut socket: RawResponsesWebSocket) -> Self {
+    pub(crate) fn new<S>(mut socket: WebSocketStream<S>) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let (command_tx, mut command_rx) = mpsc::channel(8);
         let (message_tx, message_rx) = mpsc::channel(32);
         let (terminal_tx, terminal_rx) = oneshot::channel();
@@ -54,7 +58,7 @@ impl ResponsesWebSocketConnection {
                             break connection_error("connection owner closed");
                         };
                         match command {
-                            WebSocketCommand::Send { message, cancellation, admission, result } => {
+                            WebSocketCommand::Send { message, cancellation, admission, submission, result } => {
                                 if cancellation.is_cancelled() || result.is_closed() {
                                     let _ = result.send(Err(connection_error("WebSocket request cancelled before send")));
                                     continue;
@@ -62,6 +66,16 @@ impl ResponsesWebSocketConnection {
                                 if let Some(admit) = admission && let Err(error) = admit() {
                                     let _ = result.send(Err(error));
                                     continue;
+                                }
+                                if let Some(submission) = submission {
+                                    if cancellation.is_cancelled() || result.is_closed() {
+                                        let _ = result.send(Err(connection_error("WebSocket request cancelled before send")));
+                                        continue;
+                                    }
+                                    if let Err(error) = submission.submitting() {
+                                        let _ = result.send(Err(error));
+                                        continue;
+                                    }
                                 }
                                 let send_result = socket
                                     .send(message)
@@ -156,11 +170,12 @@ impl ResponsesWebSocketConnection {
         }
     }
 
-    pub(crate) async fn send(
+    pub(in crate::runtime) async fn send(
         &self,
         message: Message,
         cancellation: tokio_util::sync::CancellationToken,
         admission: Option<super::super::ModelRequestAdmission>,
+        submission: Option<Arc<AttemptSubmission>>,
     ) -> std::result::Result<(), PureError> {
         let (result_tx, result_rx) = oneshot::channel();
         self.command_tx
@@ -168,6 +183,7 @@ impl ResponsesWebSocketConnection {
                 message,
                 cancellation,
                 admission,
+                submission,
                 result: result_tx,
             })
             .await

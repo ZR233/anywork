@@ -446,6 +446,7 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 
 ### SIWC 请求头与身份标记
 
+- `chatGpt` 的模型连接偏好沿用 `catalog.models."<型号>".connection`。不指定时按[订阅传输契约](./06-model.md#chatgpt-订阅的-responses-请求契约)优先 WebSocket；显式 `http` 始终走 HTTP。目录观测中的旧传输默认值不是用户覆盖，按当前订阅策略重建，不改变目录资格、认证或账单归属。WebSocket 握手只允许同一官方资源的 `/responses`，目录仍为 HTTPS GET。
 - 请求遵循 OpenAI [模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。Anywork 在配置入口与最终请求边界使用同一规则，禁止订阅账号和模型注入自定义头或其他客户端的身份标记。
 - **启用**的 ChatGPT 账号（含尚未完成注册的）在配置入口即按上述规则拒绝自定义头；`chatgpt_needs_migration` 或禁用账号保留的旧别名声明属惰性意图，不阻止配置加载，重新启用或保存为启用连接时由同一校验器拒绝。API Key 账号与其他 provider 的自定义头能力不变。
 

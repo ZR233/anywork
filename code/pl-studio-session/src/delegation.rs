@@ -181,17 +181,13 @@ mod tests {
             .unwrap();
         // Collect the bundled model before switching to a subscription account: a subscription
         // may only use slugs from a successful official catalog observation.
-        let subscription_transport = pl_model::model::ModelTransportProfile::responses_http();
         let models: Vec<_> = account
             .effective_catalog(None)?
             .into_iter()
             .map(|entry| entry.model)
             .filter(|model| model.spec.metadata.model_id == selector.model_id)
             .map(|mut model| {
-                model
-                    .spec
-                    .binding
-                    .set_transport(subscription_transport.clone());
+                pl_model::protocol::chatgpt::bind_model(&mut model);
                 model
             })
             .collect();

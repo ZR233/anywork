@@ -18,8 +18,116 @@ fn observed(slug: &str) -> CatalogModel {
     model
         .spec
         .binding
-        .set_transport(ModelTransportProfile::responses_http());
+        .set_transport(pl_model::protocol::chatgpt::transport_profile());
     model
+}
+
+#[test]
+fn subscription_uses_official_websocket_default_and_keeps_http_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut account = account(
+        &temp.path().join("account.lock"),
+        "client-1",
+        "generation-1",
+    );
+    let discovery = account.discovery_profile().unwrap().unwrap();
+    assert_eq!(
+        discovery.transport,
+        pl_model::protocol::chatgpt::transport_profile()
+    );
+    assert_eq!(
+        discovery.transport.default_connection_mode,
+        pl_model::protocol::ConnectionMode::WebSocket
+    );
+    assert!(
+        discovery
+            .transport
+            .supported_connection_modes
+            .contains(&pl_model::protocol::ConnectionMode::Http)
+    );
+
+    let query = ModelCatalogQuery::for_account(&account).unwrap();
+    account
+        .set_chatgpt_catalog_overlay(
+            query.identity(),
+            vec![observed("subscription-http-override")],
+        )
+        .unwrap();
+    let default = account
+        .effective_catalog(None)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .model;
+    assert_eq!(
+        default.spec.binding.default_connection_mode,
+        pl_model::protocol::ConnectionMode::WebSocket
+    );
+
+    account
+        .set_model_connection_mode(
+            "subscription-http-override",
+            pl_model::protocol::ConnectionMode::Http,
+        )
+        .unwrap();
+    let overridden = account
+        .effective_catalog(None)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .model;
+    assert_eq!(
+        overridden.spec.binding.default_connection_mode,
+        pl_model::protocol::ConnectionMode::Http
+    );
+    assert_eq!(
+        overridden.spec.binding.supported_connection_modes,
+        discovery.transport.supported_connection_modes
+    );
+    account.commit_chatgpt_catalog_overlay().unwrap();
+    let account_id = pl_model::config::AccountId::new("subscription-http").unwrap();
+    let role = pl_model::config::AgentRoleId::new("main").unwrap();
+    let config = pl_model::config::AgentModelConfig {
+        accounts: [(account_id.clone(), account.clone())].into(),
+        routes: [(
+            role.clone(),
+            ModelRouteConfig {
+                account_id,
+                model_id: "subscription-http-override".into(),
+                effort: None,
+            },
+        )]
+        .into(),
+    };
+    let resolved = config.resolve(&role).unwrap();
+    assert_eq!(
+        resolved.model.spec.binding.default_connection_mode,
+        pl_model::protocol::ConnectionMode::Http
+    );
+    assert_eq!(
+        resolved.model.spec.binding.supported_connection_modes,
+        discovery.transport.supported_connection_modes
+    );
+
+    let mut forged = observed("subscription-forged-profile");
+    forged.spec.binding.supported_connection_modes = vec![pl_model::protocol::ConnectionMode::Http];
+    assert!(
+        account
+            .set_chatgpt_catalog_overlay(query.identity(), vec![forged])
+            .is_err()
+    );
+    let mut old_http_only = observed("subscription-old-http-profile");
+    old_http_only
+        .spec
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    assert!(
+        account
+            .set_chatgpt_catalog_overlay(query.identity(), vec![old_http_only])
+            .is_err()
+    );
 }
 
 #[test]

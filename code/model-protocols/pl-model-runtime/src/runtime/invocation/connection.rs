@@ -6,7 +6,7 @@ use crate::runtime::cache_key::SessionAffinity;
 use crate::runtime::invocation_context::InvocationPurpose;
 use crate::runtime::{ModelRuntime, ModelSession, responses_websocket, wire_capture};
 use pl_model_wire::provider_error::{ErrorPolicyBinding, ProviderErrorEntry};
-use pl_model_wire::wire_codec::PreparedHttpRequest;
+use pl_model_wire::wire_codec::{PreparedHttpRequest, WireStreamDecoder};
 use pl_protocol::{PureError, Result};
 
 impl ModelRuntime {
@@ -41,7 +41,7 @@ impl ModelRuntime {
         context: &super::ModelInvocationContext,
         transport: ConnectionMode,
         trace: Option<CompletionTraceContext>,
-        dispatch: &AttemptDispatch<'_>,
+        dispatch: &AttemptDispatch,
     ) -> Result<OpenedCompletionStream> {
         let pl_model_wire::wire_codec::PreparedAttempt {
             request: prepared,
@@ -50,7 +50,19 @@ impl ModelRuntime {
         let model_headers = &self.model.spec.binding.request.headers;
         let api = self.model.spec.binding.api();
         prepared.validate_route(&self.endpoint, api, transport, model_headers)?;
-        let token = self.endpoint.resolve_bearer_token().await?;
+        let subscription = self.endpoint.chatgpt_subscription().is_some();
+        if transport == ConnectionMode::Http {
+            context.session.discard_subscription_websocket().await?;
+        }
+        let token = match self.endpoint.resolve_bearer_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                if subscription {
+                    let _ = context.session.discard_responses_websocket().await;
+                }
+                return Err(error);
+            }
+        };
         let affinity = SessionAffinity::for_request(
             self,
             context.prompt_cache_scope.as_ref(),
@@ -87,7 +99,7 @@ struct Connection<'a> {
     prepared: PreparedHttpRequest,
     trace: Option<CompletionTraceContext>,
     cancellation: tokio_util::sync::CancellationToken,
-    dispatch: &'a AttemptDispatch<'a>,
+    dispatch: &'a AttemptDispatch,
     model_headers: &'a std::collections::HashMap<String, String>,
     api: WireApi,
 }
@@ -96,7 +108,7 @@ impl Connection<'_> {
     async fn open_http(
         self,
         token: Option<&str>,
-        decoder: Box<dyn pl_model_wire::wire_codec::WireStreamDecoder>,
+        decoder: Box<dyn WireStreamDecoder>,
     ) -> Result<OpenedCompletionStream> {
         let endpoint = &self.runtime.endpoint;
         // Credential refresh and capture can each outlive a catalog change.
@@ -113,6 +125,7 @@ impl Connection<'_> {
                 self.trace,
                 crate::stream::StreamErrorBinding {
                     entry: ProviderErrorEntry::Sse,
+                    initial_rejection: self.dispatch.subscription_rejection.clone(),
                     api: self.api,
                     endpoint: endpoint.clone(),
                     policy: self.runtime.error_policy,
@@ -171,7 +184,17 @@ impl Connection<'_> {
         }
         self.runtime.admit_request()?;
         self.prepared.validate_admission(&self.runtime.endpoint)?;
-        self.dispatch.submitting()?;
+        self.dispatch.submission.submitting()?;
+        if self.runtime.endpoint.chatgpt_subscription().is_some() {
+            tracing::debug!(
+                request_mode = "http_full",
+                request_bytes = request
+                    .body()
+                    .and_then(reqwest::Body::as_bytes)
+                    .map_or(0, |body| body.len()),
+                "ChatGPT Responses HTTP request prepared"
+            );
+        }
         #[cfg(test)]
         let request = {
             let mut request = request;
@@ -216,7 +239,7 @@ impl Connection<'_> {
         self,
         session: ModelSession,
         token: Option<String>,
-        decoder: Box<dyn pl_model_wire::wire_codec::WireStreamDecoder>,
+        decoder: Box<dyn WireStreamDecoder>,
     ) -> Result<OpenedCompletionStream> {
         let endpoint = &self.runtime.endpoint;
         let Self {
@@ -229,19 +252,20 @@ impl Connection<'_> {
         let opened =
             responses_websocket::stream_responses(responses_websocket::StreamResponsesInput {
                 api_base: self.runtime.resolve_base_url(),
+                upgrade_client: self.runtime.subscription_upgrade_client.as_ref(),
+                #[cfg(test)]
+                fixture_origin: self.runtime.subscription_upgrade_fixture_origin.as_ref(),
                 token,
                 provider_headers: endpoint.http_headers.as_ref(),
                 model_headers: self.model_headers,
                 affinity: self.affinity,
                 connection_key: self.runtime.connection_fingerprint(),
                 model_session: session,
-                body: prepared.body,
-                expected_sent_model: prepared.sent_model,
+                prepared,
                 trace,
                 endpoint,
                 error_policy: self.runtime.error_policy,
                 decoder,
-                visible_output: prepared.visible_output,
                 cancellation,
                 dispatch,
                 admission: self.runtime.request_admission.clone(),

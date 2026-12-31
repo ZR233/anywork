@@ -85,9 +85,11 @@ pub(in crate::runtime) fn fixture_for(subscription: bool) -> (tempfile::TempDir,
         ));
     }
     let mut info = crate::model::CatalogModel::compatible("fixture-model");
-    info.spec
-        .binding
-        .set_transport(crate::model::ModelTransportProfile::responses_http());
+    info.spec.binding.set_transport(if subscription {
+        pl_model_wire::protocol::chatgpt::transport_profile()
+    } else {
+        crate::model::ModelTransportProfile::responses_http()
+    });
     info.spec.binding.request = crate::model::ModelRequestProfile::responses();
     info.spec.capabilities.tools.function_calling = true;
     info.spec.capabilities.tools.custom_tools = true;
@@ -814,6 +816,10 @@ fn siwc_uses_public_responses_without_private_defaults() {
         .prepare_request_body(req.clone(), None, &InvocationPurpose::Completion)
         .unwrap();
     assert_eq!(runner.endpoint.base_url, "https://api.openai.com/v1");
+    assert_eq!(
+        runner.active_transport(&ModelSession::default(), &InvocationPurpose::Completion),
+        crate::protocol::ConnectionMode::WebSocket
+    );
     let prepared = prepared.request;
     assert_eq!(prepared.path_and_query, "/responses");
     assert!(prepared.extra_headers.is_empty());

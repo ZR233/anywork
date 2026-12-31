@@ -89,6 +89,23 @@ impl ModelRuntime {
             }
         };
         let _session_lease = admission.await?;
+        let outcome = self
+            .run_session_invocation(request, &context, current, report, cancellation)
+            .await;
+        if cancellation.is_cancelled() && self.endpoint.chatgpt_subscription().is_some() {
+            let _ = context.session.discard_responses_websocket().await;
+        }
+        outcome
+    }
+
+    async fn run_session_invocation(
+        &self,
+        request: CompletionRequest,
+        context: &ModelInvocationContext,
+        current: Option<&mut crate::runtime::current::CurrentProducer>,
+        report: &mut InvocationReport,
+        cancellation: &CancellationToken,
+    ) -> Outcome {
         let request = crate::runtime::context::project_request(
             &self.endpoint,
             &self.model,
@@ -109,7 +126,7 @@ impl ModelRuntime {
         };
         let invocation = Invocation::prepare(
             self,
-            &context,
+            context,
             request,
             identity,
             current,
@@ -364,6 +381,18 @@ impl<'a> Invocation<'a> {
         }
         if !started {
             let local = result.expect_err("a transport attempt did not start");
+            if replay_safe
+                && transport == ConnectionMode::WebSocket
+                && self.runtime.endpoint.chatgpt_subscription().is_some()
+                && local
+                    .source
+                    .provider_failure_ref()
+                    .is_some_and(|failure| failure.kind == ProviderFailureKind::Transport)
+            {
+                // A retained socket can die before the pump owns a frame.
+                // Recover without inventing a submitted inference or settlement.
+                return Ok((Err(local), true));
+            }
             self.report.stop = Some(if local.is_cancelled() {
                 ModelRecoveryStopReason::Cancelled
             } else {
@@ -430,6 +459,19 @@ impl<'a> Invocation<'a> {
         }
 
         if !replay_safe {
+            if self.runtime.endpoint.chatgpt_subscription().is_some()
+                && error.source.provider_failure_ref().is_some_and(|failure| {
+                    matches!(
+                        failure.kind,
+                        ProviderFailureKind::Authentication
+                            | ProviderFailureKind::Authorization
+                            | ProviderFailureKind::Quota
+                            | ProviderFailureKind::InvalidRequest
+                    )
+                })
+            {
+                return Err(self.stop_reconnecting(error, false).await);
+            }
             return Err(self
                 .stop_after_side_effect(error, transport, preparation_failed)
                 .await);
