@@ -115,7 +115,15 @@ impl Connection<'_> {
         self.prepared.validate_admission(endpoint)?;
         let capture = wire_capture::capture_http(&self.prepared, self.trace.as_ref()).await?;
         let request = self.build_http_request(token)?;
+        let progress =
+            crate::stream::progress::ProgressTimeout::start(self.runtime.response_idle_timeout);
         let raw_stream = self.submit_http(request, capture).await?;
+        let progress = progress.with_request_id(
+            self.dispatch
+                .http
+                .get()
+                .and_then(|http| http.exchange.request_id()),
+        );
         Ok(OpenedCompletionStream {
             events: crate::stream::decode_wire_stream(
                 decoder,
@@ -130,6 +138,7 @@ impl Connection<'_> {
                     endpoint: endpoint.clone(),
                     policy: self.runtime.error_policy,
                 },
+                progress,
             ),
             sent_model: self.prepared.sent_model,
             idle_timeout: None,
@@ -219,7 +228,12 @@ impl Connection<'_> {
         let stream = crate::runtime::transport::send_sse(
             &self.runtime.http_client,
             request,
-            self.runtime.response_idle_timeout,
+            self.runtime
+                .response_idle_timeout
+                .unwrap_or(pl_model_wire::transport::DEFAULT_FIRST_PROGRESS_TIMEOUT),
+            self.runtime
+                .response_idle_timeout
+                .unwrap_or(pl_model_wire::transport::HTTP_REQUEST_TIMEOUT),
             Some(binding),
             http.exchange.clone(),
         )
@@ -269,12 +283,13 @@ impl Connection<'_> {
                 cancellation,
                 dispatch,
                 admission: self.runtime.request_admission.clone(),
+                response_idle_timeout: self.runtime.response_idle_timeout,
             })
             .await?;
         Ok(OpenedCompletionStream {
             events: opened.events,
             sent_model: opened.sent_model,
-            idle_timeout: Some(self.runtime.response_idle_timeout),
+            idle_timeout: None,
         })
     }
 }

@@ -70,6 +70,7 @@ pub(super) struct StreamResponsesInput<'a> {
     pub cancellation: tokio_util::sync::CancellationToken,
     pub dispatch: &'a AttemptDispatch,
     pub admission: Option<super::ModelRequestAdmission>,
+    pub response_idle_timeout: Option<std::time::Duration>,
 }
 
 pub(super) struct OpenedResponsesStream {
@@ -93,6 +94,7 @@ pub(super) async fn stream_responses(
         error_policy,
         decoder,
         cancellation,
+        response_idle_timeout,
         dispatch,
         admission,
         ..
@@ -231,6 +233,7 @@ pub(super) async fn stream_responses(
         first_differing_index,
         "Responses WebSocket request prepared"
     );
+    let progress = crate::stream::progress::ProgressTimeout::start(response_idle_timeout);
     if let Err(error) = send_request(
         &mut state.guard,
         &request_text,
@@ -287,6 +290,7 @@ pub(super) async fn stream_responses(
             endpoint: endpoint.clone(),
             policy: error_policy,
         },
+        progress,
     )
     .map(move |mut event| {
         // Only this owner knows whether the physical request used a continuation.

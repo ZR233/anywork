@@ -12,6 +12,8 @@ mod cache_tests;
 pub(in crate::runtime) mod chatgpt_tests;
 #[cfg(test)]
 mod chatgpt_wire_tests;
+#[cfg(test)]
+mod progress_tests;
 pub(crate) use recovery::InvocationReport;
 
 use super::{ModelInvocationContext, ModelRuntime};

@@ -9,7 +9,6 @@ use crate::protocol::{ProtocolEndpoint, WireApi};
 use pl_model_wire::files::{
     LocationResolver, NativeFileIo, WirePart, attachment_delivery::BoundMethods,
 };
-use pl_model_wire::transport::HTTP_REQUEST_TIMEOUT;
 use pl_model_wire::wire_codec::WireCodec;
 use pl_protocol::PureError;
 use pl_protocol::Result;
@@ -42,7 +41,7 @@ pub trait ModelRequestObserver: Send + Sync {
 pub struct ModelRuntime {
     pub(super) account_id: String,
     pub(super) endpoint: ProtocolEndpoint,
-    pub(super) response_idle_timeout: Duration,
+    pub(super) response_idle_timeout: Option<Duration>,
     pub(super) http_client: reqwest::Client,
     pub(super) subscription_upgrade_client: Option<reqwest::Client>,
     #[cfg(test)]
@@ -142,7 +141,7 @@ impl ModelRuntime {
             codec,
             error_policy,
             files,
-            HTTP_REQUEST_TIMEOUT,
+            None,
         )
     }
 
@@ -153,7 +152,7 @@ impl ModelRuntime {
         codec: &'static dyn WireCodec,
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: BoundMethods<NativeFileIo, WirePart>,
-        response_idle_timeout: Duration,
+        response_idle_timeout: Option<Duration>,
     ) -> Result<Self> {
         model
             .validate()
@@ -170,13 +169,13 @@ impl ModelRuntime {
                 "account id cannot be empty".to_string(),
             ));
         }
-        let http_client = inference_http_client(response_idle_timeout)
+        let http_client = inference_http_client()
             .build()
             .map_err(|e| PureError::HttpError(e.to_string()))?;
         let subscription_upgrade_client = endpoint
             .chatgpt_subscription()
             .map(|_| {
-                inference_http_client(response_idle_timeout)
+                inference_http_client()
                     .http1_only()
                     .build()
                     .map_err(|e| PureError::HttpError(e.to_string()))
@@ -429,14 +428,11 @@ impl RemoteCompaction<'_> {
     }
 }
 
-pub(super) fn inference_http_client(
-    response_idle_timeout: std::time::Duration,
-) -> reqwest::ClientBuilder {
+pub(super) fn inference_http_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(super::transport_policy::HTTP_CONNECT_TIMEOUT)
-        .read_timeout(response_idle_timeout)
 }
 
 #[cfg(test)]

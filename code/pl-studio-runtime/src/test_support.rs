@@ -109,7 +109,7 @@ pub(crate) fn archive_test_spec(
         model: info,
         effort: None,
         service_tier: None,
-        response_idle_timeout: pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT,
+        response_idle_timeout: None,
         remote_compaction_policy: pl_model::config::RemoteCompactionPolicy::Auto,
         compaction_mode: pl_model::config::ResolvedCompactionMode::TextSummary,
     };

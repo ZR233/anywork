@@ -141,7 +141,7 @@ async fn sent_request_times_out_without_replay() -> Result<()> {
     // Reuse the authenticated socket. Only the stream reader on this call gets
     // a short deadline, so a timeout cannot masquerade as failed authentication.
     let mut route = live.route.clone();
-    route.response_idle_timeout = Duration::from_millis(1);
+    route.response_idle_timeout = Some(Duration::from_millis(1));
     let impatient = from_route(&route)?.with_run_budget(live.budget.clone());
     let mut interrupted = request.clone();
     interrupted.input.push(user("Reply only READY.").into());

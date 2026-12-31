@@ -30,7 +30,7 @@ configuration are different locations:
 | Configure | Current file/location | Read next |
 | --- | --- | --- |
 | Runtime, delegation, skills, instructions, UI and search | `<studio-home>/config.toml`, TOML schema 40 | [Main configuration](references/main-config.md) |
-| Native accounts, routes, sign-in, compaction and timeouts | `config.toml` account and mode tables; ChatGPT subscriptions prefer WebSocket, with `connection = "http"` available per model; `response_idle_timeout_secs = 600` overrides both the first progress (120 s) and subsequent idle (300 s) defaults | [Native accounts](references/native-accounts.md) |
+| Native accounts, routes, sign-in, compaction and timeouts | `config.toml` account and mode tables; ChatGPT subscriptions prefer WebSocket, with `connection = "http"` available per model; explicit `response_idle_timeout_secs` (including `300`) overrides both the first progress (120 s) and subsequent idle (300 s) defaults | [Native accounts](references/native-accounts.md) |
 | Catalog, model enablement and overrides | Account catalog in `config.toml` | [Model catalog](references/model-catalog.md) |
 | Vendor defaults, request limits and prompt caching | Account and model fields | [Provider options](references/provider-options.md) |
 | Prices, subscriptions and custom rates | Native account billing policy | [Billing](references/billing.md) |

@@ -1484,13 +1484,10 @@ impl AccountConfig {
             })
     }
 
-    pub fn response_idle_timeout(&self) -> std::time::Duration {
-        use pl_model_wire::transport::DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS;
-
-        std::time::Duration::from_secs(
-            self.response_idle_timeout_secs
-                .unwrap_or(DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS),
-        )
+    /// Preserves explicit intent: even 300 seconds overrides the first-progress default.
+    pub fn response_idle_timeout(&self) -> Option<std::time::Duration> {
+        self.response_idle_timeout_secs
+            .map(std::time::Duration::from_secs)
     }
 
     pub(super) fn validate(&self, account_id: &AccountId) -> Result<()> {
@@ -1803,20 +1800,23 @@ mod remote_compaction_policy_tests {
     fn account_response_idle_timeout_validates_bounds_and_distinguishes_default() {
         let id = super::AccountId::new("fixture").unwrap();
         let mut account = AccountConfig::deepseek_template();
-        for (seconds, effective, valid) in [
-            (None, 300, true),
-            (Some(0), 0, false),
-            (Some(14), 14, false),
-            (Some(15), 15, true),
-            (Some(300), 300, true),
-            (Some(3600), 3600, true),
-            (Some(3601), 3601, false),
+        for (seconds, valid) in [
+            (None, true),
+            (Some(0), false),
+            (Some(14), false),
+            (Some(15), true),
+            (Some(300), true),
+            (Some(3600), true),
+            (Some(3601), false),
         ] {
             account.response_idle_timeout_secs = seconds;
             let result = account.validate(&id);
             if valid {
                 result.unwrap();
-                assert_eq!(account.response_idle_timeout().as_secs(), effective);
+                assert_eq!(
+                    account.response_idle_timeout().map(|value| value.as_secs()),
+                    seconds
+                );
             } else {
                 let error = result.unwrap_err().to_string();
                 assert!(

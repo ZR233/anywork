@@ -12,6 +12,7 @@ pub(crate) use pl_model_wire::completion::stream::current;
 pub(crate) mod decode;
 pub(crate) use pl_model_wire::completion::stream::event;
 mod lifecycle;
+pub(crate) mod progress;
 pub(crate) use pl_model_wire::completion::stream::replay;
 use pl_model_wire::completion::stream::tagged_output;
 mod tool_identity;
