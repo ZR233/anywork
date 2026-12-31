@@ -494,6 +494,108 @@ void main() {
     },
   );
 
+  testWidgets(
+    'API wait past 60s shows per-attempt wait duration distinct from work group elapsed',
+    (tester) async {
+      const summary = '本组最新推理摘要';
+      const member = feed.WorkGroupReasoning(
+        payloadJson: '{}',
+        id: 'reasoning:attempt',
+        seq: 1,
+        text: '当前组内的推理正文',
+        summary: summary,
+        outcome: 'completed',
+      );
+      var currentMillis = 159_999;
+      DateTime now() => DateTime.fromMillisecondsSinceEpoch(currentMillis);
+      Future<void> show({
+        required int? waitingStartedAt,
+        int? startedAtMs = 50_000,
+        String attemptId = 'attempt-1',
+        String? reasoningPreview = summary,
+      }) => tester.pumpWidget(
+        _host(
+          _project(
+            feed.LiveStatusWorking(
+              items: const [member],
+              reasoningPreview: reasoningPreview,
+              waitingApiStartedAtMs: waitingStartedAt,
+              startedAtMs: startedAtMs,
+            ),
+            activity: feed.ThreadActivityView(
+              threadId: 'thread-1',
+              identity: attemptId,
+              revision: 1,
+              turnId: 'turn-a',
+              attemptId: attemptId,
+              kind: feed.ThreadActivityKind.waitingApi,
+              summary: '',
+            ),
+          ),
+          expanded: true,
+          now: now,
+        ),
+      );
+
+      await show(waitingStartedAt: 100_000);
+      final before = _workingHeader(tester);
+      expect(before.label, summary);
+      expect(before.meta, '执行了 1 分 49 秒');
+      expect(find.textContaining('已等待'), findsNothing);
+
+      currentMillis = 160_000;
+      await tester.pump(const Duration(seconds: 1));
+      final timedOut = _workingHeader(tester);
+      expect(timedOut.label, '等待响应');
+      expect(timedOut.meta, '已等待 1 分 0 秒 · 执行了 1 分 50 秒');
+      expect(find.text('已等待 1 分 0 秒 · 执行了 1 分 50 秒'), findsOneWidget);
+      expect(timedOut.semanticsLabel, '等待响应，已等待 1 分 0 秒，执行了 1 分 50 秒');
+
+      currentMillis = 185_000;
+      await tester.pump(const Duration(seconds: 1));
+      expect(_workingHeader(tester).meta, '已等待 1 分 25 秒 · 执行了 2 分 15 秒');
+      expect(find.text('已等待 1 分 25 秒 · 执行了 2 分 15 秒'), findsOneWidget);
+
+      currentMillis = 200_001;
+      await show(waitingStartedAt: 200_000, attemptId: 'attempt-2');
+      expect(_workingHeader(tester).label, summary);
+      expect(_workingHeader(tester).meta, '执行了 2 分 30 秒');
+      expect(find.textContaining('已等待'), findsNothing);
+
+      currentMillis = 260_000;
+      await show(
+        waitingStartedAt: null,
+        attemptId: 'attempt-3',
+        reasoningPreview: null,
+      );
+      expect(_workingHeader(tester).label, '等待响应');
+      expect(_workingHeader(tester).meta, '执行了 3 分 30 秒');
+      expect(find.textContaining('已等待'), findsNothing);
+
+      await show(
+        waitingStartedAt: 300_000,
+        attemptId: 'attempt-4',
+        reasoningPreview: summary,
+      );
+      expect(_workingHeader(tester).meta, '执行了 3 分 30 秒');
+      expect(find.textContaining('已等待'), findsNothing);
+
+      await show(
+        waitingStartedAt: 200_000,
+        startedAtMs: null,
+        attemptId: 'attempt-5',
+        reasoningPreview: null,
+      );
+      expect(_workingHeader(tester).label, '等待响应');
+      expect(_workingHeader(tester).meta, '已等待 1 分 0 秒');
+      currentMillis = 265_000;
+      await tester.pump(const Duration(seconds: 1));
+      expect(_workingHeader(tester).meta, '已等待 1 分 5 秒');
+      expect(find.text('已等待 1 分 5 秒'), findsOneWidget);
+      expect(find.textContaining('执行了'), findsNothing);
+    },
+  );
+
   testWidgets('event wait overrides the summary until the loop resumes', (
     tester,
   ) async {

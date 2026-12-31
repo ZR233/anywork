@@ -10266,6 +10266,12 @@ abstract class AppLocalizations {
   /// **'Waiting for response'**
   String get conversationActivityWaitingApi;
 
+  /// No description provided for @conversationActivityWaitingDuration.
+  ///
+  /// In en, this message translates to:
+  /// **'Waited {duration}'**
+  String conversationActivityWaitingDuration(String duration);
+
   /// No description provided for @conversationActivitySteering.
   ///
   /// In en, this message translates to:
@@ -18749,6 +18755,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter a whole number from 15 to 3600 seconds.'**
   String get accountResponseIdleTimeoutRange;
+
+  /// No description provided for @accountResponseIdleTimeoutHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.'**
+  String get accountResponseIdleTimeoutHelper;
 
   /// No description provided for @acpModelPriceInput.
   ///

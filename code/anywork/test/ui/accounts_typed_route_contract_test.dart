@@ -455,6 +455,10 @@ void main() {
             tester.widget<TextField>(timeoutField).decoration!.hintText,
             '300',
           );
+          expect(
+            tester.widget<TextField>(timeoutField).decoration!.helperText,
+            'Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.',
+          );
           final save = find.byKey(const ValueKey('account-save'));
           if (input != null) {
             for (final invalid in ['14', '-10', 'abc']) {

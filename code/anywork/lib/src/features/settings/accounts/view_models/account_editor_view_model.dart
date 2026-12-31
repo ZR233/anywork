@@ -1550,6 +1550,7 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
               responseIdleTimeout: AccountTextPresentation(
                 raw: draft.responseIdleTimeout,
                 error: draft.validateResponseIdleTimeout(_strings),
+                helper: _strings['responseIdleTimeoutHelper'],
               ),
               showRemoteCompactionPolicy:
                   draft.hasResponsesModels ||
