@@ -79,13 +79,12 @@ async fn siwc_ws_renews_between_requests_without_interrupting_the_active_stream(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, runtime) = ws_fixture(&listener);
     let session = ModelSession::default();
+    let context = scoped(&session, "same-scope");
+    let (mut old, count, affinity, trace) = prime_connection(&listener, &runtime, &context).await;
+    advance_connection_age(55 * 60 - 2).await;
     let client = async {
-        let context = scoped(&session, "same-scope");
-        let mut request = prompt();
-        for turn in 0..4 {
-            if turn == 1 {
-                advance_connection_age(55 * 60 - 2).await;
-            }
+        let mut request = follow_up();
+        for _ in 0..3 {
             let response = runtime
                 .complete(request.clone(), context.clone())
                 .await
@@ -100,10 +99,6 @@ async fn siwc_ws_renews_between_requests_without_interrupting_the_active_stream(
         session.close().await.unwrap();
     };
     let server = async {
-        let (mut old, affinity, trace) = upgrade(&listener, "synthetic-access").await;
-        let first = receive(&mut old).await;
-        assert_full(&first);
-        send(&mut old, empty_completion("first")).await;
         assert_eq!(receive(&mut old).await["previous_response_id"], "first");
         // Cross the renewal threshold while a response is still pending.
         advance_connection_age(2).await;
@@ -117,18 +112,14 @@ async fn siwc_ws_renews_between_requests_without_interrupting_the_active_stream(
         assert_ne!(trace, next_trace);
         let full = receive(&mut new).await;
         assert_full(&full);
-        assert_eq!(input_len(&full), input_len(&first) + 2);
+        assert_eq!(input_len(&full), count + 2);
         send(&mut new, empty_completion("third")).await;
         let incremental = receive(&mut new).await;
         assert_eq!(incremental["previous_response_id"], "third");
         assert_eq!(input_len(&incremental), 1);
         send(&mut new, empty_completion("fourth")).await;
     };
-    tokio::time::timeout(Duration::from_secs(55 * 60 + 8), async {
-        tokio::join!(client, server);
-    })
-    .await
-    .expect("connection renewal stalled");
+    bounded(client, server).await;
 }
 
 #[tokio::test]
@@ -139,18 +130,7 @@ async fn siwc_ws_idle_hour_close_starts_a_fresh_connection_without_replaying() {
     let (_temp, runtime) = ws_fixture(&listener);
     let session = ModelSession::default();
     let context = scoped(&session, "same-scope");
-    let first = async {
-        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
-        let request = receive(&mut socket).await;
-        send(&mut socket, empty_completion("expired")).await;
-        (socket, input_len(&request))
-    };
-    let (response, (mut old, count)) = tokio::time::timeout(Duration::from_secs(8), async {
-        tokio::join!(runtime.complete(prompt(), context.clone()), first)
-    })
-    .await
-    .unwrap();
-    assert_eq!(response.unwrap().settlements.len(), 1);
+    let (mut old, count, _, _) = prime_connection(&listener, &runtime, &context).await;
     advance_connection_age(60 * 60).await;
     old.close(Some(CloseFrame {
         code: CloseCode::Normal,
@@ -174,6 +154,73 @@ async fn siwc_ws_idle_hour_close_starts_a_fresh_connection_without_replaying() {
         send(&mut socket, empty_completion("new")).await;
     };
     bounded(client, server).await;
+}
+
+#[tokio::test]
+async fn siwc_ws_reset_during_incremental_request_replays_full_input_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let session = ModelSession::default();
+    let context = scoped(&session, "same-scope");
+    let (mut old, count, _, _) = prime_connection(&listener, &runtime, &context).await;
+    let client = async {
+        let response = runtime.complete(follow_up(), context).await.unwrap();
+        assert_eq!(response.content.as_deref(), Some("recovered"));
+        let receipts: Vec<_> = response
+            .settlements
+            .iter()
+            .map(|entry| crate::runtime::model_saved_sub_attempt_receipt(entry).unwrap())
+            .collect();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(
+            receipts[0].logical_request_id,
+            receipts[1].logical_request_id
+        );
+        assert_ne!(receipts[0].attempt_id, receipts[1].attempt_id);
+        let failure = receipts[0].provider_failure.as_ref().unwrap();
+        assert_eq!(failure.kind, ProviderFailureKind::Transport);
+        assert_eq!(failure.context.stage, ProviderFailureStage::Stream);
+        assert_eq!(failure.message, "Responses WebSocket connection failed");
+        assert!(receipts[1].provider_failure.is_none());
+        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+        session.close().await.unwrap();
+    };
+    let server = async {
+        let delta = receive(&mut old).await;
+        assert_eq!(delta["previous_response_id"], "first");
+        // A transport reset, not a WebSocket close frame or an explicit rejection.
+        drop(old);
+        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+        let request = receive(&mut socket).await;
+        assert_full(&request);
+        assert_eq!(input_len(&request), count + 1);
+        assert_eq!(request["input"][count], delta["input"][0]);
+        for event in pl_provider_fixture::responses_text("recovered", "fresh", "fixture-model") {
+            send(&mut socket, event).await;
+        }
+    };
+    bounded(client, server).await;
+}
+
+async fn prime_connection(
+    listener: &TcpListener,
+    runtime: &ModelRuntime,
+    context: &ModelInvocationContext,
+) -> (WebSocketStream<TcpStream>, usize, String, uuid::Uuid) {
+    let first = async {
+        let (mut socket, affinity, trace) = upgrade(listener, "synthetic-access").await;
+        let request = receive(&mut socket).await;
+        assert_full(&request);
+        send(&mut socket, empty_completion("first")).await;
+        (socket, input_len(&request), affinity, trace)
+    };
+    let (response, connection) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(runtime.complete(prompt(), context.clone()), first)
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().settlements.len(), 1);
+    connection
 }
 
 async fn advance_connection_age(seconds: u64) {
