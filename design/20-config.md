@@ -43,7 +43,7 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
   - `35 → 36`：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered`、`subscription`、`noCharge`、`unknown`），保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 默认保持 `overage = unknown`，同时模型费率字段升级为精确十进制 `Decimal`。
   - `36 → 37`：为 Native 账号引入账号级 `remote_compaction_policy` 并迁出旧全局压缩策略。
   - `37 → 38`：将 OpenAI 订阅认证演进为 `chatGpt` SIWC 注册，旧 Codex 订阅标记为需重新授权并退役旧凭据。
-  - `38 → 39`：为 Native 账号引入可选 `response_idle_timeout_secs`（`15..=3600` 秒）；既有账号显式迁移为 `None`（运行时继承统一的 300 秒默认响应空闲超时）。
+  - `38 → 39`：为 Native 账号引入可选 `response_idle_timeout_secs`（`15..=3600` 秒）；既有账号显式迁移为 `None`（运行时继承分阶段默认超时）。
   - `39 → 40` 将手填模型、开关、连接方式和压缩阈值按精确型号汇入同一张表。旧手填项保留成员身份，单独保存的设置不会新增成员。保留账号、凭据关联、配置费率来源、默认档位和特殊请求映射。
 - **用户 Profile `1 → 2 → 3`**（并继续保留专属无版本旧 `provider/model` 单文件导入）：`1 → 2` 将 Native 账号、模型、effort 与指令迁入封闭 `binding`；`2 → 3` 移除 ACP 进程内 `connection_revision`，改为直接引用稳定用户级 ACP ID。
 
@@ -87,7 +87,7 @@ Profile 的专属无版本 DTO 分别接收 `provider` / `account_id` 与 `model
 
 原生账号可在自身账号表保存 `remote_compaction_policy = "enabled"` 或 `"disabled"`，只影响该账号的 Responses 路由。缺省或选择 `auto` 表示由资源能力自动决定；保存时省略 Auto。账号包含 Responses 模型时在账号编辑中提供三态选择，其他账号不展示该项；编辑其他字段不清除已有策略。它与模型级自动压缩阈值独立，决策和历史回放见[模型协议](./06-model.md#上下文窗口自动压缩阈值与远程压缩)。
 
-原生账号还可在自身账号表保存可选的 `response_idle_timeout_secs`（正整数秒，合法范围 `15..=3600`），统一覆写该账号下 HTTP 响应头等待、HTTP 响应体读空闲与 Responses WebSocket 业务事件空闲的超时上限；缺省时省略序列化并在运行时使用 300 秒默认值（详见[连接生命周期与超时边界](./06-model.md#连接生命周期与超时边界)）。账号编辑界面将该项放在连接配置区，留空即恢复默认，编辑其他字段不会意外清除已有覆写。
+原生账号还可在自身账号表保存可选的 `response_idle_timeout_secs`（正整数秒，合法范围 `15..=3600`），统一覆写该账号下流式 HTTP 和 Responses WebSocket 首个有效进展及后续进展间隔的时限；缺省时省略序列化，首段含等待响应头默认 120 秒，后续默认 300 秒（详见[连接生命周期与超时边界](./06-model.md#连接生命周期与超时边界)）。账号编辑界面将该项放在连接配置区，留空即恢复默认，编辑其他字段不会意外清除已有覆写。
 
 旧全局压缩设置只在配置迁移边界读取：明确选择过文本压缩（旧值 `local`）时，为迁移时已有的适用账号保留关闭意愿；缺省或旧值 `remote_v2` 迁为默认 Auto。已有明确账号级选择优先，新建账号不继承旧全局设置。迁移保留账号身份、注册类型、凭据关联和历史，当前格式不再读取或写入全局选择。
 
