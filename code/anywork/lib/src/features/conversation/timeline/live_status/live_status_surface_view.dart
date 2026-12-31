@@ -211,11 +211,11 @@ class _WorkingCard extends StatelessWidget {
             ? null
             : (now?.call() ?? DateTime.now()).millisecondsSinceEpoch -
                   waitingApiStartedAtMs;
-        final waitingApiTimedOut =
+        final showWaitingDuration =
             working.activityKind == ConversationActivityKind.waitingApi &&
             waitingApiElapsedMs != null &&
             waitingApiElapsedMs >= const Duration(seconds: 60).inMilliseconds;
-        final formattedWaitingDuration = waitingApiTimedOut
+        final formattedWaitingDuration = showWaitingDuration
             ? TimelineConnectionSpec.formatConnectionDuration(
                 context.l10n,
                 waitingApiElapsedMs,
@@ -229,7 +229,7 @@ class _WorkingCard extends StatelessWidget {
         final canShowSummaryWhileWaitingApi =
             waitingApiElapsedMs != null &&
             waitingApiElapsedMs >= 0 &&
-            waitingApiElapsedMs < const Duration(seconds: 60).inMilliseconds;
+            !showWaitingDuration;
         final phaseTitle = working.waitingForEvent
             ? context.l10n.timelineToolStateWaiting
             : switch (working.activityKind) {
