@@ -219,7 +219,7 @@ void main() {
       await field('endpoint', 'https://custom.example.test/v1');
       await field('credential', 'api-secret-must-not-survive');
       await method('ChatGPT 订阅');
-      final unregistered = find.text('未注册');
+      final unregistered = find.text('尚未关联 ChatGPT 账号');
       final startLogin = find.byKey(const ValueKey('chatgpt-login-start'));
       expect(unregistered, findsOneWidget);
       expect(
@@ -271,7 +271,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(transport.discardedRegistrations, [identity.accountId]);
       expect(transport.pending, isEmpty);
-      expect(find.text('未注册'), findsOneWidget);
+      expect(find.text('尚未关联 ChatGPT 账号'), findsOneWidget);
 
       await tap('chatgpt-login-start');
       await login(domain.ChatGptLoginPhase.awaitingBrowser);
