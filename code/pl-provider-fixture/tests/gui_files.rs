@@ -17,7 +17,10 @@ async fn gui_files_continuation_accepts_the_completed_tool_result() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        response.text().await.unwrap();
+        let body = response.text().await.unwrap();
+        if prompt == GUI_FILES_PROMPT {
+            assert!(body.contains("design/prototypes/index.html"));
+        }
     }
     let response = client
         .post(format!("{}/responses", fixture.base_url()))
@@ -29,7 +32,16 @@ async fn gui_files_continuation_accepts_the_completed_tool_result() {
                 {"type":"function_call_output","call_id":"file-display-call","output":json!({"id":"opaque-file-task","status":"running"}).to_string()},
                 {"role":"user","content":[
                     {"type":"input_text","text":json!({"event":"task_completed","id":"opaque-file-task","kind":"program","status":"succeeded"}).to_string()},
-                    {"type":"input_text","text":json!({"caption":"设计说明、界面素材与项目配置","files":[{"status":"ready"},{"status":"ready"},{"status":"deferred","filename":"Cargo.toml"},{"status":"deferred","filename":"CMakeLists.txt"}]}).to_string()}
+                    {"type":"input_text","text":json!({
+                        "caption":"设计说明、界面素材与项目配置",
+                        "files":[
+                            {"status":"ready"},
+                            {"status":"ready"},
+                            {"status":"deferred","filename":"index.html"},
+                            {"status":"deferred","filename":"Cargo.toml"},
+                            {"status":"deferred","filename":"CMakeLists.txt"}
+                        ]
+                    }).to_string()}
                 ]}
             ]
         }))

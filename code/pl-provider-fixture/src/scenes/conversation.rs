@@ -267,11 +267,11 @@ pub fn gui_script() -> Vec<Step> {
                     item_id: "file-display-item",
                     call_id: "file-display-call",
                     name: "run_code",
-                    // Exercise the desktop-openable text file as well as the save-only SSH config.
+                    // Include a browser-associated file alongside text, config and previews.
                     arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args(
-                        "local result = tools.show_files(args); assert(#result.files == 4); \
+                        "local result = tools.show_files(args); assert(#result.files == 5); \
                          assert(result.files[1].status == 'ready' and result.files[2].status == 'ready'); \
-                         for i, name in ipairs({'Cargo.toml', 'CMakeLists.txt'}) do \
+                         for i, name in ipairs({'index.html', 'Cargo.toml', 'CMakeLists.txt'}) do \
                            local file = result.files[i + 2]; \
                            assert(file.filename == name and (file.status == 'ready' or file.status == 'deferred')); \
                          end; return result",
@@ -279,6 +279,7 @@ pub fn gui_script() -> Vec<Step> {
                         "files": [
                             {"kind": "workspace", "path": "design/09-tool-runtime.md"},
                             {"kind": "workspace", "path": "code/anywork/assets/branding/anywork-startup-cat.png"},
+                            {"kind": "workspace", "path": "design/prototypes/index.html"},
                             {"kind": "workspace", "path": "Cargo.toml"},
                             {"kind": "workspace", "path": "code/anywork/windows/CMakeLists.txt"}
                         ]})))}).to_string(),

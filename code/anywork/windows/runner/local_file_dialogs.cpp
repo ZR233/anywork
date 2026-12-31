@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "utils.h"
@@ -157,55 +158,7 @@ void Save(HWND window, const std::wstring& filename, Result* result) {
   result->Success(flutter::EncodableValue(utf8));
 }
 
-void Reveal(std::wstring path, Result* result) {
-  std::replace(path.begin(), path.end(), L'/', L'\\');
-  const DWORD attributes = ::GetFileAttributesW(path.c_str());
-  if (::PathIsRelativeW(path.c_str()) ||
-      attributes == INVALID_FILE_ATTRIBUTES ||
-      (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-    return Fail(result, "Find original local file",
-                HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
-  }
-  // Keep the extended path for Win32 I/O. Explorer parses drive and UNC
-  // display names instead, even when the file is beyond MAX_PATH.
-  // A trailing dot or space can name a different file after normalization.
-  if (path.compare(0, 4, L"\\\\?\\") == 0 &&
-      (path.back() == L'.' || path.back() == L' ' ||
-       path.find(L".\\") != std::wstring::npos ||
-       path.find(L" \\") != std::wstring::npos)) {
-    return Fail(result, "Resolve original local file", E_INVALIDARG);
-  }
-  HRESULT status = ::PathCchStripPrefix(path.data(), path.size() + 1);
-  if (FAILED(status)) return Fail(result, "Resolve original local file", status);
-  PIDLIST_ABSOLUTE item = nullptr;
-  status = ::SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
-  if (FAILED(status)) return Fail(result, "Resolve original local file", status);
-  status = ::SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
-  ::CoTaskMemFree(item);
-  if (FAILED(status)) return Fail(result, "Reveal original local file", status);
-  result->Success();
-}
-
-void Open(HWND window, const std::wstring& path, Result* result) {
-  const DWORD attributes = ::GetFileAttributesW(path.c_str());
-  if (::PathIsRelativeW(path.c_str()) ||
-      attributes == INVALID_FILE_ATTRIBUTES ||
-      (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-    return Fail(result, "Find original local file",
-                HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
-  }
-  SHELLEXECUTEINFOW info = {};
-  info.cbSize = sizeof(info);
-  info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-  info.hwnd = window;
-  info.lpVerb = L"open";
-  info.lpFile = path.c_str();
-  info.nShow = SW_SHOWNORMAL;
-  if (!::ShellExecuteExW(&info)) {
-    return Fail(result, "Open local file", HRESULT_FROM_WIN32(::GetLastError()));
-  }
-  result->Success();
-}
+void ShowLocalFile(HWND window, std::wstring path, bool reveal, Result* result);
 
 }  // namespace
 
@@ -228,10 +181,9 @@ CreateLocalFileDialogs(flutter::BinaryMessenger* messenger, HWND window) {
           }
           if (call.method_name() == "saveFile") {
             Save(window, text, result.get());
-          } else if (call.method_name() == "revealFile") {
-            Reveal(text, result.get());
           } else {
-            Open(window, text, result.get());
+            ShowLocalFile(window, std::move(text),
+                          call.method_name() == "revealFile", result.get());
           }
           return;
         }
@@ -250,4 +202,79 @@ CreateLocalFileDialogs(flutter::BinaryMessenger* messenger, HWND window) {
   return channel;
 }
 
+namespace {
+
+HRESULT PrepareShellPath(std::wstring& path);
+HRESULT Reveal(std::wstring& path);
+HRESULT Open(HWND window, const std::wstring& path);
+
+void ShowLocalFile(HWND window, std::wstring path, bool reveal, Result* result) {
+  const HRESULT status = PrepareShellPath(path);
+  if (FAILED(status)) return Fail(result, "Resolve original local file", status);
+  const HRESULT action = reveal ? Reveal(path) : Open(window, path);
+  if (FAILED(action)) {
+    return Fail(result, reveal ? "Reveal original local file" : "Open local file",
+                action);
+  }
+  result->Success();
+}
+
+HRESULT PrepareShellPath(std::wstring& path) {
+  std::replace(path.begin(), path.end(), L'/', L'\\');
+  if (::PathIsRelativeW(path.c_str())) return E_INVALIDARG;
+  // Dart can read an ordinary long path even when the runner's Win32 file
+  // APIs require extended drive/UNC syntax. Do not depend on 8.3 aliases.
+  if (path.size() >= MAX_PATH && path.compare(0, 4, L"\\\\?\\") != 0) {
+    if (path.compare(0, 4, L"\\\\.\\") == 0 ||
+        (path.compare(0, 2, L"\\\\") != 0 && path.compare(1, 2, L":\\") != 0)) {
+      return E_INVALIDARG;
+    }
+    PWSTR extended = nullptr;
+    const HRESULT status = ::PathAllocCanonicalize(
+        path.c_str(), PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH, &extended);
+    if (FAILED(status)) return status;
+    path.assign(extended);
+    ::LocalFree(extended);
+  }
+  // Shell normalization must not redirect a trailing dot/space to another file.
+  if (path.compare(0, 4, L"\\\\?\\") == 0 &&
+      (path.back() == L'.' || path.back() == L' ' ||
+       path.find(L".\\") != std::wstring::npos ||
+       path.find(L" \\") != std::wstring::npos)) {
+    return E_INVALIDARG;
+  }
+  const DWORD attributes = ::GetFileAttributesW(path.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    return HRESULT_FROM_WIN32(::GetLastError());
+  }
+  return (attributes & FILE_ATTRIBUTE_DIRECTORY)
+             ? HRESULT_FROM_WIN32(ERROR_DIRECTORY)
+             : S_OK;
+}
+
+HRESULT Reveal(std::wstring& path) {
+  // Only Explorer's parser needs a drive or UNC display name.
+  HRESULT status = ::PathCchStripPrefix(path.data(), path.size() + 1);
+  if (FAILED(status)) return status;
+  PIDLIST_ABSOLUTE item = nullptr;
+  status = ::SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
+  if (FAILED(status)) return status;
+  status = ::SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+  ::CoTaskMemFree(item);
+  return status;
+}
+
+HRESULT Open(HWND window, const std::wstring& path) {
+  SHELLEXECUTEINFOW info = {};
+  info.cbSize = sizeof(info);
+  info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+  info.hwnd = window;
+  info.lpVerb = L"open";
+  info.lpFile = path.c_str();
+  info.nShow = SW_SHOWNORMAL;
+  if (!::ShellExecuteExW(&info)) return HRESULT_FROM_WIN32(::GetLastError());
+  return S_OK;
+}
+
+}  // namespace
 }  // namespace anywork
