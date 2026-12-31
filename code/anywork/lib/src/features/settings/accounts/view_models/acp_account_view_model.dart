@@ -720,13 +720,9 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
             : safeAccountError(templateError, _strings)) ??
         _service.auth.value.failure?.message ??
         (_provider == null ? null : _service.install.value.failure?.message);
-    final canonicalError = switch ((_connection, auth)) {
-      (_, _) when showInstall && install is AcpInstallFailedState =>
-        install.failure.message,
-      (AcpConnectionBlockedState(:final failure), _) => failure.message,
-      (_, AcpFailedState(:final failure)) => failure.message,
-      _ => null,
-    };
+    final canonicalError = showInstall && install is AcpInstallFailedState
+        ? install.failure.message
+        : projectAcpAuthFailure(_connection, auth, _strings);
     final error =
         (_provider != null && _service.install.value.stale) ||
             _service.auth.value.stale

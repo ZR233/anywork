@@ -5656,7 +5656,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpFailureCodeStartup => '进程启动失败';
 
   @override
-  String get acpFailureCodeMissingExecutable => '未找到 server 程序';
+  String get acpFailureCodeMissingExecutable => '找不到 ACP 程序';
 
   @override
   String get acpFailureCodeIo => '读写错误';
@@ -5714,6 +5714,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get acpFailureStageCleanup => '清理阶段';
+
+  @override
+  String get acpFailureMissingExecutableRecovery => '检查配置的程序路径。';
+
+  @override
+  String get acpFailureCleanupRemoteProbeClose => '无法关闭远端 ACP 探测会话。';
+
+  @override
+  String get acpFailureCleanupLocalProcessPipe => '本地 ACP 进程或管道清理失败。';
 
   @override
   String get studioFailureCodeNotInitialized => '尚未初始化';
@@ -6561,7 +6570,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsChatGptLogin => '使用 ChatGPT 继续';
 
   @override
-  String get accountsChatGptNotConnected => '未注册';
+  String get accountsChatGptNotConnected => '尚未关联 ChatGPT 账号';
 
   @override
   String get accountsChatGptPreparing => '正在准备安全登录…';

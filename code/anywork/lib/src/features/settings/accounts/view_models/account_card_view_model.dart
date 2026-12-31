@@ -526,7 +526,7 @@ class AccountCardViewModel extends _$AccountCardViewModel {
       operationError:
           applicableAction?.message ??
           _refreshError ??
-          (acpAuth is AcpFailedState ? acpAuth.failure.message : null) ??
+          projectAcpAuthFailure(acpConnection, acpAuth, _strings) ??
           (_key.kind == AccountKind.acp &&
                   !_acp.auth.value.stale &&
                   (_acp.auth.value.stamp == null ||

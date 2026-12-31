@@ -5983,7 +5983,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpFailureStageConfig => 'during configuration read';
 
   @override
-  String get acpFailureStageInitialize => 'during initialize';
+  String get acpFailureStageInitialize => 'during initialization';
 
   @override
   String get acpFailureStageAuthenticate => 'during sign-in';
@@ -5996,6 +5996,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get acpFailureStageCleanup => 'during cleanup';
+
+  @override
+  String get acpFailureMissingExecutableRecovery =>
+      'Check the configured executable path.';
+
+  @override
+  String get acpFailureCleanupRemoteProbeClose =>
+      'Could not close the remote ACP probe session.';
+
+  @override
+  String get acpFailureCleanupLocalProcessPipe =>
+      'Local ACP process or pipe cleanup failed.';
 
   @override
   String get studioFailureCodeNotInitialized => 'Not initialized';
@@ -6894,7 +6906,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsChatGptLogin => 'Continue with ChatGPT';
 
   @override
-  String get accountsChatGptNotConnected => 'Not registered';
+  String get accountsChatGptNotConnected => 'No ChatGPT account linked';
 
   @override
   String get accountsChatGptPreparing => 'Preparing secure sign-in…';

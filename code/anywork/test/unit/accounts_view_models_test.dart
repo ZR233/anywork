@@ -2421,9 +2421,93 @@ void main() {
         connection: const AcpConnectionBlockedState(failure: failure),
       );
       final owner = await listenVmAcp(h, vmAcpKey);
+      final l10n = AppLocalizationsEn();
+      owner.setStrings(accountStrings(l10n));
       expect(owner.state.requireValue.panel.phase, AcpPresentationPhase.failed);
-      expect(owner.state.requireValue.panel.error, failure.message);
+      expect(
+        owner.state.requireValue.panel.error,
+        l10n.acpFailureCleanupLocalProcessPipe,
+      );
       expect(owner.state.requireValue.panel.subtitle, isNull);
+
+      const remoteCloseFailure = AcpAuthFailureView(
+        code: AcpAuthFailureCodeView.cleanup,
+        stage: AcpAuthStageView.close,
+        message: 'Remote ACP probe session close failed',
+        retryable: true,
+      );
+      publishVmAcp(
+        h,
+        const AcpUncheckedState(),
+        connection: const AcpConnectionBlockedState(
+          failure: remoteCloseFailure,
+        ),
+      );
+      expect(
+        owner.state.requireValue.panel.error,
+        l10n.acpFailureCleanupRemoteProbeClose,
+      );
+      expect(
+        owner.state.requireValue.panel.error,
+        isNot(contains(remoteCloseFailure.message)),
+      );
+    },
+  );
+
+  test(
+    'ACP typed failure presentation localizes code and stage, not backend text',
+    () async {
+      for (final locale in [
+        (
+          language: 'en',
+          strings: accountStrings(AppLocalizationsEn()),
+          protocolCode: AppLocalizationsEn().acpFailureCodeProtocol,
+          initializeStage: AppLocalizationsEn().acpFailureStageInitialize,
+        ),
+        (
+          language: 'zh',
+          strings: accountStrings(AppLocalizationsZh()),
+          protocolCode: AppLocalizationsZh().acpFailureCodeProtocol,
+          initializeStage: AppLocalizationsZh().acpFailureStageInitialize,
+        ),
+      ]) {
+        final h = AccountsVmHarness();
+        addTearDown(h.dispose);
+        final owner = await listenVmAcp(h, vmAcpKey);
+        owner.setStrings(locale.strings);
+
+        const missingExecutable = AcpAuthFailureView(
+          code: AcpAuthFailureCodeView.missingExecutable,
+          stage: AcpAuthStageView.process,
+          message: 'FIXTURE RAW: 官方 ACP server program missing',
+          retryable: false,
+        );
+        publishVmAcp(h, const AcpFailedState(failure: missingExecutable));
+        final missingError = owner.state.requireValue.panel.error!;
+        final normalizedMissingError = missingError.toLowerCase();
+        expect(missingError, isNot(contains('官方')));
+        expect(missingError, isNot(contains(missingExecutable.message)));
+        if (locale.language == 'en') {
+          expect(normalizedMissingError, contains('executable'));
+          expect(normalizedMissingError, contains('path'));
+          expect(normalizedMissingError, isNot(contains('official')));
+        } else {
+          expect(missingError, contains('程序'));
+          expect(missingError, contains('路径'));
+        }
+
+        const protocolFailure = AcpAuthFailureView(
+          code: AcpAuthFailureCodeView.protocol,
+          stage: AcpAuthStageView.initialize,
+          message: 'FIXTURE RAW: 中文协议失败 detail',
+          retryable: false,
+        );
+        publishVmAcp(h, const AcpFailedState(failure: protocolFailure));
+        final protocolError = owner.state.requireValue.panel.error!;
+        expect(protocolError, contains(locale.protocolCode));
+        expect(protocolError, contains(locale.initializeStage));
+        expect(protocolError, isNot(contains(protocolFailure.message)));
+      }
     },
   );
 

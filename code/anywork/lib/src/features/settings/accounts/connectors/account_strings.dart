@@ -2,11 +2,48 @@ import '../../../../l10n/app_localizations.dart';
 import '../view_models/account_projection.dart';
 
 /// Localization only. Validation, calculations and projection stay in VMs.
-AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings({
+AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings(
+  _accountLabels(l10n),
+  retryCount: l10n.acpInstallRetryValue,
+  authFailureSummary: l10n.acpAuthFailureSummary,
+);
+
+Map<String, String> _accountLabels(AppLocalizations l10n) => {
   'responseIdleTimeoutRange': l10n.accountResponseIdleTimeoutRange,
   'acpInvalidCommand': l10n.acpInvalidCommand,
   'acpInvalidEnvironment': l10n.acpInvalidEnvironment,
   'failed': l10n.acpAuthCommandUnavailable,
+  'acpFailureCode.startup': l10n.acpFailureCodeStartup,
+  'acpFailureCode.missingExecutable': l10n.acpFailureCodeMissingExecutable,
+  'acpFailureCode.io': l10n.acpFailureCodeIo,
+  'acpFailureCode.unsupportedVersion': l10n.acpFailureCodeUnsupportedVersion,
+  'acpFailureCode.unsupportedMethod': l10n.acpFailureCodeUnsupportedMethod,
+  'acpFailureCode.authentication': l10n.acpFailureCodeAuthentication,
+  'acpFailureCode.probe': l10n.acpFailureCodeProbe,
+  'acpFailureCode.protocol': l10n.acpFailureCodeProtocol,
+  'acpFailureCode.transport': l10n.acpFailureCodeTransport,
+  'acpFailureCode.timeout': l10n.acpFailureCodeTimeout,
+  'acpFailureCode.resourceLimit': l10n.acpFailureCodeResourceLimit,
+  'acpFailureCode.cancelled': l10n.acpFailureCodeCancelled,
+  'acpFailureCode.configChanged': l10n.acpFailureCodeConfigChanged,
+  'acpFailureCode.cleanup': l10n.acpFailureCodeCleanup,
+  'acpFailureCode.preparationRequired': l10n.acpFailureCodePreparationRequired,
+  'acpFailureCode.installationInvalid': l10n.acpFailureCodeInstallationInvalid,
+  'acpFailureCode.unsupportedPlatform': l10n.acpFailureCodeUnsupportedPlatform,
+  'acpFailureCode.serverVersionMismatch':
+      l10n.acpFailureCodeServerVersionMismatch,
+  'acpFailureStage.prepare': l10n.acpFailureStagePrepare,
+  'acpFailureStage.initialize': l10n.acpFailureStageInitialize,
+  'acpFailureStage.authenticate': l10n.acpFailureStageAuthenticate,
+  'acpFailureStage.probe': l10n.acpFailureStageProbe,
+  'acpFailureStage.close': l10n.acpFailureStageClose,
+  'acpFailureStage.process': l10n.acpFailureStageProcess,
+  'acpFailureStage.config': l10n.acpFailureStageConfig,
+  'acpFailureStage.cleanup': l10n.acpFailureStageCleanup,
+  'acpFailureMissingExecutableRecovery':
+      l10n.acpFailureMissingExecutableRecovery,
+  'acpFailureCleanupRemoteProbeClose': l10n.acpFailureCleanupRemoteProbeClose,
+  'acpFailureCleanupLocalProcessPipe': l10n.acpFailureCleanupLocalProcessPipe,
   'saveFailed': l10n.settingsModelAutoCompactSaveFailed,
   'usageFailed': l10n.accountsQueryFailed,
   'usageConfigurationFailed': l10n.accountsQueryConfigurationFailed,
@@ -136,4 +173,4 @@ AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings({
   'quotaRestriction.expired': l10n.accountsQuotaExpired,
   'quotaRestriction.insufficientBalance': l10n.accountsQuotaInsufficientBalance,
   'quotaRestriction.pending': l10n.accountsQuotaPendingVerification,
-}, retryCount: l10n.acpInstallRetryValue);
+};
