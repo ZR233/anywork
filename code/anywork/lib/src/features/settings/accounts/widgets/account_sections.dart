@@ -10,7 +10,7 @@ Color accountGroupSurface(BuildContext context) =>
     Theme.of(context).colorScheme.surfaceContainerLowest;
 
 ButtonStyle accountActionButtonStyle(BuildContext context) => ButtonStyle(
-  minimumSize: const WidgetStatePropertyAll(Size(0, 42)),
+  minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
   visualDensity: VisualDensity.standard,
   textStyle: WidgetStatePropertyAll(Theme.of(context).textTheme.labelLarge),
 );
@@ -29,6 +29,64 @@ String accountConnectionLabel(AppLocalizations l10n, AccountConnection value) =>
       AccountConnection.http => l10n.accountsHttp,
       AccountConnection.webSocket => l10n.accountsWebSocket,
     };
+
+const accountToolbarIconStyle = ButtonStyle(
+  minimumSize: WidgetStatePropertyAll(Size(44, 44)),
+  visualDensity: VisualDensity.standard,
+  padding: WidgetStatePropertyAll(EdgeInsets.zero),
+);
+
+/// An account readout and its related actions. Keep the action order when
+/// wrapping; narrow panes place the same group below the readout, at the end.
+class AccountActionLayout extends StatelessWidget {
+  const AccountActionLayout({
+    required this.information,
+    required this.actions,
+    this.minInlineWidth = 460,
+    super.key,
+  });
+
+  final Widget information;
+  final List<Widget> actions;
+  final double minInlineWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    if (actions.isEmpty) return information;
+    final buttons = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 6,
+      children: actions,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        if (!constraints.hasBoundedWidth ||
+            constraints.maxWidth < minInlineWidth * scale) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [information, buttons],
+          );
+        }
+        return Row(
+          spacing: 12,
+          children: [
+            Expanded(child: information),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: (constraints.maxWidth - 12) * .64,
+              ),
+              child: buttons,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
 
 /// Account-domain section, not a replacement design system.
 class AccountSection extends StatelessWidget {
@@ -161,83 +219,65 @@ class AccountInlineError extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final l10n = AppLocalizations.of(context);
-    if (callout) {
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: scheme.errorContainer,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: scheme.error.withValues(alpha: 0.25)),
+    final content = _messageRow(context);
+    return callout
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.errorContainer,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: scheme.error.withValues(alpha: .25)),
+            ),
+            child: Padding(padding: const EdgeInsets.all(12), child: content),
+          )
+        : Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: content,
+          );
+  }
+
+  Widget _messageRow(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(Icons.error_outline, size: 18, color: scheme.error),
         ),
-        child: Padding(
-          padding: const EdgeInsets.all(13),
-          child: Row(
+        Expanded(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 1),
-                child: Icon(Icons.error_outline, size: 17, color: scheme.error),
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      message,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontSize: 13,
-                        height: 1.45,
-                        color: scheme.onErrorContainer,
-                      ),
-                    ),
-                    if (onRetry != null) ...[
-                      const SizedBox(height: 6),
-                      InkWell(
-                        onTap: onRetry,
-                        borderRadius: BorderRadius.circular(4),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Text(
-                            l10n.accountsRetry,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  fontSize: 13,
-                                  color: scheme.error,
-                                  fontWeight: FontWeight.w600,
-                                  decoration: TextDecoration.underline,
-                                  decorationColor: scheme.error,
-                                ),
-                          ),
+              Text(
+                message,
+                style:
+                    (callout
+                            ? theme.textTheme.bodySmall
+                            : theme.textTheme.bodyMedium)
+                        ?.copyWith(
+                          color: callout
+                              ? scheme.onErrorContainer
+                              : scheme.error,
                         ),
-                      ),
-                    ],
-                  ],
-                ),
               ),
+              if (onRetry != null)
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton(
+                    style: accountActionButtonStyle(context).copyWith(
+                      foregroundColor: WidgetStatePropertyAll(scheme.error),
+                    ),
+                    onPressed: onRetry,
+                    child: Text(AppLocalizations.of(context).accountsRetry),
+                  ),
+                ),
             ],
           ),
         ),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          Icon(Icons.error_outline, size: 18, color: scheme.error),
-          Text(
-            message,
-            style: Theme.of(context).textTheme.bodyMedium
-                ?.copyWith(color: scheme.error),
-          ),
-          if (onRetry != null)
-            TextButton(onPressed: onRetry, child: Text(l10n.accountsRetry)),
-        ],
-      ),
+      ],
     );
   }
 }

@@ -324,8 +324,11 @@ class AccountCardViewModel extends _$AccountCardViewModel {
         _key.id,
         connectionRevision: account.acpConnectionRevision!,
       );
+      final active = row?.activeOperation;
       if (row?.usage != null ||
-          row?.activeOperation?.action is AcpQueryUsageActionView) {
+          (active?.connectionRevision == account.acpConnectionRevision &&
+              (active?.action is AcpQueryUsageActionView ||
+                  active?.action is AcpRestartActionView))) {
         _initialStarted = true;
         return;
       }
@@ -343,6 +346,10 @@ class AccountCardViewModel extends _$AccountCardViewModel {
         source.stale ||
         account == null ||
         _queryRevision(account) == null) {
+      return;
+    }
+    if (_key.kind == AccountKind.acp &&
+        _restartAlreadyRefreshing(account, source)) {
       return;
     }
     final lifetime = ref;
@@ -379,6 +386,18 @@ class AccountCardViewModel extends _$AccountCardViewModel {
     }
   }
 
+  bool _restartAlreadyRefreshing(AccountSummary account, AccountsState source) {
+    final auth = _acp.auth.value;
+    if (auth.stale || auth.stamp?.ownerEpoch != source.stamp?.ownerEpoch) {
+      return false;
+    }
+    final active = auth.value
+        ?.account(_key.id, connectionRevision: account.acpConnectionRevision!)
+        ?.activeOperation;
+    return active?.connectionRevision == account.acpConnectionRevision &&
+        active?.action is AcpRestartActionView;
+  }
+
   bool _ownsRefresh(Ref lifetime, Object generation) =>
       lifetime.mounted &&
       identical(lifetime, ref) &&
@@ -392,6 +411,7 @@ class AccountCardViewModel extends _$AccountCardViewModel {
     final applicableAction = _applicableAction(account, source);
     AcpUsagePresentation? acpUsage;
     AcpAuthStateView? acpAuth;
+    AcpAuthActiveOperationView? acpOperation;
     AcpConnectionStateView? acpConnection;
     final revision = account.acpConnectionRevision;
     if (_key.kind == AccountKind.acp && revision != null) {
@@ -400,12 +420,13 @@ class AccountCardViewModel extends _$AccountCardViewModel {
           resource.stale ||
           resource.stamp?.ownerEpoch != source.stamp?.ownerEpoch;
       if (!stale) {
-        acpConnection = resource.value
-            ?.account(_key.id, connectionRevision: revision)
-            ?.connection;
-        acpAuth = resource.value
-            ?.account(_key.id, connectionRevision: revision)
-            ?.state;
+        final observed = resource.value?.account(
+          _key.id,
+          connectionRevision: revision,
+        );
+        acpConnection = observed?.connection;
+        acpAuth = observed?.state;
+        acpOperation = observed?.activeOperation;
       }
       if (account.capabilities.queryUsage) {
         final projection = projectAcpUsage(
@@ -434,7 +455,10 @@ class AccountCardViewModel extends _$AccountCardViewModel {
         }
       }
     }
-    final acpPhase = projectAcpPhase(acpConnection, acpAuth);
+    final restartOpening = acpRestartOpening(acpAuth, acpOperation);
+    final acpPhase = restartOpening
+        ? AcpPresentationPhase.checking
+        : projectAcpPhase(acpConnection, acpAuth);
     final runningVersion = switch (acpAuth) {
       AcpVerifiedState(:final server) ||
       AcpRequiredState(:final server) => server?.version,
@@ -486,7 +510,9 @@ class AccountCardViewModel extends _$AccountCardViewModel {
           : AccountRowContent.acp(
               billing: displayBilling(account.billingKind),
               status:
-                  _strings[acpPhase != AcpPresentationPhase.idle
+                  _strings[restartOpening
+                      ? 'acp.restarting'
+                      : acpPhase != AcpPresentationPhase.idle
                       ? 'acp.${acpPhase.name}'
                       : acpAuth is AcpCancelledState
                       ? 'acp.cancelled'

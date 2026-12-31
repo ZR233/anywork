@@ -30,6 +30,151 @@ import '../support/acp_scene_transport.dart';
 import '../support/pump_client_future.dart';
 
 void main() {
+  testWidgets(
+    'inspector offers restart in More when connected and directly after a connection failure',
+    (tester) async {
+      final actions = <AcpAccountAction>[];
+      const account = AccountDisplayKey(kind: AccountKind.acp, id: 'recovery');
+
+      Future<void> show({
+        required AcpPresentationPhase phase,
+        required AcpAccountAction primary,
+        required String status,
+        String? error,
+        Locale locale = const Locale('en'),
+        double scale = 1,
+      }) => tester.pumpWidget(
+        MaterialApp(
+          theme: pureStudioTheme(),
+          locale: locale,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: AccountsInspectorPanel(
+              value: AccountRowPresentation(
+                key: account,
+                name: 'Antigravity',
+                enabled: true,
+                content: AccountRowContent.acp(status: status, phase: phase),
+              ),
+              acp: AcpAccountPresentation(
+                status: status,
+                error: error,
+                phase: phase,
+                primaryAction: primary,
+                availableActions: const [
+                  AcpAccountAction.check,
+                  AcpAccountAction.restart,
+                ],
+              ),
+              canSelectPrev: false,
+              canSelectNext: false,
+              onPrev: () {},
+              onNext: () {},
+              onClose: () {},
+              onAction: (_) =>
+                  fail('Recovery must not use a management command'),
+              onAcpAction: actions.add,
+            ),
+          ),
+        ),
+      );
+
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await show(
+        phase: AcpPresentationPhase.connected,
+        primary: AcpAccountAction.check,
+        status: 'Connected',
+      );
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(AccountsInspectorPanel)),
+      );
+      final check = find.byKey(
+        ValueKey(AccountViewKeyValues.acpAction(AcpAccountAction.check.name)),
+      );
+      expect(tester.widget(check), isA<OutlinedButton>());
+      expect(
+        tester.getCenter(check).dy,
+        closeTo(tester.getCenter(find.text('Connected')).dy, 8),
+      );
+      final more = find.byKey(const ValueKey('accounts-inspector-menu'));
+      expect(find.text(l10n.acpAccountRestart), findsNothing);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(MenuItemButton, l10n.acpAccountRestart),
+      );
+      await tester.pumpAndSettle();
+      expect(actions, [AcpAccountAction.restart]);
+
+      // The 1280-wide desktop window leaves a 326-wide inspector. The
+      // connection action must not push the final letter onto its own line.
+      await tester.binding.setSurfaceSize(const Size(326, 720));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(check).dy,
+        greaterThan(tester.getBottomLeft(find.text('Connected')).dy),
+      );
+      expect(check.hitTestable(), findsOneWidget);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+
+      const busy =
+          'Finish the active work and retry. No conversation was interrupted.';
+      await show(
+        phase: AcpPresentationPhase.connected,
+        primary: AcpAccountAction.check,
+        status: 'Connected',
+        error: busy,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(check).dy,
+        greaterThan(tester.getBottomLeft(find.text(busy)).dy),
+      );
+
+      await show(
+        phase: AcpPresentationPhase.failed,
+        primary: AcpAccountAction.restart,
+        status: 'Connection failed',
+      );
+      final restart = find.byKey(
+        ValueKey(AccountViewKeyValues.acpAction(AcpAccountAction.restart.name)),
+      );
+      expect(restart, findsOneWidget);
+      expect(tester.widget(restart), isA<FilledButton>());
+      expect(tester.widget(check), isA<TextButton>());
+      expect(more, findsNothing);
+      await tester.tap(restart);
+      expect(actions, [AcpAccountAction.restart, AcpAccountAction.restart]);
+
+      await tester.binding.setSurfaceSize(const Size(300, 844));
+      for (final locale in [const Locale('en'), const Locale('zh')]) {
+        await show(
+          phase: AcpPresentationPhase.failed,
+          primary: AcpAccountAction.restart,
+          status: locale.languageCode == 'en' ? 'Connection failed' : '连接失败',
+          locale: locale,
+          scale: 1.3,
+        );
+        await tester.pumpAndSettle();
+        expect(restart.hitTestable(), findsOneWidget);
+        expect(
+          tester.getTopLeft(restart).dy,
+          greaterThanOrEqualTo(tester.getTopLeft(check).dy),
+        );
+        await tester.tap(restart);
+        expect(tester.takeException(), isNull);
+      }
+      expect(actions, List.filled(4, AcpAccountAction.restart));
+    },
+  );
+
   const balance = AccountUsagePresentation(
     phase: AccountQueryPhase.ready,
     hasLastGood: true,
@@ -641,17 +786,12 @@ void main() {
       expect(find.text('已登录'), findsOneWidget);
       expect(find.text('Gemini 2.5 Pro'), findsOneWidget);
       expect(find.text(l10n.acpAuthRecommendedBadge), findsOneWidget);
-      expect(
-        find.byWidgetPredicate(
-          (widget) => widget is SelectableText && widget.data == programPath,
-        ),
-        findsOneWidget,
-      );
-
       final queryUsageFinder = find.byKey(
         ValueKey<String>(AccountViewKeyValues.acpAction('queryUsage')),
       );
       expect(queryUsageFinder, findsOneWidget);
+      await tester.ensureVisible(queryUsageFinder);
+      await tester.pumpAndSettle();
       await tester.tap(queryUsageFinder);
       expect(triggeredAction, AcpAccountAction.queryUsage);
 
@@ -661,6 +801,17 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(otherMethodFinder);
       expect(selectedMethod, 'other');
+
+      final advanced = find.text(l10n.accountsAdvancedSection);
+      await tester.scrollUntilVisible(advanced, 250);
+      await tester.tap(advanced);
+      await tester.pumpAndSettle();
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is SelectableText && widget.data == programPath,
+        ),
+        findsOneWidget,
+      );
     },
   );
 
@@ -1082,13 +1233,17 @@ void main() {
         tester.element(find.byType(AccountDetailsView)),
       );
       expect(find.textContaining('Quota query failed'), findsOneWidget);
-      expect(find.textContaining('10/26 12:40'), findsOneWidget);
+      expect(
+        find.textContaining(l10n.accountsUsageAttemptFailedAt('10/26 12:40')),
+        findsOneWidget,
+      );
       expect(find.text(l10n.accountsUsageLastGood), findsOneWidget);
       expect(
         find.text(l10n.settingsUsageUpdated('10/25 18:10')),
         findsOneWidget,
       );
       expect(find.text('${l10n.accountsRemaining} 42%'), findsOneWidget);
+      expect(find.text(l10n.accountsRetry), findsOneWidget);
       await tester.tap(find.text(l10n.accountsRetry));
       expect(detailRetries, 1);
 
@@ -1120,13 +1275,25 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('Quota query failed'), findsOneWidget);
-      expect(find.textContaining('10/26 12:40'), findsOneWidget);
+      expect(
+        find.textContaining(l10n.accountsUsageAttemptFailedAt('10/26 12:40')),
+        findsOneWidget,
+      );
       expect(find.text(l10n.accountsUsageLastGood), findsOneWidget);
       expect(
         find.text(l10n.settingsUsageUpdated('10/25 18:10')),
         findsOneWidget,
       );
-      await tester.tap(find.text(l10n.accountsRetry));
+      final retry = find.text(l10n.accountsRetry);
+      expect(retry, findsOneWidget);
+      expect(
+        tester.getCenter(retry).dy,
+        closeTo(
+          tester.getCenter(find.text(l10n.accountsInspectorRemainingQuota)).dy,
+          4,
+        ),
+      );
+      await tester.tap(retry);
       expect(inspectorActions, [AccountRowAction.refresh]);
 
       // 3. Summary row shows failure first plus retained label and original time.

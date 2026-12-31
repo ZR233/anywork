@@ -2751,6 +2751,10 @@ class DemoStudioTransport extends StudioTransport
     }
     final snapshot = switch (action) {
       AcpCheckActionView() => _demoAcpAuth.check(account, operationId.value),
+      AcpRestartActionView() => _demoAcpAuth.restart(
+        account,
+        operationId.value,
+      ),
       AcpQueryUsageActionView() => _demoAcpAuth.queryUsage(
         account,
         operationId.value,

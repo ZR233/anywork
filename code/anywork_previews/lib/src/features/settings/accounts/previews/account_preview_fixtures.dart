@@ -524,6 +524,7 @@ abstract final class AccountPreviewFixtures {
   static final listWithManagedAcp = AccountListPreviewData(
     canRefresh: true,
     rows: [acpManagedUpdateRow, ...list.rows, acpLocalRow],
+    acpInspectors: {acpManagedKey: _acpManagedUpdatePanel},
   );
   static final acpDetailsManagedUpdate = AccountDetailsPresentation(
     enabled: true,
@@ -532,36 +533,36 @@ abstract final class AccountPreviewFixtures {
     iconKey: 'antigravity',
     canEdit: true,
     canDelete: true,
-    content: AccountDetailsContent.acp(
-      acp.copyWith(
-        phase: AcpPresentationPhase.connected,
-        status: '已连接',
-        subtitle: '受管服务器已就绪并在后台保持单例连接。',
-        message: '当前运行版本 v1.4.5，已发现 1.x 新版本 v1.5.2。',
-        primaryAction: AcpAccountAction.check,
-        supportsUsage: true,
-        usage: acpSubscriptionUsage,
-        upgrade: const AcpCardUpgradePresentation(
-          phase: AcpUpgradePhase.updateAvailable,
-          installedVersion: '1.4.5',
-          runningVersion: '1.4.5',
-          latestVersion: '1.5.2',
-          canUpgrade: true,
-          canCheck: true,
-        ),
-        availableActions: const [
-          AcpAccountAction.check,
-          AcpAccountAction.queryUsage,
-          AcpAccountAction.openGuide,
-          AcpAccountAction.openTerms,
-        ],
-        facts: const [
-          AccountDisplayFact(label: '模板', value: 'Antigravity (受管 1.x)'),
-          AccountDisplayFact(label: '安装版本', value: 'v1.4.5'),
-          AccountDisplayFact(label: '目标平台', value: 'linux-x86_64'),
-        ],
-      ),
+    content: AccountDetailsContent.acp(_acpManagedUpdatePanel),
+  );
+
+  static final _acpManagedUpdatePanel = AcpAccountPresentation(
+    phase: AcpPresentationPhase.connected,
+    status: '已连接',
+    primaryAction: AcpAccountAction.check,
+    billingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
+    supportsUsage: true,
+    usage: acpSubscriptionUsage,
+    upgrade: const AcpCardUpgradePresentation(
+      phase: AcpUpgradePhase.updateAvailable,
+      installedVersion: '1.4.5',
+      runningVersion: '1.4.5',
+      latestVersion: '1.5.2',
+      canUpgrade: true,
+      canCheck: true,
     ),
+    availableActions: const [
+      AcpAccountAction.check,
+      AcpAccountAction.restart,
+      AcpAccountAction.queryUsage,
+      AcpAccountAction.openGuide,
+      AcpAccountAction.openTerms,
+    ],
+    facts: const [
+      AccountDisplayFact(label: '模板', value: 'Antigravity (受管 1.x)'),
+      AccountDisplayFact(label: '安装版本', value: 'v1.4.5'),
+      AccountDisplayFact(label: '目标平台', value: 'linux-x86_64'),
+    ],
   );
   static final list = AccountListPreviewData(
     canRefresh: true,
@@ -1080,6 +1081,10 @@ abstract final class AccountPreviewFixtures {
   static final siamesePopulatedList = AccountListPreviewData(
     canRefresh: true,
     rows: siamesePopulatedRows,
+    acpInspectors: {siameseAgyKey: _acpManagedUpdatePanel},
+    chatGptCatalogs: {
+      siameseChatGptKey: const AccountCatalogPresentation(canSync: true),
+    },
     selected: siameseAgyKey,
     disabledExpanded: true,
   );
@@ -1372,36 +1377,35 @@ abstract final class AccountPreviewFixtures {
     iconKey: 'antigravity',
     canEdit: true,
     canDelete: true,
-    content: AccountDetailsContent.acp(
-      acp.copyWith(
-        phase: AcpPresentationPhase.connected,
-        status: '已连接',
-        subtitle: '该账号不支持主动用量查询，但仍需呈现运行时额度受限状态。',
-        message: '恢复前需要等待下一次核验结果。',
-        primaryAction: AcpAccountAction.check,
-        supportsUsage: false,
-        usage: const AcpUsagePresentation(
-          queried: false,
-          quotaRestrictions: [
-            AccountQuotaRestrictionPresentation(
-              reason: AccountQuotaRestrictionReasonPresentation.exhausted,
-              pendingVerification: true,
-              nextCheckAt: 1793001300,
-              nextCheckLabel: '14:45',
-            ),
-          ],
+    content: AccountDetailsContent.acp(_siameseRestrictedAcpPanel),
+  );
+
+  static final _siameseRestrictedAcpPanel = AcpAccountPresentation(
+    phase: AcpPresentationPhase.connected,
+    status: '已连接',
+    primaryAction: AcpAccountAction.check,
+    supportsUsage: false,
+    usage: const AcpUsagePresentation(
+      queried: false,
+      quotaRestrictions: [
+        AccountQuotaRestrictionPresentation(
+          reason: AccountQuotaRestrictionReasonPresentation.exhausted,
+          pendingVerification: true,
+          nextCheckAt: 1793001300,
+          nextCheckLabel: '14:45',
         ),
-        availableActions: const [
-          AcpAccountAction.check,
-          AcpAccountAction.openGuide,
-          AcpAccountAction.openTerms,
-        ],
-        facts: const [
-          AccountDisplayFact(label: '模板', value: 'Antigravity (受管 1.x)'),
-          AccountDisplayFact(label: '安装版本', value: 'v1.4.5'),
-        ],
-      ),
+      ],
     ),
+    availableActions: const [
+      AcpAccountAction.check,
+      AcpAccountAction.restart,
+      AcpAccountAction.openGuide,
+      AcpAccountAction.openTerms,
+    ],
+    facts: const [
+      AccountDisplayFact(label: '模板', value: 'Antigravity (受管 1.x)'),
+      AccountDisplayFact(label: '安装版本', value: 'v1.4.5'),
+    ],
   );
 
   static const siameseAcpFailedLastGoodKey = AccountDisplayKey(
@@ -1444,6 +1448,11 @@ abstract final class AccountPreviewFixtures {
     canRefresh: true,
     selected: siameseAcpFailedLastGoodKey,
     rows: [siameseAcpFailedLastGoodRow, ...siamesePopulatedRows],
+    acpInspectors: {
+      ...siamesePopulatedList.acpInspectors,
+      siameseAcpFailedLastGoodKey: _siameseAcpFailedLastGoodPanel,
+    },
+    chatGptCatalogs: siamesePopulatedList.chatGptCatalogs,
   );
 
   static final siameseAcpFailedLastGoodDetails = AccountDetailsPresentation(
@@ -1453,23 +1462,23 @@ abstract final class AccountPreviewFixtures {
     iconKey: 'antigravity',
     canEdit: true,
     canDelete: true,
-    content: AccountDetailsContent.acp(
-      acp.copyWith(
-        phase: AcpPresentationPhase.connected,
-        status: '已连接',
-        subtitle: '本次额度查询失败，继续展示上一份成功报告及其原始时间。',
-        message: '可手动重试刷新当前额度。',
-        primaryAction: AcpAccountAction.check,
-        supportsUsage: true,
-        usage: siameseAcpFailedLastGoodUsage,
-        availableActions: const [
-          AcpAccountAction.check,
-          AcpAccountAction.queryUsage,
-          AcpAccountAction.openGuide,
-          AcpAccountAction.openTerms,
-        ],
-      ),
-    ),
+    content: AccountDetailsContent.acp(_siameseAcpFailedLastGoodPanel),
+  );
+
+  static final _siameseAcpFailedLastGoodPanel = AcpAccountPresentation(
+    phase: AcpPresentationPhase.connected,
+    status: '已连接',
+    primaryAction: AcpAccountAction.check,
+    billingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
+    supportsUsage: true,
+    usage: siameseAcpFailedLastGoodUsage,
+    availableActions: const [
+      AcpAccountAction.check,
+      AcpAccountAction.restart,
+      AcpAccountAction.queryUsage,
+      AcpAccountAction.openGuide,
+      AcpAccountAction.openTerms,
+    ],
   );
 }
 

@@ -7219,7 +7219,7 @@ $AccountCompactPresentationCopyWith<$Res>? get compact {
 /// @nodoc
 mixin _$AccountCatalogPresentation {
 
- List<AccountModelPresentation> get models; bool get canSync; bool get syncing; bool get canRetry; String? get checkedLabel; String? get sourceLabel; String? get error;
+ List<AccountModelPresentation> get models; bool get canSync; bool get syncing; bool get canRetry; String? get checkedLabel; ChatGptLoginRefreshResult? get loginRefreshResult; String? get loginRefreshCheckedLabel; String? get sourceLabel; String? get error;
 /// Create a copy of AccountCatalogPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -7231,20 +7231,20 @@ $AccountCatalogPresentationCopyWith<AccountCatalogPresentation> get copyWith => 
 @override
 bool operator ==(Object other) {
   final _this = this as AccountCatalogPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountCatalogPresentation&&const DeepCollectionEquality().equals(other.models, _this.models)&&(identical(other.canSync, _this.canSync) || other.canSync == _this.canSync)&&(identical(other.syncing, _this.syncing) || other.syncing == _this.syncing)&&(identical(other.canRetry, _this.canRetry) || other.canRetry == _this.canRetry)&&(identical(other.checkedLabel, _this.checkedLabel) || other.checkedLabel == _this.checkedLabel)&&(identical(other.sourceLabel, _this.sourceLabel) || other.sourceLabel == _this.sourceLabel)&&(identical(other.error, _this.error) || other.error == _this.error));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountCatalogPresentation&&const DeepCollectionEquality().equals(other.models, _this.models)&&(identical(other.canSync, _this.canSync) || other.canSync == _this.canSync)&&(identical(other.syncing, _this.syncing) || other.syncing == _this.syncing)&&(identical(other.canRetry, _this.canRetry) || other.canRetry == _this.canRetry)&&(identical(other.checkedLabel, _this.checkedLabel) || other.checkedLabel == _this.checkedLabel)&&(identical(other.loginRefreshResult, _this.loginRefreshResult) || other.loginRefreshResult == _this.loginRefreshResult)&&(identical(other.loginRefreshCheckedLabel, _this.loginRefreshCheckedLabel) || other.loginRefreshCheckedLabel == _this.loginRefreshCheckedLabel)&&(identical(other.sourceLabel, _this.sourceLabel) || other.sourceLabel == _this.sourceLabel)&&(identical(other.error, _this.error) || other.error == _this.error));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AccountCatalogPresentation;
-  return Object.hash(runtimeType,const DeepCollectionEquality().hash(_this.models),_this.canSync,_this.syncing,_this.canRetry,_this.checkedLabel,_this.sourceLabel,_this.error);
+  return Object.hash(runtimeType,const DeepCollectionEquality().hash(_this.models),_this.canSync,_this.syncing,_this.canRetry,_this.checkedLabel,_this.loginRefreshResult,_this.loginRefreshCheckedLabel,_this.sourceLabel,_this.error);
 }
 
 @override
 String toString() {
   final _this = this as AccountCatalogPresentation;
-  return 'AccountCatalogPresentation(models: ${_this.models}, canSync: ${_this.canSync}, syncing: ${_this.syncing}, canRetry: ${_this.canRetry}, checkedLabel: ${_this.checkedLabel}, sourceLabel: ${_this.sourceLabel}, error: ${_this.error})';
+  return 'AccountCatalogPresentation(models: ${_this.models}, canSync: ${_this.canSync}, syncing: ${_this.syncing}, canRetry: ${_this.canRetry}, checkedLabel: ${_this.checkedLabel}, loginRefreshResult: ${_this.loginRefreshResult}, loginRefreshCheckedLabel: ${_this.loginRefreshCheckedLabel}, sourceLabel: ${_this.sourceLabel}, error: ${_this.error})';
 }
 
 
@@ -7255,7 +7255,7 @@ abstract mixin class $AccountCatalogPresentationCopyWith<$Res>  {
   factory $AccountCatalogPresentationCopyWith(AccountCatalogPresentation value, $Res Function(AccountCatalogPresentation) _then) = _$AccountCatalogPresentationCopyWithImpl;
 @useResult
 $Res call({
- List<AccountModelPresentation> models, bool canSync, bool syncing, bool canRetry, String? checkedLabel, String? sourceLabel, String? error
+ List<AccountModelPresentation> models, bool canSync, bool syncing, bool canRetry, String? checkedLabel, ChatGptLoginRefreshResult? loginRefreshResult, String? loginRefreshCheckedLabel, String? sourceLabel, String? error
 });
 
 
@@ -7272,13 +7272,15 @@ class _$AccountCatalogPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountCatalogPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? models = null,Object? canSync = null,Object? syncing = null,Object? canRetry = null,Object? checkedLabel = freezed,Object? sourceLabel = freezed,Object? error = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? models = null,Object? canSync = null,Object? syncing = null,Object? canRetry = null,Object? checkedLabel = freezed,Object? loginRefreshResult = freezed,Object? loginRefreshCheckedLabel = freezed,Object? sourceLabel = freezed,Object? error = freezed,}) {
   return _then(AccountCatalogPresentation(
 models: null == models ? _self.models : models // ignore: cast_nullable_to_non_nullable
 as List<AccountModelPresentation>,canSync: null == canSync ? _self.canSync : canSync // ignore: cast_nullable_to_non_nullable
 as bool,syncing: null == syncing ? _self.syncing : syncing // ignore: cast_nullable_to_non_nullable
 as bool,canRetry: null == canRetry ? _self.canRetry : canRetry // ignore: cast_nullable_to_non_nullable
 as bool,checkedLabel: freezed == checkedLabel ? _self.checkedLabel : checkedLabel // ignore: cast_nullable_to_non_nullable
+as String?,loginRefreshResult: freezed == loginRefreshResult ? _self.loginRefreshResult : loginRefreshResult // ignore: cast_nullable_to_non_nullable
+as ChatGptLoginRefreshResult?,loginRefreshCheckedLabel: freezed == loginRefreshCheckedLabel ? _self.loginRefreshCheckedLabel : loginRefreshCheckedLabel // ignore: cast_nullable_to_non_nullable
 as String?,sourceLabel: freezed == sourceLabel ? _self.sourceLabel : sourceLabel // ignore: cast_nullable_to_non_nullable
 as String?,error: freezed == error ? _self.error : error // ignore: cast_nullable_to_non_nullable
 as String?,
@@ -7366,10 +7368,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<AccountModelPresentation> models,  bool canSync,  bool syncing,  bool canRetry,  String? checkedLabel,  String? sourceLabel,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<AccountModelPresentation> models,  bool canSync,  bool syncing,  bool canRetry,  String? checkedLabel,  ChatGptLoginRefreshResult? loginRefreshResult,  String? loginRefreshCheckedLabel,  String? sourceLabel,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AccountCatalogPresentation() when $default != null:
-return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.checkedLabel,_that.sourceLabel,_that.error);case _:
+return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.checkedLabel,_that.loginRefreshResult,_that.loginRefreshCheckedLabel,_that.sourceLabel,_that.error);case _:
   return orElse();
 
 }
@@ -7387,10 +7389,10 @@ return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.ch
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<AccountModelPresentation> models,  bool canSync,  bool syncing,  bool canRetry,  String? checkedLabel,  String? sourceLabel,  String? error)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<AccountModelPresentation> models,  bool canSync,  bool syncing,  bool canRetry,  String? checkedLabel,  ChatGptLoginRefreshResult? loginRefreshResult,  String? loginRefreshCheckedLabel,  String? sourceLabel,  String? error)  $default,) {final _that = this;
 switch (_that) {
 case _AccountCatalogPresentation():
-return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.checkedLabel,_that.sourceLabel,_that.error);case _:
+return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.checkedLabel,_that.loginRefreshResult,_that.loginRefreshCheckedLabel,_that.sourceLabel,_that.error);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -7407,10 +7409,10 @@ return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.ch
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<AccountModelPresentation> models,  bool canSync,  bool syncing,  bool canRetry,  String? checkedLabel,  String? sourceLabel,  String? error)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<AccountModelPresentation> models,  bool canSync,  bool syncing,  bool canRetry,  String? checkedLabel,  ChatGptLoginRefreshResult? loginRefreshResult,  String? loginRefreshCheckedLabel,  String? sourceLabel,  String? error)?  $default,) {final _that = this;
 switch (_that) {
 case _AccountCatalogPresentation() when $default != null:
-return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.checkedLabel,_that.sourceLabel,_that.error);case _:
+return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.checkedLabel,_that.loginRefreshResult,_that.loginRefreshCheckedLabel,_that.sourceLabel,_that.error);case _:
   return null;
 
 }
@@ -7422,7 +7424,7 @@ return $default(_that.models,_that.canSync,_that.syncing,_that.canRetry,_that.ch
 
 
 class _AccountCatalogPresentation implements AccountCatalogPresentation {
-  const _AccountCatalogPresentation({ List<AccountModelPresentation> models = const <AccountModelPresentation>[], this.canSync = false, this.syncing = false, this.canRetry = false, this.checkedLabel, this.sourceLabel, this.error}): _models = models;
+  const _AccountCatalogPresentation({ List<AccountModelPresentation> models = const <AccountModelPresentation>[], this.canSync = false, this.syncing = false, this.canRetry = false, this.checkedLabel, this.loginRefreshResult, this.loginRefreshCheckedLabel, this.sourceLabel, this.error}): _models = models;
 
 
  final  List<AccountModelPresentation> _models;
@@ -7436,6 +7438,8 @@ class _AccountCatalogPresentation implements AccountCatalogPresentation {
 @override@JsonKey() final  bool syncing;
 @override@JsonKey() final  bool canRetry;
 @override final  String? checkedLabel;
+@override final  ChatGptLoginRefreshResult? loginRefreshResult;
+@override final  String? loginRefreshCheckedLabel;
 @override final  String? sourceLabel;
 @override final  String? error;
 
@@ -7449,18 +7453,18 @@ _$AccountCatalogPresentationCopyWith<_AccountCatalogPresentation> get copyWith =
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountCatalogPresentation&&const DeepCollectionEquality().equals(other.models, _models)&&(identical(other.canSync, canSync) || other.canSync == canSync)&&(identical(other.syncing, syncing) || other.syncing == syncing)&&(identical(other.canRetry, canRetry) || other.canRetry == canRetry)&&(identical(other.checkedLabel, checkedLabel) || other.checkedLabel == checkedLabel)&&(identical(other.sourceLabel, sourceLabel) || other.sourceLabel == sourceLabel)&&(identical(other.error, error) || other.error == error));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountCatalogPresentation&&const DeepCollectionEquality().equals(other.models, _models)&&(identical(other.canSync, canSync) || other.canSync == canSync)&&(identical(other.syncing, syncing) || other.syncing == syncing)&&(identical(other.canRetry, canRetry) || other.canRetry == canRetry)&&(identical(other.checkedLabel, checkedLabel) || other.checkedLabel == checkedLabel)&&(identical(other.loginRefreshResult, loginRefreshResult) || other.loginRefreshResult == loginRefreshResult)&&(identical(other.loginRefreshCheckedLabel, loginRefreshCheckedLabel) || other.loginRefreshCheckedLabel == loginRefreshCheckedLabel)&&(identical(other.sourceLabel, sourceLabel) || other.sourceLabel == sourceLabel)&&(identical(other.error, error) || other.error == error));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_models),canSync,syncing,canRetry,checkedLabel,sourceLabel,error);
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_models),canSync,syncing,canRetry,checkedLabel,loginRefreshResult,loginRefreshCheckedLabel,sourceLabel,error);
 }
 
 @override
 String toString() {
-    return 'AccountCatalogPresentation(models: $models, canSync: $canSync, syncing: $syncing, canRetry: $canRetry, checkedLabel: $checkedLabel, sourceLabel: $sourceLabel, error: $error)';
+    return 'AccountCatalogPresentation(models: $models, canSync: $canSync, syncing: $syncing, canRetry: $canRetry, checkedLabel: $checkedLabel, loginRefreshResult: $loginRefreshResult, loginRefreshCheckedLabel: $loginRefreshCheckedLabel, sourceLabel: $sourceLabel, error: $error)';
 }
 
 
@@ -7471,7 +7475,7 @@ abstract mixin class _$AccountCatalogPresentationCopyWith<$Res> implements $Acco
   factory _$AccountCatalogPresentationCopyWith(_AccountCatalogPresentation value, $Res Function(_AccountCatalogPresentation) _then) = __$AccountCatalogPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- List<AccountModelPresentation> models, bool canSync, bool syncing, bool canRetry, String? checkedLabel, String? sourceLabel, String? error
+ List<AccountModelPresentation> models, bool canSync, bool syncing, bool canRetry, String? checkedLabel, ChatGptLoginRefreshResult? loginRefreshResult, String? loginRefreshCheckedLabel, String? sourceLabel, String? error
 });
 
 
@@ -7488,13 +7492,15 @@ class __$AccountCatalogPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountCatalogPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? models = null,Object? canSync = null,Object? syncing = null,Object? canRetry = null,Object? checkedLabel = freezed,Object? sourceLabel = freezed,Object? error = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? models = null,Object? canSync = null,Object? syncing = null,Object? canRetry = null,Object? checkedLabel = freezed,Object? loginRefreshResult = freezed,Object? loginRefreshCheckedLabel = freezed,Object? sourceLabel = freezed,Object? error = freezed,}) {
   return _then(_AccountCatalogPresentation(
 models: null == models ? _self._models : models // ignore: cast_nullable_to_non_nullable
 as List<AccountModelPresentation>,canSync: null == canSync ? _self.canSync : canSync // ignore: cast_nullable_to_non_nullable
 as bool,syncing: null == syncing ? _self.syncing : syncing // ignore: cast_nullable_to_non_nullable
 as bool,canRetry: null == canRetry ? _self.canRetry : canRetry // ignore: cast_nullable_to_non_nullable
 as bool,checkedLabel: freezed == checkedLabel ? _self.checkedLabel : checkedLabel // ignore: cast_nullable_to_non_nullable
+as String?,loginRefreshResult: freezed == loginRefreshResult ? _self.loginRefreshResult : loginRefreshResult // ignore: cast_nullable_to_non_nullable
+as ChatGptLoginRefreshResult?,loginRefreshCheckedLabel: freezed == loginRefreshCheckedLabel ? _self.loginRefreshCheckedLabel : loginRefreshCheckedLabel // ignore: cast_nullable_to_non_nullable
 as String?,sourceLabel: freezed == sourceLabel ? _self.sourceLabel : sourceLabel // ignore: cast_nullable_to_non_nullable
 as String?,error: freezed == error ? _self.error : error // ignore: cast_nullable_to_non_nullable
 as String?,

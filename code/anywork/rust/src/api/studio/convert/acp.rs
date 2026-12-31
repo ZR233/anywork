@@ -103,6 +103,7 @@ pub(crate) fn protocol_auth_action(
     match action {
         BridgeAcpAuthAction::Check => pl_studio_runtime::AcpAuthAction::Check,
         BridgeAcpAuthAction::QueryUsage => pl_studio_runtime::AcpAuthAction::QueryUsage,
+        BridgeAcpAuthAction::Restart => pl_studio_runtime::AcpAuthAction::Restart,
     }
 }
 
@@ -169,6 +170,7 @@ fn bridge_auth_action(action: pl_studio_runtime::AcpAuthAction) -> BridgeAcpAuth
     match action {
         pl_studio_runtime::AcpAuthAction::Check => BridgeAcpAuthAction::Check,
         pl_studio_runtime::AcpAuthAction::QueryUsage => BridgeAcpAuthAction::QueryUsage,
+        pl_studio_runtime::AcpAuthAction::Restart => BridgeAcpAuthAction::Restart,
     }
 }
 
@@ -372,6 +374,26 @@ mod tests {
     use crate::api::studio::types::{
         BridgeAccountQuotaRestriction, BridgeAccountQuotaRestrictionReason,
     };
+
+    #[test]
+    fn acp_auth_action_maps_restart_in_both_directions() {
+        assert_eq!(
+            protocol_auth_action(BridgeAcpAuthAction::Restart),
+            pl_studio_runtime::AcpAuthAction::Restart,
+        );
+        assert_eq!(
+            bridge_auth_action(pl_studio_runtime::AcpAuthAction::Restart),
+            BridgeAcpAuthAction::Restart,
+        );
+        assert_eq!(
+            protocol_auth_action(BridgeAcpAuthAction::Check),
+            pl_studio_runtime::AcpAuthAction::Check,
+        );
+        assert_eq!(
+            bridge_auth_action(pl_studio_runtime::AcpAuthAction::QueryUsage),
+            BridgeAcpAuthAction::QueryUsage,
+        );
+    }
 
     #[test]
     fn acp_auth_snapshot_preserves_quota_restrictions() {

@@ -31,6 +31,8 @@ mod operation;
 mod projection;
 mod quota;
 mod registry;
+#[cfg(all(test, target_os = "linux"))]
+mod restart_tests;
 pub(in crate::studio::runtime) mod strategy;
 #[cfg(test)]
 pub(super) mod test_support;

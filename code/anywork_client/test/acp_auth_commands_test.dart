@@ -1786,4 +1786,179 @@ void main() {
       isNull,
     );
   });
+
+  test(
+    'restart submits its own action on the canonical connection revision',
+    () async {
+      final transport = _AcpTransport();
+      final client = _client(transport);
+      client.domains.acp.observeAuth();
+      await client.domains.acp.save(_update, expectedDocumentRevision: null);
+
+      // 与 check 相同的表达式转发：受理快照随命令返回。
+      final admitted = await client.domains.acp.restart(
+        const AcpAccountIdentity('acp-1'),
+      );
+
+      expect(transport.startCalls, 1, reason: '重启是独立操作：不追加第二次检查或第二次额度查询');
+      expect(transport.lastAction, isA<AcpRestartActionView>());
+      expect(transport.lastConnectionRevision, 7);
+      final row = admitted.account('acp-1', connectionRevision: 7)!;
+      expect(row.state, isA<AcpCheckingState>());
+      expect(row.activeOperation?.action, isA<AcpRestartActionView>());
+      expect(
+        row.activeOperation?.operationId,
+        (row.state as AcpCheckingState).operationId,
+        reason: '活动操作与状态来自同一受理身份',
+      );
+      expect(
+        client.domains.acp.auth.value.value
+            ?.account('acp-1', connectionRevision: 7)
+            ?.activeOperation
+            ?.action,
+        isA<AcpRestartActionView>(),
+        reason: '受理快照同时发布到 acpAuth 观察',
+      );
+    },
+  );
+
+  test(
+    'a restart that requires login continues and cancels on the same operation',
+    () async {
+      final transport = _AcpTransport();
+      final client = _client(transport);
+      client.domains.acp.observeAuth();
+      await client.domains.acp.save(_update, expectedDocumentRevision: null);
+      final admitted = await client.domains.acp.restart(
+        const AcpAccountIdentity('acp-1'),
+      );
+      final operationId = admitted
+          .account('acp-1', connectionRevision: 7)!
+          .activeOperation!
+          .operationId;
+
+      transport.startRevision = 2;
+      transport.cancelRevision = 3;
+      _apply(
+        client,
+        AcpAuthSnapshotView(
+          revision: 2,
+          updatedAt: 2,
+          accounts: [
+            AcpAuthAccountView(
+              connection: const AcpConnectionStoppedState(),
+              accountId: 'acp-1',
+              connectionRevision: 7,
+              state: AcpRequiredState(
+                operationId: operationId,
+                server: null,
+                methods: const [
+                  AcpAuthMethodView(
+                    id: 'oauth',
+                    name: 'OAuth',
+                    kind: AcpAuthMethodKindView.agent,
+                  ),
+                ],
+              ),
+              activeOperation: AcpAuthActiveOperationView(
+                operationId: operationId,
+                connectionRevision: 7,
+                action: const AcpRestartActionView(),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      await client.domains.acp.login(
+        const AcpAccountIdentity('acp-1'),
+        methodId: 'oauth',
+      );
+      expect(transport.continueCalls, 1);
+      expect(transport.lastContinueTarget?.value, operationId);
+      expect(transport.startCalls, 1, reason: '继续登录不重发重启');
+
+      final cancelled = await client.domains.acp.cancelAuth(
+        const AcpAccountIdentity('acp-1'),
+      );
+      expect(transport.cancelRequests.single.targetOperationId, operationId);
+      expect(cancelled.accounts.single.state, isA<AcpCancelledState>());
+    },
+  );
+
+  test(
+    'restart rejects a concurrent restart and bubbles runtime busy unchanged',
+    () async {
+      final held = _AcpTransport()..holdStart = true;
+      final heldClient = _client(held);
+      await heldClient.domains.acp.save(
+        _update,
+        expectedDocumentRevision: null,
+      );
+      final pending = heldClient.domains.acp.restart(
+        const AcpAccountIdentity('acp-1'),
+      );
+      await held.startEntered.future;
+      expect(held.startCalls, 1);
+
+      await expectLater(
+        heldClient.domains.acp.restart(const AcpAccountIdentity('acp-1')),
+        throwsA(
+          isA<StudioFailure>().having(
+            (failure) => failure.code,
+            'code',
+            StudioFailureCode.busy,
+          ),
+        ),
+      );
+      expect(held.startCalls, 1, reason: '在途操作不排队、不抢占');
+      held.pendingStart!.complete();
+      await pending;
+
+      final busy = _AcpTransport()
+        ..startFailure = StudioFailure(
+          code: StudioFailureCode.busy,
+          message: 'an ACP session still occupies the connection',
+          retryable: false,
+          correlationId: 'test-restart-busy',
+          detailsJson: jsonEncode({
+            'acpAuthBusy': {
+              'accountId': 'acp-1',
+              'connectionRevision': 7,
+              'snapshotRevision': 1,
+              'activeOperation': {
+                'operationId': 'bg-check-1',
+                'connectionRevision': 7,
+                'action': {'action': 'check'},
+              },
+            },
+          }),
+        );
+      final busyClient = _client(busy);
+      await busyClient.domains.acp.save(
+        _update,
+        expectedDocumentRevision: null,
+      );
+      final expected = busy.startFailure!;
+      await expectLater(
+        busyClient.domains.acp.restart(const AcpAccountIdentity('acp-1')),
+        throwsA(
+          isA<StudioFailure>()
+              .having((failure) => failure.code, 'code', StudioFailureCode.busy)
+              .having(
+                (failure) => failure.correlationId,
+                'correlationId',
+                'test-restart-busy',
+              )
+              .having(
+                (failure) => failure.detailsJson,
+                'detailsJson',
+                expected.detailsJson,
+              ),
+        ),
+        reason: '运行期 Busy 原样冒泡给界面，不吞掉、不重发',
+      );
+      expect(busy.startCalls, 1);
+    },
+  );
 }

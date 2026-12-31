@@ -87,31 +87,24 @@ class DemoAcpAuth {
   AcpAuthSnapshotView check(
     AcpAccountSettingsView account,
     String operationId,
+  ) => _check(account, operationId, const AcpCheckActionView());
+
+  AcpAuthSnapshotView restart(
+    AcpAccountSettingsView account,
+    String operationId,
   ) {
-    if (_verifiedConnectionKeys.contains(_connectionKey(account))) {
-      _set(
-        account,
-        AcpVerifiedState(
-          checkedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-          server: server,
-        ),
+    if (_accounts[account.accountId]?.activeOperation != null) {
+      throw const StudioFailure(
+        code: StudioFailureCode.busy,
+        message: 'The ACP connection is in use',
+        retryable: true,
+        correlationId: 'demo-acp-restart',
       );
-      return snapshot;
     }
-    _set(
-      account,
-      AcpRequiredState(
-        operationId: operationId,
-        server: server,
-        methods: methods,
-      ),
-      activeOperation: _activeOperation(
-        account,
-        operationId,
-        const AcpCheckActionView(),
-      ),
-    );
-    return snapshot;
+    const action = AcpRestartActionView();
+    return account.template != null && account.enabled
+        ? queryUsage(account, operationId, action: action)
+        : _check(account, operationId, action);
   }
 
   AcpAuthSnapshotView authenticate(
@@ -148,21 +141,12 @@ class DemoAcpAuth {
 
   AcpAuthSnapshotView queryUsage(
     AcpAccountSettingsView account,
-    String operationId,
-  ) {
-    check(account, operationId);
+    String operationId, {
+    AcpAuthActionView action = const AcpQueryUsageActionView(),
+  }) {
+    _check(account, operationId, action);
     if (stateOf(account.accountId) is! AcpVerifiedState) {
       _pendingUsage[account.accountId] = operationId;
-      // check() 刚按检查动作投影；这里的真实意图是额度刷新，按受理动作重投影。
-      _set(
-        account,
-        stateOf(account.accountId),
-        activeOperation: _activeOperation(
-          account,
-          operationId,
-          const AcpQueryUsageActionView(),
-        ),
-      );
       return snapshot;
     }
     final current = _accounts[account.accountId]!;
@@ -200,6 +184,33 @@ class DemoAcpAuth {
       ),
     );
     _revision += 1;
+    return snapshot;
+  }
+
+  AcpAuthSnapshotView _check(
+    AcpAccountSettingsView account,
+    String operationId,
+    AcpAuthActionView action,
+  ) {
+    if (_verifiedConnectionKeys.contains(_connectionKey(account))) {
+      _set(
+        account,
+        AcpVerifiedState(
+          checkedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          server: server,
+        ),
+      );
+      return snapshot;
+    }
+    _set(
+      account,
+      AcpRequiredState(
+        operationId: operationId,
+        server: server,
+        methods: methods,
+      ),
+      activeOperation: _activeOperation(account, operationId, action),
+    );
     return snapshot;
   }
 

@@ -351,9 +351,9 @@ class AcpUsageMetrics extends StatelessWidget {
               callout: true,
               message: [
                 value.status!,
-                if (lastGood != null && value.updatedLabel != null)
+                if (value.updatedLabel case final failedAt?)
                   AppLocalizations.of(context)
-                      .settingsUsageUpdated(value.updatedLabel!),
+                      .accountsUsageAttemptFailedAt(failedAt),
               ].join('\n'),
               onRetry: value.busy ? null : onRetry,
             )
@@ -378,7 +378,7 @@ class AcpUsageMetrics extends StatelessWidget {
               ),
             ),
           if (hasCurrentContent) groupList(value.groups),
-          if (lastGood == null && value.updatedLabel != null)
+          if (!value.failed && lastGood == null && value.updatedLabel != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(

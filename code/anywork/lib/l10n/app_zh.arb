@@ -4416,5 +4416,25 @@
   "accountsQuotaPendingVerificationHint": "已到达复查时间，待下一次请求确认。",
   "accountsQuotaScopeAccount": "整个账号",
   "accountsQuotaScopeModel": "模型 {modelId}",
-  "accountsQuotaNextCheck": "下次复查 {time}"
+  "accountsQuotaNextCheck": "下次复查 {time}",
+  "acpAccountConnectionTitle": "连接与登录",
+  "acpAccountRestart": "重启并重试",
+  "acpAccountRestarting": "正在重启连接…",
+  "acpAccountRestartBusy": "未重启：连接正在使用或关闭。请先结束当前操作或等待连接关闭，再重试；未中断任何对话。",
+  "accountsChatGptRefreshLogin": "刷新登录状态",
+  "accountsChatGptRefreshingLogin": "正在检查登录状态…",
+  "accountsChatGptLoginRefreshed": "在线登录检查通过",
+  "accountsChatGptRefreshUnauthorized": "ChatGPT 未授权本次在线检查。可再次刷新重试。",
+  "accountsChatGptRefreshForbidden": "ChatGPT 拒绝访问。请检查账号权限或订阅状态后重试。",
+  "accountsChatGptRefreshUnknown": "无法确认本次在线检查的结果，可再次刷新重试。",
+  "accountsChatGptRefreshNetwork": "无法连接到 ChatGPT，请检查网络后重试。",
+  "accountsChatGptSignInAgain": "重新登录",
+  "accountsUsageAttemptFailedAt": "失败时间：{time}",
+  "@accountsUsageAttemptFailedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  }
 }

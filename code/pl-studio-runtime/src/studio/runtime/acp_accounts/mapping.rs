@@ -99,9 +99,11 @@ pub(super) fn prepare_failure(failure: PrepareFailure) -> AcpFailure {
 
 pub(super) fn initial_state(action: &AcpAuthAction, operation_id: &str) -> AcpAuthState {
     match action {
-        AcpAuthAction::Check | AcpAuthAction::QueryUsage => AcpAuthState::Checking {
-            operation_id: operation_id.to_string(),
-        },
+        AcpAuthAction::Check | AcpAuthAction::QueryUsage | AcpAuthAction::Restart => {
+            AcpAuthState::Checking {
+                operation_id: operation_id.to_string(),
+            }
+        }
     }
 }
 

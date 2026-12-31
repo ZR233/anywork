@@ -317,21 +317,40 @@ void main() {
     expect(native.usage.phase, AccountQueryPhase.unsupported);
     expect(native.usage.quotas, isEmpty);
     expect(find.byKey(const ValueKey('account-usage-check')), findsNothing);
-    expect(find.text('管理用量'), findsNothing);
+    expect(find.text('管理用量'), findsOneWidget);
+    expect(find.byKey(const ValueKey('account-model-sync')), findsNothing);
     await screenshot('connection-$phase');
-    await tapKey('account-model-sync');
+    final priorOperation =
+        graph.models.state.value.accounts[identity]?.value?.status.operationId;
+    await tapKey('account-chatgpt-refresh-login');
     await untilObserved(graph.models.state, (state) {
       final resource = state.accounts[identity];
       if (resource?.failure case final error?) throw error;
-      final catalog = resource?.value;
-      if (catalog?.status.error case final error?) {
+      final status = resource?.value?.status;
+      if (status == null ||
+          status.probing ||
+          status.operationId == null ||
+          status.operationId == priorOperation) {
+        return false;
+      }
+      if (status.error case final error?) {
         throw StateError(
           'ChatGPT models failed: ${error.kind} HTTP ${error.httpStatus}',
         );
       }
-      return catalog?.status.source == ModelCatalogSource.online &&
-          catalog!.status.probing == false;
+      return status.source == ModelCatalogSource.online;
     });
+    await tester.pumpAndSettle();
+    final checked = tester.widget<AccountDetailsView>(
+      find.byType(AccountDetailsView),
+    );
+    expect(
+      (checked.value.content as NativeAccountDetailsContent)
+          .value
+          .catalog
+          .loginRefreshResult,
+      ChatGptLoginRefreshResult.succeeded,
+    );
     final models = graph.models.state.value.accounts[identity]!.value!.models;
     expect(models, isNotEmpty);
     debugPrint('CHATGPT_MODELS_VERIFIED models=${models.length} phase=$phase');

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/acp.dart';
+import 'package:anywork_client/studio_client.dart'
+    show StudioFailure, StudioFailureCode;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
@@ -57,6 +59,8 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
   int _sequence = 0;
   int? _preparing;
   _AuthenticationAttempt? _authenticating;
+  Object? _restarting;
+  bool _restartBusy = false;
   ({int sequence, String operation})? _cancelInstall;
   ({int sequence, String operation})? _cancelAuth;
   bool _checkingUpdate = false;
@@ -98,6 +102,10 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
       _service.install.watch((_) => _sourceChanged()),
       _service.templates.watch((_) => _publish()),
       _accounts.state.watch((_) => _sourceChanged()),
+      if (!key.creating)
+        _accounts
+            .details(AcpAccountIdentity(key.target.id))
+            .watch((_) => _sourceChanged()),
     ];
     ref.onDispose(() {
       _cancelBaselineWait?.call();
@@ -416,10 +424,55 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
     clearOnVerified: clearOnVerified,
   );
 
+  Future<void> restart() async {
+    if (_account?.enabled != true ||
+        _service.auth.value.stale ||
+        _auth is AcpRequiredState ||
+        _authenticating != null ||
+        _restarting != null ||
+        !_currentConnection) {
+      return;
+    }
+    if (_operationBusy) {
+      _restartBusy = true;
+      _publish();
+      return;
+    }
+    final attempt = Object();
+    _restarting = attempt;
+    _restartBusy = false;
+    _authNotice = null;
+    _error = null;
+    _publish();
+    try {
+      await _service.restart(AcpAccountIdentity(_key.target.id));
+    } catch (error) {
+      if (_ownsRestart(attempt)) {
+        if (error is StudioFailure && error.code == StudioFailureCode.busy) {
+          _restartBusy = true;
+        } else {
+          _authNotice = _notice(error, operation: null, clearOnVerified: false);
+        }
+      }
+    } finally {
+      if (_ownsRestart(attempt)) {
+        _restarting = null;
+        _publish();
+      }
+    }
+  }
+
+  bool _ownsRestart(Object attempt) =>
+      ref.mounted &&
+      !_finished &&
+      identical(_restarting, attempt) &&
+      _currentConnection;
+
   Future<void> authenticate({bool login = false}) async {
     if (!(_account?.enabled ?? true) ||
         _service.auth.value.stale ||
         _authenticating != null ||
+        (_restarting != null && !login) ||
         (_operationBusy && !(login && _auth is AcpRequiredState)) ||
         !_currentConnection) {
       return;
@@ -436,6 +489,7 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
     if (login && method == null) return;
     final attempt = _AuthenticationAttempt(_auth);
     _authenticating = attempt;
+    _restartBusy = false;
     _error = null;
     _authNotice = null;
     _publish();
@@ -516,6 +570,7 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
   /// an explicit refresh and never creates a local quota cache.
   Future<void> queryUsage() async {
     if (!_supportsUsage ||
+        _restarting != null ||
         _service.auth.value.stale ||
         _operationBusy ||
         _auth is! AcpVerifiedState ||
@@ -564,6 +619,9 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
     final selected = methods.any((method) => method.id == _selectedMethod)
         ? _selectedMethod
         : methods.firstOrNull?.id;
+    final restartOpening =
+        acpRestartOpening(auth, _activeOperation) ||
+        (_restarting != null && !_operationBusy);
     final phase = showInstall
         ? preparing
               ? AcpPresentationPhase.preparing
@@ -572,6 +630,8 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
               : install.isReady
               ? AcpPresentationPhase.ready
               : AcpPresentationPhase.idle
+        : restartOpening
+        ? AcpPresentationPhase.checking
         : projectAcpPhase(_connection, auth);
     final account = _account;
     final enabled = account?.enabled ?? true;
@@ -592,6 +652,7 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
         if (supportsUsage &&
             auth is AcpVerifiedState &&
             !_operationBusy &&
+            _restarting == null &&
             !_service.auth.value.stale &&
             _currentConnection)
           AcpAccountAction.queryUsage,
@@ -604,10 +665,12 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
         if (enabled &&
             !_operationBusy &&
             _authenticating == null &&
+            _restarting == null &&
+            _currentConnection &&
             !_service.auth.value.stale) ...[
           AcpAccountAction.check,
-          if (auth is AcpFailedState && auth.failure.retryable)
-            AcpAccountAction.retry,
+          if (_key.editorId == null && auth is! AcpRequiredState)
+            AcpAccountAction.restart,
         ],
       ],
       if (showInstall &&
@@ -629,6 +692,9 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
       AcpAccountAction.prepare,
       AcpAccountAction.login,
       AcpAccountAction.retry,
+      if (phase == AcpPresentationPhase.failed ||
+          phase == AcpPresentationPhase.reconnecting)
+        AcpAccountAction.restart,
       AcpAccountAction.check,
     ].where(actions.contains).firstOrNull;
     final progress = install.progress;
@@ -646,6 +712,7 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
             activeOperation: _activeOperation,
           );
     final localError =
+        (_restartBusy ? _strings['acp.restartBusy'] : null) ??
         _error ??
         notice?.summary ??
         (templateError == null
@@ -704,6 +771,8 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
             : auth is AcpCancelledState ||
                   (showInstall && install is AcpInstallCancelledState)
             ? _strings['acp.cancelled']
+            : restartOpening
+            ? _strings['acp.restarting']
             : _strings['acp.${phase.name}'],
         subtitle: null,
         message: _template?.automaticInstall.isAvailable == false && showInstall
@@ -721,6 +790,8 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
             ? formatInstallProgressLabel(progress)
             : null,
         facts: [
+          if (_key.templateId case final template? when _key.editorId == null)
+            AccountDisplayFact(label: _strings['template'], value: template),
           if (install is AcpDownloadingState)
             AccountDisplayFact(
               label: _strings['retries'],
@@ -845,6 +916,8 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
       _preparing = null;
       _cancelBaselineWait?.call();
       _authenticating = null;
+      _restarting = null;
+      _restartBusy = false;
       _cancelInstall = null;
       _cancelAuth = null;
       _error = null;
@@ -856,6 +929,8 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
     final attempt = _authenticating;
     if (!_key.creating && !_currentConnection) {
       _authenticating = null;
+      _restarting = null;
+      _restartBusy = false;
       _cancelAuth = null;
       _authNotice = null;
     } else if (attempt != null &&

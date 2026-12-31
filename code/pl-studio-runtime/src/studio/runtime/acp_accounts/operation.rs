@@ -19,14 +19,27 @@ pub(super) struct OperationPlan {
     pub action: AcpAuthAction,
     pub read_configuration: bool,
     pub commands: pl_acp::auth::mpsc::Receiver<pl_acp::auth::AuthCommand>,
+    pub restart_previous: Option<Arc<super::connection::AccountConnection>>,
 }
 
-/// 操作只租用账户连接；结束不取消或回收共享进程。
+/// 普通操作只租用连接；Restart 先回收已原子封口的旧实例，再复用同一认证流程。
 pub(super) async fn run(
     inner: Arc<AcpAccountInner>,
     operation: Arc<Operation>,
     plan: OperationPlan,
 ) {
+    if matches!(operation.action, AcpAuthAction::Restart)
+        && let Err(terminal) =
+            prepare_restart(&inner, &operation, plan.restart_previous.as_ref()).await
+    {
+        inner.complete_operation(
+            &operation.account_id,
+            operation.generation,
+            operation.connection_revision,
+            super::registry::OperationOutcome::terminal(terminal),
+        );
+        return;
+    }
     if operation.cancel.is_cancelled() {
         inner.complete_operation(
             &operation.account_id,
@@ -47,7 +60,7 @@ pub(super) async fn run(
     .await
     .ok()
     .flatten();
-    let connection = runtime.connection(&plan.definition);
+    let connection = runtime.connection_for_operation(&plan.definition, &operation);
     let prepared = match connection.as_ref() {
         Ok(connection) => tokio::select! {
             biased;
@@ -305,6 +318,66 @@ pub(super) async fn run(
             quota_outcome,
         },
     );
+}
+
+/// Waiting is bounded, but the original account supervisor and retirement registry retain
+/// ownership after timeout/cancellation. Neither the background driver nor business acquisition
+/// can create the successor before this handoff is committed under the operation owner lock.
+async fn prepare_restart(
+    inner: &AcpAccountInner,
+    operation: &Operation,
+    previous: Option<&Arc<super::connection::AccountConnection>>,
+) -> Result<(), AcpAuthState> {
+    let cleanup = match previous {
+        Some(previous) => {
+            previous
+                .close_until(tokio::time::Instant::now() + PROCESS_CLEANUP_LIMIT)
+                .await
+        }
+        None => Ok(()),
+    };
+    let failure = cleanup.err().map(|_| AcpFailure {
+        code: AcpAuthFailureCode::Cleanup,
+        stage: AcpAuthStage::Cleanup,
+        retryable: true,
+    });
+    let mut registry = inner.lock();
+    let closed = registry.closed;
+    let Some(slot) = registry
+        .slots
+        .get_mut(&operation.account_id)
+        .filter(|slot| {
+            !slot.retired
+                && slot.identity.enabled
+                && slot.revision == operation.connection_revision
+                && slot
+                    .operation
+                    .as_ref()
+                    .is_some_and(|current| current.generation == operation.generation)
+        })
+    else {
+        return Err(failure.map_or(AcpAuthState::Cancelled, AcpFailure::into_state));
+    };
+    let cancelled = closed
+        || operation.cancel.is_cancelled()
+        || operation.cancel_requested.load(Ordering::Acquire);
+    slot.lifecycle.state = match failure.as_ref() {
+        Some(failure) => crate::AcpConnectionState::Blocked {
+            failure: failure.failure(),
+        },
+        None if cancelled => crate::AcpConnectionState::Stopped,
+        None => crate::AcpConnectionState::Starting,
+    };
+    registry.bump();
+    drop(registry);
+    inner.notify();
+    if let Some(failure) = failure {
+        Err(failure.into_state())
+    } else if cancelled {
+        Err(AcpAuthState::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// `None` is a revoked operation; `Some(false)` can still record the physical

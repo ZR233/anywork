@@ -53,22 +53,6 @@ struct MemberRegistry {
     leases: Vec<MemberLeaseRecord>,
 }
 
-impl MemberRegistry {
-    /// Removes explicitly settled leases and folds abnormally dropped (`LEASE_ABANDONED`) leases
-    /// into `abandoned_unsettled` without ever upgrading a `Weak<AcpResources>` under the lock.
-    fn prune_without_upgrade(&mut self) {
-        self.leases
-            .retain(|record| match record.state.load(Ordering::Acquire) {
-                LEASE_SETTLED => false,
-                LEASE_ABANDONED => {
-                    self.abandoned_unsettled = true;
-                    false
-                }
-                _ => true,
-            });
-    }
-}
-
 /// RAII lease held by an [`AcpResources`] thread on its backing [`AccountConnection`].
 ///
 /// `AccountConnection` keeps only [`Weak`] member pointers plus an explicit atomic lease state,
@@ -209,6 +193,27 @@ impl AccountConnection {
             lease_id,
             state,
         })
+    }
+
+    /// Restart never schedules a deferred switch: attachment and idle sealing share this lock.
+    /// Refusal leaves the live generation untouched, including abandoned cleanup obligations.
+    pub(super) fn seal_idle_for_restart(&self) -> bool {
+        let mut registry = self.members.lock();
+        registry.prune_without_upgrade();
+        if registry.closing
+            || self.cancel.is_cancelled()
+            || registry.abandoned_unsettled
+            || !registry.leases.is_empty()
+            || self
+                .protocol
+                .lock()
+                .as_ref()
+                .is_some_and(pl_acp::connection::Connection::is_closed)
+        {
+            return false;
+        }
+        registry.closing = true;
+        true
     }
 
     /// 在持 `members` 锁期间原子决定版本升级是否延后或立即封闭空闲代次：
@@ -409,6 +414,22 @@ impl AccountConnection {
     }
 }
 
+impl MemberRegistry {
+    /// Removes explicitly settled leases and folds abnormally dropped (`LEASE_ABANDONED`) leases
+    /// into `abandoned_unsettled` without ever upgrading a `Weak<AcpResources>` under the lock.
+    fn prune_without_upgrade(&mut self) {
+        self.leases
+            .retain(|record| match record.state.load(Ordering::Acquire) {
+                LEASE_SETTLED => false,
+                LEASE_ABANDONED => {
+                    self.abandoned_unsettled = true;
+                    false
+                }
+                _ => true,
+            });
+    }
+}
+
 fn closed_failure() -> AcpFailure {
     AcpFailure {
         code: AcpAuthFailureCode::Transport,
@@ -418,11 +439,26 @@ fn closed_failure() -> AcpFailure {
 }
 
 impl AcpAccountRuntime {
+    /// Linux stdio lifecycle fixtures inspect the shared connection without waking backoff.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn connection(
         &self,
         definition: &AcpServiceDefinition,
     ) -> Result<Arc<AccountConnection>> {
-        self.connection_with_mode(definition, None, false)
+        self.connection_with_mode(definition, None, false, None)
+    }
+
+    pub(super) fn connection_for_operation(
+        &self,
+        definition: &AcpServiceDefinition,
+        operation: &super::registry::Operation,
+    ) -> Result<Arc<AccountConnection>> {
+        self.connection_with_mode(
+            definition,
+            Some(operation.connection_revision),
+            false,
+            Some(operation),
+        )
     }
 
     pub(crate) fn acquire_for_business(
@@ -430,7 +466,7 @@ impl AcpAccountRuntime {
         definition: &AcpServiceDefinition,
         expected_connection_revision: Option<u64>,
     ) -> Result<Arc<AccountConnection>> {
-        self.connection_with_mode(definition, expected_connection_revision, true)
+        self.connection_with_mode(definition, expected_connection_revision, true, None)
     }
 
     fn connection_with_mode(
@@ -438,6 +474,7 @@ impl AcpAccountRuntime {
         definition: &AcpServiceDefinition,
         expected_connection_revision: Option<u64>,
         wake_backoff: bool,
+        operation: Option<&super::registry::Operation>,
     ) -> Result<Arc<AccountConnection>> {
         let inner = self.inner.clone();
         let (connection, changed) = self.inner.config.with_acp_snapshot(|_, snapshot| {
@@ -462,6 +499,24 @@ impl AcpAccountRuntime {
             ensure!(
                 !slot.retired && slot.revision == entry.connection_revision,
                 "ACP account is stale"
+            );
+            if let Some(operation) = operation {
+                ensure!(
+                    !operation.cancel.is_cancelled()
+                        && !operation.cancel_requested.load(Ordering::Acquire)
+                        && slot
+                            .operation
+                            .as_ref()
+                            .is_some_and(|current| { current.generation == operation.generation }),
+                    "ACP authentication operation was revoked"
+                );
+            }
+            ensure!(
+                !(matches!(slot.lifecycle.state, AcpConnectionState::Stopping)
+                    && slot.operation.as_ref().is_some_and(|operation| {
+                        matches!(operation.action, crate::AcpAuthAction::Restart)
+                    })),
+                "ACP account restart is reclaiming the previous connection"
             );
             let mut changed = false;
             if wake_backoff {
@@ -957,52 +1012,169 @@ mod tests;
 mod lease_tests {
     use super::*;
 
-    fn test_connection() -> Arc<AccountConnection> {
-        let (_tx, ready) = watch::channel(None);
-        Arc::new(AccountConnection {
-            account_id: "test-account".into(),
-            revision: 1,
-            cancel: CancellationToken::new(),
-            cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
-            ready,
-            protocol: StateCell::new(None),
-            members: StateCell::new(MemberRegistry::default()),
-            mcp_source: crate::HostMcpSource::Bundled(PathBuf::from("nonexistent")),
-            frontend: AsyncStateCell::new(Frontend::default()),
-            join: AcpTaskSlot::default(),
-            settled: AtomicBool::new(false),
-            supervisor_finished: AtomicBool::new(false),
-            failure: StateCell::new(None),
-            initialized_at: StateCell::new(None),
-            installed_version: StateCell::new(None),
-            launch_now: tokio::sync::Notify::new(),
-            retirement_wake: Arc::new(tokio::sync::Notify::new()),
-            issue: StateCell::new(None),
-            retry: tokio::sync::Notify::new(),
-            member_close_changed: tokio::sync::Notify::new(),
-        })
+    #[test]
+    fn restart_refuses_live_and_abandoned_leases_without_deferred_retirement() {
+        let connection = test_connection();
+        let lease = attach_dummy(&connection).unwrap();
+        assert!(!connection.seal_idle_for_restart());
+        assert!(!connection.is_closing());
+        assert!(!connection.has_pending_upgrade());
+        assert!(!connection.cancel.is_cancelled());
+        lease.settle();
+        assert!(connection.seal_idle_for_restart());
+        assert!(attach_dummy(&connection).is_err());
+        assert!(!connection.has_pending_upgrade());
+
+        let abandoned = test_connection();
+        drop(attach_dummy(&abandoned).unwrap());
+        assert!(!abandoned.seal_idle_for_restart());
+        assert!(!abandoned.is_closing());
+        assert!(!abandoned.has_pending_upgrade());
+        assert!(!abandoned.cancel.is_cancelled());
     }
 
-    fn attach_dummy(connection: &Arc<AccountConnection>) -> Result<AccountConnectionLease> {
-        let mut registry = connection.members.lock();
-        ensure!(
-            !registry.closing && !connection.cancel.is_cancelled(),
-            "ACP account connection is closing"
-        );
-        registry.prune_without_upgrade();
-        let lease_id = registry.next_lease_id;
-        registry.next_lease_id = registry.next_lease_id.wrapping_add(1);
-        let state = Arc::new(AtomicU8::new(LEASE_ACTIVE));
-        registry.leases.push(MemberLeaseRecord {
-            lease_id,
-            member: Weak::new(),
-            state: Arc::clone(&state),
-        });
-        Ok(AccountConnectionLease {
-            account: Arc::clone(connection),
-            lease_id,
-            state,
+    #[test]
+    fn restart_seal_and_concurrent_business_attach_have_one_atomic_winner() {
+        for _ in 0..64 {
+            let connection = test_connection();
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let restart = connection.clone();
+            let restart_barrier = barrier.clone();
+            let seal = std::thread::spawn(move || {
+                restart_barrier.wait();
+                restart.seal_idle_for_restart()
+            });
+            barrier.wait();
+            let attached = attach_dummy(&connection);
+            let sealed = seal.join().unwrap();
+            match attached {
+                Ok(lease) => {
+                    assert!(
+                        !sealed,
+                        "admitted business member must survive restart refusal"
+                    );
+                    assert!(!connection.is_closing());
+                    assert!(!connection.cancel.is_cancelled());
+                    lease.settle();
+                    assert!(
+                        !connection.is_closing(),
+                        "refusal must not queue a later restart"
+                    );
+                }
+                Err(_) => {
+                    assert!(sealed);
+                    assert!(connection.is_closing());
+                    assert!(
+                        !connection.cancel.is_cancelled(),
+                        "sealing itself does not kill"
+                    );
+                }
+            }
+            assert!(!connection.has_pending_upgrade());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn restart_cleanup_timeout_retains_original_join_and_rejects_a_successor() -> Result<()> {
+        use super::super::test_support::{test_runtime, wait_account_state};
+        use crate::{
+            AcpAuthAction, AcpAuthState, StartAcpAuthRequest, StudioError, StudioErrorCode,
+        };
+
+        let (_home, runtime) = test_runtime(|paths| {
+            let definition = crate::config::AcpServiceDefinition {
+                id: "test-account".into(),
+                display_name: "Test".into(),
+                enabled: true,
+                launch: crate::config::AcpLaunch::Command {
+                    command: "/bin/cat".into(),
+                    args: Vec::new(),
+                },
+                env: Default::default(),
+                billing_policy: None,
+            };
+            std::fs::create_dir_all(paths.acp_dir())?;
+            std::fs::write(
+                paths.acp_dir().join("test-account.toml"),
+                definition.encode()?,
+            )?;
+            Ok(())
         })
+        .await?;
+        let owner = &runtime.accounts.acp_accounts;
+        let entry =
+            runtime.config_runtime.read_acp_definitions().definitions["test-account"].clone();
+        let mut previous = test_connection();
+        {
+            let previous = Arc::get_mut(&mut previous).unwrap();
+            previous.revision = entry.connection_revision;
+            previous.retirement_wake = owner.inner.retirement_wake.clone();
+        }
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let finish = previous.clone();
+        previous.join.install(tokio::spawn(async move {
+            // Model an original supervisor whose physical wait cannot settle yet.
+            held.await.unwrap();
+            finish.settled.store(true, Ordering::Release);
+            finish.supervisor_finished.store(true, Ordering::Release);
+            finish.retirement_wake.notify_one();
+        }));
+        {
+            let mut registry = owner.inner.lock();
+            let slot = registry.slots.get_mut("test-account").unwrap();
+            slot.connection = Some(previous.clone());
+            slot.lifecycle.state = AcpConnectionState::Ready;
+            slot.state = AcpAuthState::Verified {
+                checked_at: 1,
+                server: None,
+            };
+        }
+        let request = StartAcpAuthRequest {
+            operation_id: "restart-held-cleanup".into(),
+            account_id: "test-account".into(),
+            expected_connection_revision: entry.connection_revision,
+            action: AcpAuthAction::Restart,
+        };
+        tokio::time::pause();
+        owner.start(request.clone())?;
+        assert!(owner.acquire_for_business(&entry.definition, None).is_err());
+        previous.cancel.cancelled().await;
+        tokio::time::advance(PROCESS_CLEANUP_LIMIT).await;
+        let failed = wait_account_state(&runtime, "test-account", |account| {
+            account.active_operation.is_none()
+                && matches!(account.state, AcpAuthState::Failed { .. })
+        })
+        .await;
+        assert!(matches!(failed.state, AcpAuthState::Failed { failure }
+            if failure.code == AcpAuthFailureCode::Cleanup && failure.stage == AcpAuthStage::Cleanup));
+        assert!(!previous.settled.load(Ordering::Acquire));
+        assert!(previous.join.completion().is_some());
+        {
+            let registry = owner.inner.lock();
+            assert!(registry.slots["test-account"].connection.is_none());
+            assert!(
+                registry
+                    .retiring
+                    .iter()
+                    .any(|entry| Arc::ptr_eq(entry, &previous))
+            );
+        }
+        let retry = owner
+            .start(StartAcpAuthRequest {
+                operation_id: "restart-while-cleaning".into(),
+                ..request
+            })
+            .err()
+            .expect("unsettled cleanup refuses a fresh restart");
+        assert_eq!(
+            retry.downcast_ref::<StudioError>().unwrap().code,
+            StudioErrorCode::Busy
+        );
+        release.send(()).unwrap();
+        previous.wait().await?;
+        tokio::time::resume();
+        runtime.shutdown_runtime().await.map(|_| ())
     }
 
     #[test]
@@ -1110,5 +1282,52 @@ mod lease_tests {
                 }
             }
         }
+    }
+    fn test_connection() -> Arc<AccountConnection> {
+        let (_tx, ready) = watch::channel(None);
+        Arc::new(AccountConnection {
+            account_id: "test-account".into(),
+            revision: 1,
+            cancel: CancellationToken::new(),
+            cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
+            ready,
+            protocol: StateCell::new(None),
+            members: StateCell::new(MemberRegistry::default()),
+            mcp_source: crate::HostMcpSource::Bundled(PathBuf::from("nonexistent")),
+            frontend: AsyncStateCell::new(Frontend::default()),
+            join: AcpTaskSlot::default(),
+            settled: AtomicBool::new(false),
+            supervisor_finished: AtomicBool::new(false),
+            failure: StateCell::new(None),
+            initialized_at: StateCell::new(None),
+            installed_version: StateCell::new(None),
+            launch_now: tokio::sync::Notify::new(),
+            retirement_wake: Arc::new(tokio::sync::Notify::new()),
+            issue: StateCell::new(None),
+            retry: tokio::sync::Notify::new(),
+            member_close_changed: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn attach_dummy(connection: &Arc<AccountConnection>) -> Result<AccountConnectionLease> {
+        let mut registry = connection.members.lock();
+        ensure!(
+            !registry.closing && !connection.cancel.is_cancelled(),
+            "ACP account connection is closing"
+        );
+        registry.prune_without_upgrade();
+        let lease_id = registry.next_lease_id;
+        registry.next_lease_id = registry.next_lease_id.wrapping_add(1);
+        let state = Arc::new(AtomicU8::new(LEASE_ACTIVE));
+        registry.leases.push(MemberLeaseRecord {
+            lease_id,
+            member: Weak::new(),
+            state: Arc::clone(&state),
+        });
+        Ok(AccountConnectionLease {
+            account: Arc::clone(connection),
+            lease_id,
+            state,
+        })
     }
 }
