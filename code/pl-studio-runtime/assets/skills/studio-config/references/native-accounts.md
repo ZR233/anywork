@@ -143,6 +143,9 @@ response_idle_timeout_secs = 600
 
 Allowed values are integers from `15` through `3600` seconds. Omit the field
 (or leave the field empty in Settings) to restore the two defaults.
+An explicit `300` sets both intervals to 300 seconds; it is not the same as
+omitting the field. Local consumer backpressure does not consume these budgets,
+and continuous meaningful progress has no total-duration limit.
 Values outside `15..=3600` (including `0`) are rejected during validation.
 Connection establishment and WebSocket handshake/send remain capped at 15
 seconds. Reload settings after a manual file edit or reopen the account in

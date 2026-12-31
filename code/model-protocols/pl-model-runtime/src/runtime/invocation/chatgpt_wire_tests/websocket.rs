@@ -752,7 +752,7 @@ fn ws_fixture(listener: &TcpListener) -> (tempfile::TempDir, ModelRuntime) {
 }
 
 fn mock_client(proxy: Option<&str>) -> reqwest::Client {
-    let builder = crate::runtime::client::inference_http_client(Duration::from_secs(5))
+    let builder = crate::runtime::client::inference_http_client()
         .http1_only()
         .no_proxy();
     let builder = if let Some(proxy) = proxy {

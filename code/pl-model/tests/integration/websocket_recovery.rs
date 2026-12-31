@@ -469,9 +469,9 @@ async fn route_timeout_controls_http_and_websocket_stream_idle_and_retry_delay()
                 },
             )
             .unwrap();
-        assert_eq!(route.response_idle_timeout, Duration::from_secs(15));
+        assert_eq!(route.response_idle_timeout, Some(Duration::from_secs(15)));
         // Only the frozen test route uses a sub-second value, outside the persisted range.
-        route.response_idle_timeout = Duration::from_millis(200);
+        route.response_idle_timeout = Some(Duration::from_millis(200));
         let runtime = pl_model::runtime::from_route(&route).unwrap();
         let session = ModelSession::default();
         let cancellation = CancellationToken::new();

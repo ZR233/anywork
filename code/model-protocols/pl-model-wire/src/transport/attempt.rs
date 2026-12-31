@@ -153,7 +153,8 @@ impl SseAttempt {
         self.state().facts.last_boundary = boundary;
     }
 
-    pub(super) fn request_id(&self) -> Option<String> {
+    /// Sanitized identifier from the response headers, available before the first SSE event.
+    pub fn request_id(&self) -> Option<String> {
         self.state().facts.request_id.clone()
     }
 

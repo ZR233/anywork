@@ -40,6 +40,7 @@ pub(crate) fn decode_wire_stream(
     close_on_terminal: bool,
     trace: Option<crate::completion::CompletionTraceContext>,
     binding: StreamErrorBinding,
+    progress: super::progress::ProgressTimeout,
 ) -> CompletionEventStream {
     let state = WireStreamDecodeState {
         stream: Some(stream),
@@ -50,6 +51,7 @@ pub(crate) fn decode_wire_stream(
         close_on_terminal,
         pending: VecDeque::new(),
         stream_finished: false,
+        progress,
     };
 
     futures::stream::unfold(state, |mut state| async move {
@@ -62,7 +64,7 @@ pub(crate) fn decode_wire_stream(
                 return None;
             }
             let frame = match state.stream.as_mut() {
-                Some(stream) => match stream.next().await {
+                Some(stream) => match state.progress.next(stream).await {
                     Some(Ok(frame)) => frame,
                     Some(Err(error)) => {
                         state.stream = None;
@@ -125,6 +127,9 @@ pub(crate) fn decode_wire_stream(
                     return Some((Err(error), state));
                 }
             };
+            // Raw reasoning/tagged text can be genuine progress even when the visible
+            // output adapter currently buffers it. Empty state/usage events do not renew.
+            state.progress.observe(&decoded.events);
             // Inspect the very first wire frame, not the first visible event.
             // An ignored frame still consumes the slot. Usage or output in the
             // failure frame makes delivery uncertain, even on an expired ID.
@@ -183,6 +188,7 @@ struct WireStreamDecodeState {
     close_on_terminal: bool,
     pending: VecDeque<ModelStreamEvent>,
     stream_finished: bool,
+    progress: super::progress::ProgressTimeout,
 }
 
 pub(crate) enum VisibleOutputDecoder {
