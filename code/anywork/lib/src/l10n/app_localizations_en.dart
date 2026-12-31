@@ -7629,56 +7629,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpContentThoughtLabel => 'Thinking';
 
   @override
-  String acpProcessGroupSummary(int count, int toolCount) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count activities',
-      one: '1 activity',
-    );
-    String _temp1 = intl.Intl.pluralLogic(
-      toolCount,
-      locale: localeName,
-      other: '$toolCount tools',
-      one: '1 tool',
-    );
-    return 'Process · $_temp0 · $_temp1';
-  }
-
-  @override
-  String acpProcessGroupToolsOnly(int toolCount) {
-    String _temp0 = intl.Intl.pluralLogic(
-      toolCount,
-      locale: localeName,
-      other: 'Ran $toolCount tools',
-      one: 'Ran 1 tool',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupThoughtsOnly(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count thoughts',
-      one: 'Thought once',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupActivitiesOnly(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count activities',
-      one: '1 activity',
-    );
-    return 'Process · $_temp0';
-  }
-
-  @override
   String acpProcessGroupRunningToolsMeta(int toolCount) {
     String _temp0 = intl.Intl.pluralLogic(
       toolCount,
@@ -7701,98 +7651,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String acpProcessGroupPartRead(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Read $count items',
-      one: 'Read 1 item',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupPartEdit(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Edited $count items',
-      one: 'Edited 1 item',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupPartExecute(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Ran $count commands',
-      one: 'Ran 1 command',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupPartSearch(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count searches',
-      one: '1 search',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupPartRunCode(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Ran code $count times',
-      one: 'Ran code once',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupPartTask(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count task operations',
-      one: '1 task operation',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String acpProcessGroupPartWait(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count waits',
-      one: '1 wait',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String get acpToolDiscoverTools => 'Discover tools';
 
   @override
   String get acpToolManageTasks => 'Manage tasks';
-
-  @override
-  String acpProcessGroupPartOtherTools(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count tools',
-      one: '1 tool',
-    );
-    return '$_temp0';
-  }
 
   @override
   String acpProcessGroupFailedPill(int count) {
@@ -7804,9 +7666,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get acpLiveWaitingResponse => 'Waiting for response';
-
-  @override
-  String get acpLiveStreamingResponse => 'Generating response';
 
   @override
   String get acpToolKindRead => 'Read';

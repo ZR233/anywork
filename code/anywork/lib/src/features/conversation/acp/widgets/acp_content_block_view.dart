@@ -128,13 +128,6 @@ AttachmentImage? acpUserAttachmentImage(
   );
 }
 
-bool _defaultIsSafeLink(String value) {
-  final uri = Uri.tryParse(value.trim());
-  if (uri == null || uri.host.isEmpty) return false;
-  final scheme = uri.scheme.toLowerCase();
-  return scheme == 'http' || scheme == 'https';
-}
-
 /// Pure presentation widget for a single ACP content block.
 ///
 /// Consumes only immutable [AcpContentBlockPresentation] values and callbacks;
@@ -144,12 +137,12 @@ class AcpContentBlockView extends StatelessWidget {
     super.key,
     required this.id,
     required this.block,
-    this.isSafeLink = _defaultIsSafeLink,
+    bool Function(String url)? isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
     this.onOpenMarkdownResource,
     this.textStyle,
-  });
+  }) : isSafeLink = isSafeLink ?? _defaultIsSafeLink;
 
   final String id;
   final AcpContentBlockPresentation block;
@@ -527,4 +520,11 @@ class _AcpEmbeddedTextResource extends StatelessWidget {
       ],
     );
   }
+}
+
+bool _defaultIsSafeLink(String value) {
+  final uri = Uri.tryParse(value.trim());
+  if (uri == null || uri.host.isEmpty) return false;
+  final scheme = uri.scheme.toLowerCase();
+  return scheme == 'http' || scheme == 'https';
 }

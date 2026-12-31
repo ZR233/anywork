@@ -3,6 +3,8 @@ import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/composer/views/composer_dock_view.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart'
+    show WorkDisplayLocation;
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:flutter/widget_previews.dart';
@@ -180,6 +182,7 @@ Widget acpUxMultiHunkDiffPreview() => _shell(
     padding: const EdgeInsets.all(20),
     child: AcpTimelineProcessGroupView(
       row: _sampleDiffProcessRow(),
+      location: WorkDisplayLocation.history,
       initiallyExpanded: true,
     ),
   ),
@@ -251,7 +254,7 @@ Widget acpUxStickyPlanAndSlashPreview() => _shell(
 );
 
 @Preview(
-  name: 'UX 6 · 重构全景（吸顶重连、来源分隔、语义过程组、压缩摘要与实时锚点）',
+  name: 'UX 6 · 重构全景（吸顶重连、来源分隔、历史过程组、压缩摘要与实时栏）',
   group: 'ACP UX',
   size: Size(980, 900),
 )
@@ -261,7 +264,6 @@ Widget acpUxRefactoredTimelineShowcasePreview() => _shell(
     header: const AcpTimelineHeaderViewState(
       ready: true,
       loading: false,
-      running: true,
       disconnected: true,
       canRecover: true,
       hasConversationalContent: true,
@@ -280,16 +282,19 @@ Widget acpUxRefactoredTimelineShowcasePreview() => _shell(
           ],
         ),
       ),
-      const AcpTimelineMessageRow(
-        AcpTimelineThoughtItem(
-          id: 'showcase-th1',
-          summary: '先核对 Normal 与 ACP 共用的消息气泡、滚动视口与活动行基座',
-          blocks: [
-            AcpTextBlockPresentation(
-              text: '单独一条思考不再嵌套在“思考了 1 段”外层中，直接通过共享 TimelineReasoningView 展示。',
-            ),
-          ],
-        ),
+      AcpTimelineProcessRow(
+        id: 'showcase-thought-group',
+        items: const [
+          AcpTimelineThoughtItem(
+            id: 'showcase-th1',
+            summary: '先核对 Normal 与 ACP 共用的消息气泡、滚动视口与活动行基座',
+            blocks: [
+              AcpTextBlockPresentation(
+                text: '单段思考也是一个可展开工作组，成员仍通过共享 TimelineReasoningView 展示。',
+              ),
+            ],
+          ),
+        ],
       ),
       _sampleDiffProcessRow(),
       const AcpTimelineMessageRow(
@@ -320,7 +325,7 @@ Widget acpUxRefactoredTimelineShowcasePreview() => _shell(
           id: 'showcase-a1',
           blocks: [
             AcpTextBlockPresentation(
-              text: '已完成整体重构：\n\n1. **统一共享组件**：复用 `TimelinePromptBubble`、`StudioCopyIconButton`、`LatestScrollViewport` 与 `StudioNotice`。\n2. **过程组语义摘要**：折叠态一眼可读 `编辑 1 项 · 运行 1 条命令`，并直接附带 `+4 -3` 与 `1 项失败` 徽标。\n3. **主输出优先**：Diff 置顶展示，原始 JSON 参数与输出收纳至次级折叠。',
+              text: '已完成整体重构：\n\n1. **统一共享组件**：复用 `TimelinePromptBubble`、`StudioCopyIconButton`、`LatestScrollViewport` 与 `StudioNotice`。\n2. **历史过程组**：折叠态使用 Native 历史标题，并直接附带 `+4 -3` 与 `1 项失败` 徽标。\n3. **主输出优先**：Diff 置顶展示，原始 JSON 参数与输出收纳至次级折叠。',
             ),
             AcpResourceLinkBlockPresentation(
               label: 'design/19-studio-ui.md',
@@ -337,6 +342,7 @@ Widget acpUxRefactoredTimelineShowcasePreview() => _shell(
       AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(item: item),
       final AcpTimelineProcessRow process => AcpTimelineProcessGroupView(
         row: process,
+        location: WorkDisplayLocation.history,
         initiallyExpanded: false,
       ),
     },

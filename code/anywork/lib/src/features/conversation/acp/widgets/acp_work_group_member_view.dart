@@ -15,7 +15,6 @@ class AcpWorkGroupMemberView extends StatelessWidget {
   const AcpWorkGroupMemberView({
     required this.item,
     this.hostEchoes = const [],
-    this.activityHeader = false,
     this.initiallyExpanded = false,
     this.storageScope,
     this.isSafeLink,
@@ -27,7 +26,6 @@ class AcpWorkGroupMemberView extends StatelessWidget {
 
   final AcpTimelineItemPresentation item;
   final List<AcpTimelineToolCallItem> hostEchoes;
-  final bool activityHeader;
   final bool initiallyExpanded;
   final String? storageScope;
   final bool Function(String url)? isSafeLink;
@@ -81,7 +79,6 @@ class AcpWorkGroupMemberView extends StatelessWidget {
           summary: acpThoughtSummary(thought),
           body: _thoughtBody(context, thought),
           active: thought.active,
-          activityHeader: activityHeader,
         ),
         initiallyExpanded: stored ?? initiallyExpanded,
         onExpansionChanged: remember,

@@ -2,6 +2,8 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart'
+    show WorkDisplayLocation;
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/models.dart';
@@ -215,13 +217,23 @@ AcpTimelineProcessRow _acpRow() => AcpTimelineProcessRow(
   group: 'EXEC-purpose · 命令目的',
   size: Size(820, 520),
 )
-Widget execPurposeAcpPreview() =>
-    _host(AcpTimelineProcessGroupView(row: _acpRow(), initiallyExpanded: true));
+Widget execPurposeAcpPreview() => _host(
+  AcpTimelineProcessGroupView(
+    row: _acpRow(),
+    location: WorkDisplayLocation.history,
+    initiallyExpanded: true,
+  ),
+);
 
 @Preview(
   name: 'EXEC-purpose-acp-narrow · ACP Host MCP · 窄窗',
   group: 'EXEC-purpose · 命令目的',
   size: Size(360, 620),
 )
-Widget execPurposeAcpNarrowPreview() =>
-    _host(AcpTimelineProcessGroupView(row: _acpRow(), initiallyExpanded: true));
+Widget execPurposeAcpNarrowPreview() => _host(
+  AcpTimelineProcessGroupView(
+    row: _acpRow(),
+    location: WorkDisplayLocation.history,
+    initiallyExpanded: true,
+  ),
+);

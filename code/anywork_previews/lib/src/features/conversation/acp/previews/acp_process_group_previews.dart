@@ -4,6 +4,8 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart'
+    show WorkDisplayLocation;
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:flutter/widget_previews.dart';
@@ -38,6 +40,17 @@ Widget _labeledSection(String title, Widget child) => Column(
     child,
     const SizedBox(height: 12),
   ],
+);
+
+/// 运行中的过程组只出现在实时栏：预览复用同一实时位置与顶行几何。
+Widget _liveSection(String title, AcpTimelineProcessRow row) => _labeledSection(
+  title,
+  AcpLiveActivityBar(
+    child: AcpTimelineProcessGroupView(
+      row: row,
+      location: WorkDisplayLocation.live,
+    ),
+  ),
 );
 
 AcpTimelineProcessRow sampleAcpProcessRow({
@@ -297,54 +310,52 @@ Widget _runningStatesBody() => Column(
   crossAxisAlignment: CrossAxisAlignment.stretch,
   mainAxisSize: MainAxisSize.min,
   children: [
-    _labeledSection(
+    _liveSection(
       '1. 运行中 · 命令执行工具（蓝色进度环 + 工具名 + 计数）',
-      AcpTimelineProcessGroupView(
-        row: AcpTimelineProcessRow(
-          id: 'run:exec',
-          items: const [
-            AcpTimelineThoughtItem(
-              id: 'run:exec:thought',
-              summary: '运行单元测试验证改动',
-              blocks: [AcpTextBlockPresentation(text: '准备跑测试')],
-            ),
-            AcpTimelineToolCallItem(
+      AcpTimelineProcessRow(
+        id: 'run:exec',
+        items: const [
+          AcpTimelineThoughtItem(
+            id: 'run:exec:thought',
+            summary: '运行单元测试验证改动',
+            blocks: [AcpTextBlockPresentation(text: '准备跑测试')],
+          ),
+          AcpTimelineToolCallItem(
+            id: 'run:exec:tool',
+            toolCallId: 'call-exec',
+            status: AcpToolStatusKind.inProgress,
+            kindLabel: 'execute',
+            tool: TimelineToolPresentation(
               id: 'run:exec:tool',
               toolCallId: 'call-exec',
-              status: AcpToolStatusKind.inProgress,
-              kindLabel: 'execute',
-              tool: TimelineToolPresentation(
-                id: 'run:exec:tool',
-                toolCallId: 'call-exec',
-                name: 'cargo flutter test --no-pub test/ui/acp_process_group_test.dart',
-                presentationContract: 'acp.tool.execute',
-                statusString: 'running',
-                arguments: '',
-                output: '',
-              ),
+              name: 'cargo flutter test --no-pub test/ui/acp_process_group_test.dart',
+              presentationContract: 'acp.tool.execute',
+              statusString: 'running',
+              arguments: '',
+              output: '',
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     ),
-    _labeledSection(
+    _liveSection(
       '2. 运行中 · 文件读取 / 编辑工具（摆尾猫 + 工具名 + 计数）',
-      AcpTimelineProcessGroupView(
-        row: sampleAcpProcessRow(
-          id: 'run:edit',
-          status: AcpToolStatusKind.inProgress,
-        ),
-      ),
+      sampleAcpProcessRow(id: 'run:edit', status: AcpToolStatusKind.inProgress),
     ),
-    _labeledSection(
-      '3. 运行中 · 独立思考',
-      const AcpTimelineEntryView(
-        item: AcpTimelineThoughtItem(
-          id: 'run:thought:item',
-          summary: '正在核对思考与执行状态切换的行高',
-          active: true,
-          blocks: [AcpTextBlockPresentation(text: '正在核对思考与执行状态切换的行高\n补充思考详情。')],
-        ),
+    _liveSection(
+      '3. 运行中 · 单段思考也是可展开工作组',
+      AcpTimelineProcessRow(
+        id: 'run:thought',
+        items: const [
+          AcpTimelineThoughtItem(
+            id: 'run:thought:item',
+            summary: '正在核对思考与执行状态切换的行高',
+            active: true,
+            blocks: [
+              AcpTextBlockPresentation(text: '正在核对思考与执行状态切换的行高\n补充思考详情。'),
+            ],
+          ),
+        ],
       ),
     ),
     _labeledSection(
@@ -383,6 +394,7 @@ Widget _completedStatesBody() => Column(
             ),
           ],
         ),
+        location: WorkDisplayLocation.history,
       ),
     ),
     _labeledSection(
@@ -395,11 +407,15 @@ Widget _completedStatesBody() => Column(
               .take(3)
               .toList(),
         ),
+        location: WorkDisplayLocation.history,
       ),
     ),
     _labeledSection(
       '3. 已完成折叠 · 混合过程组（思考 + 工具 + 通知）',
-      AcpTimelineProcessGroupView(row: sampleAcpProcessRow(id: 'done:mixed')),
+      AcpTimelineProcessGroupView(
+        row: sampleAcpProcessRow(id: 'done:mixed'),
+        location: WorkDisplayLocation.history,
+      ),
     ),
     _labeledSection(
       '4. 已完成折叠 · 含失败工具（保持中性外观，不染红强调）',
@@ -408,6 +424,7 @@ Widget _completedStatesBody() => Column(
           id: 'done:failed',
           status: AcpToolStatusKind.failed,
         ),
+        location: WorkDisplayLocation.history,
       ),
     ),
   ],
@@ -440,6 +457,7 @@ Widget acpProcessGroupExpandedMatrixPreview() => _shell(
       padding: const EdgeInsets.all(20),
       child: AcpTimelineProcessGroupView(
         row: sampleAcpRichExpandedRow(),
+        location: WorkDisplayLocation.history,
         initiallyExpanded: true,
       ),
     ),
@@ -453,6 +471,7 @@ Widget acpAgyLoadReplayWorkGroupPreview() => _shell(
       padding: const EdgeInsets.all(20),
       child: AcpTimelineProcessGroupView(
         row: _agyLoadReplayRow(),
+        location: WorkDisplayLocation.history,
         initiallyExpanded: true,
       ),
     ),
@@ -467,6 +486,7 @@ Widget acpProcessGroupCollapsedPreview() => _shell(
         padding: const EdgeInsets.all(16),
         child: AcpTimelineProcessGroupView(
           row: sampleAcpProcessRow(id: 'preview:collapsed'),
+          location: WorkDisplayLocation.history,
         ),
       ),
     ),
@@ -481,6 +501,7 @@ Widget acpProcessGroupExpandablePreview() => _shell(
         padding: const EdgeInsets.all(16),
         child: AcpTimelineProcessGroupView(
           row: sampleAcpProcessRow(id: 'preview:interactive'),
+          location: WorkDisplayLocation.history,
         ),
       ),
     ),
@@ -491,13 +512,12 @@ Widget acpProcessGroupExpandablePreview() => _shell(
 Widget acpProcessGroupRunningPreview() => _shell(
   LiveStatusMotionHost(
     child: SingleChildScrollView(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: AcpTimelineProcessGroupView(
-          row: sampleAcpProcessRow(
-            id: 'preview:running',
-            status: AcpToolStatusKind.inProgress,
-          ),
+      padding: const EdgeInsets.all(16),
+      child: _liveSection(
+        '运行中 · 实时栏位置',
+        sampleAcpProcessRow(
+          id: 'preview:running',
+          status: AcpToolStatusKind.inProgress,
         ),
       ),
     ),
@@ -515,6 +535,7 @@ Widget acpProcessGroupFailedPreview() => _shell(
             id: 'preview:failed',
             status: AcpToolStatusKind.failed,
           ),
+          location: WorkDisplayLocation.history,
         ),
       ),
     ),
@@ -532,6 +553,7 @@ Widget acpProcessGroupFailedDetailsPreview() => _shell(
             id: 'preview:failed-details',
             status: AcpToolStatusKind.failed,
           ),
+          location: WorkDisplayLocation.history,
           initiallyExpanded: true,
         ),
       ),
@@ -547,6 +569,7 @@ Widget acpProcessGroupLongPreview() => _shell(
         padding: const EdgeInsets.all(16),
         child: AcpTimelineProcessGroupView(
           row: sampleAcpProcessRow(id: 'preview:long', longContent: true),
+          location: WorkDisplayLocation.history,
           initiallyExpanded: true,
         ),
       ),
@@ -602,6 +625,7 @@ Widget sampleAcpConversation({
       AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(item: item),
       final AcpTimelineProcessRow row => AcpTimelineProcessGroupView(
         row: row,
+        location: WorkDisplayLocation.history,
         initiallyExpanded: expanded,
       ),
     },
