@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::{
     Duration, EndpointAuthorization, ModelInvocationContext, ModelRuntime, TcpListener, prompt,
     wire_fixture,
@@ -435,7 +437,7 @@ async fn siwc_ws_never_reuses_the_socket_with_a_replaced_registration() {
 }
 
 #[tokio::test]
-async fn siwc_ws_ambiguous_send_or_stream_never_replays_or_sets_sticky_fallback() {
+async fn siwc_ws_plain_disconnect_replays_but_ambiguous_business_rejection_does_not() {
     let mut billed = expired_id();
     billed["usage"] = json!({"input_tokens":11,"output_tokens":3,"total_tokens":14});
     let mut generated = expired_id();
@@ -450,12 +452,26 @@ async fn siwc_ws_ambiguous_send_or_stream_never_replays_or_sets_sticky_fallback(
         (false, Some(billed), true),
         (false, Some(generated), false),
     ] {
+        let replays = rejection.is_none();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_temp, runtime) = ws_fixture(&listener);
         let session = ModelSession::default();
         let client = async {
             let context = scoped(&session, "same-scope");
             runtime.complete(prompt(), context.clone()).await.unwrap();
+            if replays {
+                let response = runtime.complete(follow_up(), context).await.unwrap();
+                assert_eq!(response.settlements.len(), 2);
+                if has_usage {
+                    let receipt: crate::runtime::billing::ModelSubAttemptReceipt =
+                        serde_json::from_str(response.settlements[0].content()).unwrap();
+                    assert_eq!(receipt.billing.accounting.usage.total_tokens, Some(14));
+                    assert!(!receipt.billing.attempt.unwrap().usage_is_terminal);
+                }
+                assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+                session.close().await.unwrap();
+                return;
+            }
             let failure = runtime
                 .complete(follow_up(), context.clone())
                 .await
@@ -499,7 +515,8 @@ async fn siwc_ws_ambiguous_send_or_stream_never_replays_or_sets_sticky_fallback(
             }
             drop(socket);
             let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
-            // Only the client's explicit next invocation may reconnect.
+            // Both safe replay and an explicit next invocation must discard the
+            // failed connection and send full frozen input, never the stale ID.
             assert_full(&receive(&mut socket).await);
             send(&mut socket, empty_completion("next")).await;
         };
