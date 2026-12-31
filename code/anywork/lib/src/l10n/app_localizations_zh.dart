@@ -10059,27 +10059,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsDisabledGroup => '已停用';
 
   @override
-  String get accountsInspectorTitle => '账号详情';
-
-  @override
-  String get accountsInspectorPrev => '上一个账号';
-
-  @override
-  String get accountsInspectorNext => '下一个账号';
-
-  @override
-  String get accountsInspectorClose => '收起详情';
-
-  @override
-  String get accountsInspectorOpen => '查看选中详情';
-
-  @override
-  String get accountsInspectorOpenDetails => '完整详情';
-
-  @override
-  String get accountsInspectorRemainingQuota => '剩余额度';
-
-  @override
   String get accountsUsageRetainedShort => '保留上次用量';
 
   @override

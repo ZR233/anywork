@@ -67,16 +67,16 @@ void main() {
       );
       final add = find.byKey(const ValueKey('account-add'));
       expect(
-        find.byKey(const ValueKey<String>(AccountViewKeyValues.inspector)),
-        findsOneWidget,
-      );
-      expect(
         tester.getTopRight(lastFilter).dx,
         closeTo(tester.getTopRight(find.byType(AccountListItem).first).dx, 1),
       );
       expect(
         tester.getTopRight(add).dx,
-        greaterThan(tester.getTopRight(lastFilter).dx),
+        closeTo(tester.getTopRight(find.byType(AccountListItem).first).dx, 1),
+      );
+      expect(
+        tester.getBottomLeft(add).dy,
+        lessThan(tester.getTopLeft(lastFilter).dy),
       );
       expect(h.acp.usageRefreshRequests, hasLength(1));
       final initialAcp = h.acp.usageRefreshRequests.single;
@@ -335,9 +335,6 @@ void main() {
       final gammaRow = find.byKey(
         ValueKey(AccountViewKeyValues.row('acp', 'gamma')),
       );
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
-      );
       await tester.tap(
         find.byKey(ValueKey(AccountViewKeyValues.categoryChip('metered'))),
       );
@@ -345,10 +342,6 @@ void main() {
       expect(find.byType(AccountListItem), findsOneWidget);
       expect(
         find.descendant(of: alphaRow, matching: find.text('Alpha')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: inspector, matching: find.text('Alpha')),
         findsOneWidget,
       );
       expect(find.text('Gamma'), findsNothing);
@@ -363,19 +356,11 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: inspector, matching: find.text('Gamma')),
+        find.byKey(ValueKey(AccountViewKeyValues.rowUpgrade('acp', 'gamma'))),
         findsOneWidget,
       );
-
-      // Selected row delegates its upgrade banner to the docked inspector.
-      expect(
-        find.byKey(ValueKey(AccountViewKeyValues.rowUpgrade('acp', 'gamma'))),
-        findsNothing,
-      );
       await tester.tap(
-        find.byKey(
-          ValueKey(AccountViewKeyValues.inspectorUpgrade('acp', 'gamma')),
-        ),
+        find.byKey(ValueKey(AccountViewKeyValues.rowUpgrade('acp', 'gamma'))),
       );
       await tester.pump();
       expect(h.acp.starts, hasLength(1));
@@ -414,12 +399,11 @@ void main() {
         find.byKey(
           ValueKey(AccountViewKeyValues.rowCancelUpgrade('acp', 'gamma')),
         ),
-        findsNothing,
+        findsOneWidget,
       );
       final cancelFinder = find.byKey(
-        ValueKey(AccountViewKeyValues.inspectorCancelUpgrade('acp', 'gamma')),
+        ValueKey(AccountViewKeyValues.rowCancelUpgrade('acp', 'gamma')),
       );
-      expect(cancelFinder, findsOneWidget);
       await tester.tap(cancelFinder);
       await tester.pump();
       expect(h.acp.cancels, hasLength(1));
@@ -454,7 +438,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.descendant(
-          of: inspector,
+          of: gammaRow,
           matching: find.text(
             AppLocalizationsEn().acpUpgradePendingSwitch('1.5.2'),
           ),
@@ -558,7 +542,7 @@ void main() {
   );
 
   testWidgets(
-    'inspector docks first enabled account on wide screens, stays closed on narrow, and shares card VM',
+    'account rows open typed details and return with search and category intact',
     (tester) async {
       final h = AccountsVmHarness();
       h.acp.holdUsageRefreshRequests = true;
@@ -603,13 +587,15 @@ void main() {
             path: '/settings/accounts',
             builder: (context, state) =>
                 const Scaffold(body: AccountsConnector(visible: true)),
-          ),
-          GoRoute(
-            path: '/settings/accounts/:kind/:accountId',
-            builder: (context, state) {
-              navigated.add(state.uri.toString());
-              return Scaffold(body: Text('Route ${state.uri}'));
-            },
+            routes: [
+              GoRoute(
+                path: ':kind/:accountId',
+                builder: (context, state) {
+                  navigated.add(state.uri.toString());
+                  return Scaffold(body: Text('Route ${state.uri}'));
+                },
+              ),
+            ],
           ),
         ],
       );
@@ -629,158 +615,96 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
-      );
+      tester.view.physicalSize = const Size(1200, 360);
+      await tester.pumpAndSettle();
       final initialRefreshes = h.usage.refreshes.length;
       final initialAcpRequests = h.acp.usageRefreshRequests.length;
-
-      // Desktop wide load shows docked inspector on first visible enabled account (Alpha).
-      expect(inspector, findsOneWidget);
-      expect(
-        find.descendant(of: inspector, matching: find.text('Alpha')),
-        findsOneWidget,
+      final alphaRow = find.byKey(
+        ValueKey(AccountViewKeyValues.row('native', 'alpha')),
       );
-      expect(
-        find.byKey(
-          const ValueKey<String>(AccountViewKeyValues.inspectorOpenDetails),
-        ),
-        findsOneWidget,
-      );
+      expect(alphaRow, findsOneWidget);
+      for (final row in tester.widgetList(find.byType(AccountListItem))) {
+        expect(
+          tester.getSize(find.byWidget(row)).height,
+          greaterThanOrEqualTo(88),
+        );
+      }
 
-      // Publishing a new observation updates both row and inspector without extra refreshes.
-      const alphaId = NativeAccountIdentity('alpha');
-      h.usage.state.publish(
-        AccountResource(
-          stamp: vmStamp,
-          value: {
-            alphaId: AccountUsageObservation(
-              identity: alphaId,
-              queryRevision: 1,
-              revision: 2,
-              phase: AccountUsagePhase.succeeded,
-              lastGood: AccountUsageSuccess(
-                checkedAt: 100,
-                value: AccountBalance(
-                  available: true,
-                  balances: [
-                    AccountMoneyBalance(
-                      currency: 'CNY',
-                      total: '88.50',
-                      granted: '0.00',
-                      toppedUp: '88.50',
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          },
-        ),
+      // The parent list route keeps its scroll position while a card opens details.
+      final gammaRow = find.byKey(
+        ValueKey(AccountViewKeyValues.row('acp', 'gamma')),
+      );
+      final topBeforeScroll = tester.getTopLeft(gammaRow).dy;
+      await tester.drag(
+        find.byKey(const PageStorageKey<String>('accounts-list')),
+        const Offset(0, -180),
       );
       await tester.pumpAndSettle();
+      final listScrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const PageStorageKey<String>('accounts-list')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(listScrollable.position.pixels, greaterThan(0));
+      await tester.ensureVisible(gammaRow);
+      await tester.pumpAndSettle();
+      expect(gammaRow.hitTestable(), findsOneWidget);
+      final topBeforeDetails = tester.getTopLeft(gammaRow).dy;
+      expect(topBeforeDetails, lessThan(topBeforeScroll));
+      await tester.tap(gammaRow);
+      await tester.pumpAndSettle();
+      expect(navigated, ['/settings/accounts/acp/gamma']);
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(gammaRow).dy, closeTo(topBeforeDetails, 1));
+
+      // Search and category also remain list-owned across the details route.
+      await tester.enterText(find.byType(TextField), 'Gamma');
+      await tester.pumpAndSettle();
+      expect(find.byType(AccountListItem), findsOneWidget);
       expect(
-        find.descendant(of: inspector, matching: find.textContaining('88.50')),
-        findsWidgets,
+        find.descendant(of: gammaRow, matching: find.text('Gamma')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(ValueKey(AccountViewKeyValues.categoryChip('unknown'))),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AccountListItem), findsOneWidget);
+
+      await tester.tap(gammaRow);
+      await tester.pumpAndSettle();
+      expect(navigated, [
+        '/settings/accounts/acp/gamma',
+        '/settings/accounts/acp/gamma',
+      ]);
+      expect(find.text('Route /settings/accounts/acp/gamma'), findsOneWidget);
+
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(AccountListItem), findsOneWidget);
+      expect(
+        find.descendant(of: gammaRow, matching: find.text('Gamma')),
+        findsOneWidget,
+      );
+      expect(find.byType(TextField), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'Gamma',
       );
       expect(
-        find.descendant(
-          of: find.byKey(ValueKey(AccountViewKeyValues.row('native', 'alpha'))),
-          matching: find.textContaining('88.50'),
-        ),
-        findsWidgets,
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(
+                ValueKey(AccountViewKeyValues.categoryChip('unknown')),
+              ),
+            )
+            .selected,
+        isTrue,
       );
       expect(h.usage.refreshes, hasLength(initialRefreshes));
       expect(h.acp.usageRefreshRequests, hasLength(initialAcpRequests));
-
-      // Shrink wide -> narrow: never suddenly occludes list with overlay drawer.
-      tester.view.physicalSize = const Size(390, 844);
-      await tester.pumpAndSettle();
-      expect(inspector, findsNothing);
-
-      // Tapping a row on narrow opens the drawer; widening docks it cleanly.
-      await tester.tap(
-        find.byKey(ValueKey(AccountViewKeyValues.row('native', 'paused'))),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: inspector, matching: find.text('Paused')),
-        findsOneWidget,
-      );
-      tester.view.physicalSize = const Size(1440, 900);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: inspector, matching: find.text('Paused')),
-        findsOneWidget,
-      );
-      // Shrinking back after widening must not pop the drawer unexpectedly.
-      tester.view.physicalSize = const Size(390, 844);
-      await tester.pumpAndSettle();
-      expect(inspector, findsNothing);
-      tester.view.physicalSize = const Size(1440, 900);
-      await tester.pumpAndSettle();
-
-      // Collapsing disabled group clears hidden selection (Paused) rather than retaining it.
-      await tester.tap(
-        find.byKey(
-          const ValueKey<String>(AccountViewKeyValues.disabledGroupToggle),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Paused'), findsNothing);
-      expect(
-        find.descendant(of: inspector, matching: find.text('Alpha')),
-        findsOneWidget,
-      );
-      await tester.tap(
-        find.byKey(
-          const ValueKey<String>(AccountViewKeyValues.disabledGroupToggle),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: inspector, matching: find.text('Alpha')),
-        findsOneWidget,
-      );
-
-      // Explicit close stays dismissed across wide <-> narrow <-> wide resize.
-      await tester.tap(
-        find.byKey(const ValueKey<String>(AccountViewKeyValues.inspectorClose)),
-      );
-      await tester.pumpAndSettle();
-      expect(inspector, findsNothing);
-      tester.view.physicalSize = const Size(390, 844);
-      await tester.pumpAndSettle();
-      tester.view.physicalSize = const Size(1440, 900);
-      await tester.pumpAndSettle();
-      expect(inspector, findsNothing);
-
-      // Reopen restores docked inspector and filtering never retains an invisible row.
-      await tester.tap(
-        find.byKey(
-          const ValueKey<String>(AccountViewKeyValues.inspectorReopen),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(inspector, findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'Gamma');
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: inspector, matching: find.text('Gamma')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: inspector, matching: find.text('Alpha')),
-        findsNothing,
-      );
-
-      // Single details action enters AccountDetailsRoute.
-      await tester.tap(
-        find.byKey(
-          const ValueKey<String>(AccountViewKeyValues.inspectorOpenDetails),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(navigated, ['/settings/accounts/acp/gamma']);
       expect(tester.takeException(), isNull);
     },
   );

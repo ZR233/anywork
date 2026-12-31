@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
-import '../state/account_inspector_selection.dart';
+import '../state/account_list_layout.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import 'account_identity.dart';
@@ -18,7 +18,6 @@ class AccountListItem extends StatelessWidget {
   const AccountListItem({
     required this.value,
     required this.layout,
-    this.selected = false,
     this.inTable = false,
     this.onEnabledChanged,
     super.key,
@@ -28,7 +27,6 @@ class AccountListItem extends StatelessWidget {
 
   final AccountRowPresentation value;
   final AccountItemLayout layout;
-  final bool selected;
   final bool inTable;
   final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onOpen;
@@ -38,7 +36,6 @@ class AccountListItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.colors;
-    final semantic = context.statusColors;
     final acp = value.content is AcpAccountRowContent
         ? value.content as AcpAccountRowContent
         : null;
@@ -51,14 +48,9 @@ class AccountListItem extends StatelessWidget {
         AccountUsageView.standaloneMissingCredentialLabel(l10n, usage),
       AcpAccountRowContent() => null,
     };
-    final rowBg = selected
-        ? scheme.surfaceContainerHigh
-        : inTable
-        ? Colors.transparent
-        : scheme.surfaceContainerLow;
+    final rowBg = inTable ? Colors.transparent : scheme.surfaceContainerLow;
 
     return Semantics(
-      selected: selected,
       child: Material(
         color: rowBg,
         shape: inTable
@@ -66,45 +58,32 @@ class AccountListItem extends StatelessWidget {
             : RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
                 side: BorderSide(
-                  color: selected
-                      ? semantic.eyeAccent.withValues(alpha: 0.65)
-                      : scheme.outlineVariant.withValues(alpha: 0.68),
+                  color: scheme.outlineVariant.withValues(alpha: 0.68),
                 ),
               ),
         clipBehavior: inTable ? Clip.none : Clip.antiAlias,
-        child: Stack(
-          children: [
-            InkWell(
-              key: ValueKey<String>(
-                AccountViewKeyValues.row(value.key.kind.name, value.key.id),
-              ),
-              hoverColor: scheme.onSurface.withValues(alpha: 0.035),
-              onTap: onOpen,
-              child: LayoutBuilder(
-                builder: (context, constraints) => _buildContent(
-                  context,
-                  l10n,
-                  constraints.maxWidth,
-                  acp: acp,
-                  caps: caps,
-                  billing: billing,
-                  restrictions: restrictions,
-                  refreshing: refreshing,
-                  missingCredentialLabel: missingCredentialLabel,
-                ),
+        child: InkWell(
+          key: ValueKey<String>(
+            AccountViewKeyValues.row(value.key.kind.name, value.key.id),
+          ),
+          hoverColor: scheme.onSurface.withValues(alpha: 0.035),
+          onTap: onOpen,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 88),
+            child: LayoutBuilder(
+              builder: (context, constraints) => _buildContent(
+                context,
+                l10n,
+                constraints.maxWidth,
+                acp: acp,
+                caps: caps,
+                billing: billing,
+                restrictions: restrictions,
+                refreshing: refreshing,
+                missingCredentialLabel: missingCredentialLabel,
               ),
             ),
-            if (selected)
-              PositionedDirectional(
-                start: 0,
-                top: 0,
-                bottom: 0,
-                width: 2.5,
-                child: IgnorePointer(
-                  child: ColoredBox(color: semantic.eyeAccent),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );
@@ -135,12 +114,7 @@ class AccountListItem extends StatelessWidget {
         subtitleLayout: AccountIdentitySubtitleLayout.singleLine,
       ),
     );
-    final connectionBadge = buildAccountConnectionBadge(
-      context,
-      l10n,
-      value,
-      selectedSurface: selected,
-    );
+    final connectionBadge = buildAccountConnectionBadge(context, l10n, value);
     final billingBadge = AccountBillingBadge(
       billing: billing,
       labelLayout: AccountStatusLabelLayout.wrap,
@@ -158,7 +132,6 @@ class AccountListItem extends StatelessWidget {
     final usageCell = _RowUsageCell(
       value: value,
       restrictions: restrictions,
-      selectedRow: selected,
       compactMode: wide,
       refreshing: refreshing,
       missingCredentialLabel: missingCredentialLabel,
@@ -271,11 +244,7 @@ class AccountListItem extends StatelessWidget {
             ),
           ],
           if (accountShowUpgradeBanner(acp?.upgrade) &&
-              acp?.upgrade != null &&
-              !AccountSelectedInspectorScope.isDisplayed(
-                context,
-                value.key,
-              )) ...[
+              acp?.upgrade != null) ...[
             const SizedBox(height: 12),
             AcpUpgradeBanner(
               upgrade: acp!.upgrade!,
@@ -379,7 +348,6 @@ class _RowUsageCell extends StatelessWidget {
   const _RowUsageCell({
     required this.value,
     required this.restrictions,
-    required this.selectedRow,
     required this.compactMode,
     required this.refreshing,
     required this.missingCredentialLabel,
@@ -390,7 +358,6 @@ class _RowUsageCell extends StatelessWidget {
 
   final AccountRowPresentation value;
   final List<AccountQuotaRestrictionPresentation> restrictions;
-  final bool selectedRow;
   final bool compactMode;
   final bool refreshing;
   final String? missingCredentialLabel;
@@ -584,7 +551,6 @@ class _RowUsageCell extends StatelessWidget {
     if (usage.quotas.isNotEmpty) {
       return AccountCompactQuotaList(
         items: [for (final q in usage.quotas) (label: q.label, quota: q)],
-        selectedRow: selectedRow,
       );
     }
     final fallback =
@@ -685,10 +651,7 @@ class _RowUsageCell extends StatelessWidget {
                 ),
               )
             else
-              AccountCompactQuotaList(
-                items: retainedLines,
-                selectedRow: selectedRow,
-              ),
+              AccountCompactQuotaList(items: retainedLines),
           ],
         ],
       );
@@ -696,7 +659,7 @@ class _RowUsageCell extends StatelessWidget {
     if (hasData) {
       final lines = flattenAcpQuotaGroups(usage.groups);
       if (lines.isNotEmpty) {
-        return AccountCompactQuotaList(items: lines, selectedRow: selectedRow);
+        return AccountCompactQuotaList(items: lines);
       }
     }
     return usage.status == null

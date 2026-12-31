@@ -12,9 +12,9 @@ import 'package:anywork/src/features/settings/accounts/views/acp_account_editor_
 import 'package:anywork/src/features/settings/accounts/widgets/account_models_view.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_list_item.dart';
 import 'package:anywork/src/features/settings/accounts/views/accounts_list_view.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/acp_account_panel.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_metrics.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_view.dart';
-import 'package:anywork/src/features/settings/accounts/widgets/accounts_inspector_panel.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 
 import '../support/fake_studio/statistics/demo_statistics_feed.dart';
@@ -31,10 +31,9 @@ import '../support/pump_client_future.dart';
 
 void main() {
   testWidgets(
-    'inspector offers restart in More when connected and directly after a connection failure',
+    'account detail keeps restart directly available while connected or failed',
     (tester) async {
       final actions = <AcpAccountAction>[];
-      const account = AccountDisplayKey(kind: AccountKind.acp, id: 'recovery');
 
       Future<void> show({
         required AcpPresentationPhase phase,
@@ -55,31 +54,21 @@ void main() {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
-            body: AccountsInspectorPanel(
-              value: AccountRowPresentation(
-                key: account,
-                name: 'Antigravity',
-                enabled: true,
-                content: AccountRowContent.acp(status: status, phase: phase),
+            body: SingleChildScrollView(
+              child: AcpAccountPanel(
+                value: AcpAccountPresentation(
+                  status: status,
+                  error: error,
+                  phase: phase,
+                  primaryAction: primary,
+                  availableActions: const [
+                    AcpAccountAction.check,
+                    AcpAccountAction.restart,
+                  ],
+                ),
+                onAction: actions.add,
+                onLoginMethodChanged: (_) {},
               ),
-              acp: AcpAccountPresentation(
-                status: status,
-                error: error,
-                phase: phase,
-                primaryAction: primary,
-                availableActions: const [
-                  AcpAccountAction.check,
-                  AcpAccountAction.restart,
-                ],
-              ),
-              canSelectPrev: false,
-              canSelectNext: false,
-              onPrev: () {},
-              onNext: () {},
-              onClose: () {},
-              onAction: (_) =>
-                  fail('Recovery must not use a management command'),
-              onAcpAction: actions.add,
             ),
           ),
         ),
@@ -92,37 +81,20 @@ void main() {
         primary: AcpAccountAction.check,
         status: 'Connected',
       );
-      final l10n = AppLocalizations.of(
-        tester.element(find.byType(AccountsInspectorPanel)),
-      );
       final check = find.byKey(
         ValueKey(AccountViewKeyValues.acpAction(AcpAccountAction.check.name)),
       );
-      expect(tester.widget(check), isA<OutlinedButton>());
-      expect(
-        tester.getCenter(check).dy,
-        closeTo(tester.getCenter(find.text('Connected')).dy, 8),
+      final restart = find.byKey(
+        ValueKey(AccountViewKeyValues.acpAction(AcpAccountAction.restart.name)),
       );
-      final more = find.byKey(const ValueKey('accounts-inspector-menu'));
-      expect(find.text(l10n.acpAccountRestart), findsNothing);
-      await tester.tap(more);
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.widgetWithText(MenuItemButton, l10n.acpAccountRestart),
-      );
-      await tester.pumpAndSettle();
-      expect(actions, [AcpAccountAction.restart]);
-
-      // The 1280-wide desktop window leaves a 326-wide inspector. The
-      // connection action must not push the final letter onto its own line.
-      await tester.binding.setSurfaceSize(const Size(326, 720));
-      await tester.pumpAndSettle();
-      expect(
-        tester.getTopLeft(check).dy,
-        greaterThan(tester.getBottomLeft(find.text('Connected')).dy),
-      );
+      expect(check, findsOneWidget);
+      expect(restart, findsOneWidget);
       expect(check.hitTestable(), findsOneWidget);
-      await tester.binding.setSurfaceSize(const Size(390, 844));
+      expect(restart.hitTestable(), findsOneWidget);
+      await tester.tap(restart);
+      expect(actions, [AcpAccountAction.restart]);
+      await tester.tap(check);
+      expect(actions, [AcpAccountAction.restart, AcpAccountAction.check]);
 
       const busy =
           'Finish the active work and retry. No conversation was interrupted.';
@@ -133,27 +105,9 @@ void main() {
         error: busy,
       );
       await tester.pumpAndSettle();
-      expect(
-        tester.getTopLeft(check).dy,
-        greaterThan(tester.getBottomLeft(find.text(busy)).dy),
-      );
+      expect(find.text(busy), findsOneWidget);
+      expect(restart.hitTestable(), findsOneWidget);
 
-      await show(
-        phase: AcpPresentationPhase.failed,
-        primary: AcpAccountAction.restart,
-        status: 'Connection failed',
-      );
-      final restart = find.byKey(
-        ValueKey(AccountViewKeyValues.acpAction(AcpAccountAction.restart.name)),
-      );
-      expect(restart, findsOneWidget);
-      expect(tester.widget(restart), isA<FilledButton>());
-      expect(tester.widget(check), isA<TextButton>());
-      expect(more, findsNothing);
-      await tester.tap(restart);
-      expect(actions, [AcpAccountAction.restart, AcpAccountAction.restart]);
-
-      await tester.binding.setSurfaceSize(const Size(300, 844));
       for (final locale in [const Locale('en'), const Locale('zh')]) {
         await show(
           phase: AcpPresentationPhase.failed,
@@ -164,14 +118,15 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(restart.hitTestable(), findsOneWidget);
-        expect(
-          tester.getTopLeft(restart).dy,
-          greaterThanOrEqualTo(tester.getTopLeft(check).dy),
-        );
         await tester.tap(restart);
         expect(tester.takeException(), isNull);
       }
-      expect(actions, List.filled(4, AcpAccountAction.restart));
+      expect(actions, [
+        AcpAccountAction.restart,
+        AcpAccountAction.check,
+        AcpAccountAction.restart,
+        AcpAccountAction.restart,
+      ]);
     },
   );
 
@@ -267,24 +222,23 @@ void main() {
                 onOpen: (_) {},
                 onRowAction: (_, _) {},
                 onRetry: () {},
-                cardBuilder:
-                    (context, key, layout, selected, onOpen, onAction) =>
-                        AccountListItem(
-                          key: ValueKey(key.id),
-                          value: AccountRowPresentation(
-                            key: key,
-                            name: key.id,
-                            content: key == first
-                                ? (cardLoading ? sample.loading : sample.ready)
-                                : const AccountRowContent.native(
-                                    billing: AccountBilling.metered,
-                                    usage: balance,
-                                  ),
-                          ),
-                          layout: layout,
-                          onOpen: onOpen,
-                          onAction: onAction,
-                        ),
+                cardBuilder: (context, key, layout, onOpen, onAction) =>
+                    AccountListItem(
+                      key: ValueKey(key.id),
+                      value: AccountRowPresentation(
+                        key: key,
+                        name: key.id,
+                        content: key == first
+                            ? (cardLoading ? sample.loading : sample.ready)
+                            : const AccountRowContent.native(
+                                billing: AccountBilling.metered,
+                                usage: balance,
+                              ),
+                      ),
+                      layout: layout,
+                      onOpen: onOpen,
+                      onAction: onAction,
+                    ),
               ),
             ),
           ),
@@ -1141,7 +1095,7 @@ void main() {
   });
 
   testWidgets(
-    'ACP failed and unavailable states keep current status and original last-good timestamp separate across details, inspector, and summary row',
+    'ACP failed and unavailable states keep current status and original timestamp in details and summary row',
     (tester) async {
       const retainedGroups = [
         AccountQuotaGroupPresentation(
@@ -1246,55 +1200,6 @@ void main() {
       expect(find.text(l10n.accountsRetry), findsOneWidget);
       await tester.tap(find.text(l10n.accountsRetry));
       expect(detailRetries, 1);
-
-      // 2. AccountsInspectorPanel separates current failure callout & timestamp
-      //    from retained card & original timestamp with no duplicated footer time.
-      final inspectorActions = <AccountRowAction>[];
-      await tester.pumpWidget(
-        wrap(
-          AccountsInspectorPanel(
-            value: AccountRowPresentation(
-              key: first,
-              name: 'Alpha ACP',
-              enabled: true,
-              content: AccountRowContent.acp(
-                status: 'Connected',
-                phase: AcpPresentationPhase.connected,
-                usage: failedWithLastGood,
-              ),
-              actions: const [AccountRowAction.refresh],
-            ),
-            canSelectPrev: false,
-            canSelectNext: false,
-            onPrev: () {},
-            onNext: () {},
-            onClose: () {},
-            onAction: inspectorActions.add,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Quota query failed'), findsOneWidget);
-      expect(
-        find.textContaining(l10n.accountsUsageAttemptFailedAt('10/26 12:40')),
-        findsOneWidget,
-      );
-      expect(find.text(l10n.accountsUsageLastGood), findsOneWidget);
-      expect(
-        find.text(l10n.settingsUsageUpdated('10/25 18:10')),
-        findsOneWidget,
-      );
-      final retry = find.text(l10n.accountsRetry);
-      expect(retry, findsOneWidget);
-      expect(
-        tester.getCenter(retry).dy,
-        closeTo(
-          tester.getCenter(find.text(l10n.accountsInspectorRemainingQuota)).dy,
-          4,
-        ),
-      );
-      await tester.tap(retry);
-      expect(inspectorActions, [AccountRowAction.refresh]);
 
       // 3. Summary row shows failure first plus retained label and original time.
       final rowActions = <AccountRowAction>[];

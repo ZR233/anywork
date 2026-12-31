@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
-import '../state/account_inspector_selection.dart';
+import '../state/account_list_layout.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import 'account_sections.dart';
@@ -118,20 +118,16 @@ class AccountsSearchToolbar extends StatelessWidget {
     required this.value,
     required this.searchFocusNode,
     required this.isApple,
-    required this.showReopenInspector,
     required this.onSearchChanged,
     this.onCategoryChanged,
-    this.onInspectorOpen,
     super.key,
   });
 
   final AccountsListPresentation value;
   final FocusNode searchFocusNode;
   final bool isApple;
-  final bool showReopenInspector;
   final ValueChanged<String> onSearchChanged;
   final ValueChanged<AccountListCategory>? onCategoryChanged;
-  final VoidCallback? onInspectorOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -381,20 +377,6 @@ class AccountsSearchToolbar extends StatelessWidget {
             style: context.text.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
               fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        if (showReopenInspector && onInspectorOpen != null)
-          IconButton(
-            key: const ValueKey<String>(AccountViewKeyValues.inspectorReopen),
-            tooltip: l10n.accountsInspectorOpen,
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-            padding: EdgeInsets.zero,
-            onPressed: onInspectorOpen,
-            icon: Icon(
-              Icons.view_sidebar_outlined,
-              size: 17,
-              color: scheme.onSurfaceVariant,
             ),
           ),
       ],

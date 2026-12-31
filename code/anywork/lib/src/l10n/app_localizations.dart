@@ -18864,48 +18864,6 @@ abstract class AppLocalizations {
   /// **'Disabled'**
   String get accountsDisabledGroup;
 
-  /// No description provided for @accountsInspectorTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Account details'**
-  String get accountsInspectorTitle;
-
-  /// No description provided for @accountsInspectorPrev.
-  ///
-  /// In en, this message translates to:
-  /// **'Previous account'**
-  String get accountsInspectorPrev;
-
-  /// No description provided for @accountsInspectorNext.
-  ///
-  /// In en, this message translates to:
-  /// **'Next account'**
-  String get accountsInspectorNext;
-
-  /// No description provided for @accountsInspectorClose.
-  ///
-  /// In en, this message translates to:
-  /// **'Collapse details'**
-  String get accountsInspectorClose;
-
-  /// No description provided for @accountsInspectorOpen.
-  ///
-  /// In en, this message translates to:
-  /// **'Show selected details'**
-  String get accountsInspectorOpen;
-
-  /// No description provided for @accountsInspectorOpenDetails.
-  ///
-  /// In en, this message translates to:
-  /// **'Full details'**
-  String get accountsInspectorOpenDetails;
-
-  /// No description provided for @accountsInspectorRemainingQuota.
-  ///
-  /// In en, this message translates to:
-  /// **'Remaining quota'**
-  String get accountsInspectorRemainingQuota;
-
   /// No description provided for @accountsUsageRetainedShort.
   ///
   /// In en, this message translates to:

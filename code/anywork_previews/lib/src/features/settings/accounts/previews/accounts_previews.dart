@@ -829,7 +829,7 @@ Widget accountsSiameseDesktopPreview() =>
     accountListPreview(AccountPreviewFixtures.siamesePopulatedList);
 
 @Preview(
-  name: 'Siamese / desktop 3-column / stale inspector',
+  name: 'Siamese / desktop 3-column / stale usage',
   group: 'Accounts · Siamese',
   size: Size(1440, 900),
 )
@@ -857,21 +857,8 @@ Widget accountsSiameseRecoveredPreview() =>
   group: 'Accounts · Siamese',
   size: Size(390, 844),
 )
-Widget accountsSiameseNarrowPreview() => accountListPreview(
-  AccountPreviewFixtures.siamesePopulatedList.copyWith(
-    clearSelected: true,
-    drawerOpen: false,
-  ),
-);
-
-@Preview(
-  name: 'Siamese / 390 narrow / inspector drawer',
-  group: 'Accounts · Siamese',
-  size: Size(390, 844),
-)
-Widget accountsSiameseNarrowDrawerPreview() => accountListPreview(
-  AccountPreviewFixtures.siamesePopulatedList.copyWith(drawerOpen: true),
-);
+Widget accountsSiameseNarrowPreview() =>
+    accountListPreview(AccountPreviewFixtures.siamesePopulatedList);
 
 @Preview(
   name: 'Siamese / restricted / text 1.3',
