@@ -415,12 +415,12 @@ pub use pl_model_types::transport::ConnectionMode;
 pub fn wire_transport_profile_revision(protocol: WireApi, mode: ConnectionMode) -> &'static str {
     match (protocol, mode) {
         (WireApi::Responses, ConnectionMode::WebSocket) => RESPONSES_WEBSOCKET_PROFILE_REVISION,
-        (WireApi::Responses, ConnectionMode::Http) => "responses-http-v1",
-        (WireApi::ChatCompletions, ConnectionMode::Http) => "chat-completions-http-v1",
+        (WireApi::Responses, ConnectionMode::Http) => "responses-http-v2",
+        (WireApi::ChatCompletions, ConnectionMode::Http) => "chat-completions-http-v2",
         (WireApi::ChatCompletions, ConnectionMode::WebSocket) => {
             "unsupported-chat-completions-websocket"
         }
-        (WireApi::GeminiGenerateContent, ConnectionMode::Http) => "gemini-generate-content-http-v1",
+        (WireApi::GeminiGenerateContent, ConnectionMode::Http) => "gemini-generate-content-http-v2",
         (WireApi::GeminiGenerateContent, ConnectionMode::WebSocket) => {
             "unsupported-gemini-generate-content-websocket"
         }
@@ -701,4 +701,5 @@ impl ProtocolEndpoint {
     }
 }
 
-const RESPONSES_WEBSOCKET_PROFILE_REVISION: &str = "responses_websockets=2026-02-06;pl-ws-v2;happy-eyeballs=250ms;connect=15s;send=15s;idle=300s;ws-retries=1;total-retries=5;replay-budget=shared;fallback=http-session";
+// Runtime limits belong to the transport policy, not the catalog cache key.
+const RESPONSES_WEBSOCKET_PROFILE_REVISION: &str = "responses_websockets=2026-02-06;pl-ws-v3";
