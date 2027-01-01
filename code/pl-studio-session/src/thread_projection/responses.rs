@@ -197,11 +197,7 @@ pub(super) fn project_attempt(
             && point.reason == Some(any_agent::thread::ContinuationReason::UserStop)
     });
     if !user_stopped {
-        items.extend(project_recovery(
-            stamp,
-            &response.observation,
-            response.cancelled_failure.take(),
-        )?);
+        items.extend(project_recovery(stamp, &mut response)?);
     }
     project_response_channels(stamp, finalize, response, lifecycle, channel, &mut items)?;
     Ok(items)
@@ -664,21 +660,106 @@ fn project_presentation_items(
     Ok(projected)
 }
 
+fn project_recovery(
+    stamp: AttemptStamp<'_>,
+    response: &mut ResponseContent,
+) -> Result<Vec<ExecutionItem>, ProjectionError> {
+    let AttemptStamp {
+        thread_id,
+        attempt,
+        ordinal,
+        created_at,
+        revision,
+        updated_at,
+    } = stamp;
+    let mut items = Vec::new();
+    for failed in &response.observation.failed {
+        let lifecycle = ThreadContentLifecycle::failed(updated_at, failed.message.to_string());
+        for part in &failed.parts {
+            if part.is_empty() {
+                continue;
+            }
+            let (id, state) = super::observation_parts::failed_preview(
+                &attempt.attempt_id,
+                failed.generation,
+                part,
+                &lifecycle,
+            )?;
+            items.push(ExecutionItem::new(
+                id,
+                crate::ItemStamp {
+                    thread_id: std::borrow::Cow::Owned(thread_id.into()),
+                    turn_id: std::borrow::Cow::Owned(attempt.turn_id.clone()),
+                    ordinal,
+                    revision,
+                    created_at,
+                    updated_at,
+                },
+                state,
+            ));
+        }
+    }
+    let mut notices = recovery_notices(
+        &attempt.attempt_id,
+        &response.observation,
+        response.exhausted_budget,
+    );
+    if let Some(notice) = response.cancelled_failure.take() {
+        let id = super::order::response_id(&attempt.attempt_id, "recovery:result");
+        // Retry decisions remain attached to the original retry rows. The result row always
+        // carries the terminal receipt, including cancellation during a later save.
+        notices.retain(|(existing, _, _)| existing != &id);
+        notices.push((id, "模型请求恢复已取消，本轮已停止。".to_owned(), notice));
+    }
+    for (id, message, notice) in notices {
+        items.push(ExecutionItem::new(
+            id,
+            crate::ItemStamp {
+                thread_id: std::borrow::Cow::Owned(thread_id.into()),
+                turn_id: std::borrow::Cow::Owned(attempt.turn_id.clone()),
+                ordinal,
+                revision,
+                created_at,
+                updated_at,
+            },
+            ExecutionShape::Text(
+                ThreadTextItem::new(
+                    ThreadTextChannel::Commentary,
+                    message,
+                    Vec::new(),
+                    ThreadContentLifecycle::completed(updated_at),
+                )
+                .with_model_recovery(Some(notice)),
+            ),
+        ));
+    }
+    Ok(items)
+}
+
 /// The same provider-neutral facts drive live commentary and durable final projection.
 pub(super) fn recovery_notices(
     attempt_id: &str,
     observation: &any_agent::model::ModelObservation,
+    exhausted_budget: Option<(u32, u32)>,
 ) -> Vec<(String, String, crate::ModelRecoveryNotice)> {
     use any_agent::model::ModelRecoveryPhase;
     let Some(status) = observation.recovery.as_ref() else {
         return Vec::new();
     };
+    // The accepted retry decision carries the policy ceiling, not necessarily the
+    // cap actually exhausted (e.g. one replay after a response timeout).
     let notice = |decision: Option<&pl_model::runtime::ModelRecoveryDecision>, retry, phase| {
+        let max_retries = match (phase, exhausted_budget) {
+            // Keep the decision's count and ceiling together across transport
+            // switches. An equal count is also guaranteed for the terminal result.
+            (ModelRecoveryPhase::Exhausted, Some((count, limit))) if retry == count => limit,
+            _ => decision.map_or(status.max_retries, |decision| decision.max_retries),
+        };
         crate::ModelRecoveryNotice {
             failure_kind: decision.map(|decision| decision.failure_kind),
             reason: decision.map(|decision| decision.recovery),
             retry_count: retry,
-            max_retries: decision.map_or(status.max_retries, |decision| decision.max_retries),
+            max_retries,
             effective_wait_millis: decision.map(|decision| decision.effective_wait_millis),
             phase,
             failure: decision
@@ -719,92 +800,25 @@ pub(super) fn recovery_notices(
         ModelRecoveryPhase::Recovered => Some("模型请求已恢复，继续执行。".to_owned()),
         ModelRecoveryPhase::Exhausted => Some(format!(
             "模型请求已用尽 {} 次重试，本轮已停止。",
-            status.max_retries
+            exhausted_budget.map_or(status.max_retries, |(_, limit)| limit)
         )),
         ModelRecoveryPhase::Failed => Some("模型请求恢复未完成，本轮已停止。".to_owned()),
         ModelRecoveryPhase::Cancelled => Some("模型请求恢复已取消，本轮已停止。".to_owned()),
     };
     if let Some(message) = message {
+        // The retry row's count identifies the original decision. Only the
+        // independent result uses the receipt's final count.
+        let retry = match (status.phase, exhausted_budget) {
+            (ModelRecoveryPhase::Exhausted, Some((count, _))) => count,
+            _ => status.retry,
+        };
         notices.push((
             super::order::response_id(attempt_id, "recovery:result"),
             message,
-            notice(last_decision.as_ref(), status.retry, status.phase),
+            notice(last_decision.as_ref(), retry, status.phase),
         ));
     }
     notices
-}
-
-fn project_recovery(
-    stamp: AttemptStamp<'_>,
-    observation: &any_agent::model::ModelObservation,
-    cancelled_failure: Option<crate::ModelRecoveryNotice>,
-) -> Result<Vec<ExecutionItem>, ProjectionError> {
-    let AttemptStamp {
-        thread_id,
-        attempt,
-        ordinal,
-        created_at,
-        revision,
-        updated_at,
-    } = stamp;
-    let mut items = Vec::new();
-    for failed in &observation.failed {
-        let lifecycle = ThreadContentLifecycle::failed(updated_at, failed.message.to_string());
-        for part in &failed.parts {
-            if part.is_empty() {
-                continue;
-            }
-            let (id, state) = super::observation_parts::failed_preview(
-                &attempt.attempt_id,
-                failed.generation,
-                part,
-                &lifecycle,
-            )?;
-            items.push(ExecutionItem::new(
-                id,
-                crate::ItemStamp {
-                    thread_id: std::borrow::Cow::Owned(thread_id.into()),
-                    turn_id: std::borrow::Cow::Owned(attempt.turn_id.clone()),
-                    ordinal,
-                    revision,
-                    created_at,
-                    updated_at,
-                },
-                state,
-            ));
-        }
-    }
-    let mut notices = recovery_notices(&attempt.attempt_id, observation);
-    if let Some(notice) = cancelled_failure {
-        let id = super::order::response_id(&attempt.attempt_id, "recovery:result");
-        // Retry decisions remain attached to the original retry rows. The result row always
-        // carries the terminal receipt, including cancellation during a later save.
-        notices.retain(|(existing, _, _)| existing != &id);
-        notices.push((id, "模型请求恢复已取消，本轮已停止。".to_owned(), notice));
-    }
-    for (id, message, notice) in notices {
-        items.push(ExecutionItem::new(
-            id,
-            crate::ItemStamp {
-                thread_id: std::borrow::Cow::Owned(thread_id.into()),
-                turn_id: std::borrow::Cow::Owned(attempt.turn_id.clone()),
-                ordinal,
-                revision,
-                created_at,
-                updated_at,
-            },
-            ExecutionShape::Text(
-                ThreadTextItem::new(
-                    ThreadTextChannel::Commentary,
-                    message,
-                    Vec::new(),
-                    ThreadContentLifecycle::completed(updated_at),
-                )
-                .with_model_recovery(Some(notice)),
-            ),
-        ));
-    }
-    Ok(items)
 }
 
 fn inference_item(
@@ -885,6 +899,7 @@ struct ResponseContent {
     reasoning: Option<String>,
     presentation_items: Vec<CompletionPresentationItem>,
     observation: any_agent::model::ModelObservation,
+    exhausted_budget: Option<(u32, u32)>,
     cancelled_failure: Option<crate::ModelRecoveryNotice>,
 }
 
@@ -907,6 +922,11 @@ fn failure_content(
         None => ResponseContent::default(),
     };
     if let Some(receipt) = receipt {
+        if receipt.recovery_stop
+            == Some(pl_model::runtime::ModelRecoveryStopReason::BudgetExhausted)
+        {
+            content.exhausted_budget = receipt.retry_count.zip(receipt.max_retries);
+        }
         // `report.retry` is recorded as `Some(0)` as soon as the first transport attempt starts,
         // so a clean cancellation before any failure (such as steer preemption) still carries
         // `retry_count = Some(0)`. Only emit a recovery-cancelled notice when recovery actually
@@ -1018,6 +1038,7 @@ fn progress_content(
         reasoning: (!reasoning.is_empty()).then_some(reasoning),
         presentation_items: items,
         observation: progress.observation().clone(),
+        exhausted_budget: None,
         cancelled_failure: None,
     })
 }
@@ -1059,6 +1080,7 @@ fn response_content(output: &ModelStepOutput) -> Result<ResponseContent, Project
         reasoning,
         presentation_items,
         observation,
+        exhausted_budget: None,
         cancelled_failure: None,
     })
 }
@@ -1184,7 +1206,7 @@ mod recovery_tests {
         assert_eq!(progress.latest().observation().generation, 0);
         progress.finish_recovery(ModelRecoveryPhase::Recovered);
 
-        let notices = recovery_notices("a", progress.latest().observation());
+        let notices = recovery_notices("a", progress.latest().observation(), None);
         assert_eq!(notices.len(), 2);
         assert_eq!(notices[0].1, "upload service busy");
         assert_eq!(notices[1].1, "模型请求已恢复，继续执行。");
@@ -1211,7 +1233,7 @@ mod recovery_tests {
         reject_upload(&progress, 1, "first upload failed")?;
         reject_upload(&progress, 2, "second upload failed")?;
         assert_eq!(progress.latest().observation().generation, 0);
-        let waiting = recovery_notices("a", progress.latest().observation());
+        let waiting = recovery_notices("a", progress.latest().observation(), None);
         assert_eq!(waiting.len(), 2);
         assert_eq!(waiting[0].1, "first upload failed");
         assert_eq!(waiting[1].1, "second upload failed");
@@ -1219,7 +1241,7 @@ mod recovery_tests {
         assert_eq!(waiting[1].2.phase, ModelRecoveryPhase::Waiting);
 
         progress.finish_recovery(ModelRecoveryPhase::Cancelled);
-        let cancelled = recovery_notices("a", progress.latest().observation());
+        let cancelled = recovery_notices("a", progress.latest().observation(), None);
         assert_eq!(cancelled.len(), 3);
         assert_eq!(cancelled[0], waiting[0]);
         assert_eq!(cancelled[1].0, waiting[1].0);
@@ -1316,6 +1338,99 @@ mod recovery_tests {
         assert_eq!(notice.retry_count, 0);
         assert_eq!(notice.max_retries, 5);
         assert_eq!(notice.failure_kind, Some(ProviderFailureKind::ServiceBusy));
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_notices_use_final_receipt_budget_without_rekeying_retry() -> anyhow::Result<()> {
+        use any_agent::model::ModelFailureKind;
+        use any_agent::thread::journal::AttemptUpdate;
+        use pl_model::runtime::{ModelRecoveryStopReason, model_failure_receipt};
+
+        // After a transport switch the last decision's retry number can differ from the
+        // exhausted transport's final count. In both cases the decision used the ceiling 5.
+        for decision_retry in [1, 3] {
+            let progress = ModelStreamSender::detached(4096);
+            reject_upload(&progress, decision_retry, "first request failed")?;
+            progress.finish_recovery(ModelRecoveryPhase::Exhausted);
+            let mut error = cancelled_error_with_receipt(
+                Some(1),
+                Some(1),
+                Some(progress.latest()),
+                None,
+                None,
+            )?;
+            let mut receipt = model_failure_receipt(&error)?.expect("test receipt");
+            receipt.recovery_stop = Some(ModelRecoveryStopReason::BudgetExhausted);
+            receipt.message = "stream timeout".into();
+            error.kind = ModelFailureKind::Unavailable;
+            error.details = Some(Box::new(OpaquePayload::new(
+                "pl.model.failure",
+                8,
+                serde_json::to_string(&receipt)?,
+            )?));
+            let attempt = AttemptUpdate {
+                request_metadata: None,
+                usage_binding: None,
+                tool_projection: None,
+                turn_id: "turn-1".into(),
+                attempt_id: "att-1".into(),
+                retry_of: None,
+                input_revision: 0,
+                tools: Default::default(),
+                outcome: AttemptOutcome::Failed(error.into()),
+                input_estimate: None,
+            };
+            let items = project_attempt(
+                &ThreadSnapshot::default(),
+                AttemptStamp {
+                    thread_id: "thread-1",
+                    attempt: &attempt,
+                    ordinal: 1,
+                    created_at: 1,
+                    revision: 2,
+                    updated_at: 2,
+                },
+                &BTreeSet::new(),
+            )?;
+            let retry_id = format!("model:5:att-1:recovery:retry:{decision_retry}");
+            let result_id = "model:5:att-1:recovery:result";
+            let decision_limit = if decision_retry == 1 { 1 } else { 5 };
+            for (id, count, limit, message) in [
+                (
+                    retry_id.as_str(),
+                    decision_retry,
+                    decision_limit,
+                    "first request failed",
+                ),
+                (result_id, 1, 1, "模型请求已用尽 1 次重试，本轮已停止。"),
+            ] {
+                let item = items.iter().find(|item| item.id == id).expect("notice ID");
+                let ExecutionShape::Text(text) = item.state() else {
+                    panic!("expected recovery text");
+                };
+                let notice = text.model_recovery().expect("typed recovery");
+                assert_eq!(notice.phase, ModelRecoveryPhase::Exhausted);
+                assert_eq!(notice.retry_count, count);
+                assert_eq!(notice.max_retries, limit);
+                assert_eq!(text.text(), message);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_observation_stays_exhausted_before_receipt() -> anyhow::Result<()> {
+        let progress = ModelStreamSender::detached(4096);
+        reject_upload(&progress, 1, "first request failed")?;
+        progress.finish_recovery(ModelRecoveryPhase::Exhausted);
+        let notices = recovery_notices("a", progress.latest().observation(), None);
+        assert_eq!(notices.len(), 2);
+        assert!(
+            notices
+                .iter()
+                .all(|(_, _, notice)| notice.phase == ModelRecoveryPhase::Exhausted)
+        );
         Ok(())
     }
 }

@@ -805,3 +805,170 @@ async fn prompt_stream_distinguishes_replaced_turn_from_unassigned_discard() {
     assert_eq!(model.requests.load(Ordering::Relaxed), 1);
     agent.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn native_wait_declares_and_executes_both_forms_over_responses() {
+    use any_agent::context::{ContextContent, ContextSource};
+    use pl_model::completion::stream::current::ModelCallIdentity;
+    use pl_provider_fixture::{RealtimeToolCall, responses_tool_calls};
+    use serde_json::{Value, json};
+
+    let reply = |id: &str, item_id: &str, call_id: &str, arguments: &str| {
+        Reply::Sse(responses_tool_calls(
+            id,
+            MODEL,
+            &[RealtimeToolCall {
+                item_id,
+                call_id,
+                name: "wait",
+                arguments: arguments.into(),
+            }],
+        ))
+    };
+    let prompt = "wait for a timer, then yield without another wake";
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            prompt,
+            0,
+            reply(
+                "timer",
+                "fc_timer",
+                "call_timer",
+                r#"{"delayMs":1,"reason":"fixture"}"#,
+            ),
+        ),
+        Step::tool_output(
+            Protocol::ResponsesHttp,
+            "call_timer",
+            "timer_scheduled",
+            1,
+            reply("passive", "fc_passive", "call_passive", "{}"),
+        ),
+    ])
+    .await
+    .unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
+    let turn = tokio::time::timeout(DEADLINE, async { agent.prompt(prompt).await })
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = agent.host().snapshot();
+    agent.close().await.unwrap();
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
+    assert_eq!(turn.model_steps, 2);
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let tool = request.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "wait")
+            .expect("wait declaration");
+        assert_eq!(tool["strict"], false);
+        let schema = &tool["parameters"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(schema.get("required").is_none(), "{schema}");
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 2);
+        assert_eq!(schema["properties"]["delayMs"]["type"], "integer");
+        assert_eq!(
+            schema["properties"]["delayMs"]["minimum"].as_f64(),
+            Some(1.0)
+        );
+        assert_eq!(
+            schema["properties"]["delayMs"]["maximum"].as_f64(),
+            Some(86_400_000.0)
+        );
+        assert!(schema["properties"].get("reason").is_some(), "{schema}");
+
+        let branches = schema["anyOf"]
+            .as_array()
+            .expect("both forms remain declared");
+        assert_eq!(branches.len(), 2);
+        assert!(branches.iter().all(|branch| branch["type"] == "object"
+            && branch["additionalProperties"] == false), "{schema}");
+        let timer = branches
+            .iter()
+            .find(|branch| branch["required"] == json!(["delayMs"]))
+            .expect("timer branch requires a non-null delay");
+        assert_eq!(timer["properties"], schema["properties"]);
+        let empty = branches
+            .iter()
+            .find(|branch| branch.get("required").is_none())
+            .expect("passive branch accepts the empty object");
+        assert!(
+            empty["properties"]
+                .as_object()
+                .is_none_or(|fields| fields.is_empty()),
+            "{schema}"
+        );
+    }
+
+    let assistant_steps = snapshot
+        .context
+        .records
+        .iter()
+        .filter(|record| record.source == ContextSource::Assistant)
+        .collect::<Vec<_>>();
+    let [_, assistant] = assistant_steps.as_slice() else {
+        panic!("expected timer and passive assistant Steps");
+    };
+    let [call] = assistant.tool_calls.as_slice() else {
+        panic!("expected a single passive wait call");
+    };
+    assert_eq!(call.tool_id, "wait");
+    assert_eq!(
+        serde_json::from_str::<Value>(call.arguments.content()).unwrap(),
+        json!({})
+    );
+
+    // The frozen Responses frame binds wire identity to the attempt-scoped Core call.
+    let payload = assistant
+        .content
+        .iter()
+        .find_map(|content| match content {
+            ContextContent::Opaque { payload } if payload.format() == "pl.model.assistant" => {
+                Some(payload)
+            }
+            _ => None,
+        })
+        .expect("frozen assistant frame");
+    let frame: Value = serde_json::from_str(payload.content()).unwrap();
+    let attempt_id = frame["sourceAttemptId"]
+        .as_str()
+        .expect("source attempt ID");
+    let mappings: Vec<ModelCallIdentity> =
+        serde_json::from_value(frame["callBindings"].clone()).unwrap();
+    let [mapping] = mappings.as_slice() else {
+        panic!("expected a single Responses call binding");
+    };
+    assert_eq!(
+        mapping,
+        &ModelCallIdentity::new(attempt_id, "call_passive", "fc_passive")
+    );
+    assert_eq!(call.call_id, mapping.call_id);
+
+    let mut passive = snapshot.context.records.iter().filter(|record| {
+        matches!(
+            &record.source, ContextSource::ToolResult { call_id, .. }
+                if call_id == &mapping.call_id
+        )
+    });
+    let result = passive.next().expect("mapped call ID paired");
+    assert!(
+        matches!(&result.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "wait")
+    );
+    let [ContextContent::Text { text }] = result.content.as_slice() else {
+        panic!("expected one passive receipt");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!({"status":"waiting"})
+    );
+    assert!(passive.next().is_none());
+}

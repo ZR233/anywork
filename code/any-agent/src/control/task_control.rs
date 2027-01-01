@@ -1,4 +1,5 @@
 //! Model controls for admitted Program tasks.
+use super::object_union;
 use crate::{
     binding::{BindingError, PreparedNativeTool, prepare_native_tool},
     thread::{
@@ -12,68 +13,8 @@ use crate::{
 use pl_agent_tool::{DefinitionError, ToolDefinition};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 pub use crate::thread::task::{TaskRecord, TaskStatus};
-
-// Providers require a root object. Project every allowed field without narrowing the union,
-// and leave cross-field constraints on the original closed branches.
-fn object_union(schema: &mut schemars::Schema) {
-    let object = schema.as_object_mut().expect("input schema object");
-    let variants = object
-        .get("anyOf")
-        .or_else(|| object.get("oneOf"))
-        .and_then(Value::as_array)
-        .expect("input schema union");
-    let mut field_schemas = BTreeMap::<_, Vec<&Value>>::new();
-    for variant in variants {
-        for (name, schema) in variant["properties"]
-            .as_object()
-            .expect("variant properties")
-        {
-            let schemas = field_schemas.entry(name.clone()).or_default();
-            if !schemas.contains(&schema) {
-                schemas.push(schema);
-            }
-        }
-    }
-    let properties = field_schemas
-        .into_iter()
-        .map(|(name, schemas)| {
-            let schema = match schemas.as_slice() {
-                [only] => (*only).clone(),
-                _ if schemas.iter().all(|schema| schema["const"].is_string()) => {
-                    let values = schemas
-                        .iter()
-                        .map(|schema| &schema["const"])
-                        .collect::<Vec<_>>();
-                    json!({"type": "string", "enum": values})
-                }
-                _ => json!({"anyOf": schemas}),
-            };
-            (name, schema)
-        })
-        .collect();
-    let required: Vec<_> = variants[0]["required"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|field| {
-            variants[1..].iter().all(|variant| {
-                variant["required"]
-                    .as_array()
-                    .is_some_and(|required| required.contains(field))
-            })
-        })
-        .cloned()
-        .collect();
-    object.insert("type".into(), "object".into());
-    object.insert("properties".into(), Value::Object(properties));
-    object.insert("additionalProperties".into(), false.into());
-    if !required.is_empty() {
-        object.insert("required".into(), Value::Array(required));
-    }
-}
 
 #[derive(Debug)]
 pub struct TaskControl;
@@ -112,7 +53,7 @@ impl pl_agent_tool::typed::TypedTool for TaskControl {
     const NAME: &'static str = "task";
     const DESCRIPTION: &'static str = r#"Inspect or cancel a Lua program.
 
-Call this tool directly. list and cancel apply only to top-level Programs. get and read accept a complete Program ID or a nested child task ID (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. When Programs or child agents are still running, the runtime waits automatically without calling any wait tool."#;
+Call this tool directly. list and cancel apply only to top-level Programs. get and read accept a complete Program ID or a nested child task ID (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. When all remaining work depends on a background Program or child report, call wait({}) instead of polling task."#;
     type Args = TaskInput;
     type Context = CallContext;
     type Output = ToolOutput;

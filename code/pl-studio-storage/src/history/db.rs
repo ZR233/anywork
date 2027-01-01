@@ -354,24 +354,39 @@ pub(super) async fn has_model_reconnect(
     before: u64,
     retry: u32,
 ) -> Result<bool> {
+    // A transport switch can restart retry numbering inside one attempt. A recovery
+    // row has no incident ID: only a single, finally reconnected incident is proof.
     let row = db
         .query_one_raw(statement(
-            "SELECT EXISTS(SELECT 1 FROM history_events
+            "WITH matching AS (
+                SELECT seq, entity_id, kind, json_extract(payload_json, '$.data.state') AS state
+                FROM history_events
                 WHERE turn_id=? AND seq<? AND run_id=? AND attempt_id=?
-                  AND kind=? AND timeline_role=2 AND payload_schema=?
+                  AND kind IN (?, ?) AND timeline_role=2 AND payload_schema=?
                   AND CASE WHEN json_valid(payload_json) THEN
                       json_extract(payload_json, '$.data.scope')='model'
-                      AND json_extract(payload_json, '$.data.state')='reconnected'
                       AND json_extract(payload_json, '$.data.attempt')=?
-                  END) AS present",
+                  END
+             )
+             SELECT EXISTS(
+                SELECT 1 FROM matching AS confirmed
+                WHERE confirmed.kind=? AND confirmed.state='reconnected'
+                  AND confirmed.entity_id<>''
+                  AND NOT EXISTS(
+                      SELECT 1 FROM matching AS other
+                      WHERE other.entity_id IS NOT confirmed.entity_id OR other.seq>confirmed.seq
+                  )
+             ) AS present",
             vec![
                 turn.into(),
                 number(before)?.into(),
                 run.into(),
                 attempt.into(),
+                HistoryEventKind::ConnectionDisconnected.as_str().into(),
                 HistoryEventKind::ConnectionReconnected.as_str().into(),
                 EVENT_SCHEMA.into(),
                 i64::from(retry).into(),
+                HistoryEventKind::ConnectionReconnected.as_str().into(),
             ],
         ))
         .await?

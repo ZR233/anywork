@@ -325,9 +325,11 @@ impl PreviewCache {
             None,
             at,
         )?;
-        for (id, message, notice) in
-            super::super::responses::recovery_notices(&attempt.attempt_id, progress.observation())
-        {
+        for (id, message, notice) in super::super::responses::recovery_notices(
+            &attempt.attempt_id,
+            progress.observation(),
+            None,
+        ) {
             let fields = BTreeMap::from([(BodyKey::Body, ContentBlock::from_text(&message))]);
             if self
                 .previews

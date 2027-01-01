@@ -35,20 +35,27 @@ pub(super) fn response_id(id: &str, kind: &str) -> String {
 
 /// Gets the attempt identity from a typed recovery row's canonical response ID.
 pub fn recovery_attempt_id(encoded: &str, retry: u32) -> Option<&str> {
+    recovery_identity(encoded, retry).map(|(attempt, _)| attempt)
+}
+
+pub(crate) enum RecoveryRow {
+    Retry,
+    Result,
+}
+
+pub(crate) fn recovery_identity(encoded: &str, retry: u32) -> Option<(&str, RecoveryRow)> {
     let (length, rest) = encoded.strip_prefix("model:")?.split_once(':')?;
     let (attempt, suffix) = rest.split_at_checked(length.parse().ok()?)?;
     if attempt.is_empty() {
         return None;
     }
-    if suffix == ":recovery:result"
-        || suffix
-            .strip_prefix(":recovery:retry:")
-            .is_some_and(|value| value.parse::<u32>().ok() == Some(retry))
-    {
-        Some(attempt)
-    } else {
-        None
+    if suffix == ":recovery:result" {
+        return Some((attempt, RecoveryRow::Result));
     }
+    suffix
+        .strip_prefix(":recovery:retry:")
+        .is_some_and(|value| value.parse::<u32>().ok() == Some(retry))
+        .then_some((attempt, RecoveryRow::Retry))
 }
 
 pub(super) fn observation_id(id: &str, generation: u32, kind: &str) -> String {

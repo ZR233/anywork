@@ -156,6 +156,7 @@ Thread Owner 管理 Program、Process 与普通业务调用的任务事实、准
 | --- | --- |
 | 用户输入、子会话消息、要求唤醒的已注册事件 | 同其它已就绪事件一起进入下一 Step（若存在未到期 `wait` 定时器则自动取消）。 |
 | `run_code` 已受理 | 提交原 call ID 的回执，保持 Program 活跃唤醒源并按需继续等待。 |
+| `wait({})` 已受理 | 提交原 call ID 的被动回执，不登记定时器。已就绪工作直接进入下一 Step，否则等待已有唤醒源；若无待办也无唤醒源，按原步骤边界收束。 |
 | `wait({delayMs, reason?})` 已受理 | 提交原 call ID 的被动回执，登记一次性 `ephemeral_wake_timer`，无其它活跃事件时挂起至到期并投递 `timer_fired`。 |
 | `return_control_now({})` 已受理 | 提交原 call ID 的被动回执并标记提前结束本轮，即使仍有活跃 Program、定时或 `WakeLease` 亦在原 Join 结束判定中提前退出 Turn 并交还控制权。不是等待或结束 Step 的工具。 |
 | `run_code` 未受理、`api` 或 `task` 操作结果、工具调用错误 | 提交配对结果并标记下一 Step 就绪。 |
@@ -164,7 +165,7 @@ Thread Owner 管理 Program、Process 与普通业务调用的任务事实、准
 | 流式输出、进度、普通 GUI 与保存通知 | 更新相应观察事实。 |
 | Stop、Close | 按生命周期取消或关闭。 |
 
-Owner 在 Model、Dispatch、Join 三个阶段共用事件泵与统一唤醒管理器（活跃 `Program`、外部注册 `WakeLease`、一次性 `ephemeral_wake_timer`）。Dispatch 完成整批配对后，Join 检查是否显式调用 `return_control_now`、是否存在可交付工作以及是否仍有活跃唤醒源：若存在活跃唤醒源且未收到 `return_control_now` 或 `Stop`，Turn 自动进入并保持 `ExecutionPhase::Waiting`（模型直接结束本次响应、不调用工具即可等待，不额外调用 `wait` 或 `return_control_now`，不产生空转 API 步骤），直到任一唤醒源触发、新用户输入到达或全部租约/任务释放后自然收束；一旦任何更早的可交付事件唤醒或离开本轮（含用户输入、停止或退出），`ephemeral_wake_timer` 自动撤销，由模型决定是否重新定时。`wait` 与 `return_control_now` 的被动回执在有活跃结果同批就绪或下一真实事件到达时一并交付。用户回答先恢复原 Lua 协程。交互待答时，后台结果和未消费的唤醒仍由原入口接收，下一次模型请求等到交互结束再准入。
+Owner 在 Model、Dispatch、Join 三个阶段共用事件泵与统一唤醒管理器（活跃 `Program`、外部注册 `WakeLease`、一次性 `ephemeral_wake_timer`）。Dispatch 完成整批配对后，Join 检查是否显式调用 `return_control_now`、是否存在可交付工作以及是否仍有活跃唤醒源：若存在活跃唤醒源且未收到 `return_control_now` 或 `Stop`，Turn 自动进入并保持 `ExecutionPhase::Waiting`（明确调用 `wait({})` 和无工具自动挂起共用此路径，不因等待回执多发模型请求），直到任一唤醒源触发、新用户输入到达或全部租约/任务释放后自然收束；一旦任何更早的可交付事件唤醒或离开本轮（含用户输入、停止或退出），`ephemeral_wake_timer` 自动撤销，由模型决定是否重新定时。`wait` 与 `return_control_now` 的被动回执在有活跃结果同批就绪或下一真实事件到达时一并交付。用户回答先恢复原 Lua 协程。交互待答时，后台结果和未消费的唤醒仍由原入口接收，下一次模型请求等到交互结束再准入。
 
 临时暂停 Turn 准入时，新 Turn 和下一次普通 Step 等待释放。已开始的 Step、显式 SDK Step 和手动压缩继续完成。暂停期间收到的新输入和 Inbox 消息留在原队列，旧 Turn 可以正常结算。Model 和 Join 等待存储或输出容量时显示存储等待，已接受 Stop 时优先显示停止中。
 

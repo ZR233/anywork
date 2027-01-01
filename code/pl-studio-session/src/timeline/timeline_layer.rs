@@ -224,6 +224,7 @@ pub(super) async fn covers_model_recovery(
     record: &HistoryEventRecord,
 ) -> Result<bool> {
     use crate::history::{EVENT_SCHEMA, decode_event_envelope};
+    use crate::thread_projection::order::{RecoveryRow, recovery_identity};
 
     use any_agent::model::ModelRecoveryPhase;
 
@@ -244,21 +245,21 @@ pub(super) async fn covers_model_recovery(
     else {
         return Ok(false);
     };
-    if notice.failure_kind != Some(pl_protocol::ProviderFailureKind::Transport)
-        || !matches!(
-            notice.phase,
-            ModelRecoveryPhase::Recovered | ModelRecoveryPhase::Retrying
-        )
-    {
+    if notice.failure_kind != Some(pl_protocol::ProviderFailureKind::Transport) {
         return Ok(false);
     }
     // Model recovery text has a canonical response identity even when the
     // original text row has no attempt_id column. Don't guess from its neighbors.
-    let Some(attempt) =
-        crate::thread_projection::order::recovery_attempt_id(entity, notice.retry_count)
-    else {
+    let Some((attempt, row)) = recovery_identity(entity, notice.retry_count) else {
         return Ok(false);
     };
+    // An exhausted retry describes the original connection failure, while the
+    // result describes the request's later stop, even if it shares the retry number.
+    match (notice.phase, row) {
+        (ModelRecoveryPhase::Recovered | ModelRecoveryPhase::Retrying, _)
+        | (ModelRecoveryPhase::Exhausted, RecoveryRow::Retry) => {}
+        _ => return Ok(false),
+    }
     if record.attempt_id.as_deref().is_some_and(|id| id != attempt) {
         return Ok(false);
     }

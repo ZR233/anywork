@@ -3600,6 +3600,201 @@ async fn timeline_delivers_connection_boundaries_as_separate_ordered_facts() -> 
     Ok(())
 }
 
+#[tokio::test]
+async fn exhausted_retry_covered_by_exact_reconnect_is_hidden_live_and_in_old_history() -> Result<()>
+{
+    use super::timeline_layer::covers_model_recovery;
+    use pl_protocol::ProviderFailureKind::{ServiceBusy, Transport};
+
+    let temp = tempfile::tempdir()?;
+    let db_path = temp.path().join("history.sqlite");
+    let resources = FileResourceStore::new(temp.path().join("resources"));
+    let store = HistoryStore::open(&db_path, "recovery", HistoryLimits::default()).await?;
+    let reader = store.reader();
+    let mut live = super::TimelineDataLayer::new();
+
+    // These are already-written legacy rows, not manufactured by the current response projection.
+    let events = [
+        model_recovery_connection("disconnected", "att-1", 1, "ws", false)?,
+        model_recovery_connection("reconnected", "att-1", 1, "ws", true)?,
+        legacy_exhausted_notice("att-1", "retry:1", 1, Transport, &resources)?,
+        legacy_exhausted_notice("att-1", "retry:2", 2, Transport, &resources)?,
+        legacy_exhausted_notice("att-1", "retry:3", 3, ServiceBusy, &resources)?,
+        legacy_exhausted_notice("att-1", "result", 1, Transport, &resources)?,
+        model_recovery_connection("other-disconnected", "att-2", 1, "ws", false)?,
+        legacy_exhausted_notice("att-2", "retry:1", 1, Transport, &resources)?,
+        // Both transports report retry 1 under the same run/turn/attempt. The
+        // WS reconnect did not resolve the later HTTP failure (incident 2).
+        model_recovery_connection("ws-disconnected", "att-3", 1, "ws", false)?,
+        model_recovery_connection("ws-reconnected", "att-3", 1, "ws", true)?,
+        model_recovery_connection("http-disconnected", "att-3", 2, "http", false)?,
+        legacy_exhausted_notice("att-3", "retry:1", 1, Transport, &resources)?,
+        legacy_exhausted_notice("att-3", "result", 1, Transport, &resources)?,
+        recovery_failure_card(&resources)?,
+    ];
+    let seqs = store.accept_batch(&events).await?;
+    let records = reader
+        .committed_events_after(0, *seqs.last().unwrap(), events.len())
+        .await?;
+    let mut live_items = Vec::new();
+    for record in &records {
+        let covered = covers_model_recovery(&reader, record).await?;
+        for event in live.on_history_record(record, None, covered) {
+            if let ConversationEvent::Timeline(TimelinePatch::Append { items }) = event {
+                live_items.extend(items);
+            }
+        }
+    }
+    let expected_seqs = seqs
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(index, seq)| (index != 2).then_some(seq))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        live_items.iter().map(TimelineItem::seq).collect::<Vec<_>>(),
+        expected_seqs
+    );
+    assert!(matches!(
+        live_items.last(),
+        Some(TimelineItem::TurnOutcome { outcome, .. }) if outcome == "failed"
+    ));
+    assert_eq!(
+        records.len(),
+        events.len(),
+        "presentation must not remove raw rows"
+    );
+    assert_eq!(
+        records[2].entity_id.as_deref(),
+        Some("model:5:att-1:recovery:retry:1")
+    );
+    let old_notice = crate::history::decode_event_envelope(&records[2])?
+        .meta
+        .model_recovery
+        .context("raw exhausted retry notice")?;
+    assert_eq!(old_notice.max_retries, 5);
+
+    let mut history = super::TimelineDataLayer::new();
+    let TimelinePatch::Reset { items: cold, .. } = history.load_initial_page(&reader, 64).await?
+    else {
+        panic!("expected Reset");
+    };
+    assert_eq!(cold, live_items);
+
+    let TimelinePatch::Reset {
+        mut items,
+        older_cursor,
+        ..
+    } = history.load_initial_page(&reader, 1).await?
+    else {
+        panic!("expected Reset");
+    };
+    let mut cursor = older_cursor;
+    while let Some(older) = cursor {
+        let TimelinePatch::PrependOlder {
+            items: mut older_items,
+            older_cursor,
+            ..
+        } = history.load_older(&reader, older, 1).await?
+        else {
+            panic!("expected PrependOlder");
+        };
+        older_items.extend(items);
+        items = older_items;
+        cursor = older_cursor;
+    }
+    assert_eq!(
+        items.iter().map(TimelineItem::seq).collect::<Vec<_>>(),
+        expected_seqs,
+        "including when reconnect and retry are in separate pages"
+    );
+    reader.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+fn model_recovery_connection(
+    event_id: &str,
+    attempt: &str,
+    incident: u32,
+    transport: &str,
+    reconnected: bool,
+) -> Result<HistoryEvent> {
+    let (kind, state) = if reconnected {
+        (HistoryEventKind::ConnectionReconnected, "reconnected")
+    } else {
+        (HistoryEventKind::ConnectionDisconnected, "disconnected")
+    };
+    let mut event = HistoryEvent::new(event_id, kind, HistoryTimelineRole::Boundary, 1_000_000);
+    event.run_id = Some("run-1".into());
+    event.turn_id = Some("turn-1".into());
+    event.attempt_id = Some(attempt.into());
+    crate::chat_item::build_connection_event(
+        &mut event,
+        format!("conn:model:run-1:{attempt}:{incident}"),
+        json!({
+            "scope": "model",
+            "state": state,
+            "transport": transport,
+            "attempt": 1,
+            "maxAttempts": 5,
+            "recoverable": true
+        }),
+    )?;
+    Ok(event)
+}
+
+fn legacy_exhausted_notice(
+    attempt: &str,
+    suffix: &str,
+    retry: u32,
+    kind: pl_protocol::ProviderFailureKind,
+    resources: &FileResourceStore,
+) -> Result<HistoryEvent> {
+    let id = format!("model:{}:{attempt}:recovery:{suffix}", attempt.len());
+    let mut event = make_text_event(
+        &id,
+        HistoryEventKind::TextCompleted,
+        Some(ThreadTextChannel::Commentary),
+        "模型请求已用尽 5 次重试，本轮已停止。",
+        "turn-1",
+        resources,
+    )?;
+    let mut envelope = crate::history::decode_event_envelope(&event.to_record())?;
+    envelope.meta.model_recovery = Some(crate::ModelRecoveryNotice {
+        failure_kind: Some(kind),
+        reason: None,
+        retry_count: retry,
+        max_retries: 5,
+        effective_wait_millis: None,
+        phase: any_agent::model::ModelRecoveryPhase::Exhausted,
+        failure: None,
+    });
+    prepare_event(&mut event, resources, envelope)?;
+    Ok(event)
+}
+
+fn recovery_failure_card(resources: &FileResourceStore) -> Result<HistoryEvent> {
+    let mut event = make_text_event(
+        "failed-turn",
+        HistoryEventKind::TextCompleted,
+        None,
+        "stream timeout",
+        "turn-1",
+        resources,
+    )?;
+    let mut envelope = crate::history::decode_event_envelope(&event.to_record())?;
+    event.kind = HistoryEventKind::TurnReceiptRecorded;
+    envelope.item_type = "turn".into();
+    envelope.meta.entity_kind = HistoryEntityKind::TurnReceipt;
+    envelope.meta.state = HistoryEntityState::KnownTerminal {
+        outcome: ChatTerminalOutcome::Failed,
+    };
+    envelope.data = json!({"outcome":{"kind":"failed","data":{"message":"stream timeout"}}});
+    prepare_event(&mut event, resources, envelope)?;
+    Ok(event)
+}
+
 #[test]
 fn live_status_projects_typed_model_recovery_metadata() {
     let layer = super::live_status_layer::LiveStatusDataLayer::new();

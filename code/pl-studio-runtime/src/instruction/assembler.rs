@@ -304,6 +304,8 @@ mod tests {
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
         assert!(text.contains("there is no next user Turn"));
         assert!(text.contains("Calling `return_control_now` while work remains"));
+        assert!(text.contains("call `wait({})` to suspend this step"));
+        assert!(!text.contains("finish this response without tool calls"));
         assert!(
             !snapshot
                 .developer
@@ -399,15 +401,19 @@ mod tests {
             assert!(base.contains("在当前 Step 发起实际需要的工具调用"));
             let waiting = base
                 .lines()
-                .find(|line| line.contains("**自动等待**"))
-                .expect("native automatic wait instructions");
-            assert!(waiting.contains("结束本次响应，无需工具调用"));
+                .find(|line| line.contains("**等待结果**"))
+                .expect("native event wait instructions");
+            assert!(waiting.contains("调用 `wait({})`"));
+            assert!(waiting.contains("不填 `delayMs`"));
             assert!(waiting.contains("结果到达后自动继续推理"));
+            assert!(!base.contains("结束本次响应，无需工具调用"));
+            assert!(base.contains("仅在没有内部事件能唤醒且确需延时复查时"));
             assert!(base.contains("`return_control_now` 不是等待"));
             assert!(!base.contains("`end_turn`"));
         }
         let acp = instructions.render_base(BackendKind::Acp, None, None, false);
         assert!(!acp.contains("## Turn 控制"));
+        assert!(!acp.contains("`wait({})`"));
         assert!(!acp.contains("`return_control_now`"));
     }
 

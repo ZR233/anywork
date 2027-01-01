@@ -14,7 +14,8 @@ use crate::{
         opaque::{CallContext, Registration, RegistryError, ToolError},
     },
 };
-use std::time::Duration;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, time::Duration};
 
 /// Scheduling policy for a running program, independent of cancellation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -96,6 +97,65 @@ fn page_start(cursor: Option<&str>, generation: &str, len: usize) -> Result<usiz
         .and_then(|(_, offset)| offset.parse::<usize>().ok())
         .filter(|start| *start < len)
         .ok_or_else(|| ToolError::new(ControlInputError::StaleCursor))
+}
+
+// Providers require a root object. Project every allowed field without narrowing the union,
+// and leave cross-field constraints on the original closed branches.
+fn object_union(schema: &mut schemars::Schema) {
+    let object = schema.as_object_mut().expect("input schema object");
+    let variants = object
+        .get("anyOf")
+        .or_else(|| object.get("oneOf"))
+        .and_then(Value::as_array)
+        .expect("input schema union");
+    let mut field_schemas = BTreeMap::<_, Vec<&Value>>::new();
+    for variant in variants {
+        let Some(properties) = variant.get("properties").and_then(Value::as_object) else {
+            continue; // A closed empty-object branch need not declare properties.
+        };
+        for (name, schema) in properties {
+            let schemas = field_schemas.entry(name.clone()).or_default();
+            if !schemas.contains(&schema) {
+                schemas.push(schema);
+            }
+        }
+    }
+    let properties = field_schemas
+        .into_iter()
+        .map(|(name, schemas)| {
+            let schema = match schemas.as_slice() {
+                [only] => (*only).clone(),
+                _ if schemas.iter().all(|schema| schema["const"].is_string()) => {
+                    let values = schemas
+                        .iter()
+                        .map(|schema| &schema["const"])
+                        .collect::<Vec<_>>();
+                    json!({"type": "string", "enum": values})
+                }
+                _ => json!({"anyOf": schemas}),
+            };
+            (name, schema)
+        })
+        .collect();
+    let required: Vec<_> = variants[0]["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| {
+            variants[1..].iter().all(|variant| {
+                variant["required"]
+                    .as_array()
+                    .is_some_and(|required| required.contains(field))
+            })
+        })
+        .cloned()
+        .collect();
+    object.insert("type".into(), "object".into());
+    object.insert("properties".into(), Value::Object(properties));
+    object.insert("additionalProperties".into(), false.into());
+    if !required.is_empty() {
+        object.insert("required".into(), Value::Array(required));
+    }
 }
 
 #[cfg(test)]
