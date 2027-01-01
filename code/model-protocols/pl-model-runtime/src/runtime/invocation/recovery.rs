@@ -3,7 +3,7 @@ mod incidents;
 mod settlement;
 
 use super::Outcome;
-use super::attempt::{is_connection_limit_rejection, subscription_generation_replay};
+use super::attempt::subscription_generation_replay;
 use super::timing::InferenceTimer;
 use super::trace_label;
 use crate::completion::{CompletionFailure, CompletionRequest, CompletionTraceContext};
@@ -66,12 +66,10 @@ struct Invocation<'a> {
     request: CompletionRequest,
     identity: &'a CompletionTraceContext,
     logical_id: &'a str,
-    input_bytes: usize,
     cancellation: &'a CancellationToken,
     started_metrics: crate::runtime::session::TransportOrchestrationSnapshot,
     retry: u32,
     sent: u32,
-    websocket_failures: u32,
     response_timeout_retried: bool,
     uncertain_replay_used: bool,
     http_fallbacks: u64,
@@ -165,9 +163,6 @@ impl<'a> Invocation<'a> {
         report: &'a mut InvocationReport,
         cancellation: &'a CancellationToken,
     ) -> Result<Self, CompletionFailure> {
-        let input_bytes = serde_json::to_vec(&request.input)
-            .map_err(PureError::from)?
-            .len();
         let original_id = identity.inference_id.as_str();
         let (logical_id, retry_state, earliest_send) = match context
             .stream
@@ -183,7 +178,7 @@ impl<'a> Invocation<'a> {
                     .consume(
                         &trace.session_id,
                         &trace.turn_id,
-                        input_bytes,
+                        runtime.recovery_input_bytes(&request)?,
                         runtime.connection_fingerprint(),
                     )
                     .filter(|(_, state, _)| state.retry <= MODEL_MAX_RETRIES)
@@ -208,12 +203,10 @@ impl<'a> Invocation<'a> {
             request,
             identity,
             logical_id,
-            input_bytes,
             cancellation,
             started_metrics: context.session.orchestration_snapshot(),
             retry: retry_state.retry,
             sent: 0,
-            websocket_failures: 0,
             response_timeout_retried: retry_state.response_timeout_retried,
             uncertain_replay_used: retry_state.uncertain_replay_used,
             http_fallbacks: 0,
@@ -232,9 +225,12 @@ impl<'a> Invocation<'a> {
         loop {
             self.check_admission()?;
             let prepared = self.prepare_inputs().await;
-            let transport = self
-                .runtime
-                .active_transport(&self.context.session, &self.context.purpose);
+            let transport = if self.http_fallbacks != 0 {
+                ConnectionMode::Http
+            } else {
+                self.runtime
+                    .active_transport(&self.context.session, &self.context.purpose)
+            };
             let preparation_failed = prepared.is_err();
             let (error, replay_safe) = match prepared {
                 Err((error, safe)) => self.preparation_failure(error, safe)?,
@@ -327,7 +323,7 @@ impl<'a> Invocation<'a> {
         let retry = self.retry;
         let logical_id = self.logical_id;
         let mut trace = context.trace.clone();
-        if retry > 0
+        if (retry > 0 || self.http_fallbacks != 0)
             && let Some(trace) = trace.as_mut()
         {
             trace.inference_id = format!("{logical_id}-{}-retry-{retry}", trace_label(transport));
@@ -353,7 +349,7 @@ impl<'a> Invocation<'a> {
                 .as_ref()
                 .and_then(|observer| observer.begin());
         }
-        let generation = self.sent;
+        let generation = context.generation_base.saturating_add(self.sent);
         let mut reconnected_emitted = false;
         let reconnect_arg = self.pending_reconnect.as_ref().map(|pending| {
             (
@@ -524,7 +520,7 @@ impl<'a> Invocation<'a> {
                         response_timeout_retried: self.response_timeout_retried,
                         uncertain_replay_used: self.uncertain_replay_used,
                     },
-                    self.input_bytes,
+                    self.runtime.recovery_input_bytes(&self.request)?,
                     self.runtime.connection_fingerprint(),
                     failure.retry_deadline(),
                 ));
@@ -554,13 +550,18 @@ impl<'a> Invocation<'a> {
         let replay_limit_reached = (response_timeout && self.response_timeout_retried)
             || (uncertain_replay && self.uncertain_replay_used);
 
-        if !retryable || retry >= MODEL_MAX_RETRIES || replay_limit_reached {
+        let switch = can_fallback
+            && (is_frame_fault(failure)
+                || recovery == ProviderRecovery::HttpFallback
+                || (retry >= RESPONSES_WEBSOCKET_MAX_RETRIES
+                    && recovery == ProviderRecovery::None));
+        if !retryable || (retry >= MODEL_MAX_RETRIES && !switch) || replay_limit_reached {
             return Err(self.stop_reconnecting(error, retryable).await);
         }
-        self.retry += 1;
+        self.retry = if switch { 0 } else { retry + 1 };
         self.response_timeout_retried |= response_timeout;
         self.uncertain_replay_used |= uncertain_replay;
-        let plan = self.plan_retry(&error, transport, response_timeout, can_fallback);
+        let plan = self.plan_retry(&error, transport, response_timeout, switch);
         self.retry_after(error, transport, preparation_failed, plan)
             .await
     }
@@ -570,7 +571,7 @@ impl<'a> Invocation<'a> {
         error: &CompletionFailure,
         transport: ConnectionMode,
         response_timeout: bool,
-        can_fallback: bool,
+        switch: bool,
     ) -> RetryPlan {
         let failure = error
             .source
@@ -580,7 +581,7 @@ impl<'a> Invocation<'a> {
         let retry = self.retry;
         let logical_id = self.logical_id;
         let now = Instant::now();
-        let frame_fallback = can_fallback && is_frame_fault(failure);
+        let frame_fallback = switch || is_frame_fault(failure);
         let deadline = failure
             .retry_deadline()
             .map(Instant::from_std)
@@ -592,19 +593,7 @@ impl<'a> Invocation<'a> {
                 }
             });
         let is_connection_failure = failure.kind == ProviderFailureKind::Transport;
-        // A documented connection-lifetime refusal means rotate the socket,
-        // not that WebSocket itself is unavailable. It never arms sticky HTTP.
-        let connection_limit = is_connection_limit_rejection(failure);
-        if can_fallback && is_connection_failure && !connection_limit {
-            self.websocket_failures += 1;
-        }
-        let recovery = if frame_fallback
-            || (can_fallback
-                && recovery == ProviderRecovery::None
-                && is_connection_failure
-                && !connection_limit
-                && self.websocket_failures > RESPONSES_WEBSOCKET_MAX_RETRIES)
-        {
+        let recovery = if switch {
             ProviderRecovery::HttpFallback
         } else {
             recovery
@@ -649,7 +638,7 @@ impl<'a> Invocation<'a> {
             failure_kind: failure.kind,
             provider_failure: Some(failure.clone()),
             recovery,
-            retry,
+            retry: if switch { self.sent.max(1) } else { retry },
             max_retries: MODEL_MAX_RETRIES,
             effective_wait_millis,
         };
@@ -708,9 +697,15 @@ impl<'a> Invocation<'a> {
                 self.refreshed_attachments = true;
             }
             ProviderRecovery::HttpFallback => {
-                let activate = context
-                    .session
-                    .activate_responses_http_fallback(self.runtime.connection_fingerprint());
+                let permanent = error
+                    .source
+                    .provider_failure_ref()
+                    .is_some_and(|failure| failure.http_status == Some(426));
+                let activate = context.session.activate_responses_http_fallback(
+                    self.runtime.connection_fingerprint(),
+                    permanent,
+                    Some(deadline),
+                );
                 let activated = activate.await;
                 self.http_fallbacks += u64::from(activated);
             }

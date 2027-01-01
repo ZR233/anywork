@@ -1,11 +1,11 @@
-import 'package:anywork_client/acp_sessions.dart' show AcpRunIdView;
-
 import '../../timeline/state/timeline_display_models.dart' show WorkTiming;
 import 'acp_timeline_row.dart';
 import 'acp_view_state.dart';
 
 /// 交互暂时接管实时位置，不代表工作段已经结束。
 enum AcpLivePhase { generating, yielding, sealed }
+
+typedef AcpTimelineRun = ({BigInt instance, BigInt sequence});
 
 typedef AcpTimelineSplit = ({
   List<AcpTimelineRow> history,
@@ -18,7 +18,7 @@ final class AcpWorkSegments {
   static const _unknown = WorkTiming(startedAtMillis: null);
   final _closed = <String, WorkTiming>{};
   int? _generation;
-  AcpRunIdView? _run;
+  AcpTimelineRun? _run;
   String? _historyEnd;
   String? _workingId;
   int? _startedAt;
@@ -26,7 +26,7 @@ final class AcpWorkSegments {
 
   AcpTimelineSplit resolve({
     required int generation,
-    required AcpRunIdView? run,
+    required AcpTimelineRun? run,
     required List<AcpTimelineRow> rows,
     required AcpLivePhase phase,
     required int? observedAt,

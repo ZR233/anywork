@@ -1,8 +1,9 @@
 use futures::FutureExt;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::time::Instant;
 
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -22,7 +23,7 @@ pub struct ModelSession {
     responses_websocket: Arc<Mutex<ResponsesWebSocketSession>>,
     admission: Arc<SessionAdmission>,
     closing_transport: Arc<Mutex<Option<TransportClose>>>,
-    responses_http_fallback_keys: Arc<RwLock<HashSet<u64>>>,
+    responses_http_fallback_keys: Arc<RwLock<HashMap<u64, Option<Instant>>>>,
     orchestration: Arc<TransportOrchestrationCounters>,
 }
 
@@ -216,16 +217,35 @@ impl ModelSession {
     }
 
     pub(crate) fn uses_responses_http_fallback(&self, connection_key: u64) -> bool {
-        self.responses_http_fallback_keys
-            .read()
-            .is_ok_and(|keys| keys.contains(&connection_key))
+        self.responses_http_fallback_keys.read().is_ok_and(|keys| {
+            keys.get(&connection_key)
+                .is_some_and(|until| until.is_none_or(|end| end > Instant::now()))
+        })
     }
 
-    pub(crate) async fn activate_responses_http_fallback(&self, connection_key: u64) -> bool {
+    pub(crate) async fn activate_responses_http_fallback(
+        &self,
+        connection_key: u64,
+        permanent: bool,
+        retry_after: Option<Instant>,
+    ) -> bool {
         let activated = self
             .responses_http_fallback_keys
             .write()
-            .is_ok_and(|mut keys| keys.insert(connection_key));
+            .is_ok_and(|mut keys| {
+                let now = Instant::now();
+                keys.retain(|_, deadline| deadline.is_none_or(|end| end > now));
+                if permanent {
+                    return keys.insert(connection_key, None).is_none();
+                }
+                if let std::collections::hash_map::Entry::Vacant(slot) = keys.entry(connection_key)
+                {
+                    let end = now + std::time::Duration::from_secs(300);
+                    slot.insert(Some(retry_after.map_or(end, |deadline| deadline.max(end))));
+                    return true;
+                }
+                false
+            });
         if activated {
             self.lock_responses_websocket().await.invalidate();
         }
@@ -254,6 +274,7 @@ pub(super) struct ActiveResponsesConnection {
 }
 
 pub(super) struct ResponsesContinuation {
+    pub(super) oversized: Vec<super::responses_websocket::ReplayIdentity>,
     pub(super) request: Map<String, Value>,
     pub(super) response_id: String,
     pub(super) items: Vec<Value>,

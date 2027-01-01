@@ -611,23 +611,21 @@ async fn thread_slow_observer_and_final_receipt_keep_failed_generation_without_p
 
 #[tokio::test]
 async fn thread_http_fallback_survives_physical_reset_after_failed_turn() {
-    let fixture = FixtureServer::start(vec![
-        Step::prompt(
-            Protocol::ResponsesWebSocket,
-            "failed turn",
-            0,
-            Reply::WebSocketScript(vec![WebSocketAction::Disconnect]),
-        ),
-        Step::prompt(
-            Protocol::ResponsesWebSocket,
-            "failed turn",
-            1,
-            Reply::WebSocketScript(vec![WebSocketAction::Disconnect]),
-        ),
+    let mut steps = (0..6)
+        .map(|index| {
+            Step::prompt(
+                Protocol::ResponsesWebSocket,
+                "failed turn",
+                index,
+                Reply::WebSocketScript(vec![WebSocketAction::Disconnect]),
+            )
+        })
+        .collect::<Vec<_>>();
+    steps.extend([
         Step::prompt(
             Protocol::ResponsesHttp,
             "failed turn",
-            2,
+            6,
             Reply::HttpError {
                 status: 400,
                 code: "invalid_request_error".into(),
@@ -637,12 +635,11 @@ async fn thread_http_fallback_survives_physical_reset_after_failed_turn() {
         Step::prompt(
             Protocol::ResponsesHttp,
             "next turn",
-            3,
+            7,
             Reply::Sse(responses_text("resumed", "resumed", "recovery-model")),
         ),
-    ])
-    .await
-    .unwrap();
+    ]);
+    let fixture = FixtureServer::start(steps).await.unwrap();
     let thread = thread(&fixture).await;
     assert!(
         thread
@@ -663,7 +660,7 @@ async fn thread_http_fallback_survives_physical_reset_after_failed_turn() {
             .iter()
             .map(|record| record.method.as_str())
             .collect::<Vec<_>>(),
-        ["WS", "WS", "POST", "POST"]
+        ["WS", "WS", "WS", "WS", "WS", "WS", "POST", "POST"]
     );
 }
 

@@ -19,6 +19,7 @@ use crate::openai::{
 
 pub static OPENAI_WIRE_CODEC: OpenAiWireCodec = OpenAiWireCodec {
     responses_argument_normalizer: None,
+    responses_body: None,
     chat_only_body: None,
 };
 
@@ -29,6 +30,7 @@ type ChatBodyPolicy =
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenAiWireCodec {
     responses_argument_normalizer: Option<ArgumentNormalizer>,
+    responses_body: Option<fn(&mut serde_json::Map<String, Value>)>,
     chat_only_body: Option<ChatBodyPolicy>,
 }
 
@@ -36,8 +38,8 @@ impl OpenAiWireCodec {
     /// A Chat-only dialect that validates its fully assembled HTTP body.
     pub const fn chat_only(policy: ChatBodyPolicy) -> Self {
         Self {
-            responses_argument_normalizer: None,
             chat_only_body: Some(policy),
+            ..OPENAI_WIRE_CODEC
         }
     }
 
@@ -45,7 +47,15 @@ impl OpenAiWireCodec {
     pub const fn with_responses_argument_normalizer(normalizer: ArgumentNormalizer) -> Self {
         Self {
             responses_argument_normalizer: Some(normalizer),
-            chat_only_body: None,
+            ..OPENAI_WIRE_CODEC
+        }
+    }
+
+    /// Apply provider capabilities after merging model defaults and request options.
+    pub const fn with_responses_body(policy: fn(&mut serde_json::Map<String, Value>)) -> Self {
+        Self {
+            responses_body: Some(policy),
+            ..OPENAI_WIRE_CODEC
         }
     }
 }
@@ -308,6 +318,11 @@ impl OpenAiWireCodec {
             if input.is_compaction {
                 body.prepare_compaction(subscription.is_some());
             }
+            if let (Some(project), OpenAiRequestBody::Responses(map)) =
+                (self.responses_body, &mut body)
+            {
+                project(map);
+            }
             body
         };
 
@@ -366,7 +381,26 @@ fn prepare_http(
     if input.is_compaction && input.compaction_body.is_none() {
         prepare_native_compaction(input, &mut request)?;
     }
+    if api == WireApi::Responses {
+        order_routing_fields(&mut request.body);
+    }
     Ok(request)
+}
+
+/// Gateways can route on the first bytes of an upload, before buffering input.
+/// Keep the same order for HTTP and for the final incremental WebSocket body.
+pub fn order_routing_fields(body: &mut serde_json::Map<String, Value>) {
+    for key in [
+        "previous_response_id",
+        "service_tier",
+        "stream",
+        "model",
+        "type",
+    ] {
+        if let Some(value) = body.shift_remove(key) {
+            body.shift_insert(0, key.into(), value);
+        }
+    }
 }
 
 /// Apply the explicit trigger to the same projected request used by ordinary turns.

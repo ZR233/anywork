@@ -1,4 +1,5 @@
 use crate::runtime::{ModelInvocationContext, ModelRuntime, ModelSession};
+use codex_socket::{WebSocketStream, tungstenite::Message as WsMessage};
 use futures::{SinkExt, StreamExt};
 use pl_model_types::model::{
     ModelMemberError, ModelMemberObservation, ModelMemberObserver, ModelStreamSender,
@@ -20,7 +21,6 @@ use std::{sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
-use tokio_tungstenite::{WebSocketStream, tungstenite::Message as WsMessage};
 
 #[tokio::test]
 async fn first_progress_deadline_includes_waiting_for_http_headers() {
@@ -81,7 +81,7 @@ async fn keepalives_and_empty_states_do_not_renew_first_or_subsequent_progress()
         for progressed in [false, true] {
             let mut harness = Harness::start(websocket, None, None).await;
             harness.warm(progressed).await;
-            let budget = if progressed { 300 } else { 120 };
+            let budget = if progressed || websocket { 300 } else { 120 };
             for _ in 0..2 {
                 tick(budget / 3).await;
                 harness.peer.keepalive().await;
@@ -346,7 +346,7 @@ impl Harness {
         let peer = if websocket {
             let (socket, _) = listener.accept().await.unwrap();
             socket.set_nodelay(true).unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let mut socket = codex_socket::accept_async(socket).await.unwrap();
             let message = socket.next().await.unwrap().unwrap();
             assert!(message.to_text().unwrap().contains("response.create"));
             Peer::WebSocket(Box::new(socket))

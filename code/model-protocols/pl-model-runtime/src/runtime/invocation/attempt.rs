@@ -70,6 +70,11 @@ impl ModelRuntime {
             crate::completion::ToolSpec::ProgrammaticToolCalling
             | crate::completion::ToolSpec::WebSearch { .. } => true,
         });
+        let oversized = if execution.transport == crate::protocol::ConnectionMode::WebSocket {
+            super::super::responses_websocket::replay_identities(&request)
+        } else {
+            Vec::new()
+        };
         let (body, model_observation) = match self
             .prompt_cache_key(context)
             .and_then(|key| self.prepare_request_body(request, key.as_deref(), &context.purpose))
@@ -77,13 +82,14 @@ impl ModelRuntime {
             Ok(prepared) => prepared,
             Err(error) => return StreamAttempt::unsent(error.into()),
         };
-        let dispatch = AttemptDispatch::new(
+        let mut dispatch = AttemptDispatch::new(
             context.stream.as_ref(),
             execution.generation,
             self.run_budget.as_ref(),
             self.endpoint.chatgpt_subscription().is_some(),
         );
 
+        dispatch.oversized = oversized;
         let (logical_id, generation, retry) =
             (execution.logical_id, execution.generation, execution.retry);
         let opened = execution.open(self, body, context, &dispatch).await;
@@ -96,6 +102,31 @@ impl ModelRuntime {
                 has_hosted_tools,
             )
             .await;
+        if let Ok(response) = &mut attempt.result {
+            response.orchestration.reasoning_included =
+                dispatch.reasoning_included.load(Ordering::Relaxed)
+                    || dispatch
+                        .http
+                        .get()
+                        .is_some_and(|attempt| attempt.exchange.reasoning_included());
+        }
+        // An HTTP 413 on the inference POST rejects this upload before generation.
+        // Keep file-upload and authentication failures outside context recovery.
+        if dispatch.http.get().is_some()
+            && self.model.spec.binding.api() == crate::protocol::WireApi::Responses
+            && let Err(error) = &mut attempt.result
+            && let PureError::Provider(failure) = error.source.as_mut()
+            && failure.http_status == Some(413)
+            && failure.context.stage == pl_protocol::ProviderFailureStage::Request
+            && matches!(
+                failure.kind,
+                pl_protocol::ProviderFailureKind::InvalidRequest
+                    | pl_protocol::ProviderFailureKind::Unknown
+            )
+        {
+            failure.kind = pl_protocol::ProviderFailureKind::ContextLimit;
+            attempt.replay_safe = true;
+        }
         finish_attempt(&attempt, &dispatch);
         if let Err(failure) = &mut attempt.result
             && !failure.is_cancelled()
@@ -213,7 +244,13 @@ impl StreamAttemptExecution<'_> {
                 )
                 .await;
                 let replay_safe = if let Some(rejected) = &dispatch.subscription_rejection {
-                    (rejected.load(Ordering::Acquire)
+                    result.as_ref().err().is_some_and(|error| {
+                        error.source.provider_failure_ref().is_some_and(|failure| {
+                            failure.code.as_deref() == Some("websocket_message_too_large")
+                                && failure.context.recovery
+                                    == pl_protocol::ProviderRecovery::HttpFallback
+                        })
+                    }) || (rejected.load(Ordering::Acquire)
                         && subscription_stream_rejected(transport, &result, &context.purpose))
                         || (!replay_unsafe.load(Ordering::Acquire)
                             && result.as_ref().err().is_some_and(|error| {

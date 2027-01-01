@@ -5,7 +5,6 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_markdown.dart';
 import '../state/timeline_connection_spec.dart';
-import '../state/timeline_display_models.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_reasoning_view.dart';
@@ -300,41 +299,16 @@ final class LiveStatusHeaderSpec {
     );
   }
 
-  /// 由实时/历史工作组信息派生与时间线完全一致的组标题规格。
-  factory LiveStatusHeaderSpec.forWorkGroup(
+  /// 由当前执行状态和思考摘要派生实时工作组标题。
+  factory LiveStatusHeaderSpec.forLiveWorkGroup(
     BuildContext context, {
-    required DisplayBlockState state,
     required bool executionPresent,
     ConversationActivityView? activity,
     String? thinkingSummary,
     int? seconds,
     Key? titleKey,
   }) {
-    final live = state == DisplayBlockState.open;
     final l10n = context.l10n;
-
-    if (!live) {
-      final label = seconds == null
-          ? l10n.timelineGroupRecord
-          : activityDurationLabel(
-              context,
-              seconds,
-              kind: ActivityDurationKind.worked,
-            );
-      return LiveStatusHeaderSpec(
-        label: label,
-        icon: null,
-        indicatorStyle: TimelineActivityIndicatorStyle.restingCat,
-        active: false,
-        tone: StudioTone.neutral,
-        iconColor: context.colors.onSurfaceVariant.withValues(alpha: .78),
-        labelColor: context.colors.onSurfaceVariant,
-        semanticsLabel: label,
-        emphasized: false,
-        isIssue: false,
-      );
-    }
-
     final duration = seconds == null
         ? null
         : activityDurationLabel(

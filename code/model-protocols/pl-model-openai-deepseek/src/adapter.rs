@@ -33,7 +33,7 @@ pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy {
 
 pub static ADAPTER: Adapter = Adapter {
     id: crate::endpoint::ID,
-    codec: &pl_model_openai_wire::OPENAI_WIRE_CODEC,
+    codec: &pl_model_openai_wire::OpenAiWireCodec::with_responses_body(project_responses),
     error_policy: &crate::error::DeepSeekErrorPolicy,
     api_key_header: ApiKeyHeaderScheme::AuthorizationBearer,
     responses_instruction_role: InstructionWireRole::System,
@@ -51,10 +51,57 @@ pub static ADAPTER: Adapter = Adapter {
     parse_catalog_page: pl_model_openai_wire::catalog::page,
 };
 
+// DeepSeek Responses is stateless. Effort and thinking are selected by the
+// model binding; OpenAI's summary request has no corresponding output.
+fn project_responses(body: &mut serde_json::Map<String, serde_json::Value>) {
+    for field in [
+        "store",
+        "include",
+        "parallel_tool_calls",
+        "previous_response_id",
+        "conversation",
+        "background",
+        "metadata",
+        "prompt",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "context_management",
+        "safety_identifier",
+        "stream_options",
+        "max_tool_calls",
+        "service_tier",
+        "truncation",
+    ] {
+        body.remove(field);
+    }
+    for (field, ignored) in [("reasoning", "summary"), ("text", "verbosity")] {
+        if let Some(options) = body
+            .get_mut(field)
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            options.remove(ignored);
+            if options.is_empty() {
+                body.remove(field);
+            }
+        }
+    }
+}
+
 fn restrict_custom_base_url(
     capabilities: &mut pl_model_wire::protocol::ProtocolServiceCapabilities,
 ) {
     if capabilities.web_search.standalone == Some(crate::endpoint::SEARCH_DIALECT) {
         capabilities.web_search.standalone = None;
     }
+}
+
+#[test]
+fn stateless_responses_keeps_effort_and_format_without_openai_state_controls() {
+    use serde_json::json;
+    let mut body = json!({"reasoning":{"summary":"auto","effort":"high"},"text":{"verbosity":"low","format":{"type":"text"}},"store":false,"include":[],"parallel_tool_calls":true,"previous_response_id":"foreign","input":[]});
+    project_responses(body.as_object_mut().unwrap());
+    assert_eq!(
+        body,
+        json!({"reasoning":{"effort":"high"},"text":{"format":{"type":"text"}},"input":[]})
+    );
 }

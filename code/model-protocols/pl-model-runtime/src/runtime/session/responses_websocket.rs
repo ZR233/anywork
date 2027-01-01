@@ -1,19 +1,17 @@
+use codex_socket::WebSocketStream;
+use codex_socket::tungstenite::Message;
 use futures::{SinkExt, StreamExt};
 use pl_protocol::PureError;
+use responses_frames::protocol::frame::{Fragment, Frame, coding::Data};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
-use tokio::time::Instant;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
 
 use crate::runtime::invocation::AttemptSubmission;
 use crate::runtime::responses_websocket::error::{connection_error, protocol_error, socket_error};
 
 const MAX_QUEUED_BYTES: u32 = 64 * 1024 * 1024;
-// Leave five minutes before the Responses service's 60-minute connection limit.
-const MAX_REUSE_AGE: Duration = Duration::from_secs(55 * 60);
+const FRAGMENT_SIZE: usize = 1024 * 1024;
 
 enum WebSocketCommand {
     Send {
@@ -37,7 +35,9 @@ struct QueuedMessage {
 /// 回复 ping。有响应积压时以原帧数和字节预算向套接字施加背压，不把消费者暂慢
 /// 当作断线。该类型只管理物理连接，不持有 continuation 或 provider 配置。
 pub(crate) struct ResponsesWebSocketConnection {
-    connected_at: Instant,
+    connected_at: tokio::time::Instant,
+    pub(crate) max_message_bytes: Option<usize>,
+    pub(crate) reasoning_included: bool,
     command_tx: mpsc::Sender<WebSocketCommand>,
     message_rx: mpsc::Receiver<QueuedMessage>,
     terminal_rx: Option<oneshot::Receiver<PureError>>,
@@ -45,11 +45,10 @@ pub(crate) struct ResponsesWebSocketConnection {
 }
 
 impl ResponsesWebSocketConnection {
-    pub(crate) fn new<S>(mut socket: WebSocketStream<S>) -> Self
+    pub(crate) fn new<S>(socket: WebSocketStream<S>) -> Self
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let connected_at = Instant::now();
         let (command_tx, mut command_rx) = mpsc::channel(8);
         let (message_tx, message_rx) = mpsc::channel(32);
         let (terminal_tx, terminal_rx) = oneshot::channel();
@@ -57,6 +56,7 @@ impl ResponsesWebSocketConnection {
         // retain gigabytes while the consumer is stalled. Ping/Pong never enter this queue.
         let queued_bytes = Arc::new(Semaphore::new(MAX_QUEUED_BYTES as usize));
         let pump_task = tokio::spawn(async move {
+            let (mut writer, mut reader) = socket.split();
             let terminal = loop {
                 tokio::select! {
                     command = command_rx.recv() => {
@@ -83,10 +83,7 @@ impl ResponsesWebSocketConnection {
                                         continue;
                                     }
                                 }
-                                let send_result = socket
-                                    .send(message)
-                                    .await
-                                    .map_err(socket_error);
+                                let send_result = send_message(&mut writer, &mut reader, message, &message_tx, &queued_bytes).await;
                                 match send_result {
                                     Ok(()) => { let _ = result.send(Ok(())); }
                                     Err(error) => {
@@ -97,10 +94,10 @@ impl ResponsesWebSocketConnection {
                             }
                         }
                     }
-                    message = socket.next() => {
+                    message = reader.next() => {
                         match message {
                             Some(Ok(Message::Ping(payload))) => {
-                                if let Err(error) = socket.send(Message::Pong(payload)).await {
+                                if let Err(error) = writer.send(Message::Pong(payload)).await {
                                     break socket_error(error);
                                 }
                             }
@@ -139,12 +136,23 @@ impl ResponsesWebSocketConnection {
             let _ = terminal_tx.send(terminal);
         });
         Self {
-            connected_at,
+            connected_at: tokio::time::Instant::now(),
+            max_message_bytes: None,
+            reasoning_included: false,
             command_tx,
             message_rx,
             terminal_rx: Some(terminal_rx),
             pump_task: Some(pump_task),
         }
+    }
+
+    pub(crate) fn with_headers(mut self, headers: &reqwest::header::HeaderMap) -> Self {
+        self.max_message_bytes = headers
+            .get("x-codex-websocket-max-message-bytes")
+            .and_then(|s| s.to_str().ok())
+            .and_then(|s| s.parse().ok());
+        self.reasoning_included = headers.contains_key("x-reasoning-included");
+        self
     }
 
     pub(crate) async fn close(&mut self) -> Result<(), PureError> {
@@ -164,8 +172,8 @@ impl ResponsesWebSocketConnection {
     }
 
     /// Only check between requests: never interrupt an active response.
-    pub(super) fn can_reuse(&self) -> bool {
-        self.connected_at.elapsed() < MAX_REUSE_AGE
+    pub(in crate::runtime) fn can_reuse(&self) -> bool {
+        self.connected_at.elapsed() < std::time::Duration::from_secs(3600)
             && !self.command_tx.is_closed()
             && self
                 .pump_task
@@ -219,6 +227,67 @@ impl ResponsesWebSocketConnection {
     }
 }
 
+/// Bound the read-ahead while the consumer is waiting for the send receipt.
+/// Polling the reader also drives automatic control replies during a large upload.
+async fn send_message(
+    writer: &mut (impl futures::Sink<Message, Error = responses_frames::Error> + Unpin),
+    reader: &mut (impl futures::Stream<Item = Result<Message, responses_frames::Error>> + Unpin),
+    message: Message,
+    queue: &mpsc::Sender<QueuedMessage>,
+    bytes: &Arc<Semaphore>,
+) -> Result<(), PureError> {
+    let mut ahead = 0;
+    let upload = async {
+        for frame in request_frames(message) {
+            writer.send(frame).await.map_err(socket_error)?;
+        }
+        Ok(())
+    };
+    tokio::pin!(upload);
+    loop {
+        tokio::select! {
+            result = &mut upload => return result,
+            next = reader.next(), if ahead < FRAGMENT_SIZE && queue.capacity() > 0 => {
+                let message = next.ok_or_else(|| connection_error("socket closed during upload"))?.map_err(socket_error)?;
+                if matches!(message, Message::Ping(_) | Message::Pong(_)) { continue; }
+                let size = message.len().saturating_add(64);
+                let permit = bytes.clone().try_acquire_many_owned(u32::try_from(size).unwrap_or(u32::MAX))
+                    .map_err(|_|protocol_error("upload read-ahead exceeded receive capacity"))?;
+                let closed = matches!(message, Message::Close(_));
+                queue.try_send(QueuedMessage {
+                    message,
+                    _bytes: permit,
+                    observed_at: pl_model_wire::provider_error::ErrorObservedAt::now(),
+                }).map_err(|_| connection_error("connection owner closed"))?;
+                if closed { return Ok(()); }
+                ahead += size;
+            }
+        }
+    }
+}
+
+fn request_frames(message: Message) -> impl Iterator<Item = Message> {
+    let (single, mut payload) = match message {
+        Message::Text(text) if text.len() > FRAGMENT_SIZE => (None, bytes::Bytes::from(text)),
+        other => (Some(other), bytes::Bytes::new()),
+    };
+    let mut opcode = Data::Text;
+    single.into_iter().chain(std::iter::from_fn(move || {
+        if payload.is_empty() {
+            return None;
+        }
+        let part = payload.split_to(payload.len().min(FRAGMENT_SIZE));
+        let end = if payload.is_empty() {
+            Fragment::Final
+        } else {
+            Fragment::More
+        };
+        let frame = Frame::message_fragment(part, opcode, end);
+        opcode = Data::Continue;
+        Some(Message::Frame(frame))
+    }))
+}
+
 impl Drop for ResponsesWebSocketConnection {
     fn drop(&mut self) {
         if let Some(task) = &self.pump_task {
@@ -233,13 +302,56 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn negotiated_deflate_reassembles_large_text_across_utf8_fragment_boundaries() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut config = responses_frames::protocol::WebSocketConfig::default();
+        config.extensions.permessage_deflate = Some(Default::default());
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut peer = codex_socket::accept_async_with_config(socket, Some(config))
+                .await
+                .unwrap();
+            let large = peer.next().await.unwrap().unwrap();
+            let small = peer.next().await.unwrap().unwrap();
+            (large, small)
+        });
+        let (socket, handshake) =
+            codex_socket::connect_async_with_config(format!("ws://{address}"), Some(config), false)
+                .await
+                .unwrap();
+        assert!(
+            handshake.headers()["sec-websocket-extensions"]
+                .to_str()
+                .unwrap()
+                .contains("permessage-deflate")
+        );
+        let connection = ResponsesWebSocketConnection::new(socket);
+        let large = Message::Text("测".repeat(FRAGMENT_SIZE).into());
+        let small = Message::Text("next".into());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for message in [large.clone(), small.clone()] {
+                connection
+                    .send(message, Default::default(), None, None)
+                    .await
+                    .unwrap();
+            }
+            let (first, second) = server.await.unwrap();
+            assert!(first == large);
+            assert_eq!(second, small);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn closing_a_backpressured_pump_joins_it_and_releases_the_peer() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (sent_tx, sent_rx) = oneshot::channel();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let mut socket = codex_socket::accept_async(socket).await.unwrap();
             for index in 0..96 {
                 socket
                     .feed(Message::Text(format!("frame-{index}").into()))
@@ -251,7 +363,7 @@ mod tests {
             // This peer must really observe the socket release, not only a local abort flag.
             assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
         });
-        let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        let (socket, _) = codex_socket::connect_async(format!("ws://{address}"))
             .await
             .unwrap();
         let mut connection = ResponsesWebSocketConnection::new(socket);
@@ -280,7 +392,7 @@ mod tests {
         let (release_tx, release_rx) = oneshot::channel();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let mut socket = codex_socket::accept_async(socket).await.unwrap();
             release_rx.await.unwrap();
             // A proxy/network read can deliver many small frames together. Feed then flush
             // exercises that normal wire condition without delaying the real consumer.
@@ -293,7 +405,7 @@ mod tests {
             socket.flush().await.unwrap();
             let _ = socket.next().await;
         });
-        let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        let (socket, _) = codex_socket::connect_async(format!("ws://{address}"))
             .await
             .unwrap();
         let mut connection = ResponsesWebSocketConnection::new(socket);

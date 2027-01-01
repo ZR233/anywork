@@ -18681,7 +18681,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountResponseIdleTimeoutHelper.
   ///
   /// In en, this message translates to:
-  /// **'Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.'**
+  /// **'HTTP waits 120s for initial progress. WebSocket and subsequent updates allow 300s. A custom value applies to both.'**
   String get accountResponseIdleTimeoutHelper;
 
   /// No description provided for @acpModelPriceInput.

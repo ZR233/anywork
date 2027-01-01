@@ -1,6 +1,6 @@
 #![cfg(feature = "live-tests")]
 
-//! Paid Native Studio probe. Select only installed API-key accounts; never pass secrets here.
+//! Paid Native Studio probe. Select only installed accounts; never pass secrets here.
 //! `ANYWORK_LIVE_SWITCH=1`, plus `ANYWORK_LIVE_<SLOT>_ACCOUNT_ID` and
 //! `ANYWORK_LIVE_<SLOT>_MODEL_ID` for the slots in the chosen scenario:
 //! LUNA=gpt-6-luna, DEEPSEEK=deepseek-flash, MINIMAX=MiniMax-M3.1-Flash.
@@ -18,26 +18,20 @@ use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU32,
     path::Path,
-    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use pl_model::config::{AccountAuthenticationMethod, AccountCapabilitySelection, ModelRouteConfig};
-use pl_studio_config::{
-    credential::SystemCredentialStore,
-    credential_commit::{CredentialDocument, recovery_required},
-    current_document::store::read_current_main,
-    ports::AgentDefinitionCatalog,
-};
+use pl_model::config::ModelRouteConfig;
+#[path = "support/live_siwc.rs"]
+mod live_siwc;
 use pl_studio_runtime::{
     AccountId, AgentKey, AgentStatisticsFrame, AgentStatisticsObservation, ChatTerminalOutcome,
-    CommandDisposition, CommandEffectPoint, ConfigStore, CreateThreadRequest, Evidence,
-    HistoryQuery, InteractionContent, InteractionPurpose, InteractionResolution, InteractionStatus,
+    CommandDisposition, CommandEffectPoint, CreateThreadRequest, Evidence, HistoryQuery,
+    InteractionContent, InteractionPurpose, InteractionResolution, InteractionStatus,
     NewThreadModelRoute, ObservationUnit, RunBudget, SetThreadModelRouteRequest,
     SkillSearchOptions, Source, StudioConfig, StudioConfigurationSource, StudioHostKind,
-    StudioPaths, StudioPromptInput, StudioRuntime, StudioRuntimeOptions, ThreadTextChannel,
-    ThreadWorkspaceMode, TurnState, UserInputAnswer, UserInputResolution, WebSearchMode,
-    config::BuiltinAgentIds,
+    StudioPromptInput, StudioRuntime, StudioRuntimeOptions, ThreadTextChannel, ThreadWorkspaceMode,
+    TurnState, UserInputAnswer, UserInputResolution, WebSearchMode,
     history::{
         HISTORY_PROTOCOL_VERSION, HistoryDemand, HistoryEntityState, HistoryEventKind,
         HistoryEventsQuery, decode_event_envelope,
@@ -47,6 +41,9 @@ use pl_studio_runtime::{
 };
 use pl_studio_statistics::Outcome;
 use pl_tool::workspace::ToolCapabilityConfig;
+
+#[path = "support/live_long_switch.rs"]
+mod long_history;
 
 const INPUT: &str = "switch-probe";
 type Slot = (&'static str, &'static str);
@@ -64,6 +61,8 @@ macro_rules! scenario {
     };
 }
 
+scenario!(luna_flash_luna, LUNA, DEEPSEEK, LUNA);
+scenario!(flash_luna_flash, DEEPSEEK, LUNA, DEEPSEEK);
 scenario!(luna_to_deepseek, LUNA, DEEPSEEK);
 scenario!(deepseek_to_luna, DEEPSEEK, LUNA);
 scenario!(luna_to_minimax, LUNA, MINIMAX);
@@ -95,57 +94,44 @@ fn route((slot, authorized): Slot) -> Result<NewThreadModelRoute> {
     })
 }
 
-fn isolated_config(routes: &[NewThreadModelRoute]) -> Result<StudioConfig> {
-    // ConfigStore::load may replay a credential transaction. Read the current document
-    // without recovery, then hydrate only the selected accounts using the normal guards.
-    // Never propagate config, provider, tool or response payloads to the test harness.
-    let paths = StudioPaths::resolve(None)
-        .ok()
-        .context("resolve Studio home")?
-        .config_paths();
-    ConfigStore::check_schema_journal(&paths)
-        .ok()
-        .context("pending config migration")?;
-    let installed = read_current_main(paths.config_file(), false, true)
-        .ok()
-        .flatten()
-        .context("read current installed config")?
-        .into_desired_config(|| BuiltinAgentIds.child_ids())
-        .ok()
-        .context("validate installed config")?;
+async fn isolated_config(routes: &[NewThreadModelRoute]) -> Result<StudioConfig> {
     let mut config = StudioConfig::default_config()?;
     config.models.accounts.clear();
     for route in routes {
         let id = AccountId::new(&route.account_id)
             .ok()
             .context("invalid account ID")?;
-        let model = &route.model_id;
-        installed
+        if !config.models.accounts.contains_key(&id) {
+            let mut selected = live_siwc::installed_account(&id)?;
+            if selected.uses_chatgpt_subscription() {
+                ensure!(
+                    route.model_id == LUNA.1
+                        && std::env::var("ANYWORK_LIVE_SIWC").as_deref() == Ok("1"),
+                    "select the subscription explicitly"
+                );
+            }
+            live_siwc::prepare_account(&mut selected).await?;
+            if selected.uses_chatgpt_subscription() {
+                selected
+                    .commit_chatgpt_catalog_overlay()
+                    .ok()
+                    .context("publish subscription inventory")?;
+            }
+            config.models.accounts.insert(id.clone(), selected);
+        }
+        config
             .models
-            .validate_model_selection(&id, model)
+            .validate_model_selection(&id, &route.model_id)
             .ok()
-            .with_context(|| format!("check installed account and enabled model for {model}"))?;
-        let mut selected = installed
-            .models
-            .accounts
-            .get(&id)
-            .context("missing account")?
-            .clone();
-        // A ChatGPT login may refresh and persist OAuth tokens even during inference.
-        ensure!(
-            selected.authentication == AccountAuthenticationMethod::ApiKey,
-            "{model} requires an API-key account; OAuth refresh could modify credentials"
-        );
-        let mut services = selected
-            .service_capabilities()
-            .ok()
-            .context("read account capabilities")?;
-        services.image_generation = None;
-        selected.capabilities = AccountCapabilitySelection::Explicit(services);
-        config.models.accounts.insert(id, selected);
+            .context("check installed model")?;
     }
     ensure!(
-        config.models.accounts.len() == routes.len().min(3),
+        config.models.accounts.len()
+            == routes
+                .iter()
+                .map(|route| &route.model_id)
+                .collect::<HashSet<_>>()
+                .len(),
         "select a distinct account for each model"
     );
     config.mode_model_routes.insert(
@@ -170,24 +156,6 @@ fn isolated_config(routes: &[NewThreadModelRoute]) -> Result<StudioConfig> {
     config.web_search.mode = WebSearchMode::Disabled;
     config.deepseek_web_search.enabled = false;
     config.deepseek_web_search.fetch_enabled = false;
-    CredentialDocument::new(
-        paths.config_dir().to_owned(),
-        false,
-        Arc::new(SystemCredentialStore::default()),
-        Arc::new(BuiltinAgentIds),
-        |_| Err(recovery_required()),
-    )
-    .hydrate_credentials(&mut config)
-    .ok()
-    .context("read selected credentials without recovery")?;
-    ensure!(
-        config
-            .models
-            .accounts
-            .values()
-            .all(|account| account.resolved_bearer_token().is_some()),
-        "missing credential for a selected account"
-    );
     Ok(config)
 }
 
@@ -201,23 +169,13 @@ async fn run(slots: &[Slot]) -> Result<()> {
         .copied()
         .map(route)
         .collect::<Result<Vec<_>>>()?;
-    let config = isolated_config(&routes)?;
+    let config = isolated_config(&routes).await?;
     let temp = tempfile::tempdir()?;
     let project = temp.path().join("project");
     std::fs::create_dir(&project)?;
     let deadline = support::integration_test_deadline()?;
-    // Providers may spend the runtime's bounded retry allowance before producing
-    // an interaction. The live probe is explicitly authorized for the full matrix,
-    // so its ceiling must not turn a recoverable retry into a budget failure.
-    const MAX_PHYSICAL_ATTEMPTS_PER_REQUEST: u32 = 6;
-    let budget = RunBudget::new(
-        NonZeroU32::new(
-            u32::try_from(routes.len())
-                .expect("route count fits in u32")
-                .saturating_mul(MAX_PHYSICAL_ATTEMPTS_PER_REQUEST),
-        ),
-        None,
-    );
+    // A retry consumes a real request. Keep paid probes within their declared route count.
+    let budget = RunBudget::new(NonZeroU32::new(u32::try_from(routes.len())?), None);
     let runtime = Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
         studio_home: Some(temp.path().join("home")),
         host: StudioHostKind::Test,

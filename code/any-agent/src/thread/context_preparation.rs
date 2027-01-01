@@ -197,6 +197,15 @@ pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
         Ok(())
     }
 
+    /// Measure a capacity repair before committing it. Model-aware hooks use
+    /// the provider projection. Custom hooks default to canonical record bytes.
+    fn recovery_input_bytes(&self, request: &ModelRequest) -> Result<usize, ThreadError> {
+        crate::thread::journal::encoded_json_bytes(&request.context.records)
+            .map_err(|_| ThreadError::InvalidContext)?
+            .try_into()
+            .map_err(|_| ThreadError::InvalidContext)
+    }
+
     /// Checks that the staged facts agree with the plan after applying the host's exclusions.
     fn validate_program_facts(
         &self,
@@ -224,6 +233,7 @@ pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
     ) -> impl Future<Output = ContextPreparation> + Send;
 }
 trait ErasedHook: Send + Sync + fmt::Debug {
+    fn recovery_input_bytes(&self, request: &ModelRequest) -> Result<usize, ThreadError>;
     fn consumed_input_extensions(
         &self,
         turn_id: &str,
@@ -249,6 +259,9 @@ trait ErasedHook: Send + Sync + fmt::Debug {
     ) -> futures::future::BoxFuture<'_, ContextPreparation>;
 }
 impl<T: ContextPreparationHook> ErasedHook for T {
+    fn recovery_input_bytes(&self, request: &ModelRequest) -> Result<usize, ThreadError> {
+        ContextPreparationHook::recovery_input_bytes(self, request)
+    }
     fn consumed_input_extensions(
         &self,
         turn_id: &str,
@@ -593,6 +606,7 @@ impl Owner {
                     mut excluded_tool_ids,
                 } => {
                     let compacted = has_compaction_candidate;
+                    let recovery_model = require_shorter.then(|| baseline.model.clone());
                     let replaces_context = replacement.is_some();
                     let mut final_plan = plan.clone();
                     let mut candidate = self.state.clone();
@@ -663,10 +677,10 @@ impl Owner {
                         } else {
                             super::facts::stage_facts(&mut candidate, facts)?;
                         }
-                        if require_shorter {
-                            let bytes = |context: &ContextSnapshot| {
-                                crate::thread::journal::encoded_json_bytes(&context.records)
-                                    .map_err(|_| ThreadError::InvalidContext)
+                        if let Some(mut request) = recovery_model {
+                            let mut bytes = |context: &ContextSnapshot| {
+                                request.context = context.clone();
+                                hook.0.recovery_input_bytes(&request)
                             };
                             if !compacted
                                 || bytes(&candidate.context)? >= bytes(&self.state.context)?

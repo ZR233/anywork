@@ -21,6 +21,7 @@ pub use compaction::{
     migrate_legacy_compaction,
 };
 mod codec;
+mod estimate;
 mod history;
 mod media;
 pub(crate) mod member;
@@ -45,9 +46,14 @@ pub struct ThreadModel {
     reasoning: Option<ReasoningConfig>,
     purpose: String,
     hosted_tools: Arc<[super::HostedTool]>,
+    sessions: SharedSessions,
 }
 
+// The context preparer and the session share a factory. A marker can only
+// borrow the connection that produced it, and never prolongs its lifetime.
+type SharedSessions = Arc<Mutex<BTreeMap<(String, String), std::sync::Weak<ModelSession>>>>;
 struct EncodedRequest {
+    bounds: estimate::Bounds,
     completion: crate::completion::CompletionRequest,
     tool_bindings: BTreeMap<String, codec::ToolBinding>,
 }
@@ -60,6 +66,7 @@ impl ThreadModel {
             reasoning,
             purpose: "turn".into(),
             hosted_tools: Vec::new().into(),
+            sessions: Default::default(),
         }
     }
     /// Selects receipt delivery in memory for an independent session or compaction call.
@@ -86,7 +93,8 @@ impl ThreadModel {
         frames: Option<&mut codec::FrameCache>,
     ) -> Result<EncodedRequest, ModelError> {
         self.validate_context_origin(&request.context)?;
-        let mut encoded = codec::request(request, &self.runtime, frames)?;
+        let mut bounds = estimate::Bounds::default();
+        let mut encoded = codec::request(request, &self.runtime, frames, &mut bounds)?;
         encoded.reasoning = self.reasoning.clone();
         encoded.service_tier = self.runtime.service_tier.clone();
         if self.runtime.endpoint().authorization.is_none() {
@@ -146,6 +154,7 @@ impl ThreadModel {
             .prepare_request(encoded)
             .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?;
         Ok(EncodedRequest {
+            bounds,
             completion: encoded,
             tool_bindings,
         })
@@ -161,7 +170,8 @@ impl Model for ThreadModel {
             reasoning: self.reasoning.clone(),
             purpose: self.purpose.clone(),
             hosted_tools: self.hosted_tools.clone(),
-            physical: ModelSession::default(),
+            sessions: self.sessions.clone(),
+            physical: Arc::default(),
             observed: Arc::new(Mutex::new(None)),
             prompt: super::ThreadPromptMetadata::default(),
             last_compaction_id: None,
@@ -176,7 +186,8 @@ struct ThreadModelSession {
     reasoning: Option<ReasoningConfig>,
     purpose: String,
     hosted_tools: Arc<[super::HostedTool]>,
-    physical: ModelSession,
+    sessions: SharedSessions,
+    physical: Arc<ModelSession>,
     observed: Arc<Mutex<Option<OpaquePayload>>>,
     prompt: super::ThreadPromptMetadata,
     last_compaction_id: Option<String>,
@@ -190,6 +201,7 @@ impl CoreModelSession for ThreadModelSession {
             reasoning: self.reasoning.clone(),
             purpose: self.purpose.clone(),
             hosted_tools: self.hosted_tools.clone(),
+            sessions: self.sessions.clone(),
         };
         let compaction_id = request.context.records.iter().rev().find_map(|record| {
             matches!(&record.source, pl_model_types::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
@@ -202,6 +214,7 @@ impl CoreModelSession for ThreadModelSession {
         let EncodedRequest {
             completion: encoded,
             tool_bindings: names,
+            ..
         } = configuration.encode_request(&request, Some(&mut frames))?;
         let observed = self
             .observed
@@ -219,10 +232,10 @@ impl CoreModelSession for ThreadModelSession {
                 .map_err(|_| failure(ModelFailureKind::Unavailable, AdapterError::Poisoned))? =
                 None;
         }
-        let estimate = crate::completion::estimate_text_input_tokens(&encoded);
+        let estimate = estimate::measure(&encoded, 0, None, &[]);
         if estimate
             .zip(self.runtime.context().context_window)
-            .is_some_and(|(tokens, window)| tokens >= window)
+            .is_some_and(|(estimate, window)| estimate.tokens >= window)
         {
             return Err(failure(
                 ModelFailureKind::ContextLimit,
@@ -303,7 +316,10 @@ impl CoreModelSession for ThreadModelSession {
         let observed = self.observed.clone();
         let marker = OpaquePayload::new("pl.model.continuation", 1, request.attempt_id.clone())
             .map_err(|error| failure(ModelFailureKind::InvalidResponse, error))?;
-        let invocation = ModelInvocationContext::new(self.physical.clone())
+        let owner = Arc::downgrade(&self.physical);
+        let key = (request.thread_id.clone(), request.attempt_id.clone());
+        let sessions = self.sessions.clone();
+        let invocation = ModelInvocationContext::new((*self.physical).clone())
             .with_trace_metadata(crate::completion::CompletionTraceContext {
                 session_id: request.thread_id.clone(),
                 turn_id: request.turn_id.clone(),
@@ -320,6 +336,13 @@ impl CoreModelSession for ThreadModelSession {
         let (capture, current) = super::current::CurrentInvocation::channel(&request.attempt_id);
         let invocation = invocation.with_current(current.clone());
         let work = async move {
+            {
+                let mut sessions = sessions
+                    .lock()
+                    .map_err(|_| failure(ModelFailureKind::Unavailable, AdapterError::Poisoned))?;
+                sessions.retain(|_, session| session.strong_count() > 0 && !session.ptr_eq(&owner));
+                sessions.insert(key, owner);
+            }
             *observed
                 .lock()
                 .map_err(|_| failure(ModelFailureKind::Unavailable, AdapterError::Poisoned))? =
@@ -365,10 +388,7 @@ impl CoreModelSession for ThreadModelSession {
             .with_usage_binding(usage_binding);
         self.frames = frames;
         Ok(match estimate {
-            Some(tokens) => call.with_input_estimate(pl_model_types::model::TokenEstimate {
-                tokens,
-                accuracy: pl_model_types::model::EstimateAccuracy::Approximate,
-            }),
+            Some(estimate) => call.with_input_estimate(estimate),
             None => call,
         })
     }

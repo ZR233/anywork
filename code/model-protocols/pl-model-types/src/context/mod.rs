@@ -16,6 +16,29 @@ pub use resource::{
     CancellationToken, ResourceAccess, ResourceReadError, ResourceReader, VerifiedSource,
 };
 
+#[derive(Default)]
+struct EncodedBytes(u64);
+
+impl std::io::Write for EncodedBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len() as u64);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Length of the compact JSON payload without allocating a temporary string or byte vector.
+pub fn encoded_json_bytes(
+    value: &(impl serde::Serialize + ?Sized),
+) -> Result<u64, serde_json::Error> {
+    let mut encoded = EncodedBytes::default();
+    serde_json::to_writer(&mut encoded, value)?;
+    Ok(encoded.0)
+}
+
 /// Stable identity of actual UTF-8 or binary content, without interpreting its format.
 pub fn content_hash(content: &[u8]) -> String {
     use sha2::Digest;

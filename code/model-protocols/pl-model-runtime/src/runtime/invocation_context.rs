@@ -20,6 +20,7 @@ pub(super) fn call_trace(port: &ModelCallPort) -> CompletionTraceContext {
 /// 只在当前调用内有效，不进入 canonical completion request。
 #[derive(Debug, Clone)]
 pub struct ModelInvocationContext {
+    pub(super) generation_base: u32,
     pub(super) session: ModelSession,
     pub(super) trace: Option<CompletionTraceContext>,
     pub(super) location_resolver: Option<Arc<dyn pl_model_wire::files::LocationResolver>>,
@@ -98,6 +99,7 @@ impl ModelInvocationContext {
     pub fn new(session: ModelSession) -> Self {
         Self {
             session,
+            generation_base: 0,
             purpose: InvocationPurpose::Completion,
             billing_purpose: "completion".into(),
             billing_prompt: None,
@@ -161,7 +163,26 @@ impl ModelInvocationContext {
             .provider_failure
             .as_ref()
             .map_or_else(|| error.to_string(), |failure| failure.message.clone());
-        let retry = decision.retry;
+        // Retry policies reset on a transport change. Stream generations and
+        // accounting remain monotonic across the whole logical request.
+        let previous = sender.latest();
+        let observed = previous.observation();
+        let retry = observed
+            .recovery
+            .as_ref()
+            .map_or(observed.generation, |s| s.retry)
+            .saturating_add(1);
+        let max_retries = if meta.fallback_transport.is_some()
+            || observed
+                .recovery
+                .as_ref()
+                .is_some_and(|s| s.fallback_transport.is_some())
+            || retry > MODEL_MAX_RETRIES
+        {
+            MODEL_MAX_RETRIES * 2 + 1
+        } else {
+            MODEL_MAX_RETRIES
+        };
         let decision = decision.encode()?;
         sender
             .charge_output(
@@ -175,7 +196,7 @@ impl ModelInvocationContext {
         let message = Arc::from(message);
         let staged = if preparation {
             sender.stage_preparation_recovery_with_meta(
-                MODEL_MAX_RETRIES,
+                max_retries,
                 retry,
                 message,
                 Some(decision),
@@ -184,7 +205,7 @@ impl ModelInvocationContext {
             )
         } else {
             sender.stage_recovery_with_meta(
-                MODEL_MAX_RETRIES,
+                max_retries,
                 retry,
                 message,
                 Some(decision),

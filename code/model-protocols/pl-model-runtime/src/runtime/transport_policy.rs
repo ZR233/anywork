@@ -5,8 +5,8 @@ use std::{
 };
 
 pub(crate) const RESPONSES_WEBSOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-pub(crate) const RESPONSES_WEBSOCKET_SEND_TIMEOUT: Duration = Duration::from_secs(15);
-pub(crate) const RESPONSES_WEBSOCKET_MAX_RETRIES: u32 = 1;
+pub(crate) const RESPONSES_WEBSOCKET_SEND_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const RESPONSES_WEBSOCKET_MAX_RETRIES: u32 = MODEL_MAX_RETRIES;
 pub(crate) const MODEL_MAX_RETRIES: u32 = 5;
 pub(crate) const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const FINITE_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);

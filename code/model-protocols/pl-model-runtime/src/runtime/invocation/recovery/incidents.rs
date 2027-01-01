@@ -31,9 +31,11 @@ impl Invocation<'_> {
                 && self.runtime.endpoint.chatgpt_subscription().is_none()
                 && self.runtime.supports_http_fallback()
             {
-                let activate = context
-                    .session
-                    .activate_responses_http_fallback(self.runtime.connection_fingerprint());
+                let activate = context.session.activate_responses_http_fallback(
+                    self.runtime.connection_fingerprint(),
+                    false,
+                    None,
+                );
                 let activated = activate.await;
                 if activated {
                     fallback_transport = Some(trace_label(ConnectionMode::Http).to_owned());

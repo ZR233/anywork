@@ -450,7 +450,7 @@ void main() {
           );
           expect(
             tester.widget<TextField>(timeoutField).decoration!.helperText,
-            'Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.',
+            'HTTP waits 120s for initial progress. WebSocket and subsequent updates allow 300s. A custom value applies to both.',
           );
           final save = find.byKey(const ValueKey('account-save'));
           if (input != null) {

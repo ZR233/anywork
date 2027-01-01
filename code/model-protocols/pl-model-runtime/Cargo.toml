@@ -25,7 +25,13 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-tokio-tungstenite = { workspace = true }
+codex-socket = { workspace = true }
+bytes = { workspace = true }
+hyper-util = { workspace = true, features = ["client-proxy", "client-proxy-system", "client-legacy", "http1"] }
+rustls.workspace = true
+hyper-rustls = { workspace = true }
+tower-service = { workspace = true }
+responses-frames = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
 

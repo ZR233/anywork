@@ -20,6 +20,8 @@ struct Observation {
 #[derive(Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpFacts {
+    #[serde(skip)]
+    reasoning_included: bool,
     sent_at_unix_ms: Option<u128>,
     last_boundary: &'static str,
     pub request_bytes: Option<usize>,
@@ -91,6 +93,7 @@ impl SseAttempt {
     pub(super) fn headers(&self, response: &Response, at: ErrorObservedAt) {
         self.diagnostics.response_headers(response.headers());
         let facts = &mut self.state().facts;
+        facts.reasoning_included = response.headers().contains_key("x-reasoning-included");
         facts.last_boundary = "headers";
         facts.headers_ms = Some(self.elapsed_ms(at.monotonic));
         facts.status = Some(response.status().as_u16());
@@ -154,6 +157,10 @@ impl SseAttempt {
     }
 
     /// Sanitized identifier from the response headers, available before the first SSE event.
+    pub fn reasoning_included(&self) -> bool {
+        self.state().facts.reasoning_included
+    }
+
     pub fn request_id(&self) -> Option<String> {
         self.state().facts.request_id.clone()
     }

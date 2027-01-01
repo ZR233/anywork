@@ -552,3 +552,223 @@ async fn switching_routes_reprojects_the_same_retained_user_media() {
         assert_eq!(request.contains("input_audio"), index == 1);
     }
 }
+
+#[tokio::test]
+async fn oversized_history_feeds_each_summary_forward_and_commits_only_the_last() {
+    for reject_last in [false, true] {
+        let fixture = FixtureServer::start(vec![
+            segment_step(
+                0,
+                Reply::Sse(responses_text("first summary", "segment1", "target")),
+            ),
+            segment_step(
+                1,
+                if reject_last {
+                    Reply::HttpError {
+                        status: 400,
+                        code: "invalid_request_error".into(),
+                        message: "rejected".into(),
+                    }
+                } else {
+                    Reply::Sse(responses_text("final summary", "segment2", "target"))
+                },
+            ),
+        ])
+        .await
+        .unwrap();
+        let target = small_window(&fixture);
+        let mut history = request();
+        history.tools = Default::default();
+        history.context.revision = 17;
+        history.context.records = [("old", "a"), ("recent", "b")]
+            .into_iter()
+            .map(|(id, padding)| ContextRecord {
+                turn_id: None,
+                content: vec![text(&format!("{id} {}", padding.repeat(2600)))],
+                ..user(id)
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let original = history.context.clone();
+        let result = target.compact(history.clone(), summary_options()).await;
+        assert_eq!(history.context, original);
+        if reject_last {
+            assert!(result.is_err());
+        } else {
+            let replacement = result.unwrap().replacement;
+            assert_eq!(replacement.expected_revision, 17);
+            assert_eq!(replacement.records.len(), 1);
+            assert_eq!(
+                replacement.records[0].content,
+                vec![text("summary\nfinal summary")]
+            );
+        }
+        let requests = fixture.finish().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let first = requests[0].body["input"].to_string();
+        let second = requests[1].body["input"].to_string();
+        assert!(first.contains("old aaa") && !first.contains("recent bbb"));
+        assert!(
+            second.contains("recent bbb")
+                && second.contains("first summary")
+                && !second.contains("old aaa")
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_summary_upload_splits_and_reserves_room_for_the_carried_summary() {
+    let fixture = FixtureServer::start(vec![
+        segment_step(
+            0,
+            Reply::HttpError {
+                status: 413,
+                code: "invalid_request_error".into(),
+                message: "upload too large".into(),
+            },
+        ),
+        segment_step(
+            1,
+            Reply::Sse(responses_text("first summary", "one", "target")),
+        ),
+        segment_step(
+            2,
+            Reply::Sse(responses_text("final summary", "two", "target")),
+        ),
+    ])
+    .await
+    .unwrap();
+    let mut history = request();
+    history.tools = Default::default();
+    history.context.records = ["first", "later"]
+        .into_iter()
+        .map(|id| ContextRecord {
+            turn_id: None,
+            content: vec![text(&format!("{id} {}", "data".repeat(375)))],
+            ..user(id)
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let result = small_window(&fixture)
+        .compact(history, summary_options())
+        .await
+        .unwrap();
+    assert_eq!(
+        result.replacement.records[0].content,
+        vec![text("summary\nfinal summary")]
+    );
+    let sent = fixture.finish().await.unwrap();
+    assert_eq!(sent.len(), 3);
+    let bodies: Vec<_> = sent
+        .iter()
+        .map(|request| request.body["input"].to_string())
+        .collect();
+    assert!(bodies[0].contains("first data") && bodies[0].contains("later data"));
+    assert!(bodies[1].contains("first data") && !bodies[1].contains("later data"));
+    assert!(
+        !bodies[2].contains("first data")
+            && bodies[2].contains("later data")
+            && bodies[2].contains("first summary")
+    );
+}
+
+fn segment_step(index: usize, reply: Reply) -> Step {
+    Step::prompt(Protocol::ResponsesHttp, "reduce\n\nsummarize", index, reply)
+}
+
+fn small_window(fixture: &FixtureServer) -> ThreadModel {
+    let mut info = model("target", ModelTransportProfile::responses_http());
+    info.spec.metadata.context_window = Some(1024);
+    info.spec.metadata.max_context_window = Some(1024);
+    let endpoint = openai::compatible_endpoint("fixture", fixture.base_url());
+    ThreadModel::new(new_with_account_id("target", endpoint, info).unwrap(), None)
+}
+
+fn summary_options() -> ThreadCompactionOptions {
+    ThreadCompactionOptions {
+        strategy: ThreadCompactionStrategy::TextSummary,
+        instructions: "reduce".into(),
+        requirement: "summarize".into(),
+        summary_prefix: "summary".into(),
+        max_output_tokens: Some(64),
+    }
+}
+
+#[tokio::test]
+async fn only_consumed_tool_results_can_be_shortened_in_a_summary_request() {
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(Protocol::ResponsesHttp, "start", 0, source_reply()),
+        segment_step(
+            1,
+            Reply::Sse(responses_text("first summary", "segment1", "target")),
+        ),
+        segment_step(
+            2,
+            Reply::Sse(responses_text("second summary", "segment2", "target")),
+        ),
+        segment_step(
+            3,
+            Reply::Sse(responses_text("final summary", "segment3", "target")),
+        ),
+    ])
+    .await
+    .unwrap();
+    let mut history = request();
+    let source = responses(&fixture, "source");
+    let first = run(&source, &history, "source").await;
+    let mut records = vec![first.clone()];
+    for (i, call) in first.tool_calls.iter().enumerate() {
+        records.push(ContextRecord {
+            source: ContextSource::ToolResult {
+                call_id: call.call_id.clone(),
+                tool_id: call.tool_id.clone(),
+            },
+            content: vec![text(&format!("HEAD{i}{}TAIL{i}", "内容".repeat(1700)))],
+            ..user(&format!("result{i}"))
+        });
+    }
+    let target = small_window(&fixture);
+    let mut unread = history.clone();
+    unread.context.records = records.clone().into();
+    let failure = target.compact(unread, summary_options()).await.unwrap_err();
+    assert_eq!(
+        failure.kind,
+        pl_model_types::model::ModelFailureKind::LocalCapacity
+    );
+    records.push(ContextRecord {
+        source: ContextSource::Assistant,
+        ..user("consumed")
+    });
+    history.context.records.extend(records);
+    let original = history.context.clone();
+    target
+        .compact(history.clone(), summary_options())
+        .await
+        .unwrap();
+    assert_eq!(history.context, original);
+    let sent = fixture.finish().await.unwrap();
+    let batch = &sent[2].body["input"];
+    let wire = batch.to_string();
+    assert!(!wire.contains("private-state"));
+    for i in 0..2 {
+        assert!(wire.contains(&format!("HEAD{i}")) && wire.contains(&format!("TAIL{i}")));
+    }
+    assert_eq!(wire.matches("omitted for compaction").count(), 2);
+    assert!(wire.contains("edit text"));
+    assert!(
+        batch
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["arguments"] == r#"{"q":1}"#)
+    );
+    assert_eq!(
+        batch
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "function_call_output")
+            .count(),
+        2
+    );
+}

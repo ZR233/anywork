@@ -43,7 +43,7 @@ pub struct ModelRuntime {
     pub(super) endpoint: ProtocolEndpoint,
     pub(super) response_idle_timeout: Option<Duration>,
     pub(super) http_client: reqwest::Client,
-    pub(super) subscription_upgrade_client: Option<reqwest::Client>,
+    pub(super) subscription_proxy: Option<Arc<hyper_util::client::proxy::matcher::Matcher>>,
     #[cfg(test)]
     pub(super) http_fixture_origin: Option<reqwest::Url>,
     #[cfg(test)]
@@ -172,15 +172,9 @@ impl ModelRuntime {
         let http_client = inference_http_client()
             .build()
             .map_err(|e| PureError::HttpError(e.to_string()))?;
-        let subscription_upgrade_client = endpoint
+        let subscription_proxy = endpoint
             .chatgpt_subscription()
-            .map(|_| {
-                inference_http_client()
-                    .http1_only()
-                    .build()
-                    .map_err(|e| PureError::HttpError(e.to_string()))
-            })
-            .transpose()?;
+            .map(|_| Arc::new(hyper_util::client::proxy::matcher::Matcher::from_system()));
 
         let mut context =
             model.resolve_context(None, crate::model::AutoCompactDefaultPolicy::Bundled);
@@ -197,7 +191,7 @@ impl ModelRuntime {
             account_id: account_id.clone(),
             endpoint,
             http_client,
-            subscription_upgrade_client,
+            subscription_proxy,
             response_idle_timeout,
             #[cfg(test)]
             http_fixture_origin: None,
@@ -450,9 +444,11 @@ mod proxy_tests {
                 let (_temp, runtime) = fixture_for(subscription);
                 // Exercise the actual clients retained by each binding, against a
                 // loopback origin. No subscription credential or public request is used.
-                for client in std::iter::once(&runtime.http_client)
-                    .chain(runtime.subscription_upgrade_client.iter())
+                if let Some(proxy) = &runtime.subscription_proxy {
+                    assert!(proxy.intercept(&url.parse().unwrap()).is_some());
+                }
                 {
+                    let client = &runtime.http_client;
                     let result = client
                         .get(&url)
                         .timeout(Duration::from_secs(5))
@@ -494,7 +490,6 @@ mod proxy_tests {
                 output = &mut child => output,
                 _ = origin.accept() => panic!("model client bypassed proxy"),
                 () = async {
-                    respond_once(&proxy).await;
                     respond_once(&proxy).await;
                     respond_once(&proxy).await;
                 } => child.await,

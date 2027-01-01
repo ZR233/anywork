@@ -49,6 +49,31 @@ impl ModelRuntime {
             .transpose()
             .map(Option::flatten)
     }
+    // A capacity rejection is rare. Only then rebuild the full upload for
+    // the shrink proof. Receipts, private frames and WS suffixes are not a
+    // measure of how much of the conversation the provider must receive.
+    pub(in crate::runtime) fn recovery_input_bytes(
+        &self,
+        request: &CompletionRequest,
+    ) -> Result<usize> {
+        if self.model().spec.binding.api() == crate::protocol::WireApi::Responses
+            && request.attachments.is_empty()
+        {
+            let (prepared, _) =
+                self.prepare_request_body(request.clone(), None, &InvocationPurpose::Completion)?;
+            if let Some(input) = prepared.request.body.get("input") {
+                return Ok(
+                    usize::try_from(pl_model_types::context::encoded_json_bytes(input)?)
+                        .unwrap_or(usize::MAX),
+                );
+            }
+        }
+        Ok(
+            usize::try_from(pl_model_types::context::encoded_json_bytes(&request.input)?)
+                .unwrap_or(usize::MAX),
+        )
+    }
+
     pub(in crate::runtime) fn prepare_request_body(
         &self,
         request: CompletionRequest,

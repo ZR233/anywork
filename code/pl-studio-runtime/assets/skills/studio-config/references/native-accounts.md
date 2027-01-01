@@ -119,9 +119,9 @@ same account, credential binding, model and protocol for direct replay. Both
 methods consume usage.
 
 Switching models alone makes no request. When the new model cannot replay an
-existing native checkpoint, the next send uses the target model to summarize
-the verified conversation history once. This sends the necessary original
-messages to the target provider and consumes additional usage. The original
+existing native checkpoint, the next send restores the verified public history
+for the target provider. Long histories may need multiple paid summaries on
+the new account. No inference is sent to the previous account. The original
 encrypted checkpoint stays local to its source. If the history cannot be
 verified, switch back to the original model or start a new conversation.
 
@@ -132,7 +132,7 @@ compaction thresholds.
 
 ### Response idle timeout
 
-Native streaming HTTP and Responses WebSocket requests allow 120 seconds from send to first meaningful progress (including HTTP headers), then 300 seconds between progress events. Keepalives do not count as progress.
+Native streaming HTTP allows 120 seconds for initial progress including headers. WebSocket send and initial progress each allow 300 seconds. Both transports allow 300 seconds between progress events. Keepalives do not count as progress.
 Add `response_idle_timeout_secs` inside an existing `[models.accounts.<id>]`
 table to override both intervals:
 

@@ -1,11 +1,10 @@
 import 'package:anywork/src/features/conversation/acp/state/acp_live_timeline.dart';
 import 'package:anywork/src/features/conversation/acp/state/acp_timeline_row.dart';
 import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
-import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
+  final run = (instance: BigInt.one, sequence: BigInt.one);
   final first = _group('first');
   const reply = AcpTimelineMessageRow(
     AcpTimelineAssistantMessage(id: 'reply', blocks: []),

@@ -24,7 +24,7 @@ list by hand. Responses accounts, including ChatGPT subscriptions, use the
 account-level `remote_compaction_policy`. See
 [Remote compaction policy](native-accounts.md#remote-compaction-policy).
 Any Native account can also override its LLM response idle timeout with
-`response_idle_timeout_secs` (`15..=3600`, defaults: first progress `120`, subsequent idle `300`). See
+`response_idle_timeout_secs` (`15..=3600`, HTTP initial progress `120`, WebSocket send and initial progress `300`, subsequent idle `300`). See
 [Response idle timeout](native-accounts.md#response-idle-timeout).
 
 账号按 `catalog.models."<型号>"` 保存显式字段，示例见[模型目录与账号补充资料](model-catalog.md#模型目录与账号补充资料)。只补价格或公开参考资料时省略 `manual`，

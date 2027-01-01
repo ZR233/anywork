@@ -774,35 +774,32 @@ async fn cancellation_during_handshake_releases_admission_and_close_reaps_the_ne
 }
 
 #[tokio::test]
-async fn two_websocket_failures_fall_back_to_responses_http_and_stay_there() {
-    let fixture = FixtureServer::start(vec![
-        Step::prompt(
-            Protocol::ResponsesWebSocket,
-            "fallback",
-            0,
-            Reply::WebSocketScript(vec![WebSocketAction::Disconnect]),
-        ),
-        Step::prompt(
-            Protocol::ResponsesWebSocket,
-            "fallback",
-            1,
-            Reply::WebSocketScript(vec![WebSocketAction::Disconnect]),
-        ),
+async fn exhausted_websocket_attempts_use_http_during_cooldown() {
+    let mut steps = (0..6)
+        .map(|index| {
+            Step::prompt(
+                Protocol::ResponsesWebSocket,
+                "fallback",
+                index,
+                Reply::WebSocketScript(vec![WebSocketAction::Disconnect]),
+            )
+        })
+        .collect::<Vec<_>>();
+    steps.extend([
         Step::prompt(
             Protocol::ResponsesHttp,
             "fallback",
-            2,
+            6,
             Reply::Sse(responses_text("HTTP recovered", "http-1", "recovery-model")),
         ),
         Step::prompt(
             Protocol::ResponsesHttp,
             "next",
-            3,
+            7,
             Reply::Sse(responses_text("still HTTP", "http-2", "recovery-model")),
         ),
-    ])
-    .await
-    .unwrap();
+    ]);
+    let fixture = FixtureServer::start(steps).await.unwrap();
     let runtime = runtime(&fixture);
     let session = ModelSession::default();
     let response = runtime
@@ -812,9 +809,9 @@ async fn two_websocket_failures_fall_back_to_responses_http_and_stay_there() {
         )
         .await
         .unwrap();
-    assert_eq!(response.orchestration.transport_attempts, 3);
+    assert_eq!(response.orchestration.transport_attempts, 7);
     assert_eq!(response.orchestration.http_fallbacks, 1);
-    assert_eq!(response.observation.failed.len(), 2);
+    assert_eq!(response.observation.failed.len(), 6);
     let next = runtime
         .complete(
             request("next"),
@@ -831,10 +828,10 @@ async fn two_websocket_failures_fall_back_to_responses_http_and_stay_there() {
             .iter()
             .map(|record| record.method.as_str())
             .collect::<Vec<_>>(),
-        ["WS", "WS", "POST", "POST"]
+        ["WS", "WS", "WS", "WS", "WS", "WS", "POST", "POST"]
     );
     assert!(records.iter().all(|record| record.path == "/v1/responses"));
-    assert_eq!(records[0].body["input"], records[2].body["input"]);
+    assert_eq!(records[0].body["input"], records[6].body["input"]);
 }
 
 #[tokio::test]
@@ -1385,10 +1382,6 @@ async fn websocket_affinity_matches_body_and_reconnects_when_scope_changes() {
         for _ in 0..2 {
             let (socket, _) = listener.accept().await.unwrap();
             let mut key = String::new();
-            #[expect(
-                clippy::result_large_err,
-                reason = "tungstenite fixes the handshake callback error type"
-            )]
             let mut ws =
                 tokio_tungstenite::accept_hdr_async(socket, |req: &Request, response: Response| {
                     key = req.headers()["session-id"].to_str().unwrap().to_owned();

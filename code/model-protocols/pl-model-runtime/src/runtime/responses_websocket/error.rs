@@ -1,3 +1,5 @@
+use codex_socket::tungstenite::protocol::CloseFrame;
+use codex_socket::tungstenite::{Error as TungsteniteError, error::ProtocolError};
 use pl_model_wire::provider_error::{
     ErrorObservedAt, ErrorPolicyBinding, ObservedRetry, ProviderErrorContext, RetryHint,
     request_id, transport_failure,
@@ -8,8 +10,6 @@ use pl_protocol::{
     RetryDisposition,
 };
 use serde_json::Value;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-use tokio_tungstenite::tungstenite::{Error as TungsteniteError, error::ProtocolError};
 
 pub(super) fn handshake_error(
     error: TungsteniteError,
@@ -44,10 +44,17 @@ pub(super) fn handshake_error(
             "Responses WebSocket handshake failed",
         )
     } else {
-        protocol_failure(
+        let mut failure = protocol_failure(
             ProviderFailureStage::Handshake,
             "invalid Responses WebSocket handshake",
-        )
+        );
+        if matches!(
+            error,
+            TungsteniteError::Protocol(ProtocolError::SecWebSocketAcceptKeyMismatch)
+        ) {
+            failure.context.recovery = ProviderRecovery::HttpFallback;
+        }
+        failure
     };
     failure.with_source(error).into()
 }

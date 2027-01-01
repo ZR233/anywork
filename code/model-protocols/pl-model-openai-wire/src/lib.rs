@@ -4,7 +4,7 @@ pub mod error;
 pub mod files;
 pub mod openai;
 
-pub use codec::{OPENAI_WIRE_CODEC, OpenAiWireCodec};
+pub use codec::{OPENAI_WIRE_CODEC, OpenAiWireCodec, order_routing_fields};
 pub use openai::{
     OpenAiRequestBody, build_request, sent_model_from_wire_body, sse, usage,
     validate_chatgpt_request,

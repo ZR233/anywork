@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_chrome.dart';
-import '../../timeline/live_status/live_status_header_spec.dart';
 import '../../timeline/state/timeline_display_models.dart';
 import '../../timeline/tools/items/acp/acp_tool_item.dart';
 import '../../timeline/tools/tool_item_adapter.dart';
@@ -184,12 +183,6 @@ class _SealedWorkHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final spec = LiveStatusHeaderSpec.forWorkGroup(
-      context,
-      state: DisplayBlockState.sealed,
-      executionPresent: false,
-      seconds: seconds,
-    );
     var failed = 0;
     var additions = 0;
     var deletions = 0;
@@ -203,12 +196,9 @@ class _SealedWorkHeader extends StatelessWidget {
       if (hasDiff) l10n.timelineDiffStatLabel(additions, deletions),
       if (failed > 0) l10n.acpProcessGroupFailedPill(failed),
     ];
-    return TimelineActivityRow(
-      label: spec.label,
-      labelColor: spec.labelColor,
-      icon: spec.icon,
-      iconColor: spec.iconColor,
-      indicatorStyle: spec.indicatorStyle,
+    return sealedWorkGroupHeader(
+      context,
+      seconds: seconds,
       expandable: expandable,
       expanded: expanded,
       trailing: semantics.isEmpty
@@ -230,9 +220,6 @@ class _SealedWorkHeader extends StatelessWidget {
               ],
             ),
       trailingSemantics: semantics.isEmpty ? null : semantics.join(' · '),
-      semanticsLabel: semantics.isEmpty
-          ? spec.semanticsLabel
-          : '${spec.semanticsLabel}，${semantics.join(' · ')}',
     );
   }
 }
