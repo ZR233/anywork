@@ -255,13 +255,6 @@ pub enum AcpObservationGap {
     Encoding,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AcpTextPerformance {
-    pub estimated_output_tokens: u64,
-    pub response_millis: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpUsageSnapshot {
@@ -275,14 +268,6 @@ pub struct AcpUsageSnapshot {
 pub struct AcpCostSnapshot {
     pub amount: f64,
     pub currency: String,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AcpTextPerformanceSnapshot {
-    pub estimated_output_tokens: u64,
-    pub response_millis: u64,
     pub updated_at: i64,
 }
 
@@ -313,10 +298,6 @@ pub struct AcpSessionInfoSnapshot {
     pub usage: Option<AcpUsageSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<AcpCostSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_performance: Option<AcpTextPerformanceSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_performance_run: Option<AcpRunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,7 +363,6 @@ pub struct AcpCompletedRun {
     pub result: Result<PromptResponse, AcpBusinessFailure>,
     pub summary: String,
     pub truncated: bool,
-    pub text_performance: Option<AcpTextPerformance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,16 +446,9 @@ pub enum AcpSessionEvent {
     },
     Update {
         update: SessionNotification,
-        text_performance: Option<AcpTextPerformance>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text_performance_run: Option<AcpRunId>,
     },
     EntryPage {
         changes: Vec<AcpEntryChange>,
-    },
-    TextPerformance {
-        performance: AcpTextPerformance,
-        run: AcpRunId,
     },
     Ready {
         response: NewSessionResponse,

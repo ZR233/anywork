@@ -12,18 +12,6 @@ use crate::ledger::terminal::{
     update_acp_generation_observation, write_cost_assessments,
 };
 
-/// ACP prompt 成功且有正文估算时的性能样本；估算与 prompt wall time 绑定。
-#[derive(Debug, Clone)]
-pub(crate) struct AcpEstimateSample {
-    pub(crate) account_id: String,
-    pub(crate) account_display_name: String,
-    /// ACP 选择的模型只是配置身份，不是已验证的实际调用模型。
-    pub(crate) model_id: Option<String>,
-    pub(crate) effort: Option<String>,
-    pub(crate) output_tokens: u64,
-    pub(crate) response_millis: u64,
-}
-
 /// 一个 ACP prompt 的终态事实；每个 prompt 只产生一条，包括无正文、失败与取消。
 #[derive(Debug, Clone)]
 pub(crate) struct AcpTerminalFact {
@@ -38,7 +26,6 @@ pub(crate) struct AcpTerminalFact {
     pub(crate) completed_at: i64,
     /// 版本化的归一化 Terminal JSON；其内容哈希成为账本里不变的 Terminal 身份。
     pub(crate) observation_json: String,
-    pub(crate) estimate: Option<AcpEstimateSample>,
 }
 
 impl AcpTerminalFact {
@@ -53,12 +40,6 @@ impl AcpTerminalFact {
                 && self.completed_at >= 0,
             "ACP terminal fact is missing identity or observation"
         );
-        if let Some(estimate) = &self.estimate {
-            ensure!(
-                !estimate.account_id.is_empty(),
-                "ACP text estimate is missing its account"
-            );
-        }
         Ok(())
     }
 
@@ -72,12 +53,6 @@ impl AcpTerminalFact {
             + self.run_id.as_ref().map_or(0, String::len)
             + self.record_id.len()
             + self.observation_json.len()
-            + self.estimate.as_ref().map_or(0, |estimate| {
-                estimate.account_id.len()
-                    + estimate.account_display_name.len()
-                    + estimate.model_id.as_ref().map_or(0, String::len)
-                    + estimate.effort.as_ref().map_or(0, String::len)
-            })
     }
 }
 
@@ -339,49 +314,10 @@ pub(super) async fn apply_terminal(
     write_cost_assessments(db, "acp", &fact.record_id, 0, &terminal.costs).await?;
     let acp_cost = Some(cost_material::AcpCostChange::Prompt {
         before: None,
-        after: Box::new(terminal.clone()),
+        after: Box::new(terminal),
     });
-    let Some(estimate) = fact.estimate.as_ref().filter(|_| !has_details) else {
-        return Ok(MaterialChanges {
-            agent_ledger: true,
-            costs: true,
-            acp_cost,
-            ..Default::default()
-        });
-    };
-    performance::record(
-        db,
-        "acp",
-        &performance::PerformanceSample {
-            thread_id: fact.thread_id.clone(),
-            call_id: fact.record_id.clone(),
-            purpose: Some(performance::ACP_TEXT_ESTIMATE.into()),
-            usage_status: any_agent::usage::UsageStatus::Partial,
-            first_output_source: crate::FirstOutputSource::Unobserved,
-            throughput_valid: true,
-            completed_at: fact.completed_at,
-            account_id: Some(estimate.account_id.clone()),
-            account_display_name: Some(estimate.account_display_name.clone()),
-            model_id: estimate.model_id.clone(),
-            sent_model: None,
-            reported_model: None,
-            effort: estimate.effort.clone(),
-            requested_service_tier: Some("notApplicable".into()),
-            output_tokens: opt_i64(estimate.output_tokens),
-            ttft_millis: None,
-            decode_millis: None,
-            response_millis: opt_i64(estimate.response_millis),
-            session_id: Some(fact.agent.session_id.clone()),
-            agent_id: Some(fact.agent.agent_id.clone()),
-            source: performance::SOURCE_ACP_TEXT_ESTIMATE,
-            evidence: performance::EVIDENCE_ESTIMATED,
-            unit: performance::UNIT_ACP_PROMPT,
-            call_count: None,
-        },
-    )
-    .await?;
     Ok(MaterialChanges {
-        performance: true,
+        agent_ledger: true,
         costs: true,
         acp_cost,
         ..Default::default()

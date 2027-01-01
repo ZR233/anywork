@@ -576,7 +576,6 @@ mod tests {
                 result: Ok(schema::PromptResponse::new(schema::StopReason::EndTurn)),
                 summary: String::new(),
                 truncated: false,
-                text_performance: None,
                 successful_prompt_window: None,
             }),
             host_instructions: None,
@@ -585,7 +584,6 @@ mod tests {
             auth_methods: Vec::new(),
             latest_usage: None,
             latest_cost: None,
-            latest_text_performance: None,
             completed_turns: 1,
             updated_at: None,
         }

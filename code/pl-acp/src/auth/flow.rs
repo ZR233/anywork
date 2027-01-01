@@ -198,7 +198,6 @@ impl Session<'_> {
             cwd: self.probe_cwd.to_owned(),
             intent: Open::New,
             cleanup: self.cleanup.clone(),
-            on_text_performance: None,
             statistics: None,
             expected_server_version: None,
             prepare: None,
@@ -315,7 +314,7 @@ impl Session<'_> {
             };
             while let Some(event) = observer.recv().await {
                 match event {
-                    Event::Update(update, _) => append(update),
+                    Event::Update(update) => append(update),
                     Event::Completed(completed) => {
                         return match completed.result {
                             Ok(response)

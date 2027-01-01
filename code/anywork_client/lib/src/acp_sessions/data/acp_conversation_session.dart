@@ -167,7 +167,6 @@ final class AcpConversationState {
     this.latestUsage,
     this.previousContextUsed,
     this.latestCost,
-    this.textPerformance,
     this.metricsLive = false,
     this.serverInfo,
     this.snapshotConfig = const [],
@@ -177,7 +176,6 @@ final class AcpConversationState {
     this.snapshotUpdatedAt,
     this.usageUpdatedAt,
     this.costUpdatedAt,
-    this.textPerformanceUpdatedAt,
     this.pendingPermissions = const [],
     this.hostInteractionAnswerPending = false,
   });
@@ -214,7 +212,6 @@ final class AcpConversationState {
   final AcpConversationUsage? latestUsage;
   final BigInt? previousContextUsed;
   final ({String amount, String currency})? latestCost;
-  final AcpTextPerformanceView? textPerformance;
 
   final bool metricsLive;
   final AcpServerInfoView? serverInfo;
@@ -228,7 +225,6 @@ final class AcpConversationState {
   final DateTime? snapshotUpdatedAt;
   final DateTime? usageUpdatedAt;
   final DateTime? costUpdatedAt;
-  final DateTime? textPerformanceUpdatedAt;
   final List<AcpPermissionEventView> pendingPermissions;
   final bool hostInteractionAnswerPending;
 
@@ -346,8 +342,6 @@ final class AcpConversationSession {
   bool _usageFromAccepted = false;
   BigInt? _previousContextUsed;
   ({String amount, String currency})? _latestCost;
-  AcpTextPerformanceView? _textPerformance;
-  AcpRunIdView? _textPerformanceRun;
   bool _metricsLive = false;
   AcpServerInfoView? _serverInfo;
   List<AcpConfigItemSnapshotView> _snapshotConfig = const [];
@@ -357,7 +351,6 @@ final class AcpConversationSession {
   DateTime? _snapshotUpdatedAt;
   DateTime? _usageUpdatedAt;
   DateTime? _costUpdatedAt;
-  DateTime? _textPerformanceUpdatedAt;
   List<AcpPermissionEventView> _permissions = const [];
 
   AcpConversationState get state => _source.value;
@@ -400,7 +393,6 @@ final class AcpConversationSession {
     latestUsage: _latestUsage,
     previousContextUsed: _previousContextUsed,
     latestCost: _latestCost,
-    textPerformance: _textPerformance,
     metricsLive: _metricsLive,
     serverInfo: _serverInfo,
     snapshotConfig: _snapshotConfig,
@@ -410,7 +402,6 @@ final class AcpConversationSession {
     snapshotUpdatedAt: _snapshotUpdatedAt,
     usageUpdatedAt: _usageUpdatedAt,
     costUpdatedAt: _costUpdatedAt,
-    textPerformanceUpdatedAt: _textPerformanceUpdatedAt,
     pendingPermissions: _permissions,
     hostInteractionAnswerPending: _hostInteractionAnswerId != null,
   );
@@ -543,19 +534,6 @@ final class AcpConversationSession {
         );
       }
     }
-    if (snapshot.textPerformance case final perf?) {
-      _textPerformance = (
-        estimatedOutputTokens: perf.estimatedOutputTokens,
-        responseMillis: perf.responseMillis,
-      );
-      _textPerformanceRun = snapshot.textPerformanceRun;
-      if (perf.updatedAt > 0) {
-        _textPerformanceUpdatedAt = DateTime.fromMillisecondsSinceEpoch(
-          perf.updatedAt * 1000,
-          isUtc: true,
-        );
-      }
-    }
     if (snapshot.serverInfo case final info?) {
       _serverInfo = info;
     }
@@ -662,21 +640,14 @@ final class AcpConversationSession {
           }
           break;
         }
-        // A completion already observed at the cut must not count twice.
-        if (run == _lastCompleted?.run) break;
         final previous = _lastCompleted?.run;
-        // An older completion cannot clear a newer pending send or roll back
-        // the completed run that qualifies the text estimate.
+        // An older completion cannot clear a newer pending send.
         if ((_activeRun != null && _activeRun != run) ||
             run == previous ||
-            _isStaleRun(run, previous) ||
-            _isStaleRun(run, _textPerformanceRun)) {
+            _isStaleRun(run, previous)) {
           break;
         }
         _lastCompleted = completed;
-        if (completed.textPerformance case final perf?) {
-          _useTextPerformance(perf, run);
-        }
         if (completed.result case AcpSuccessView<AcpPromptResponseView>(
           :final value,
         )) {
@@ -702,27 +673,8 @@ final class AcpConversationSession {
         _loseObservation();
       case AcpEntryPageEventView(:final changes):
         _applyEntryPage(changes);
-      case AcpTextPerformanceEventView(:final performance, :final run):
-        _applyTextPerformance(performance, run);
-      case AcpUpdateEventView(
-        :final update,
-        :final textPerformance,
-        :final textPerformanceRun,
-      ):
-        if (textPerformance != null) {
-          _applyTextPerformance(textPerformance, textPerformanceRun);
-        }
+      case AcpUpdateEventView(:final update):
         _applyControlUpdate(update.update);
-    }
-  }
-
-  void _applyTextPerformance(
-    AcpTextPerformanceView performance,
-    AcpRunIdView? run,
-  ) {
-    if (_useTextPerformance(performance, run)) {
-      _metricsLive =
-          !(_history == AcpConversationHistory.loadReplay && !_ready);
     }
   }
 
@@ -746,36 +698,6 @@ final class AcpConversationSession {
       run != _lastCompleted?.run &&
       !_isStaleRun(run, _lastCompleted?.run) &&
       !_isStaleRun(run, _activeRun);
-
-  bool _useTextPerformance(
-    AcpTextPerformanceView performance,
-    AcpRunIdView? run,
-  ) {
-    if (run != null) {
-      if (_isStaleRun(run, _textPerformanceRun) ||
-          _isStaleRun(run, _lastCompleted?.run) ||
-          _isStaleRun(run, _activeRun)) {
-        return false;
-      }
-      // A snapshot can already contain a later sample from this same run.
-      final previous = _textPerformance;
-      if (run == _textPerformanceRun &&
-          previous != null &&
-          (performance == previous ||
-              performance.responseMillis < previous.responseMillis ||
-              performance.estimatedOutputTokens <
-                  previous.estimatedOutputTokens)) {
-        return false;
-      }
-      _textPerformanceRun = run;
-    }
-
-    final now = DateTime.now().toUtc();
-    _textPerformance = performance;
-    _textPerformanceUpdatedAt = now;
-    _snapshotUpdatedAt = now;
-    return true;
-  }
 
   void _mode(AcpModeId id) {
     final modes = _modes;

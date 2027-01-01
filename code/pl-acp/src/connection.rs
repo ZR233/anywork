@@ -431,7 +431,7 @@ mod tests {
                     assert_eq!(request.session_id.to_string(), expected);
                     return id;
                 }
-                session::Event::Update(update, _) => {
+                session::Event::Update(update) => {
                     assert_eq!(update.session_id.to_string(), expected)
                 }
                 session::Event::EntryPage { changes } => {
@@ -594,7 +594,6 @@ mod tests {
                     cwd: cwd.into(),
                     intent: session::Open::New,
                     cleanup: CleanupBudget::new(Duration::from_secs(2)),
-                    on_text_performance: None,
                     statistics: None,
                     expected_server_version: None,
                     prepare: None,
@@ -662,18 +661,14 @@ mod tests {
                         ))),
                     ))
                     .unwrap();
-                loop {
-                    match updates_b.recv().await {
-                        Some(session::Event::TextPerformance(sample)) => assert_eq!(sample.run, run_b),
-                        Some(session::Event::EntryPage { changes }) => {
-                            let [session::EntryChange::Message { index: 1, part: 0, kind: session::EntryKind::Text, client_input_id: None, chunks }] = changes.as_slice() else {
-                                panic!("expected the existing assistant entry")
-                            };
-                            assert!(matches!(&chunks[0].content, ContentBlock::Text(text) if text.text.len() == 3 * 1024 * 1024));
-                            break;
-                        }
-                        other => panic!("expected a business update: {other:?}"),
+                match updates_b.recv().await {
+                    Some(session::Event::EntryPage { changes }) => {
+                        let [session::EntryChange::Message { index: 1, part: 0, kind: session::EntryKind::Text, client_input_id: None, chunks }] = changes.as_slice() else {
+                            panic!("expected the existing assistant entry")
+                        };
+                        assert!(matches!(&chunks[0].content, ContentBlock::Text(text) if text.text.len() == 3 * 1024 * 1024));
                     }
+                    other => panic!("expected a business update: {other:?}"),
                 }
             }
             // Duplicate restore cannot attach a second active state to the same remote identity.
@@ -681,7 +676,6 @@ mod tests {
                 cwd: "/b".into(),
                 intent: session::Open::Load("/b".into()),
                 cleanup: CleanupBudget::new(Duration::from_secs(2)),
-                on_text_performance: None,
                 statistics: None,
                 expected_server_version: None,
                 prepare: None,
@@ -872,7 +866,6 @@ mod tests {
                 cwd: cwd.into(),
                 intent: session::Open::New,
                 cleanup: CleanupBudget::new(Duration::from_secs(1)),
-                on_text_performance: None,
                 statistics: None,
                 expected_server_version: None,
                 prepare: None,

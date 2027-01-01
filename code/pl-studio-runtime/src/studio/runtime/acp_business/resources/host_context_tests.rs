@@ -97,7 +97,6 @@ async fn unwritten_sdk_prompt_cannot_replace_confirmed_sidebar_or_create_initial
                         })
                     })
                 })),
-                on_text_performance: None,
                 statistics: None,
             });
             let driver = tokio::spawn(driver.run(connection.clone()));

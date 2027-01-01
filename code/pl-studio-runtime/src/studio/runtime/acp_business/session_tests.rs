@@ -3728,7 +3728,6 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                 AcpSessionEvent::Initialized { .. }
                 | AcpSessionEvent::Ready { .. }
                 | AcpSessionEvent::EntryPage { .. }
-                | AcpSessionEvent::TextPerformance { .. }
                 | AcpSessionEvent::WorkflowStateUpdated { .. }
                 | AcpSessionEvent::ActivityUpdated { .. }
                 | AcpSessionEvent::ActiveSkillsUpdated { .. }

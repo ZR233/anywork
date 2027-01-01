@@ -125,3 +125,27 @@ pub(super) fn receipt_event(
         )?,
     })
 }
+
+/// 还原旧版本已归档的 ACP 性能列。现行终态写入不再产生这些值。
+#[cfg(test)]
+pub(crate) async fn seed_legacy_acp_sample(store: &CallsStore, id: &str) -> Result<()> {
+    let result = store
+        .writer
+        .db
+        .execute_raw(statement(
+            "UPDATE api_call_ledger SET perf_completed_at=recorded_at,
+            perf_account_id=json_extract(observation_json, '$.accountId'),
+            perf_model_id=json_extract(observation_json, '$.configuredModel'),
+            perf_output_tokens=json_extract(observation_json, '$.usage.outputTokens'),
+            perf_response_millis=json_extract(observation_json, '$.timing.responseMillis'),
+            perf_purpose='acpTextEstimate', perf_usage_status='partial',
+            perf_first_output_source='unobserved', perf_throughput_valid=1,
+            perf_requested_service_tier='notApplicable', perf_source='acpTextEstimate',
+            perf_evidence='estimated', perf_unit='acpPrompt'
+         WHERE kind='acp' AND inference_id=?",
+            vec![id.into()],
+        ))
+        .await?;
+    assert_eq!(result.rows_affected(), 1);
+    Ok(())
+}

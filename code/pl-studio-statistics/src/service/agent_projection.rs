@@ -64,6 +64,7 @@ struct Committed {
     admission_gaps: Vec<AdmissionGapSummary>,
     cost: CostSummary,
     last_completed: Option<CompletedStatistics>,
+    latest_acp_generation: Option<CompletedStatistics>,
     completed_run: Option<CompletedRun>,
 }
 
@@ -242,6 +243,7 @@ impl AgentSlot {
             active: self.live.active().cloned(),
             context: self.context.map(ContextState::snapshot),
             last_completed: self.committed.last_completed.clone(),
+            latest_acp_generation: self.committed.latest_acp_generation.clone(),
             totals: self.committed.totals,
             costs: self.committed.cost.clone(),
             health: StatisticsHealth {
@@ -634,6 +636,7 @@ impl AgentProjection {
                 run_id: latest.observation.correlation.run_id.clone()?,
             })
         });
+        slot.committed.latest_acp_generation = material.latest_acp_generation.clone();
         slot.committed.last_completed = material
             .completed
             .as_ref()
@@ -797,6 +800,7 @@ impl AgentProjection {
                 && published.active == snapshot.active
                 && published.context == snapshot.context
                 && published.last_completed == snapshot.last_completed
+                && published.latest_acp_generation == snapshot.latest_acp_generation
                 && published.totals == snapshot.totals
                 && published.costs == snapshot.costs
                 && published.health == snapshot.health
@@ -959,6 +963,7 @@ pub(super) fn cold_snapshot(
         updated_at: now,
         active: None,
         context: None,
+        latest_acp_generation: material.latest_acp_generation.clone(),
         last_completed: material
             .completed
             .as_ref()

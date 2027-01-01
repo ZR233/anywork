@@ -19,7 +19,7 @@ use super::{
 use crate::studio::runtime::state_cell::StateCell;
 use crate::{StudioError, StudioErrorCode, StudioResult};
 
-/// `TokenSpeed` 的来源：live rate 优先，其次最近终态；两者都不可用时为未知。
+/// `TokenSpeed` 的来源：原生实时速度、最近完成的生成或调用、未知。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TokenSpeedSource {
@@ -38,8 +38,7 @@ pub struct TokenSpeed {
 }
 
 impl TokenSpeed {
-    /// 从权威快照做纯投影：live rate 存在即用；否则回退最近终态；两者都没有
-    /// 可用速率时为未知（不伪造 `0`）。
+    /// 原生调用优先取实时速度，ACP 取最近完成的实测生成。没有有效速度时返回未知。
     pub fn from_snapshot(snapshot: &AgentStatisticsSnapshot) -> Self {
         if let Some(rate) = snapshot
             .active
@@ -52,7 +51,14 @@ impl TokenSpeed {
                 evidence: Some(rate.evidence),
             };
         }
-        let completed = snapshot.last_completed.as_ref();
+        // ACP 生成可以先于整轮终态提交。旧的正文估算仅供历史查询。
+        let completed = snapshot.latest_acp_generation.as_ref().or_else(|| {
+            snapshot.last_completed.as_ref().filter(|sample| {
+                sample.unit == pl_studio_statistics::ObservationUnit::ApiAttempt
+                    || (sample.source == pl_studio_statistics::Source::AgYLog
+                        && sample.evidence == Evidence::Measured)
+            })
+        });
         if let Some(speed) = completed.and_then(|completed| completed.tokens_per_second) {
             return Self {
                 tokens_per_second: Some(speed),
@@ -567,6 +573,22 @@ mod tests {
             other => panic!("unexpected frame: {other:?}"),
         }
         assert!(obs.next().await.expect("after deleted").is_none());
+    }
+
+    #[test]
+    fn historical_acp_estimates_never_become_the_status_bar_speed() {
+        let mut current = snapshot("epoch-1", 1);
+        for source in [Source::AcpProtocol, Source::AcpTextEstimate] {
+            current.last_completed = Some(CompletedStatistics {
+                source,
+                unit: ObservationUnit::AcpPrompt,
+                ..completed(Some(8.0), Evidence::Estimated)
+            });
+            assert_eq!(
+                TokenSpeed::from_snapshot(&current).source,
+                TokenSpeedSource::Unavailable
+            );
+        }
     }
 
     #[test]

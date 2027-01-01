@@ -337,8 +337,9 @@ class _AcpThroughputConnector extends ConsumerWidget {
             ),
           );
     return AcpThroughputReadoutView(
-      tokensPerSecond: speed?.tokensPerSecond,
-      estimated: speed?.evidence == StatisticsEvidence.estimated,
+      tokensPerSecond: speed?.evidence == StatisticsEvidence.measured
+          ? speed?.tokensPerSecond
+          : null,
       triggerKey: ValueKey(AcpViewKeyValues.throughput(threadId)),
     );
   }

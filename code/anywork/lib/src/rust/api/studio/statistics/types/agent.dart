@@ -210,6 +210,7 @@ class BridgeAgentStatisticsSnapshot {
   final BridgeActiveStatistics? active;
   final BridgeContextStatistics? context;
   final BridgeCompletedStatistics? lastCompleted;
+  final BridgeCompletedStatistics? latestAcpGeneration;
   final BridgeAgentUsageTotals totals;
   final BridgeCostSummary costs;
   final BridgeStatisticsHealth health;
@@ -223,6 +224,7 @@ class BridgeAgentStatisticsSnapshot {
     this.active,
     this.context,
     this.lastCompleted,
+    this.latestAcpGeneration,
     required this.totals,
     required this.costs,
     required this.health,
@@ -238,6 +240,7 @@ class BridgeAgentStatisticsSnapshot {
       active.hashCode ^
       context.hashCode ^
       lastCompleted.hashCode ^
+      latestAcpGeneration.hashCode ^
       totals.hashCode ^
       costs.hashCode ^
       health.hashCode;
@@ -255,6 +258,7 @@ class BridgeAgentStatisticsSnapshot {
           active == other.active &&
           context == other.context &&
           lastCompleted == other.lastCompleted &&
+          latestAcpGeneration == other.latestAcpGeneration &&
           totals == other.totals &&
           costs == other.costs &&
           health == other.health;

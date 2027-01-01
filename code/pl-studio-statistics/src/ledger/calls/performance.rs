@@ -1,12 +1,12 @@
 //! Convert admitted Native records into the Statistics ledger's performance inputs.
 use super::*;
-#[cfg(test)]
-use crate::ledger::performance::SOURCE_LEGACY_UNKNOWN;
 pub(crate) use crate::ledger::performance::{ACP_TEXT_ESTIMATE, PERFORMANCE_SAMPLE_LIMIT};
+#[cfg(test)]
+use crate::ledger::performance::{EVIDENCE_ESTIMATED, SOURCE_LEGACY_UNKNOWN, UNIT_ACP_PROMPT};
 pub(super) use crate::ledger::performance::{
-    EVIDENCE_ESTIMATED, EVIDENCE_MEASURED, EVIDENCE_UNKNOWN, PerformanceSample,
-    SOURCE_ACP_TEXT_ESTIMATE, SOURCE_AGY_LOG, SOURCE_NATIVE_API, UNIT_ACP_GENERATION,
-    UNIT_ACP_PROMPT, UNIT_API_ATTEMPT, UNIT_UNKNOWN, read_history, read_summary, record,
+    EVIDENCE_MEASURED, EVIDENCE_UNKNOWN, PerformanceSample, SOURCE_ACP_TEXT_ESTIMATE,
+    SOURCE_AGY_LOG, SOURCE_NATIVE_API, UNIT_ACP_GENERATION, UNIT_API_ATTEMPT, UNIT_UNKNOWN,
+    read_history, read_summary, record,
 };
 
 /// 从轻量日志记录构造性能样本；旧统计口径的记录只保留为原始调用日志。

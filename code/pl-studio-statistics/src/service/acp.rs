@@ -1,23 +1,21 @@
 //! ACP 输入事实 → 存储层 writer mutation。
 //!
 //! 这里只做身份绑定与字段搬运：不解释 ACP 协议、不重新估算 token、不判断价格。
-//! `Terminal` 落账本（含可选正文估算样本），`AcpGeneration` 落一条已归属的生成明细，
+//! `Terminal` 落账本，`AcpGeneration` 落一条已归属的生成明细，
 //! `AcpCost` 的 baseline/增量判定由持久化状态在唯一 writer 内完成，这里只交付
 //! "远端会话是否为本次新建"的事实。
 
 use crate::{
-    AcpCostObservation, AcpGeneration, ObservationUnit, Outcome, StatisticsAdmissionError,
+    AcpCostObservation, AcpGeneration, ObservationUnit, StatisticsAdmissionError,
     TerminalObservation, acp_generation_record_id,
 };
 
-use crate::ledger::calls::{
-    AcpCostFact, AcpEstimateSample, AcpGenerationFact, AcpGenerationSample, AcpTerminalFact,
-};
+use crate::ledger::calls::{AcpCostFact, AcpGenerationFact, AcpGenerationSample, AcpTerminalFact};
 
 use super::{native::call_agent_key, sink::Lease};
 
 /// 归一化 ACP 终态 → 账本事实；`observation_json` 是版本化 serde 的归一化 Terminal，
-/// `inference_id` 使用 `record_id`，成功且有正文估算时附带性能样本。
+/// `inference_id` 使用 `record_id`，不产生性能样本。
 pub(super) fn terminal_fact(
     lease: &Lease,
     observation: &TerminalObservation,
@@ -32,26 +30,6 @@ pub(super) fn terminal_fact(
         serde_json::to_string(observation).map_err(|_| StatisticsAdmissionError::Invalid {
             reason: "terminal observation could not be serialized",
         })?;
-    let estimate = match (
-        observation.outcome,
-        &observation.account_id,
-        observation.usage.output_tokens,
-        observation.timing.response_millis,
-    ) {
-        (Outcome::Succeeded, Some(account_id), Some(output_tokens), Some(response_millis))
-            if !account_id.is_empty() =>
-        {
-            Some(AcpEstimateSample {
-                account_id: account_id.clone(),
-                account_display_name: observation.account_name.clone().unwrap_or_default(),
-                model_id: observation.configured_model.clone(),
-                effort: observation.effort.clone(),
-                output_tokens,
-                response_millis,
-            })
-        }
-        _ => None,
-    };
     Ok(AcpTerminalFact {
         agent: call_agent_key(&lease.execution().agent)?,
         instance_id: lease.execution().instance_id.clone(),
@@ -61,7 +39,6 @@ pub(super) fn terminal_fact(
         record_id: observation.record_id.clone(),
         completed_at: observation.completed_at,
         observation_json,
-        estimate,
     })
 }
 

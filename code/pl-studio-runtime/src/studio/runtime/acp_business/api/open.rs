@@ -905,7 +905,6 @@ impl AcpBusinessOwner {
                 intent,
                 prepare: Some(prepare),
                 expected_server_version,
-                on_text_performance: None,
                 statistics,
                 cleanup: pl_acp::auth::CleanupBudget::new(std::time::Duration::from_secs(5)),
             })

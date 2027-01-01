@@ -1170,12 +1170,13 @@ async fn statistics_reads_do_not_wait_for_the_jsonl_lease() -> Result<()> {
 }
 
 #[tokio::test]
-async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Result<()> {
+async fn acp_prompt_creates_no_sample_and_legacy_estimates_stay_out_of_native_summary() -> Result<()>
+{
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("calls.sqlite");
     let store = CallsStore::open(&path).await?;
     let mut progress = store.subscribe_materials();
-    // 同一 prompt 的终态（含正文估算）重放两次：只允许一条账本终态与一个估算样本。
+    // 同一 prompt 的终态（含正文估算）重放两次：只允许一条账本终态，不再写入性能样本。
     let terminal = AcpTerminalFact {
         agent: CallAgentKey::new("session-1", "agent-1")?,
         instance_id: "instance-1".into(),
@@ -1190,14 +1191,6 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
             50,
             2_000,
         ),
-        estimate: Some(AcpEstimateSample {
-            account_id: "agy".into(),
-            account_display_name: "Agy".into(),
-            model_id: Some("gemini".into()),
-            effort: None,
-            output_tokens: 50,
-            response_millis: 2_000,
-        }),
     };
     for _ in 0..2 {
         store.admit_acp_terminal(terminal.clone())?;
@@ -1223,6 +1216,14 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     );
     assert_eq!(ledger[0].try_get::<String>("", "session_id")?, "session-1");
     assert_eq!(ledger[0].try_get::<String>("", "agent_id")?, "agent-1");
+    assert!(
+        reopened
+            .read_performance_statistics()
+            .await?
+            .history
+            .is_empty()
+    );
+    super::test_support::seed_legacy_acp_sample(&reopened, "acp:generation:1").await?;
     let statistics = reopened.read_performance_statistics().await?;
     let history = statistics.history;
     assert_eq!(history.len(), 1);

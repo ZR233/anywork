@@ -238,12 +238,6 @@ fn prompt_response(v: s::PromptResponse) -> R<BridgeAcpPromptResponse> {
         meta: json::opt_meta(v.meta)?,
     })
 }
-fn text_performance(v: p::AcpTextPerformance) -> BridgeAcpTextPerformance {
-    BridgeAcpTextPerformance {
-        estimated_output_tokens: v.estimated_output_tokens,
-        response_millis: v.response_millis,
-    }
-}
 pub(super) fn server_info(v: p::AcpServerInfoSnapshot) -> BridgeAcpServerInfoSnapshot {
     BridgeAcpServerInfoSnapshot {
         name: v.name,
@@ -263,14 +257,6 @@ fn info_snapshot(v: p::AcpSessionInfoSnapshot) -> BridgeAcpSessionInfoSnapshot {
             currency: c.currency,
             updated_at: c.updated_at,
         }),
-        text_performance: v
-            .text_performance
-            .map(|p| BridgeAcpTextPerformanceSnapshot {
-                estimated_output_tokens: p.estimated_output_tokens,
-                response_millis: p.response_millis,
-                updated_at: p.updated_at,
-            }),
-        text_performance_run: v.text_performance_run.map(Into::into),
         last_stop_reason: v.last_stop_reason,
         server_info: v.server_info.map(server_info),
         active_config: v
@@ -307,7 +293,6 @@ fn completed(v: p::AcpCompletedRun) -> R<BridgeAcpCompletedRun> {
         },
         summary: v.summary,
         truncated: v.truncated,
-        text_performance: v.text_performance.map(text_performance),
     })
 }
 pub(crate) fn list(v: s::ListSessionsResponse) -> R<BridgeAcpListResponse> {
@@ -496,24 +481,12 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                     },
                     server_info: info.map(server_info),
                 },
-                p::AcpSessionEvent::Update {
-                    update,
-                    text_performance: performance,
-                    text_performance_run,
-                } => BridgeAcpSessionEvent::Update {
+                p::AcpSessionEvent::Update { update } => BridgeAcpSessionEvent::Update {
                     update: notification::notification(update)?,
-                    text_performance: performance.map(text_performance),
-                    text_performance_run: text_performance_run.map(Into::into),
                 },
                 p::AcpSessionEvent::EntryPage { changes } => BridgeAcpSessionEvent::EntryPage {
                     changes: many(changes, entry_change)?,
                 },
-                p::AcpSessionEvent::TextPerformance { performance, run } => {
-                    BridgeAcpSessionEvent::TextPerformance {
-                        performance: text_performance(performance),
-                        run: run.into(),
-                    }
-                }
                 p::AcpSessionEvent::Ready { response: v } => BridgeAcpSessionEvent::Ready {
                     response: BridgeAcpNewSessionResponse {
                         session_id: BridgeAcpRemoteSessionId {

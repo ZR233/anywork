@@ -40,6 +40,8 @@ pub struct AgentStatisticsSnapshot {
     pub active: Option<ActiveStatistics>,
     pub context: Option<ContextStatistics>,
     pub last_completed: Option<CompletedStatistics>,
+    /// 最近具有实测用量与耗时的 ACP 生成。所属轮次可以仍在进行。
+    pub latest_acp_generation: Option<CompletedStatistics>,
     pub totals: AgentUsageTotals,
     pub costs: CostSummary,
     pub health: StatisticsHealth,
@@ -57,6 +59,7 @@ impl AgentStatisticsSnapshot {
             active: None,
             context: None,
             last_completed: None,
+            latest_acp_generation: None,
             totals: AgentUsageTotals::default(),
             costs: CostSummary::default(),
             health: StatisticsHealth::default(),

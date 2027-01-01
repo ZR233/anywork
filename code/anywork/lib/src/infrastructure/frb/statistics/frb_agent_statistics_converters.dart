@@ -59,6 +59,9 @@ AgentStatisticsSnapshot agentSnapshotFromFrb(
   lastCompleted: value.lastCompleted == null
       ? null
       : completedStatisticsFromFrb(value.lastCompleted!),
+  latestAcpGeneration: value.latestAcpGeneration == null
+      ? null
+      : completedStatisticsFromFrb(value.latestAcpGeneration!),
   totals: usageTotalsFromFrb(value.totals),
   costs: costSummaryFromFrb(value.costs),
   health: healthFromFrb(value.health),

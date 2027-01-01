@@ -146,7 +146,6 @@ mod tests {
                     cleanup: pl_acp::auth::CleanupBudget::new(std::time::Duration::from_secs(2)),
                     expected_server_version: None,
                     prepare: None,
-                    on_text_performance: None,
                     statistics: None,
                 })
                 .await
@@ -324,7 +323,6 @@ mod tests {
             result: Ok(schema::PromptResponse::new(schema::StopReason::EndTurn)),
             summary: format!("terminal {sequence}"),
             truncated: false,
-            text_performance: None,
             successful_prompt_window: None,
         };
         let writer_error =

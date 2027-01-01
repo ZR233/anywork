@@ -164,18 +164,9 @@ impl AcpSessionObservation {
                         .unwrap_or_else(|| projection::failure(error));
                     AcpSessionEvent::Failed { error }
                 }
-                Some(Event::Update(update, performance)) => AcpSessionEvent::Update {
-                    update,
-                    text_performance: performance
-                        .map(|sample| projection::text_performance(sample.performance)),
-                    text_performance_run: performance.map(|sample| projection::run(sample.run)),
-                },
+                Some(Event::Update(update)) => AcpSessionEvent::Update { update },
                 Some(Event::EntryPage { changes }) => AcpSessionEvent::EntryPage {
                     changes: changes.into_iter().map(projection::entry_change).collect(),
-                },
-                Some(Event::TextPerformance(sample)) => AcpSessionEvent::TextPerformance {
-                    performance: projection::text_performance(sample.performance),
-                    run: projection::run(sample.run),
                 },
                 Some(Event::Permission {
                     id,

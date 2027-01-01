@@ -643,31 +643,11 @@ void main() {
             ),
             meta: meta,
           ),
-          textPerformance: b.BridgeAcpTextPerformance(
-            estimatedOutputTokens: BigInt.from(7),
-            responseMillis: BigInt.from(123),
-          ),
-          textPerformanceRun: run,
         ),
       ) as AcpUpdateEventView;
       expect(update.update.sessionId.value, 'remote');
       expect(update.update.update, isA<AcpSessionInfoUpdateView>());
       expectMeta(update.update.meta);
-      expect(update.textPerformance!.estimatedOutputTokens, 7);
-      expect(update.textPerformance!.responseMillis, 123);
-      expect(update.textPerformanceRun!.instance, run.instance);
-      final performance = event(
-        b.BridgeAcpSessionEvent.textPerformance(
-          performance: b.BridgeAcpTextPerformance(
-            estimatedOutputTokens: BigInt.from(11),
-            responseMillis: BigInt.from(456),
-          ),
-          run: run,
-        ),
-      ) as AcpTextPerformanceEventView;
-      expect(performance.performance.estimatedOutputTokens, 11);
-      expect(performance.performance.responseMillis, 456);
-      expect(performance.run.sequence, run.sequence);
       final page = event(
         b.BridgeAcpSessionEvent.entryPage(
           changes: [
@@ -1135,11 +1115,6 @@ void main() {
         currency: 'USD',
         updatedAt: PlatformInt64Util.from(1700000012),
       ),
-      textPerformance: b.BridgeAcpTextPerformanceSnapshot(
-        estimatedOutputTokens: BigInt.from(320),
-        responseMillis: BigInt.from(4000),
-        updatedAt: PlatformInt64Util.from(1700000015),
-      ),
       lastStopReason: 'end_turn',
       serverInfo: const b.BridgeAcpServerInfoSnapshot(
         name: 'codex-acp',
@@ -1180,9 +1155,6 @@ void main() {
     expect(info.cost!.amount, '0.42');
     expect(info.cost!.currency, 'USD');
     expect(info.cost!.updatedAt, 1700000012);
-    expect(info.textPerformance!.estimatedOutputTokens, 320);
-    expect(info.textPerformance!.responseMillis, 4000);
-    expect(info.textPerformance!.updatedAt, 1700000015);
     expect(info.lastStopReason, 'end_turn');
     expect(info.serverInfo!.name, 'codex-acp');
     expect(info.serverInfo!.version, '0.9.4');

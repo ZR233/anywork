@@ -7,7 +7,7 @@ pub(super) enum CallMutation {
     Records(Vec<PreparedRecord>),
     Billing(Box<PreparedRecord>),
     Native(Box<native::NativeCall>),
-    /// 一个 ACP prompt 的终态（含可选正文估算样本）。
+    /// 一次 ACP 请求的终态，实测生成单独入队。
     AcpTerminal(Box<acp::AcpTerminalFact>),
     /// 一条已归属的 AGY 生成明细；可以先于所属 prompt 终态入队。
     AcpGeneration(Box<acp::AcpGenerationFact>),

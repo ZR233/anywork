@@ -342,7 +342,6 @@ async fn fresh_session_generations_reach_the_subscription_with_measured_latency(
                                 finished_at,
                                 text: round.text,
                             }),
-                            text_performance: None,
                             usage: None,
                             cost: None,
                         },

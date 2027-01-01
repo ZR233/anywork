@@ -128,7 +128,6 @@ async fn exercise(scenario: Scenario, reject_a_close: bool) {
             cwd: cwd.into(),
             intent: session::Open::New,
             cleanup: cleanup(),
-            on_text_performance: None,
             statistics: None,
             expected_server_version: None,
             prepare: None,

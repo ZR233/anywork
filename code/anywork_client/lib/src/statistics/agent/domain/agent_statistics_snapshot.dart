@@ -28,6 +28,7 @@ final class AgentStatisticsSnapshot {
     this.active,
     this.context,
     this.lastCompleted,
+    this.latestAcpGeneration,
   });
 
   /// The snapshot of an agent that exists but has no statistics: everything is
@@ -76,6 +77,10 @@ final class AgentStatisticsSnapshot {
           'lastCompleted',
           CompletedStatistics._read,
         ),
+        latestAcpGeneration: reader.optionalObject(
+          'latestAcpGeneration',
+          CompletedStatistics._read,
+        ),
         totals: reader.object('totals', AgentUsageTotals._read),
         costs: reader.object('costs', CostSummary._read),
         health: reader.object('health', StatisticsHealth._read),
@@ -99,6 +104,7 @@ final class AgentStatisticsSnapshot {
   final ActiveStatistics? active;
   final AgentContextStatistics? context;
   final CompletedStatistics? lastCompleted;
+  final CompletedStatistics? latestAcpGeneration;
   final AgentUsageTotals totals;
   final CostSummary costs;
   final StatisticsHealth health;
@@ -120,6 +126,7 @@ final class AgentStatisticsSnapshot {
       null => null,
     },
     'lastCompleted': lastCompleted?.toJson(),
+    'latestAcpGeneration': latestAcpGeneration?.toJson(),
     'totals': totals.toJson(),
     'costs': costs.toJson(),
     'health': health.toJson(),
@@ -137,6 +144,7 @@ final class AgentStatisticsSnapshot {
           active == other.active &&
           context == other.context &&
           lastCompleted == other.lastCompleted &&
+          latestAcpGeneration == other.latestAcpGeneration &&
           totals == other.totals &&
           costs == other.costs &&
           health == other.health;
@@ -151,6 +159,7 @@ final class AgentStatisticsSnapshot {
     active,
     context,
     lastCompleted,
+    latestAcpGeneration,
     totals,
     costs,
     health,

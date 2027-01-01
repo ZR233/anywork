@@ -178,14 +178,13 @@ impl Harness {
     }
 
     fn with_cleanup(intent: Open, scenario: Scenario, cleanup: CleanupBudget) -> Self {
-        Self::with_hooks(intent, scenario, cleanup, None, None)
+        Self::with_hooks(intent, scenario, cleanup, None)
     }
 
     fn with_hooks(
         intent: Open,
         scenario: Scenario,
         cleanup: CleanupBudget,
-        on_text_performance: Option<OnTextPerformance>,
         statistics: Option<Arc<dyn AcpStatisticsPort>>,
     ) -> Self {
         let state = Arc::new(Mutex::new(PeerState::default()));
@@ -197,7 +196,6 @@ impl Harness {
             cwd: "/workspace/real-business".into(),
             intent,
             cleanup,
-            on_text_performance,
             statistics,
             expected_server_version: scenario.expected_server_version.clone(),
             prepare: scenario.prepare.clone(),
@@ -397,8 +395,8 @@ impl Harness {
 
     async fn event(&mut self) -> Event {
         loop {
-            let event = self.event_including_samples().await;
-            if !matches!(event, Event::TextPerformance(_) | Event::RunStopping { .. }) {
+            let event = self.event_including_stopping().await;
+            if !matches!(event, Event::RunStopping { .. }) {
                 return event;
             }
         }
@@ -406,14 +404,14 @@ impl Harness {
 
     // Existing protocol-control tests read individual remote text/tool changes.
     // Tests of the entry contract use frame() and assert the actual positions.
-    async fn event_including_samples(&mut self) -> Event {
+    async fn event_including_stopping(&mut self) -> Event {
         while self.page.is_empty() {
             match self.frame().await {
                 Event::EntryPage { changes } => self.page.extend(remote_display_updates(changes)),
                 event => return event,
             }
         }
-        Event::Update(self.page.pop_front().expect("nonempty content page"), None)
+        Event::Update(self.page.pop_front().expect("nonempty content page"))
     }
 
     async fn ready(&mut self) -> NewSessionResponse {
@@ -656,7 +654,7 @@ async fn title_updates_preserve_typed_values_and_original_observer_order() {
         }
         for expected_event in [before, notification, after] {
             match harness.event().await {
-                Event::Update(actual, None) => assert_eq!(actual, expected_event),
+                Event::Update(actual) => assert_eq!(actual, expected_event),
                 event => panic!("original ordered update expected: {event:?}"),
             }
         }
@@ -1190,7 +1188,7 @@ async fn observe_compaction(harness: &mut Harness, notification_update: SessionU
         .updates(vec![update("business", notification_update.clone())])
         .await;
     loop {
-        if let Event::Update(notification, _) = harness.event().await
+        if let Event::Update(notification) = harness.event().await
             && notification.update == notification_update
         {
             break;
@@ -1515,7 +1513,6 @@ async fn invalid_protocol_is_rejected_before_preparation() {
         cwd: "/unused".into(),
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(2)),
-        on_text_performance: None,
         statistics: None,
         expected_server_version: None,
         prepare: Some(Arc::new(|_| {
@@ -1679,12 +1676,12 @@ async fn close_eof_and_driver_cancellation_drop_pending_preparation_and_wake_wai
 }
 
 #[tokio::test(start_paused = true)]
-async fn text_performance_counts_only_the_active_pure_text_turn() {
+async fn prompt_window_survives_permission_and_text_delivery() {
     let mut harness = Harness::new(Open::New, Scenario::default());
     harness.ready().await;
 
     let mut previous = None;
-    for (index, disqualify) in [false, true].into_iter().enumerate() {
+    for (index, request_permission) in [false, true].into_iter().enumerate() {
         let run = harness.session.submit(input("text")).await.unwrap();
         if let Some(previous) = previous {
             harness.session.with_idle_completion(previous, || {
@@ -1697,20 +1694,9 @@ async fn text_performance_counts_only_the_active_pure_text_turn() {
         tokio::time::advance(Duration::from_millis(300)).await;
         harness.updates(vec![update("business", text("风🌧"))]).await;
         assert!(
-            matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("风🌧"))
+            matches!(harness.event_including_stopping().await, Event::Update(update) if update.update == text("风🌧"))
         );
-        let Event::TextPerformance(live) = harness.event_including_samples().await else {
-            panic!("expected live sample before the prompt response");
-        };
-        assert_eq!(
-            live.performance,
-            TextPerformance {
-                characters: 2,
-                response_millis: 300
-            }
-        );
-
-        if disqualify {
+        if request_permission {
             harness.control.send(PeerCommand::Permission).await.unwrap();
             let Event::Permission { id, .. } = harness.event().await else {
                 panic!("expected permission request");
@@ -1726,20 +1712,8 @@ async fn text_performance_counts_only_the_active_pure_text_turn() {
             .updates(vec![update("business", text("云雨雪"))])
             .await;
         assert!(
-            matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("云雨雪"))
+            matches!(harness.event_including_stopping().await, Event::Update(update) if update.update == text("云雨雪"))
         );
-        if !disqualify {
-            let Event::TextPerformance(sample) = harness.event_including_samples().await else {
-                panic!("expected the second live sample");
-            };
-            assert_eq!(
-                sample.performance,
-                TextPerformance {
-                    characters: 5,
-                    response_millis: 500
-                }
-            );
-        }
         tokio::time::advance(Duration::from_millis(100)).await;
         harness.complete(StopReason::EndTurn).await;
         let Event::Completed(completed) = harness.event().await else {
@@ -1757,13 +1731,6 @@ async fn text_performance_counts_only_the_active_pure_text_turn() {
             .with_idle_completion(run, || published = true);
         assert!(published);
         previous = Some(run);
-        assert_eq!(
-            completed.text_performance,
-            (!disqualify).then_some(TextPerformance {
-                characters: 5,
-                response_millis: 600,
-            })
-        );
     }
     harness.finish().await;
 }
@@ -1816,23 +1783,17 @@ async fn official_new_load_resume_and_realtime_load_replay() {
         if matches!(intent, Open::Load(_) | Open::Recover(_)) {
             assert!(matches!(
                 harness.event().await,
-                Event::Update(
-                    SessionNotification {
-                        update: SessionUpdate::AgentMessageChunk(_),
-                        ..
-                    },
-                    _
-                )
+                Event::Update(SessionNotification {
+                    update: SessionUpdate::AgentMessageChunk(_),
+                    ..
+                })
             ));
             assert!(matches!(
                 harness.event().await,
-                Event::Update(
-                    SessionNotification {
-                        update: SessionUpdate::ConfigOptionUpdate(_),
-                        ..
-                    },
-                    _
-                )
+                Event::Update(SessionNotification {
+                    update: SessionUpdate::ConfigOptionUpdate(_),
+                    ..
+                })
             ));
             let replaying = harness.session.snapshot().await.unwrap();
             assert!(
@@ -1962,7 +1923,7 @@ async fn recover_uses_only_the_negotiated_method_and_preserves_load_rejection() 
         )]
     );
     assert!(
-        matches!(reject.frame().await, Event::Update(actual, None) if actual == config_update(configs("b")))
+        matches!(reject.frame().await, Event::Update(actual) if actual == config_update(configs("b")))
     );
     assert!(matches!(
         reject.frame().await,
@@ -2155,7 +2116,7 @@ async fn load_replays_both_large_backlogs_before_ready_and_boundary_live() {
                     pages += 1;
                     received.extend(remote_display_updates(changes));
                 }
-                Event::Update(update, None) => received.push(update),
+                Event::Update(update) => received.push(update),
                 Event::Ready(response) => {
                     assert_eq!(response.session_id, SessionId::new("business"));
                     break;
@@ -2172,7 +2133,7 @@ async fn load_replays_both_large_backlogs_before_ready_and_boundary_live() {
                 call: ToolCall::new("tool", "Replayed tool").raw_output("after Ready"),
             }]
         );
-        assert!(matches!(harness.event().await, Event::Update(actual, None) if actual == live));
+        assert!(matches!(harness.event().await, Event::Update(actual) if actual == live));
         let session = harness.session.clone();
         harness.finish().await;
         assert_eq!(opened(&session).await.unwrap().to_string(), "business");
@@ -2405,7 +2366,7 @@ async fn cold_load_keeps_repeated_blocks_and_adjacent_assistant_parts() {
         )]
     );
     assert!(
-        matches!(harness.frame().await, Event::Update(update, None) if update == config_update(configs("b")))
+        matches!(harness.frame().await, Event::Update(update) if update == config_update(configs("b")))
     );
     assert_eq!(
         entry_page(&mut harness.observer).await,
@@ -2495,7 +2456,7 @@ async fn reattach_reads_folded_tools_at_its_cut_then_live_updates_and_preserves_
             )])
             .await;
         assert!(
-            matches!(harness.event().await, Event::Update(actual, None) if actual.update == SessionUpdate::ToolCall(initial.clone()))
+            matches!(harness.event().await, Event::Update(actual) if actual.update == SessionUpdate::ToolCall(initial.clone()))
         );
         harness
             .updates(vec![update(
@@ -2507,7 +2468,7 @@ async fn reattach_reads_folded_tools_at_its_cut_then_live_updates_and_preserves_
             )])
             .await;
         assert!(
-            matches!(harness.event().await, Event::Update(actual, None) if actual.update == SessionUpdate::ToolCall(initial.clone().status(ToolCallStatus::InProgress)))
+            matches!(harness.event().await, Event::Update(actual) if actual.update == SessionUpdate::ToolCall(initial.clone().status(ToolCallStatus::InProgress)))
         );
         drop(std::mem::replace(
             &mut harness.observer,
@@ -2730,7 +2691,7 @@ async fn opened_ends_on_eof_close_or_driver_cancellation_before_ready() {
         );
         for expected in [config_update(configs("b")), title] {
             assert!(
-                matches!(receive(&mut observer).await, Event::Update(actual, None) if actual == expected)
+                matches!(receive(&mut observer).await, Event::Update(actual) if actual == expected)
             );
         }
         let Event::Failed(observed_failure) = receive(&mut observer).await else {
@@ -2757,7 +2718,6 @@ async fn opened_ends_on_eof_close_or_driver_cancellation_before_ready() {
         cwd: "/unused".into(),
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(1)),
-        on_text_performance: None,
         statistics: None,
         expected_server_version: None,
         prepare: None,
@@ -2786,7 +2746,6 @@ async fn opened_preserves_real_sdk_io_failure() {
         cwd: "/unused".into(),
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(1)),
-        on_text_performance: None,
         statistics: None,
         expected_server_version: None,
         prepare: None,
@@ -2968,10 +2927,10 @@ async fn history_and_pending_reads_leave_the_original_observer_and_permission_in
     assert_eq!(chunks.len(), 1);
     assert_eq!(chunks[0].1.content, chunk("before").content);
 
-    assert!(matches!(harness.event().await, Event::Update(update, _)
+    assert!(matches!(harness.event().await, Event::Update(update)
             if update.update == SessionUpdate::AgentMessageChunk(chunk("before"))));
     assert!(matches!(harness.event().await, Event::Permission { id, .. } if id == pending[0].id));
-    assert!(matches!(harness.event().await, Event::Update(update, _)
+    assert!(matches!(harness.event().await, Event::Update(update)
             if update.update == SessionUpdate::AgentMessageChunk(chunk(" after"))));
     assert_eq!(harness.session.pending_permissions()[0].id, pending[0].id);
     harness
@@ -3516,7 +3475,6 @@ async fn slow_observer_keeps_permission_eligibility_until_the_prompt_completes()
     loop {
         match harness.frame().await {
             Event::EntryPage { changes } => received += remote_display_updates(changes).len(),
-            Event::TextPerformance(_) => {}
             Event::Completed(completed) => {
                 assert_eq!(completed.run, run);
                 assert_eq!(completed.result.unwrap().stop_reason, StopReason::EndTurn);
@@ -3905,7 +3863,7 @@ async fn close_cancels_permission_and_waits_for_real_prompt_tail() {
         ])
         .await;
     match harness.event().await {
-        Event::Update(actual, None) => assert_eq!(actual, late_title),
+        Event::Update(actual) => assert_eq!(actual, late_title),
         event => panic!("original title event must survive closing: {event:?}"),
     }
     assert!(matches!(harness.event().await, Event::Update(..)));
@@ -4226,7 +4184,6 @@ async fn reattach_recovers_a_completion_after_a_lost_submit_reply_before_ready()
         let live = loop {
             match receive(&mut restored).await {
                 Event::EntryPage { changes } => live_entries.extend(changes),
-                Event::TextPerformance(sample) => assert_eq!(sample.run, next_run),
                 Event::Completed(completion) => break completion,
                 event => panic!("unexpected new run event: {event:?}"),
             }
@@ -4330,12 +4287,6 @@ async fn reattach_keeps_the_same_message_contiguous_across_ready() {
     );
     harness.complete(StopReason::EndTurn).await;
     let completion = receive(&mut restored).await;
-    let completion = if let Event::TextPerformance(sample) = completion {
-        assert_eq!(sample.run, active);
-        receive(&mut restored).await
-    } else {
-        completion
-    };
     assert!(
         matches!(completion, Event::EntryPage {changes} if matches!(changes.as_slice(), [EntryChange::FinalText {index: 2, part: 0, completed_at_ms}] if *completed_at_ms > 0))
     );
@@ -4390,7 +4341,7 @@ async fn slow_observation_preserves_prompt_control_and_host_input() {
     assert_eq!(snapshot.last_completed.unwrap().summary, "x".repeat(65));
     for _ in 0..65 {
         assert!(
-            matches!(harness.event().await, Event::Update(actual, _) if actual == update("business", text("x")))
+            matches!(harness.event().await, Event::Update(actual) if actual == update("business", text("x")))
         );
     }
     assert!(
@@ -4429,7 +4380,7 @@ async fn an_indivisible_update_above_eight_mib_and_the_utf8_bounded_summary_are_
     assert!(completed.truncated);
     assert!(completed.summary.len() <= SUMMARY_LIMIT);
     assert_eq!(completed.summary.chars().last(), Some('界'));
-    assert!(matches!(harness.event().await, Event::Update(actual, _) if actual == large));
+    assert!(matches!(harness.event().await, Event::Update(actual) if actual == large));
     assert!(matches!(harness.event().await, Event::Completed(done) if done.run == completed.run));
     assert_eq!(
         harness.session.snapshot().await.unwrap().observation_gap,
@@ -4635,7 +4586,7 @@ async fn only_missing_configuration_uses_real_legacy_mode() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn snapshot_retains_latest_usage_cost_speed_server_info_and_turns() {
+async fn snapshot_retains_latest_usage_cost_server_info_and_turns() {
     let mut harness = Harness::new(
         Open::New,
         Scenario {
@@ -4670,13 +4621,9 @@ async fn snapshot_retains_latest_usage_cost_speed_server_info_and_turns() {
         ])
         .await;
     assert!(
-        matches!(harness.event_including_samples().await, Event::Update(actual, None) if actual.update == text("hello world"))
+        matches!(harness.event_including_stopping().await, Event::Update(actual) if actual.update == text("hello world"))
     );
-    assert!(matches!(
-        harness.event_including_samples().await,
-        Event::TextPerformance(_)
-    ));
-    assert!(matches!(harness.event().await, Event::Update(_, None)));
+    assert!(matches!(harness.event().await, Event::Update(_)));
     tokio::time::advance(Duration::from_millis(250)).await;
     harness.complete(StopReason::EndTurn).await;
     assert!(matches!(harness.event().await, Event::Completed(_)));
@@ -4694,11 +4641,7 @@ async fn snapshot_retains_latest_usage_cost_speed_server_info_and_turns() {
             .map(|c| (c.amount, c.currency.as_str())),
         Some((0.42, "USD"))
     );
-    let perf1 = snap1.latest_text_performance.expect("retained speed");
-    assert_eq!(perf1.performance.characters, 11);
-    assert_eq!(perf1.performance.response_millis, 500);
-
-    // Turn 2: permission disqualifies benchmark speed, usage omits cost -> retains previous speed & cost
+    // Turn 2: permission followed by a usage update without a cost retains the previous cost
     harness.session.submit(input("second")).await.unwrap();
     harness.wait(|state| state.prompt_requests.len() == 2).await;
     harness.control.send(PeerCommand::Permission).await.unwrap();
@@ -4716,12 +4659,11 @@ async fn snapshot_retains_latest_usage_cost_speed_server_info_and_turns() {
             SessionUpdate::UsageUpdate(UsageUpdate::new(3_400, 200_000)),
         )])
         .await;
-    assert!(matches!(harness.event().await, Event::Update(_, None)));
+    assert!(matches!(harness.event().await, Event::Update(_)));
     harness.complete(StopReason::EndTurn).await;
-    let Event::Completed(completed2) = harness.event().await else {
+    let Event::Completed(_) = harness.event().await else {
         panic!("expected second completion");
     };
-    assert!(completed2.text_performance.is_none());
 
     let snap2 = harness.session.snapshot().await.unwrap();
     assert_eq!(snap2.completed_turns, 2);
@@ -4736,11 +4678,6 @@ async fn snapshot_retains_latest_usage_cost_speed_server_info_and_turns() {
             .map(|c| (c.amount, c.currency.as_str())),
         Some((0.42, "USD")),
         "cost omitted on subsequent usage_update must keep last valid cost"
-    );
-    assert_eq!(
-        snap2.latest_text_performance.map(|p| p.performance),
-        Some(perf1.performance),
-        "tool/permission turn without text_performance must retain last valid speed"
     );
     assert!(snap2.updated_at.is_some());
 
@@ -4761,13 +4698,6 @@ impl AcpStatisticsPort for StatisticsRecorder {
             .lock()
             .unwrap()
             .push(StatisticsObservation::PromptStarted(event));
-    }
-
-    fn text_progress(&self, event: TimedTextPerformance) {
-        self.log
-            .lock()
-            .unwrap()
-            .push(StatisticsObservation::TextProgress(event));
     }
 
     fn usage_update(&self, event: UsageObservation) {
@@ -4818,7 +4748,6 @@ async fn statistics_settled_waits_for_a_terminal_claimed_before_the_driver_finis
         cwd: "/workspace/real-business".into(),
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(2)),
-        on_text_performance: None,
         statistics: Some(hook),
         expected_server_version: None,
         prepare: None,
@@ -4870,7 +4799,6 @@ async fn statistics_rejection_settles_without_panicking() {
         cwd: "/workspace/real-business".into(),
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(2)),
-        on_text_performance: None,
         statistics: Some(port),
         expected_server_version: None,
         prepare: None,
@@ -4888,7 +4816,6 @@ async fn statistics_rejection_settles_without_panicking() {
             model: None,
             effort: None,
             successful_prompt_window: None,
-            text_performance: None,
             usage: None,
             cost: None,
         }))
@@ -4962,7 +4889,7 @@ fn frozen_configs(model: &str) -> Vec<SessionConfigOption> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal() {
+async fn statistics_hook_reports_start_usage_and_a_successful_terminal() {
     let (hook, log) = statistics_recorder();
     let mut harness = Harness::with_hooks(
         Open::New,
@@ -4971,7 +4898,6 @@ async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal(
             ..Scenario::default()
         },
         CleanupBudget::new(Duration::from_secs(2)),
-        None,
         Some(hook),
     );
     harness.ready().await;
@@ -5000,23 +4926,10 @@ async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal(
             ),
         ])
         .await;
-    let observations = statistics_until(&log, |observations| observations.len() == 3).await;
-    let [
-        _,
-        StatisticsObservation::TextProgress(progress),
-        StatisticsObservation::UsageUpdate(usage),
-    ] = observations.as_slice()
-    else {
+    let observations = statistics_until(&log, |observations| observations.len() == 2).await;
+    let [_, StatisticsObservation::UsageUpdate(usage)] = observations.as_slice() else {
         panic!("{observations:?}");
     };
-    assert_eq!(progress.run, run);
-    assert_eq!(
-        progress.performance,
-        TextPerformance {
-            characters: 11,
-            response_millis: 250,
-        }
-    );
     assert_eq!(usage.run, Some(run));
     assert_eq!((usage.usage.used, usage.usage.size), (1_200, 200_000));
     assert_eq!(
@@ -5027,13 +4940,9 @@ async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal(
         Some((0.42, "USD"))
     );
     assert!(
-        matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("hello world"))
+        matches!(harness.event_including_stopping().await, Event::Update(update) if update.update == text("hello world"))
     );
-    assert!(matches!(
-        harness.event_including_samples().await,
-        Event::TextPerformance(_)
-    ));
-    assert!(matches!(harness.event().await, Event::Update(_, None)));
+    assert!(matches!(harness.event().await, Event::Update(_)));
 
     // A later configuration push must not rewrite the frozen prompt values.
     harness
@@ -5046,8 +4955,8 @@ async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal(
     let Event::Completed(done) = harness.event().await else {
         panic!("expected the real prompt response");
     };
-    let observations = statistics_until(&log, |observations| observations.len() == 4).await;
-    let terminal = completed(&observations[3]);
+    let observations = statistics_until(&log, |observations| observations.len() == 3).await;
+    let terminal = completed(&observations[2]);
     assert_eq!(terminal.run, run);
     assert_eq!(terminal.outcome, PromptOutcome::Succeeded);
     assert!(terminal.success());
@@ -5063,13 +4972,6 @@ async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal(
     assert_eq!(*window, done.successful_prompt_window.unwrap());
     assert_eq!(window.finished_at, terminal.completed_at);
     assert_eq!(
-        terminal.text_performance,
-        Some(TextPerformance {
-            characters: 11,
-            response_millis: 500,
-        })
-    );
-    assert_eq!(
         terminal.usage.map(|usage| (usage.used, usage.size)),
         Some((1_200, 200_000))
     );
@@ -5083,7 +4985,7 @@ async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal(
 
     // The next prompt freezes the updated configuration.
     harness.session.submit(input("second")).await.unwrap();
-    let observations = statistics_until(&log, |observations| observations.len() == 5).await;
+    let observations = statistics_until(&log, |observations| observations.len() == 4).await;
     let [.., StatisticsObservation::PromptStarted(started)] = observations.as_slice() else {
         panic!("{observations:?}");
     };
@@ -5098,22 +5000,12 @@ async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal(
 }
 
 #[tokio::test(start_paused = true)]
-async fn statistics_hook_completes_an_empty_success_without_the_text_hook() {
-    let text_reports = Arc::new(Mutex::new(Vec::new()));
-    let text_sink = text_reports.clone();
-    let on_text_performance: OnTextPerformance =
-        Arc::new(move |run, performance, model, effort| {
-            text_sink
-                .lock()
-                .unwrap()
-                .push((run, performance, model, effort));
-        });
+async fn statistics_hook_completes_an_empty_success() {
     let (hook, log) = statistics_recorder();
     let mut harness = Harness::with_hooks(
         Open::New,
         Scenario::default(),
         CleanupBudget::new(Duration::from_secs(2)),
-        Some(on_text_performance),
         Some(hook),
     );
     harness.ready().await;
@@ -5128,10 +5020,9 @@ async fn statistics_hook_completes_an_empty_success_without_the_text_hook() {
     assert_eq!(terminal.run, silent);
     assert_eq!(terminal.outcome, PromptOutcome::Succeeded);
     assert!(terminal.success());
-    assert_eq!(terminal.text_performance, None);
     assert!(terminal.successful_prompt_window.is_some());
 
-    // A prompt without any text has neither a window nor a text sample.
+    // A prompt without any text has no matching window.
     let empty = harness.session.submit(input("")).await.unwrap();
     harness.wait(|state| state.prompt_requests.len() == 2).await;
     harness.complete(StopReason::EndTurn).await;
@@ -5140,12 +5031,7 @@ async fn statistics_hook_completes_an_empty_success_without_the_text_hook() {
     let terminal = completed(&observations[3]);
     assert_eq!(terminal.run, empty);
     assert_eq!(terminal.outcome, PromptOutcome::Succeeded);
-    assert_eq!(terminal.text_performance, None);
     assert_eq!(terminal.successful_prompt_window, None);
-    assert!(
-        text_reports.lock().unwrap().is_empty(),
-        "the text hook keeps its successful-visible-text-only semantics"
-    );
     harness.finish().await;
 }
 
@@ -5156,7 +5042,6 @@ async fn statistics_hook_reports_failed_and_cancelled_terminals() {
         Open::New,
         Scenario::default(),
         CleanupBudget::new(Duration::from_secs(2)),
-        None,
         Some(hook),
     );
     harness.ready().await;
@@ -5176,7 +5061,6 @@ async fn statistics_hook_reports_failed_and_cancelled_terminals() {
     assert_eq!(terminal.outcome, PromptOutcome::Failed);
     assert!(!terminal.success());
     assert_eq!(terminal.successful_prompt_window, None);
-    assert_eq!(terminal.text_performance, None);
 
     // A local cancel wins even though the agent answers with EndTurn.
     let cancelled = harness.session.submit(input("cancelled")).await.unwrap();
@@ -5213,7 +5097,6 @@ async fn statistics_hook_closes_an_unfinished_prompt_without_a_fabricated_termin
         Open::New,
         Scenario::default(),
         CleanupBudget::new(Duration::from_millis(500)),
-        None,
         Some(hook),
     );
     harness.ready().await;
@@ -5259,7 +5142,6 @@ async fn statistics_hook_emits_exactly_one_non_success_terminal_on_eof() {
         Open::New,
         Scenario::default(),
         CleanupBudget::new(Duration::from_secs(2)),
-        None,
         Some(hook),
     );
     harness.ready().await;
@@ -5302,7 +5184,6 @@ async fn statistics_hook_keeps_consecutive_prompts_distinct() {
         Open::New,
         Scenario::default(),
         CleanupBudget::new(Duration::from_secs(2)),
-        None,
         Some(hook),
     );
     harness.ready().await;
@@ -5378,10 +5259,6 @@ async fn statistics_hook_runs_after_the_result_without_holding_the_session_lock(
             self.record(StatisticsObservation::PromptStarted(event));
         }
 
-        fn text_progress(&self, event: TimedTextPerformance) {
-            self.record(StatisticsObservation::TextProgress(event));
-        }
-
         fn usage_update(&self, event: UsageObservation) {
             self.record(StatisticsObservation::UsageUpdate(event));
         }
@@ -5404,7 +5281,6 @@ async fn statistics_hook_runs_after_the_result_without_holding_the_session_lock(
         Open::New,
         Scenario::default(),
         CleanupBudget::new(Duration::from_secs(2)),
-        None,
         Some(hook),
     );
     *session_slot.lock().unwrap() = Some(harness.session.clone());
@@ -5414,24 +5290,13 @@ async fn statistics_hook_runs_after_the_result_without_holding_the_session_lock(
     tokio::time::advance(Duration::from_millis(300)).await;
     harness.updates(vec![update("business", text("风🌧"))]).await;
     assert!(
-        matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("风🌧"))
+        matches!(harness.event_including_stopping().await, Event::Update(update) if update.update == text("风🌧"))
     );
-    assert!(matches!(
-        harness.event_including_samples().await,
-        Event::TextPerformance(_)
-    ));
     harness.complete(StopReason::EndTurn).await;
     let Event::Completed(done) = harness.event().await else {
         panic!("expected the real prompt response");
     };
     assert_eq!(done.run, run);
-    assert_eq!(
-        done.text_performance,
-        Some(TextPerformance {
-            characters: 2,
-            response_millis: 300,
-        })
-    );
     let mut published = false;
     harness
         .session
@@ -5450,10 +5315,10 @@ async fn statistics_hook_runs_after_the_result_without_holding_the_session_lock(
     })
     .await
     .expect("the terminal observation must be delivered");
-    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen.len(), 2, "{seen:?}");
     for (observation, active, last) in &seen {
         match observation {
-            StatisticsObservation::PromptStarted(_) | StatisticsObservation::TextProgress(_) => {
+            StatisticsObservation::PromptStarted(_) => {
                 assert_eq!((*active, *last), (Some(run), None));
             }
             StatisticsObservation::PromptCompleted(terminal) => {
@@ -5474,7 +5339,6 @@ async fn statistics_hook_closes_an_unfinished_prompt_when_the_driver_is_dropped(
         Open::New,
         Scenario::default(),
         CleanupBudget::new(Duration::from_secs(2)),
-        None,
         Some(hook),
     );
     harness.ready().await;
@@ -5947,11 +5811,11 @@ async fn automatic_permission_clears_tool_name_on_terminal_status_and_run_bounda
         .await
         .unwrap();
     assert!(
-        matches!(harness.event().await, Event::Update(actual, None) if actual.update ==
+        matches!(harness.event().await, Event::Update(actual) if actual.update ==
             SessionUpdate::ToolCall(ToolCall::new("tc-done", "Done").name("mcp_anywork_exec").status(ToolCallStatus::Completed)))
     );
     assert!(
-        matches!(harness.event().await, Event::Update(actual, None) if actual.update ==
+        matches!(harness.event().await, Event::Update(actual) if actual.update ==
             SessionUpdate::ToolCall(ToolCall::new("tc-cross", "Cross").name("mcp_anywork_exec")))
     );
 
@@ -6162,10 +6026,8 @@ fn active_tool_name_cache_bounds_entries_and_bytes() {
         summary: String::new(),
         truncated: false,
         local_stop: None,
-        started: tokio::time::Instant::now(),
         started_at: SystemTime::now(),
         prompt_text: None,
-        text_characters: None,
         model: None,
         effort: None,
         tool_names: HashMap::new(),

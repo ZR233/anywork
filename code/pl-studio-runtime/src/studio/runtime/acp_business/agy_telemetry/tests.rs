@@ -73,6 +73,31 @@ async fn generations_are_counted_per_row_and_may_reference_tool_steps() {
 }
 
 #[tokio::test]
+async fn a_generation_is_retried_when_its_model_step_arrives_later() {
+    let mut fixture = Fixture::new().await;
+    fixture.prompt(2, 100).await;
+    fixture.generation(0, &[3], 40).await;
+    let early = read_generations(&fixture.database, &[boundary(false)], None, &[])
+        .await
+        .unwrap();
+    assert_eq!(early.cursor, Some(0));
+    assert_eq!(early.pending, vec![0]);
+    assert!(early.generations.is_empty() && early.skipped.is_empty());
+    fixture.model(3, 101, 102, 40).await;
+    let ready = read_generations(
+        &fixture.database,
+        &[boundary(false)],
+        early.cursor,
+        &early.pending,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ready.generations.len(), 1);
+    assert_eq!(ready.generations[0].counters.output_tokens, Some(40));
+    assert!(ready.pending.is_empty() && ready.skipped.is_empty());
+}
+
+#[tokio::test]
 async fn a_generation_without_a_proven_owner_stays_pending() {
     let mut fixture = Fixture::new().await;
     two_generation_turn(&mut fixture).await;

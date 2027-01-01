@@ -205,11 +205,6 @@ final class AcpFailureView<T> extends AcpResultView<T> {
 
 enum AcpObservationGapView { windowExceeded, disconnected, encoding }
 
-typedef AcpTextPerformanceView = ({
-  int estimatedOutputTokens,
-  int responseMillis,
-});
-
 final class AcpUsageSnapshotView {
   const AcpUsageSnapshotView({
     required this.used,
@@ -252,29 +247,6 @@ final class AcpCostSnapshotView {
 
   @override
   int get hashCode => Object.hash(amount, currency, updatedAt);
-}
-
-final class AcpTextPerformanceSnapshotView {
-  const AcpTextPerformanceSnapshotView({
-    required this.estimatedOutputTokens,
-    required this.responseMillis,
-    required this.updatedAt,
-  });
-
-  final int estimatedOutputTokens;
-  final int responseMillis;
-  final int updatedAt;
-
-  @override
-  bool operator ==(Object other) =>
-      other is AcpTextPerformanceSnapshotView &&
-      estimatedOutputTokens == other.estimatedOutputTokens &&
-      responseMillis == other.responseMillis &&
-      updatedAt == other.updatedAt;
-
-  @override
-  int get hashCode =>
-      Object.hash(estimatedOutputTokens, responseMillis, updatedAt);
 }
 
 final class AcpServerInfoView {
@@ -331,8 +303,6 @@ final class AcpSessionInfoSnapshotView {
   AcpSessionInfoSnapshotView({
     this.usage,
     this.cost,
-    this.textPerformance,
-    this.textPerformanceRun,
     this.lastStopReason,
     this.serverInfo,
     Iterable<AcpConfigItemSnapshotView> activeConfig = const [],
@@ -342,8 +312,6 @@ final class AcpSessionInfoSnapshotView {
 
   final AcpUsageSnapshotView? usage;
   final AcpCostSnapshotView? cost;
-  final AcpTextPerformanceSnapshotView? textPerformance;
-  final AcpRunIdView? textPerformanceRun;
   final String? lastStopReason;
   final AcpServerInfoView? serverInfo;
   final List<AcpConfigItemSnapshotView> activeConfig;
@@ -356,8 +324,6 @@ final class AcpSessionInfoSnapshotView {
     if (other is! AcpSessionInfoSnapshotView) return false;
     if (usage != other.usage ||
         cost != other.cost ||
-        textPerformance != other.textPerformance ||
-        textPerformanceRun != other.textPerformanceRun ||
         lastStopReason != other.lastStopReason ||
         serverInfo != other.serverInfo ||
         completedTurns != other.completedTurns ||
@@ -375,8 +341,6 @@ final class AcpSessionInfoSnapshotView {
   int get hashCode => Object.hash(
     usage,
     cost,
-    textPerformance,
-    textPerformanceRun,
     lastStopReason,
     serverInfo,
     Object.hashAll(activeConfig),
@@ -395,7 +359,6 @@ final class AcpCompletedRunView {
     required this.result,
     required this.summary,
     required this.truncated,
-    this.textPerformance,
   }) {
     if (utf8.encode(summary).length > 16 * 1024) {
       throw ArgumentError('ACP completion summary exceeds the 16 KiB boundary');
@@ -407,7 +370,6 @@ final class AcpCompletedRunView {
   final AcpResultView<AcpPromptResponseView> result;
   final String summary;
   final bool truncated;
-  final AcpTextPerformanceView? textPerformance;
 }
 
 sealed class AcpSessionEventView {
@@ -439,13 +401,7 @@ final class AcpInitializedEventView extends AcpSessionEventView {
 }
 
 final class AcpUpdateEventView extends AcpSessionEventView {
-  const AcpUpdateEventView(
-    this.update, {
-    this.textPerformance,
-    this.textPerformanceRun,
-  });
-  final AcpTextPerformanceView? textPerformance;
-  final AcpRunIdView? textPerformanceRun;
+  const AcpUpdateEventView(this.update);
   final AcpSessionNotificationView update;
 }
 
@@ -502,16 +458,6 @@ final class AcpEntryPageEventView extends AcpSessionEventView {
     : changes = List.unmodifiable(changes);
 
   final List<AcpEntryChangeView> changes;
-}
-
-final class AcpTextPerformanceEventView extends AcpSessionEventView {
-  const AcpTextPerformanceEventView({
-    required this.performance,
-    required this.run,
-  });
-
-  final AcpTextPerformanceView performance;
-  final AcpRunIdView run;
 }
 
 final class AcpReadyEventView extends AcpSessionEventView {

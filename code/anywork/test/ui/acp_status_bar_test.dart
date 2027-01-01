@@ -456,17 +456,39 @@ void main() {
     );
     await tester.pumpAndSettle();
     expectChanges([1, 0, 0, 0, 0]);
-    // Text performance is no longer a speed source: only the agent's
-    // statistics snapshot moves the readout.
     h.emit(
-      AcpTextPerformanceEventView(
-        performance: (estimatedOutputTokens: 4, responseMillis: 100),
-        run: run,
+      const AcpUpdateEventView(
+        AcpSessionNotificationView(
+          sessionId: AcpRemoteSessionId('remote'),
+          update: AcpAgentMessageChunkView(
+            AcpContentChunkView(
+              content: AcpTextContentView(text: 'streaming text'),
+            ),
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('40 词元/秒'), findsNothing);
     expectChanges([0, 0, 0, 0, 0]);
+    h.tokenSpeed.emit(
+      agent,
+      const TokenSpeedSnapshot(
+        tokensPerSecond: 20,
+        source: TokenSpeedSource.lastCompleted,
+        evidence: StatisticsEvidence.estimated,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<AcpThroughputReadoutView>(
+            find.byType(AcpThroughputReadoutView),
+          )
+          .tokensPerSecond,
+      isNull,
+    );
+    expectChanges([0, 0, 0, 0, 1]);
     feed.emitSnapshot(
       _agentSnapshot(
         agent,
@@ -474,7 +496,7 @@ void main() {
         context: _context(50, 100),
         cost: _cost('2'),
         tokensPerSecond: 40,
-        evidence: StatisticsEvidence.estimated,
+        evidence: StatisticsEvidence.measured,
       ),
     );
     h.tokenSpeed.emit(
@@ -482,11 +504,11 @@ void main() {
       const TokenSpeedSnapshot(
         tokensPerSecond: 40,
         source: TokenSpeedSource.lastCompleted,
-        evidence: StatisticsEvidence.estimated,
+        evidence: StatisticsEvidence.measured,
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
+    expect(find.text('40 词元/秒'), findsOneWidget);
     expectChanges([0, 0, 1, 0, 1]);
     // An equal rate at a newer revision does not rebuild the readout.
     h.tokenSpeed.emit(
@@ -494,7 +516,7 @@ void main() {
       const TokenSpeedSnapshot(
         tokensPerSecond: 40,
         source: TokenSpeedSource.lastCompleted,
-        evidence: StatisticsEvidence.estimated,
+        evidence: StatisticsEvidence.measured,
       ),
     );
     feed.emitSnapshot(
@@ -504,7 +526,7 @@ void main() {
         context: _context(50, 100),
         cost: _cost('2'),
         tokensPerSecond: 40,
-        evidence: StatisticsEvidence.estimated,
+        evidence: StatisticsEvidence.measured,
       ),
     );
     await tester.pumpAndSettle();
@@ -533,9 +555,9 @@ void main() {
       )),
     );
     await tester.pumpAndSettle();
-    // Completing without a textPerformance override retains last valid speed.
+    // Prompt completion retains the most recent measured generation.
     expectChanges([1, 0, 0, 0, 0]);
-    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
+    expect(find.text('40 词元/秒'), findsOneWidget);
     expect(
       tester
           .widget<AcpConnectionStatusView>(find.byType(AcpConnectionStatusView))
@@ -552,7 +574,7 @@ void main() {
       0.5,
     );
     expect(find.text(r'$2.00'), findsNothing);
-    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
+    expect(find.text('40 词元/秒'), findsOneWidget);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(1));
     expect(h.tokenSpeed.agentStatisticsOpenCount(agent), 1);
   });
@@ -1002,7 +1024,6 @@ void main() {
             ),
             summary: 'ok',
             truncated: false,
-            textPerformance: (estimatedOutputTokens: 320, responseMillis: 4000),
           ),
         ),
       );
@@ -1189,12 +1210,11 @@ void main() {
             ),
             summary: 'ok',
             truncated: false,
-            textPerformance: (estimatedOutputTokens: 320, responseMillis: 4000),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      // The completed prompt's text estimate is not a speed source.
+      // Prompt completion alone cannot establish a measured speed.
       expect(find.text('80 词元/秒'), findsNothing);
       final agent = h.agentKeyOf('thread');
       h.tokenSpeed.emit(

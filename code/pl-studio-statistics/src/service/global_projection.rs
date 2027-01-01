@@ -354,7 +354,7 @@ mod tests {
     #[tokio::test]
     async fn request_tiers_keep_independent_weights_and_one_account_model_total()
     -> anyhow::Result<()> {
-        use crate::ledger::calls::{AcpEstimateSample, AcpTerminalFact, CallAgentKey, CallsStore};
+        use crate::ledger::calls::{AcpTerminalFact, CallAgentKey, CallsStore};
 
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("calls.sqlite");
@@ -390,7 +390,7 @@ mod tests {
                 CallRetention::Turn,
             )?;
         }
-        // ACP 正文估算随同一 prompt 的终态写入：与 Native 样本同账号/模型/档位，但来源是
+        // 旧版 ACP 正文估算：与 Native 样本同账号/模型/档位，但来源是
         // 估算，必须留在模型性能汇总之外。
         store.admit_acp_terminal(AcpTerminalFact {
             agent: CallAgentKey::new("session", "agent")?,
@@ -414,18 +414,11 @@ mod tests {
                 "costs": crate::UsageCosts::default()
             })
             .to_string(),
-            estimate: Some(AcpEstimateSample {
-                account_id: "account".into(),
-                account_display_name: "Account".into(),
-                model_id: Some("model".into()),
-                effort: Some("high".into()),
-                output_tokens: 9_999,
-                response_millis: 1,
-            }),
         })?;
         store.close().await?;
         assert_eq!(store.last_error(), None);
         let store = CallsStore::open(&path).await?;
+        crate::ledger::calls::test_support::seed_legacy_acp_sample(&store, "acp").await?;
         let material = store.read_performance_statistics().await?;
         let summaries = summary_snapshots(&material.summary);
         assert_eq!(summaries.len(), 1);
