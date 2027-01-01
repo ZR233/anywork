@@ -7,6 +7,8 @@ import 'package:anywork/src/features/conversation/composer/views/composer_dock_v
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart'
+    show WorkDisplayLocation;
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_prompt_bubble.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -135,7 +137,11 @@ void main() {
     await tester.pumpWidget(
       _zhApp(
         SingleChildScrollView(
-          child: AcpTimelineProcessGroupView(row: row, initiallyExpanded: true),
+          child: AcpTimelineProcessGroupView(
+            row: row,
+            location: WorkDisplayLocation.history,
+            initiallyExpanded: true,
+          ),
         ),
       ),
     );
@@ -391,30 +397,36 @@ void main() {
     expect(inserted, 'review');
   });
 
-  testWidgets('断线吸顶横幅支持重连，运行中无活跃过程组时显示实时锚点', (tester) async {
+  testWidgets('断线吸顶横幅支持重连，等待只出现在输入区上方的实时栏', (tester) async {
     var reconnected = false;
     await tester.pumpWidget(
       _zhApp(
-        AcpConversationContentView(
-          threadId: 'sticky-live-thread',
-          header: const AcpTimelineHeaderViewState(
-            ready: true,
-            loading: false,
-            running: true,
-            disconnected: true,
-            canRecover: true,
-            hasConversationalContent: true,
-          ),
-          onReconnect: () => reconnected = true,
-          rows: const [
-            AcpTimelineMessageRow(
-              AcpTimelineUserMessage(
-                id: 'u1',
-                blocks: [AcpTextBlockPresentation(text: '检查构建状态')],
+        Column(
+          children: [
+            Expanded(
+              child: AcpConversationContentView(
+                threadId: 'sticky-live-thread',
+                header: const AcpTimelineHeaderViewState(
+                  ready: true,
+                  loading: false,
+                  disconnected: true,
+                  canRecover: true,
+                  hasConversationalContent: true,
+                ),
+                onReconnect: () => reconnected = true,
+                rows: const [
+                  AcpTimelineMessageRow(
+                    AcpTimelineUserMessage(
+                      id: 'u1',
+                      blocks: [AcpTextBlockPresentation(text: '检查构建状态')],
+                    ),
+                  ),
+                ],
+                itemBuilder: _messageView,
               ),
             ),
+            const AcpLiveActivityBar(),
           ],
-          itemBuilder: _messageView,
         ),
       ),
     );
@@ -422,9 +434,14 @@ void main() {
 
     expect(find.byKey(const ValueKey('acp-reconnect-button')), findsOneWidget);
     expect(
-      find.byKey(const ValueKey('acp-live-running-anchor')),
-      findsOneWidget,
+      find.descendant(
+        of: find.byType(AcpConversationContentView),
+        matching: find.text('等待响应'),
+      ),
+      findsNothing,
+      reason: '列表末尾不再另插运行提示',
     );
+    expect(find.byKey(const ValueKey('acp-live-waiting')), findsOneWidget);
     expect(find.text('等待响应'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('acp-reconnect-button')));

@@ -615,7 +615,7 @@ as String?,
 /// @nodoc
 mixin _$AcpTimelineHeaderViewState {
 
- bool get loading; bool get ready; bool get running; bool get disconnected; bool get observationEnded; bool get canRecover; bool get hasConversationalContent; String? get serviceName; List<AcpSlashCommandPresentation> get availableCommands; String? get errorMessage; AcpGapKind? get gapKind; AcpHistoryOriginKind? get historyKind;
+ bool get loading; bool get ready; bool get disconnected; bool get observationEnded; bool get canRecover; bool get hasConversationalContent; String? get serviceName; List<AcpSlashCommandPresentation> get availableCommands; String? get errorMessage; AcpGapKind? get gapKind; AcpHistoryOriginKind? get historyKind;
 /// Create a copy of AcpTimelineHeaderViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -627,20 +627,20 @@ $AcpTimelineHeaderViewStateCopyWith<AcpTimelineHeaderViewState> get copyWith => 
 @override
 bool operator ==(Object other) {
   final _this = this as AcpTimelineHeaderViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineHeaderViewState&&(identical(other.loading, _this.loading) || other.loading == _this.loading)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.running, _this.running) || other.running == _this.running)&&(identical(other.disconnected, _this.disconnected) || other.disconnected == _this.disconnected)&&(identical(other.observationEnded, _this.observationEnded) || other.observationEnded == _this.observationEnded)&&(identical(other.canRecover, _this.canRecover) || other.canRecover == _this.canRecover)&&(identical(other.hasConversationalContent, _this.hasConversationalContent) || other.hasConversationalContent == _this.hasConversationalContent)&&(identical(other.serviceName, _this.serviceName) || other.serviceName == _this.serviceName)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.errorMessage, _this.errorMessage) || other.errorMessage == _this.errorMessage)&&(identical(other.gapKind, _this.gapKind) || other.gapKind == _this.gapKind)&&(identical(other.historyKind, _this.historyKind) || other.historyKind == _this.historyKind));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineHeaderViewState&&(identical(other.loading, _this.loading) || other.loading == _this.loading)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.disconnected, _this.disconnected) || other.disconnected == _this.disconnected)&&(identical(other.observationEnded, _this.observationEnded) || other.observationEnded == _this.observationEnded)&&(identical(other.canRecover, _this.canRecover) || other.canRecover == _this.canRecover)&&(identical(other.hasConversationalContent, _this.hasConversationalContent) || other.hasConversationalContent == _this.hasConversationalContent)&&(identical(other.serviceName, _this.serviceName) || other.serviceName == _this.serviceName)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.errorMessage, _this.errorMessage) || other.errorMessage == _this.errorMessage)&&(identical(other.gapKind, _this.gapKind) || other.gapKind == _this.gapKind)&&(identical(other.historyKind, _this.historyKind) || other.historyKind == _this.historyKind));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpTimelineHeaderViewState;
-  return Object.hash(runtimeType,_this.loading,_this.ready,_this.running,_this.disconnected,_this.observationEnded,_this.canRecover,_this.hasConversationalContent,_this.serviceName,const DeepCollectionEquality().hash(_this.availableCommands),_this.errorMessage,_this.gapKind,_this.historyKind);
+  return Object.hash(runtimeType,_this.loading,_this.ready,_this.disconnected,_this.observationEnded,_this.canRecover,_this.hasConversationalContent,_this.serviceName,const DeepCollectionEquality().hash(_this.availableCommands),_this.errorMessage,_this.gapKind,_this.historyKind);
 }
 
 @override
 String toString() {
   final _this = this as AcpTimelineHeaderViewState;
-  return 'AcpTimelineHeaderViewState(loading: ${_this.loading}, ready: ${_this.ready}, running: ${_this.running}, disconnected: ${_this.disconnected}, observationEnded: ${_this.observationEnded}, canRecover: ${_this.canRecover}, hasConversationalContent: ${_this.hasConversationalContent}, serviceName: ${_this.serviceName}, availableCommands: ${_this.availableCommands}, errorMessage: ${_this.errorMessage}, gapKind: ${_this.gapKind}, historyKind: ${_this.historyKind})';
+  return 'AcpTimelineHeaderViewState(loading: ${_this.loading}, ready: ${_this.ready}, disconnected: ${_this.disconnected}, observationEnded: ${_this.observationEnded}, canRecover: ${_this.canRecover}, hasConversationalContent: ${_this.hasConversationalContent}, serviceName: ${_this.serviceName}, availableCommands: ${_this.availableCommands}, errorMessage: ${_this.errorMessage}, gapKind: ${_this.gapKind}, historyKind: ${_this.historyKind})';
 }
 
 
@@ -651,7 +651,7 @@ abstract mixin class $AcpTimelineHeaderViewStateCopyWith<$Res>  {
   factory $AcpTimelineHeaderViewStateCopyWith(AcpTimelineHeaderViewState value, $Res Function(AcpTimelineHeaderViewState) _then) = _$AcpTimelineHeaderViewStateCopyWithImpl;
 @useResult
 $Res call({
- bool loading, bool ready, bool running, bool disconnected, bool observationEnded, bool canRecover, bool hasConversationalContent, String? serviceName, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
+ bool loading, bool ready, bool disconnected, bool observationEnded, bool canRecover, bool hasConversationalContent, String? serviceName, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
 });
 
 
@@ -668,11 +668,10 @@ class _$AcpTimelineHeaderViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpTimelineHeaderViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? loading = null,Object? ready = null,Object? running = null,Object? disconnected = null,Object? observationEnded = null,Object? canRecover = null,Object? hasConversationalContent = null,Object? serviceName = freezed,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? loading = null,Object? ready = null,Object? disconnected = null,Object? observationEnded = null,Object? canRecover = null,Object? hasConversationalContent = null,Object? serviceName = freezed,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
   return _then(AcpTimelineHeaderViewState(
 loading: null == loading ? _self.loading : loading // ignore: cast_nullable_to_non_nullable
 as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_non_nullable
-as bool,running: null == running ? _self.running : running // ignore: cast_nullable_to_non_nullable
 as bool,disconnected: null == disconnected ? _self.disconnected : disconnected // ignore: cast_nullable_to_non_nullable
 as bool,observationEnded: null == observationEnded ? _self.observationEnded : observationEnded // ignore: cast_nullable_to_non_nullable
 as bool,canRecover: null == canRecover ? _self.canRecover : canRecover // ignore: cast_nullable_to_non_nullable
@@ -767,10 +766,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool running,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpTimelineHeaderViewState() when $default != null:
-return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
+return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
   return orElse();
 
 }
@@ -788,10 +787,10 @@ return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool running,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)  $default,) {final _that = this;
 switch (_that) {
 case _AcpTimelineHeaderViewState():
-return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
+return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -808,10 +807,10 @@ return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( bool loading,  bool ready,  bool running,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( bool loading,  bool ready,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpTimelineHeaderViewState() when $default != null:
-return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
+return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
   return null;
 
 }
@@ -823,12 +822,11 @@ return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that
 
 
 class _AcpTimelineHeaderViewState implements AcpTimelineHeaderViewState {
-  const _AcpTimelineHeaderViewState({this.loading = true, this.ready = false, this.running = false, this.disconnected = false, this.observationEnded = false, this.canRecover = false, this.hasConversationalContent = false, this.serviceName,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.errorMessage, this.gapKind, this.historyKind}): _availableCommands = availableCommands;
+  const _AcpTimelineHeaderViewState({this.loading = true, this.ready = false, this.disconnected = false, this.observationEnded = false, this.canRecover = false, this.hasConversationalContent = false, this.serviceName,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.errorMessage, this.gapKind, this.historyKind}): _availableCommands = availableCommands;
 
 
 @override@JsonKey() final  bool loading;
 @override@JsonKey() final  bool ready;
-@override@JsonKey() final  bool running;
 @override@JsonKey() final  bool disconnected;
 @override@JsonKey() final  bool observationEnded;
 @override@JsonKey() final  bool canRecover;
@@ -855,18 +853,18 @@ _$AcpTimelineHeaderViewStateCopyWith<_AcpTimelineHeaderViewState> get copyWith =
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpTimelineHeaderViewState&&(identical(other.loading, loading) || other.loading == loading)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.running, running) || other.running == running)&&(identical(other.disconnected, disconnected) || other.disconnected == disconnected)&&(identical(other.observationEnded, observationEnded) || other.observationEnded == observationEnded)&&(identical(other.canRecover, canRecover) || other.canRecover == canRecover)&&(identical(other.hasConversationalContent, hasConversationalContent) || other.hasConversationalContent == hasConversationalContent)&&(identical(other.serviceName, serviceName) || other.serviceName == serviceName)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage)&&(identical(other.gapKind, gapKind) || other.gapKind == gapKind)&&(identical(other.historyKind, historyKind) || other.historyKind == historyKind));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpTimelineHeaderViewState&&(identical(other.loading, loading) || other.loading == loading)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.disconnected, disconnected) || other.disconnected == disconnected)&&(identical(other.observationEnded, observationEnded) || other.observationEnded == observationEnded)&&(identical(other.canRecover, canRecover) || other.canRecover == canRecover)&&(identical(other.hasConversationalContent, hasConversationalContent) || other.hasConversationalContent == hasConversationalContent)&&(identical(other.serviceName, serviceName) || other.serviceName == serviceName)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage)&&(identical(other.gapKind, gapKind) || other.gapKind == gapKind)&&(identical(other.historyKind, historyKind) || other.historyKind == historyKind));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,loading,ready,running,disconnected,observationEnded,canRecover,hasConversationalContent,serviceName,const DeepCollectionEquality().hash(_availableCommands),errorMessage,gapKind,historyKind);
+    return Object.hash(runtimeType,loading,ready,disconnected,observationEnded,canRecover,hasConversationalContent,serviceName,const DeepCollectionEquality().hash(_availableCommands),errorMessage,gapKind,historyKind);
 }
 
 @override
 String toString() {
-    return 'AcpTimelineHeaderViewState(loading: $loading, ready: $ready, running: $running, disconnected: $disconnected, observationEnded: $observationEnded, canRecover: $canRecover, hasConversationalContent: $hasConversationalContent, serviceName: $serviceName, availableCommands: $availableCommands, errorMessage: $errorMessage, gapKind: $gapKind, historyKind: $historyKind)';
+    return 'AcpTimelineHeaderViewState(loading: $loading, ready: $ready, disconnected: $disconnected, observationEnded: $observationEnded, canRecover: $canRecover, hasConversationalContent: $hasConversationalContent, serviceName: $serviceName, availableCommands: $availableCommands, errorMessage: $errorMessage, gapKind: $gapKind, historyKind: $historyKind)';
 }
 
 
@@ -877,7 +875,7 @@ abstract mixin class _$AcpTimelineHeaderViewStateCopyWith<$Res> implements $AcpT
   factory _$AcpTimelineHeaderViewStateCopyWith(_AcpTimelineHeaderViewState value, $Res Function(_AcpTimelineHeaderViewState) _then) = __$AcpTimelineHeaderViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- bool loading, bool ready, bool running, bool disconnected, bool observationEnded, bool canRecover, bool hasConversationalContent, String? serviceName, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
+ bool loading, bool ready, bool disconnected, bool observationEnded, bool canRecover, bool hasConversationalContent, String? serviceName, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
 });
 
 
@@ -894,11 +892,10 @@ class __$AcpTimelineHeaderViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpTimelineHeaderViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? loading = null,Object? ready = null,Object? running = null,Object? disconnected = null,Object? observationEnded = null,Object? canRecover = null,Object? hasConversationalContent = null,Object? serviceName = freezed,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? loading = null,Object? ready = null,Object? disconnected = null,Object? observationEnded = null,Object? canRecover = null,Object? hasConversationalContent = null,Object? serviceName = freezed,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
   return _then(_AcpTimelineHeaderViewState(
 loading: null == loading ? _self.loading : loading // ignore: cast_nullable_to_non_nullable
 as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_non_nullable
-as bool,running: null == running ? _self.running : running // ignore: cast_nullable_to_non_nullable
 as bool,disconnected: null == disconnected ? _self.disconnected : disconnected // ignore: cast_nullable_to_non_nullable
 as bool,observationEnded: null == observationEnded ? _self.observationEnded : observationEnded // ignore: cast_nullable_to_non_nullable
 as bool,canRecover: null == canRecover ? _self.canRecover : canRecover // ignore: cast_nullable_to_non_nullable

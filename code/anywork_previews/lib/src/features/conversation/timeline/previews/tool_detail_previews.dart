@@ -606,6 +606,7 @@ Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
         AcpTimelineProcessGroupView(
           initiallyExpanded: true,
           initiallyExpandTools: true,
+          location: WorkDisplayLocation.history,
           row: AcpTimelineProcessRow(
             id: 'preview-host-code-group',
             items: [acpTool],

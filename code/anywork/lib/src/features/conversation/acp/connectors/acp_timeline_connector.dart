@@ -1,15 +1,8 @@
 import 'dart:async';
-
 import 'dart:convert';
-
-import 'package:anywork_client/models.dart';
-
-import '../../composer/widgets/session_reference_catalog.dart';
-import '../../../../shared/session_reference_widgets.dart';
-import '../view_models/acp_composer_view_model.dart';
-
 import 'dart:typed_data';
 
+import 'package:anywork_client/models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -18,21 +11,30 @@ import '../../../../domain/timeline_file_download.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../presentation/providers/client_provider.dart';
+import '../../../../shared/latest_scroll.dart';
+import '../../../../shared/session_reference_widgets.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
+import '../../composer/widgets/session_reference_catalog.dart';
 import '../../timeline/connectors/file_reading_panel.dart';
 import '../../timeline/connectors/timeline_file_download.dart';
+import '../../timeline/state/timeline_display_models.dart' show WorkTiming;
+import '../../timeline/widgets/completion_run_view.dart'
+    show WorkDisplayLocation;
 import '../../timeline/widgets/timeline_image_view.dart';
 import '../../timeline/widgets/timeline_resource_reader.dart';
-import 'acp_file_display_connector.dart';
-import '../state/acp_view_state.dart';
+import '../state/acp_live_timeline.dart';
 import '../state/acp_timeline_row.dart';
-import '../widgets/acp_content_block_view.dart';
-import '../widgets/acp_timeline_process_group_view.dart';
+import '../state/acp_view_state.dart';
+import '../view_models/acp_composer_view_model.dart';
 import '../view_models/acp_content_view_model.dart';
 import '../view_models/acp_session_view_model.dart';
 import '../view_models/acp_timeline_view_model.dart';
 import '../views/acp_conversation_content_view.dart';
+import '../widgets/acp_content_block_view.dart';
+import '../widgets/acp_live_activity_bar.dart';
+import '../widgets/acp_timeline_process_group_view.dart';
+import 'acp_file_display_connector.dart';
 
 class AcpTimelineConnector extends ConsumerStatefulWidget {
   const AcpTimelineConnector({super.key, required this.threadId});
@@ -46,6 +48,7 @@ class AcpTimelineConnector extends ConsumerStatefulWidget {
 
 class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
   final _window = AcpTimelineWindow();
+  final _segments = AcpWorkSegments();
   (TimelineFileDownloadStart Function(String), String)? _downloadOwner;
   TimelineFileDownloadStart? _startFileDownload;
 
@@ -67,13 +70,38 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
     _window.update(history);
     final generation = _window.generation;
     final oldestId = _window.rows.firstOrNull?.id;
+    final sessionClosed = ref.watch(acpConversationClosedProvider(threadId));
     final header = ref.watch(acpTimelineHeaderViewModelProvider(threadId));
+    final observing =
+        !sessionClosed &&
+        !history.replaying &&
+        !header.disconnected &&
+        !header.observationEnded &&
+        header.gapKind == null;
+    final split = _segments.resolve(
+      generation: generation,
+      run: history.activity.promptRun ?? history.activity.parkedRun,
+      rows: _window.rows,
+      phase: history.livePhase,
+      observedAt: observing ? DateTime.now().millisecondsSinceEpoch : null,
+    );
+    final live = split.live;
+    Widget buildRow(
+      BuildContext context,
+      AcpTimelineRow row,
+      WorkDisplayLocation location,
+    ) => _AcpTimelineItemConnector(
+      threadId: threadId,
+      row: row,
+      location: location,
+      timing: _segments.timingOf(row.id),
+    );
     final content = AcpConversationContentView(
       key: ValueKey((threadId, generation)),
       threadId: threadId,
       header: header,
-      rows: _window.rows,
-      sessionClosed: ref.watch(acpConversationClosedProvider(threadId)),
+      rows: split.history,
+      sessionClosed: sessionClosed,
       onReconnect: header.canRecover
           ? () => unawaited(
               ref
@@ -98,8 +126,33 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
           .drafts
           .composer(threadId)
           .updateDraft('/$name '),
+      // 列表只呈现历史位置；实时位置只在输入区上方的实时栏。
       itemBuilder: (context, row) =>
-          _AcpTimelineItemConnector(threadId: threadId, row: row),
+          buildRow(context, row, WorkDisplayLocation.history),
+    );
+    final body = LayoutBuilder(
+      builder: (context, constraints) {
+        final liveHeight = constraints.maxHeight * 0.4;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: content),
+            // 与 Native 一致，「回到最新」归阅读区，实时栏紧邻输入区。
+            if (LatestScrollScope.hasScope(context))
+              const ReturnToLatestButton(),
+            if (split.barVisible)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: liveHeight),
+                child: AcpLiveActivityBar(
+                  scrollable: live is AcpTimelineMessageRow || liveHeight < 96,
+                  child: live == null
+                      ? null
+                      : buildRow(context, live, WorkDisplayLocation.live),
+                ),
+              ),
+          ],
+        );
+      },
     );
     final start = _startFileDownload;
     final client = ref.watch(anyworkClientProvider);
@@ -120,7 +173,7 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
             ),
       ),
       child: start == null
-          ? content
+          ? body
           : TimelineFileDownloadScope(
               start: start,
               links: switch (ref.read(appGraphProvider).desktopFiles) {
@@ -134,17 +187,24 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
                 ),
                 null => null,
               },
-              child: content,
+              child: body,
             ),
     );
   }
 }
 
 class _AcpTimelineItemConnector extends ConsumerWidget {
-  const _AcpTimelineItemConnector({required this.threadId, required this.row});
+  const _AcpTimelineItemConnector({
+    required this.threadId,
+    required this.row,
+    required this.location,
+    required this.timing,
+  });
 
   final String threadId;
   final AcpTimelineRow row;
+  final WorkDisplayLocation location;
+  final WorkTiming timing;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -174,6 +234,15 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
             ),
           );
     return switch (row) {
+      AcpTimelineMessageRow(item: final AcpTimelineAssistantMessage assistant)
+          when location == WorkDisplayLocation.live =>
+        AcpLiveResponseView(
+          item: assistant,
+          isSafeLink: isSafeLink,
+          onOpenLink: onOpenLink,
+          imageBuilder: imageBuilder,
+          onOpenMarkdownResource: onOpenMarkdownResource,
+        ),
       AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(
         item: item,
         storageScope: row.id,
@@ -234,6 +303,8 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
       ),
       final AcpTimelineProcessRow process => AcpTimelineProcessGroupView(
         row: process,
+        location: location,
+        timing: timing,
         isSafeLink: isSafeLink,
         onOpenLink: onOpenLink,
         imageBuilder: imageBuilder,

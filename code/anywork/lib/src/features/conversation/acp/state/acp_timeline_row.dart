@@ -10,13 +10,12 @@ sealed class AcpTimelineRow {
 }
 
 final class AcpTimelineMessageRow extends AcpTimelineRow {
-  const AcpTimelineMessageRow(this.item, {this.processId});
+  const AcpTimelineMessageRow(this.item);
 
   final AcpTimelineItemPresentation item;
-  final String? processId;
 
   @override
-  String get id => processId ?? item.id;
+  String get id => item.id;
 }
 
 final class AcpTimelineProcessRow extends AcpTimelineRow {

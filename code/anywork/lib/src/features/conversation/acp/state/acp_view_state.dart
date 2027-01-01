@@ -131,7 +131,6 @@ abstract class AcpTimelineHeaderViewState with _$AcpTimelineHeaderViewState {
   const factory AcpTimelineHeaderViewState({
     @Default(true) bool loading,
     @Default(false) bool ready,
-    @Default(false) bool running,
     @Default(false) bool disconnected,
     @Default(false) bool observationEnded,
     @Default(false) bool canRecover,
