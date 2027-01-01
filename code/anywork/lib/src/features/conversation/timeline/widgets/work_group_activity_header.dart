@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../app/theme/studio_tokens.dart';
+import '../../../../l10n/studio_l10n.dart';
+import 'timeline_activity_clock.dart';
 import 'timeline_activity_row.dart';
 
 /// The live top line, whether the work currently has one item or many.
@@ -47,4 +50,36 @@ class WorkGroupActivityHeader extends StatelessWidget {
       metaKey: metaKey,
     );
   }
+}
+
+/// Native 和 ACP 共用历史工作组标题。只在起止时间已知时显示时长。
+TimelineActivityRow sealedWorkGroupHeader(
+  BuildContext context, {
+  required int? seconds,
+  required bool expanded,
+  required bool expandable,
+  Key? labelKey,
+  Widget? trailing,
+  String? trailingSemantics,
+}) {
+  final label = seconds == null
+      ? context.l10n.timelineGroupRecord
+      : activityDurationLabel(
+          context,
+          seconds,
+          kind: ActivityDurationKind.worked,
+        );
+  return TimelineActivityRow(
+    label: label,
+    labelKey: labelKey,
+    labelColor: context.colors.onSurfaceVariant,
+    iconColor: context.colors.onSurfaceVariant.withValues(alpha: .78),
+    expanded: expanded,
+    expandable: expandable,
+    trailing: trailing,
+    trailingSemantics: trailingSemantics,
+    semanticsLabel: trailingSemantics == null
+        ? label
+        : '$label，$trailingSemantics',
+  );
 }

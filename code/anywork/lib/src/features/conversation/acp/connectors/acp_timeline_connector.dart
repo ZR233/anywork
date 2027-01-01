@@ -78,9 +78,12 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
         !header.disconnected &&
         !header.observationEnded &&
         header.gapKind == null;
+    final run = history.activity.promptRun ?? history.activity.parkedRun;
     final split = _segments.resolve(
       generation: generation,
-      run: history.activity.promptRun ?? history.activity.parkedRun,
+      run: run == null
+          ? null
+          : (instance: run.instance, sequence: run.sequence),
       rows: _window.rows,
       phase: history.livePhase,
       observedAt: observing ? DateTime.now().millisecondsSinceEpoch : null,

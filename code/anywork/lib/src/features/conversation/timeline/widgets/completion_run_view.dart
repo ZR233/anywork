@@ -6,6 +6,7 @@ import '../state/timeline_display_models.dart';
 import 'timeline_activity_clock.dart';
 import 'timeline_activity_row.dart';
 import 'timeline_work_group_shell.dart';
+import 'work_group_activity_header.dart';
 
 enum WorkDisplayLocation { live, history }
 
@@ -95,10 +96,17 @@ class _WorkHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final live = state == DisplayBlockState.open;
-    final spec = LiveStatusHeaderSpec.forWorkGroup(
+    if (state != DisplayBlockState.open) {
+      return sealedWorkGroupHeader(
+        context,
+        labelKey: const ValueKey('work-header-title'),
+        seconds: seconds,
+        expanded: expanded,
+        expandable: true,
+      );
+    }
+    final spec = LiveStatusHeaderSpec.forLiveWorkGroup(
       context,
-      state: state,
       executionPresent: executionPresent,
       activity: activity,
       thinkingSummary: thinkingSummary,
@@ -116,7 +124,7 @@ class _WorkHeader extends StatelessWidget {
       active: spec.active,
       isIssue: spec.isIssue,
       emphasized: spec.emphasized,
-      header: live,
+      header: true,
       expandable: true,
       expanded: expanded,
       meta: spec.meta,
