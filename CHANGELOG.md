@@ -22,6 +22,21 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.128.0](https://github.com/ZR233/anywork/compare/v6.127.0...v6.128.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** Rust 调用方把 WaitInput { delay_ms, reason } 改为 WaitInput::Timer { delay_ms, reason }，事件等待使用 WaitInput::Event {}。 Native 定时工具原有 JSON 调用格式不变。
+* **studio:** 移除 ACP 词元估算并实时展示 AGY 日志实测速度 ([#1058](https://github.com/ZR233/anywork/issues/1058))
+* **studio:** 普通关闭也会移除干净但尚未合入的工作树。调用方须先合入或保全成果；未合入的 detached 提交可能失去最后一个引用，Git 状态未报告的文件可能随目录删除。同步移除专用 Contains 请求与祖先查询接口。
+
+### Bug Fixes
+
+* **studio:** 修复子模块未初始化时子智能体工作树关闭失败 ([#1055](https://github.com/ZR233/anywork/issues/1055)) ([1152a4c](https://github.com/ZR233/anywork/commit/1152a4c508c118c1fd5202c809dfcbe421c52f9e))
+* **studio:** 移除 ACP 词元估算并实时展示 AGY 日志实测速度 ([#1058](https://github.com/ZR233/anywork/issues/1058)) ([c12a4d8](https://github.com/ZR233/anywork/commit/c12a4d84c7419019ff6bb12822b0de47629020e3))
+* **studio:** 让模型显式交回等待权，避免后台等待空转和重复耗尽提示 ([#1057](https://github.com/ZR233/anywork/issues/1057)) ([4be55a4](https://github.com/ZR233/anywork/commit/4be55a44d61df326dac5269512feffe5b365ca61))
+
 ## [6.127.0](https://github.com/ZR233/anywork/compare/v6.126.0...v6.127.0) (2027-01-01)
 
 
