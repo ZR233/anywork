@@ -112,12 +112,32 @@ fn hosted_result(data: Option<&Value>, content: &MessageContent) -> String {
 /// WebSocket continuation compares this same representation with the next request.
 pub fn project_responses_history_item(mut value: Value, chatgpt: bool) -> Value {
     let strip_status = !chatgpt && ResponsesContextItem::kind_from_wire(&value).is_some();
+    let kind = value.get("type").and_then(Value::as_str).map(str::to_owned);
     let Some(object) = value.as_object_mut() else {
         return value;
     };
-    if strip_status {
+    // These fields are output-only or SDK-only metadata. Codex's typed request model and the
+    // official ResponseInputItems helper omit them before sending them back as input.
+    object.remove("created_by");
+    if strip_status || kind.as_deref() == Some("reasoning") {
         // Strict gateways reject output-only status on native context items.
         object.remove("status");
+    }
+    if kind.as_deref() == Some("reasoning") {
+        let keep_content = object
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|part| part.get("type").and_then(Value::as_str) == Some("reasoning_text"))
+            });
+        if !keep_content {
+            object.remove("content");
+        }
+    }
+    if kind.as_deref() == Some("function_call") {
+        object.remove("parsed_arguments");
     }
     // Keep opaque reasoning and compaction state. Ordinary output token replay
     // is redundant when the complete text or tool input is already present.
@@ -154,6 +174,7 @@ fn trim_output_text_metadata(parts: &mut [Value]) -> bool {
         }
         if let Some(fields) = part.as_object_mut() {
             fields.remove("logprobs");
+            fields.remove("parsed");
             if let Some(annotations) = fields.get_mut("annotations").and_then(Value::as_array_mut) {
                 annotations.clear();
             }
@@ -656,5 +677,72 @@ mod tests {
         let kept = replay_output_items(&oversized).collect::<Vec<_>>();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0]["type"], "message");
+    }
+
+    #[test]
+    fn history_projection_omits_output_only_and_sdk_only_fields() {
+        let reasoning = project_responses_history_item(
+            json!({
+                "type": "reasoning",
+                "id": "rs-1",
+                "summary": [],
+                "content": [],
+                "status": "completed",
+                "created_by": "server",
+                "encrypted_content": "opaque",
+            }),
+            true,
+        );
+        assert!(reasoning.get("content").is_none());
+        assert!(reasoning.get("status").is_none());
+        assert!(reasoning.get("created_by").is_none());
+        assert_eq!(reasoning["encrypted_content"], "opaque");
+
+        let detailed = project_responses_history_item(
+            json!({
+                "type": "reasoning",
+                "id": "rs-2",
+                "summary": [],
+                "content": [{"type": "reasoning_text", "text": "detail"}],
+                "encrypted_content": "opaque",
+            }),
+            true,
+        );
+        assert_eq!(detailed["content"][0]["type"], "reasoning_text");
+
+        let call = project_responses_history_item(
+            json!({
+                "type": "function_call",
+                "id": "fc-1",
+                "call_id": "call-1",
+                "name": "lookup",
+                "arguments": "{}",
+                "parsed_arguments": {"q": "x"},
+                "created_by": "server",
+            }),
+            true,
+        );
+        assert!(call.get("parsed_arguments").is_none());
+        assert!(call.get("created_by").is_none());
+
+        let message = project_responses_history_item(
+            json!({
+                "type": "message",
+                "id": "msg-1",
+                "role": "assistant",
+                "content": [{
+                    "type": "output_text",
+                    "text": "answer",
+                    "parsed": {"secret": true},
+                    "logprobs": [{"token": "answer"}],
+                    "annotations": [{"type": "url_citation"}],
+                }],
+            }),
+            true,
+        );
+        let part = &message["content"][0];
+        assert!(part.get("parsed").is_none());
+        assert!(part.get("logprobs").is_none());
+        assert_eq!(part["annotations"], json!([]));
     }
 }

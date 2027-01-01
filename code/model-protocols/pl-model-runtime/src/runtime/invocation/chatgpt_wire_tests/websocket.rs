@@ -275,7 +275,7 @@ async fn siwc_ws_continues_after_bound_reasoning_with_output_status() {
             .unwrap();
         assert_eq!(response.orchestration.continuation_used, 1);
         // Even a change to a retained native field breaks the exact prefix.
-        request.replay_spans[0].output[0]["status"] = json!("incomplete");
+        request.replay_spans[0].output[1]["status"] = json!("incomplete");
         request.input.push(request.input[0].clone());
         let response = runtime.complete(request, context).await.unwrap();
         assert_eq!(response.orchestration.continuation_used, 0);
@@ -303,7 +303,7 @@ async fn siwc_ws_continues_after_bound_reasoning_with_output_status() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|item| item["type"] == "reasoning" && item["status"] == "incomplete")
+                .any(|item| item["type"] == "message" && item["status"] == "incomplete")
         );
         send(&mut socket, empty_completion("rewritten")).await;
     };
