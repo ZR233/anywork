@@ -824,6 +824,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
             pl_model::protocol::providers::openai::endpoint(Some(provider.base_url())),
             vec![model],
         );
+        images.name = "Image fixture".into();
         images.bearer_token = Some("test-fixture".into());
         images.capabilities = AccountCapabilitySelection::Explicit(ProtocolServiceCapabilities {
             image_generation: Some(ImageGenerationCapabilities::openai_images()),
@@ -862,13 +863,14 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
 
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
-            let account = next
+            let mut account = next
                 .models
                 .accounts
                 .values()
                 .find(|account| account.bearer_token.as_deref() != Some("test-fixture"))
                 .unwrap()
                 .clone();
+            account.name = "Unrelated image fixture".into();
             next.models.accounts.insert(unrelated.clone(), account);
             Ok(next)
         })?;
@@ -959,6 +961,8 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
             ),
             vec![text_model],
         );
+        let mut unused_provider = text_provider.clone();
+        unused_provider.name = "Unused text fixture".into();
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
             next.models
@@ -966,7 +970,7 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
                 .insert(text_account.clone(), text_provider.clone());
             next.models
                 .accounts
-                .insert(unused_account.clone(), text_provider.clone());
+                .insert(unused_account.clone(), unused_provider.clone());
             Ok(next)
         })?;
         let workspace = root.path().join("workspace");
@@ -1037,6 +1041,7 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
         assert!(!shared.has_changed()?);
         let id = AccountId::new("independent-search-fixture")?;
         let mut search = AccountConfig::deepseek_template();
+        search.name = "Independent search fixture".into();
         search.base_url = provider.base_url();
         search.bearer_token = Some("search-fixture".into());
         let mut capabilities = search.service_capabilities()?;

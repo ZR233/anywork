@@ -1,5 +1,7 @@
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
+import 'package:anywork_client/accounts.dart';
+import 'package:anywork_client/accounts_ports.dart';
 
 import 'dart:async';
 
@@ -305,6 +307,38 @@ void main() {
       );
       final owner = (await transport.readBootstrap()).ownerEpoch;
       final graph = _testGraph(tester, transport: transport);
+      graph.accountDomains.adoptOwnerEpoch(owner);
+      graph.accountDomains.acceptFrame(
+        AccountSummariesFrame(
+          ResourceStamp(
+            resourceKey: 'settings',
+            ownerEpoch: owner,
+            revision: 1,
+          ),
+          [
+            for (final (id, name) in const [
+              ('account-original-key', 'FIRST ACCOUNT'),
+              ('account-updated-key', 'UPDATED ACCOUNT'),
+              ('account-material-key', 'MATERIAL ACCOUNT'),
+              ('account-restart-key', 'RESTART ACCOUNT'),
+            ])
+              AccountSummary(
+                identity: NativeAccountIdentity(id),
+                name: name,
+                isDefault: false,
+                capabilities: const AccountCapabilities(
+                  setDefault: false,
+                  edit: false,
+                  remove: false,
+                  queryUsage: false,
+                  syncModels: false,
+                  editModels: false,
+                  acpAuth: false,
+                ),
+              ),
+          ],
+        ),
+      );
       final chip = find.byKey(StudioDriverKeys.sessionCost);
       final dialog = find.byType(AlertDialog);
       final agents = find.byType(AgentListButton);
@@ -351,11 +385,11 @@ void main() {
         );
       }
 
-      CostLedgerProjection groups(CostSummary costs, String name) => (
+      CostLedgerProjection groups(CostSummary costs, String id) => (
         revision: BigInt.one,
         costs: costs,
         health: const StatisticsHealth(),
-        groups: [(id: name, utcDay: null, agent: null, costs: costs)],
+        groups: [(id: id, utcDay: null, agent: null, costs: costs)],
       );
 
       await tester.pumpWidget(
@@ -440,10 +474,11 @@ void main() {
       expect(transport.reads, hasLength(2));
       expect(transport.reads.last.query.groupBy, UsageCostGroupBy.account);
       transport.reads.last.result.complete(
-        groups(partialUsdCosts, 'FIRST ACCOUNT'),
+        groups(partialUsdCosts, 'account-original-key'),
       );
       await tester.pumpAndSettle();
       expect(find.text('FIRST ACCOUNT'), findsOneWidget);
+      expect(find.text('account-original-key'), findsNothing);
 
       publish(11 + materialUpdates, refreshed, pending: true);
       await pumpClientUntil(
@@ -464,7 +499,7 @@ void main() {
       expect(find.text(l10n.costAccountGroupsRefreshing), findsOneWidget);
       expect(transport.reads, hasLength(3));
       transport.reads.last.result.complete(
-        groups(refreshed, 'UPDATED ACCOUNT'),
+        groups(refreshed, 'account-updated-key'),
       );
       await tester.pumpAndSettle();
       expect(find.text('FIRST ACCOUNT'), findsNothing);
@@ -503,7 +538,7 @@ void main() {
       );
       expect(transport.reads, hasLength(4));
       transport.reads.last.result.complete(
-        groups(refreshed, 'MATERIAL ACCOUNT'),
+        groups(refreshed, 'account-material-key'),
       );
       await tester.pumpAndSettle();
       expect(find.text('MATERIAL ACCOUNT'), findsOneWidget);
@@ -528,7 +563,7 @@ void main() {
       );
       expect(transport.reads, hasLength(5));
       transport.reads.last.result.complete(
-        groups(refreshed, 'RESTART ACCOUNT'),
+        groups(refreshed, 'account-restart-key'),
       );
       await tester.pumpAndSettle();
       expect(find.text('RESTART ACCOUNT'), findsOneWidget);
