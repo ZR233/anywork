@@ -29,9 +29,9 @@ impl pl_agent_tool::typed::TypedTool for ReturnControlNow {
     const NAME: &'static str = TOOL_RETURN_CONTROL_NOW;
     const DESCRIPTION: &'static str = r#"Immediately end the entire current Turn and return control to the caller. NOT a wait, pause, or Step-ending tool.
 
-If you still need a child agent or background Program result, emit no tool calls; the runtime suspends this Turn and wakes you automatically. Do not call this tool while required work or verification remains. Normal completion needs only a final answer, not this tool.
+If you still need a child report or background Program result, call wait({}) instead. Do not call this tool while required work or verification remains. Normal completion needs only a final answer, not this tool.
 
-Use only when deliberately giving up further work in this Turn (for example, returning control to a desktop user while optional background work remains). A one-shot CLI may exit and cancel unfinished work."#;
+Use only when a wake source is still active and you deliberately want to end the Turn (for example, returning control to a desktop user while optional background work remains). A one-shot CLI may exit and cancel unfinished work."#;
     type Args = ReturnControlNowInput;
     type Context = CallContext;
     type Output = ToolOutput;

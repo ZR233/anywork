@@ -1757,3 +1757,208 @@ async fn return_control_now_ends_the_turn_while_a_real_program_report_arrives_la
     assert_no_step(&mut steps);
     thread.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn passive_wait_yields_until_its_existing_program_reports() {
+    let (thread, mut steps) = model_thread();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let finish = finish.clone();
+            move |_, _| {
+                let finish = finish.clone();
+                async move {
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output": "finished"})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![
+            call(
+                "held",
+                "run_code",
+                json!({"code":"hold","wakeIntervalMs":-1}),
+            ),
+            call("wait", "wait", json!({})),
+        ])
+        .unwrap();
+    let parked = waiting(&thread).await;
+    tokio::time::advance(Duration::from_secs(86_400)).await;
+    assert_no_step(&mut steps);
+    assert!(!running.is_finished());
+    assert_eq!(thread.snapshot().inbox.len(), parked.inbox.len());
+
+    finish.cancel();
+    let woken = next_step(&mut steps).await;
+    assert_eq!(
+        wait_receipt(&woken.request.context, "wait"),
+        json!({"status":"waiting"})
+    );
+    let events = reports(&woken.request.context);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "task:held");
+    woken.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn passive_wait_pairs_its_receipt_with_a_ready_or_later_child_report() {
+    for report_already_ready in [true, false] {
+        let (thread, mut steps) = model_thread();
+        install_idle_controls(&thread).await;
+        let lease = thread.acquire_wake_lease("worker").unwrap();
+        let running = run(&thread);
+        let first = next_step(&mut steps).await;
+        if report_already_ready {
+            send_wait_child_report(&thread).await;
+        }
+        first
+            .respond
+            .send(vec![call("wait", "wait", json!({}))])
+            .unwrap();
+        if !report_already_ready {
+            waiting(&thread).await;
+            assert_no_step(&mut steps);
+            send_wait_child_report(&thread).await;
+        }
+        let woken = next_step(&mut steps).await;
+        assert_eq!(
+            wait_receipt(&woken.request.context, "wait"),
+            json!({"status":"waiting"})
+        );
+        assert_eq!(
+            reports(&woken.request.context),
+            [json!({"event":"child-ready"})]
+        );
+        lease.release();
+        woken.respond.send(vec![]).unwrap();
+        assert_eq!(complete(running).await.model_steps, 2);
+        assert_no_step(&mut steps);
+        thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn passive_wait_without_a_wake_source_finishes_without_sampling_again() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("wait", "wait", json!({}))])
+        .unwrap();
+    assert_eq!(complete(running).await.model_steps, 1);
+    assert_no_step(&mut steps);
+    assert!(thread.snapshot().inbox.is_empty());
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn passive_wait_on_a_child_can_be_stopped_without_a_later_wake() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("wait", "wait", json!({}))])
+        .unwrap();
+    let parked = waiting(&thread).await;
+    let execution = parked.execution.as_ref().unwrap();
+    assert!(
+        thread
+            .interrupt_execution(execution.id.clone())
+            .await
+            .unwrap()
+    );
+    let result = tokio::time::timeout(Duration::from_secs(1), running)
+        .await
+        .expect("interrupted Turn settles")
+        .unwrap();
+    assert!(matches!(result, Err(ThreadError::Cancelled)));
+    lease.release();
+    tokio::time::advance(Duration::from_secs(86_400)).await;
+    assert_no_step(&mut steps);
+    assert!(thread.snapshot().inbox.is_empty());
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_rejects_inputs_other_than_the_empty_object_or_a_valid_timer() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    let rejected = [
+        ("reason-only", json!({"reason":"later"})),
+        ("null-reason-only", json!({"reason":null})),
+        ("null-delay", json!({"delayMs":null})),
+        ("unknown", json!({"what":true})),
+        ("timer-unknown", json!({"delayMs":1,"what":true})),
+        ("array", json!([])),
+        ("timer-array", json!([1])),
+        ("zero", json!({"delayMs":0})),
+        ("above-limit", json!({"delayMs":86_400_001})),
+        ("blank-reason", json!({"delayMs":1,"reason":" "})),
+    ];
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(
+            rejected
+                .iter()
+                .map(|(id, args)| call(id, "wait", args.clone()))
+                .collect(),
+        )
+        .unwrap();
+    let correction = next_step(&mut steps).await;
+    for (id, _) in rejected {
+        let receipt = wait_receipt(&correction.request.context, id);
+        assert!(receipt["error"]["code"].is_string(), "{id}: {receipt}");
+    }
+    assert!(reports(&correction.request.context).is_empty());
+    correction.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+fn wait_receipt(context: &ContextSnapshot, id: &str) -> Value {
+    let mut paired = context.records.iter().filter(|record| {
+        matches!(&record.source, ContextSource::ToolResult { call_id, tool_id }
+            if call_id == id && tool_id == "wait")
+    });
+    let [ContextContent::Text { text }] = paired
+        .next()
+        .expect("paired wait result")
+        .content
+        .as_slice()
+    else {
+        panic!("expected one text result for {id}");
+    };
+    assert!(paired.next().is_none(), "duplicate wait result for {id}");
+    serde_json::from_str(text).unwrap()
+}
+
+async fn send_wait_child_report(thread: &AgentHost) {
+    thread
+        .send_message_and_resume(
+            report_message("child-ready"),
+            input::InputDriverOptions {
+                max_model_steps: ModelStepLimit::Unlimited,
+            },
+        )
+        .await
+        .unwrap();
+}

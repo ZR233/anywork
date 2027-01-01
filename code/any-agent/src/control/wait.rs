@@ -1,4 +1,5 @@
-//! Explicit one-shot timer control for waking a Turn after a fixed delay.
+//! Explicit passive Step boundary or one-shot timer for the current Turn.
+use super::object_union;
 use crate::{
     binding::{BindingError, prepare_native_tool},
     thread::ThreadError,
@@ -19,15 +20,19 @@ pub const MAX_WAIT_DELAY_MS: u64 = 86_400_000;
 pub struct WaitControl;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WaitInput {
-    /// Delay in milliseconds before waking this Turn with a timer_fired event.
-    #[schemars(range(min = 1, max = 86_400_000))]
-    pub delay_ms: u64,
-    /// Optional short label explaining why the timer was scheduled.
-    #[serde(default)]
-    #[schemars(length(min = 1, max = 512))]
-    pub reason: Option<String>,
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+#[schemars(transform = object_union)]
+pub enum WaitInput {
+    Event {},
+    Timer {
+        /// Delay in milliseconds before waking this Turn with a timer_fired event. Omit for wait({}).
+        #[schemars(range(min = 1, max = 86_400_000))]
+        delay_ms: u64,
+        /// Optional short label for the timer. Only allowed with delayMs.
+        #[serde(default)]
+        #[schemars(length(min = 1, max = 512))]
+        reason: Option<String>,
+    },
 }
 
 impl WaitControl {
@@ -38,9 +43,11 @@ impl WaitControl {
 
 impl pl_agent_tool::typed::TypedTool for WaitControl {
     const NAME: &'static str = TOOL_WAIT;
-    const DESCRIPTION: &'static str = r#"Schedule a one-shot timer to wake this Turn after a fixed delay.
+    const DESCRIPTION: &'static str = r#"Yield this Step to await existing background results, or schedule a one-shot wake when none can arrive.
 
-Do NOT call wait to wait for run_code Programs or child agents: the runtime automatically keeps this Turn suspended and wakes you when they complete. Use wait only when no internal event source will notify you and you explicitly need to wake up after delayMs (for example, checking an external deployment later). Any earlier deliverable event automatically cancels this timer."#;
+Call wait({}) when all remaining work depends on an in-flight run_code Program or child report. Do not poll or add an empty answer. The passive receipt does not end the Turn or create a wake source: ready events are handled next, active sources keep the Turn suspended, and without either the Turn ends normally.
+
+Use wait({delayMs, reason?}) only when no internal event source will notify you and you need a delayed wake (for example, checking an external deployment later). An earlier deliverable event cancels the timer."#;
     type Args = WaitInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -51,21 +58,10 @@ Do NOT call wait to wait for run_code Programs or child agents: the runtime auto
         request: WaitInput,
         _context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        if !(1..=MAX_WAIT_DELAY_MS).contains(&request.delay_ms) {
-            return Err(ToolError::new(ThreadError::InvalidWaitTimeout));
+        match request {
+            WaitInput::Event {} => Ok(ToolOutput::json(json!({"status": "waiting"})).passive()),
+            WaitInput::Timer { delay_ms, reason } => schedule_timer(delay_ms, reason),
         }
-        if let Some(reason) = &request.reason
-            && (reason.trim().is_empty() || reason.len() > 512)
-        {
-            return Err(ToolError::new(super::ControlInputError::InvalidArgument));
-        }
-        let delay = Duration::from_millis(request.delay_ms);
-        Ok(ToolOutput::json(json!({
-            "status": "timer_scheduled",
-            "delayMs": request.delay_ms,
-        }))
-        .passive()
-        .with_wake_timer(delay, request.reason))
     }
 }
 
@@ -80,4 +76,20 @@ pub fn register() -> Result<Registration, BindingError> {
     Ok(super::register_native(WaitControl)?
         .into_inline_control()
         .with_wake_timer())
+}
+
+fn schedule_timer(delay_ms: u64, reason: Option<String>) -> Result<ToolOutput, ToolError> {
+    if !(1..=MAX_WAIT_DELAY_MS).contains(&delay_ms) {
+        return Err(ToolError::new(ThreadError::InvalidWaitTimeout));
+    }
+    if let Some(reason) = &reason
+        && (reason.trim().is_empty() || reason.len() > 512)
+    {
+        return Err(ToolError::new(super::ControlInputError::InvalidArgument));
+    }
+    Ok(
+        ToolOutput::json(json!({"status": "timer_scheduled", "delayMs": delay_ms}))
+            .passive()
+            .with_wake_timer(Duration::from_millis(delay_ms), reason),
+    )
 }
