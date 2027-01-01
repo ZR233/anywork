@@ -63,8 +63,8 @@ impl Executor {
         self.check_path_owner(path)?;
         if self.target_info().os == "windows" {
             return strip_windows_equivalent_prefix(
-                std::path::Path::new(base.as_str()),
                 std::path::Path::new(path.as_str()),
+                std::path::Path::new(base.as_str()),
             )
             .map(|path| {
                 path.to_str()
