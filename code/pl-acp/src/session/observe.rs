@@ -9,7 +9,7 @@ use super::entries::{
     Cursor, EntryChange, EntryKind, HistoryCut, HistoryEntry, HistoryPage, HistoryText, Item,
     Position, Thread,
 };
-use super::{Completed, Error, PermissionId, RunId, TimedTextPerformance, message_size, schema::*};
+use super::{Completed, Error, PermissionId, RunId, message_size, schema::*};
 
 const PAGE_ITEMS: usize = 32;
 const PAGE_BYTES: usize = 1024 * 1024;
@@ -33,9 +33,7 @@ pub enum Event {
     EntryPage {
         changes: Vec<EntryChange>,
     },
-    Update(SessionNotification, Option<TimedTextPerformance>),
-    /// A live sample for text already delivered through an entry change.
-    TextPerformance(TimedTextPerformance),
+    Update(SessionNotification),
     Ready(NewSessionResponse),
     Failed(Error),
     Permission {
@@ -62,7 +60,6 @@ pub enum Event {
 enum Delivery {
     Tool(usize),
     Update(Arc<SessionNotification>),
-    Sample(TimedTextPerformance),
     Control {
         event: Box<Event>,
         _permission_bytes: Option<OwnedSemaphorePermit>,
@@ -112,7 +109,6 @@ struct Feed {
     thread: Thread,
     deliveries: BTreeMap<Position, Delivery>,
     dirty_tools: HashMap<usize, Position>,
-    sample: Option<Position>,
     cut: Option<Cut>,
     plan: Option<(Position, Arc<SessionNotification>)>,
     commands: Option<(Position, Arc<SessionNotification>)>,
@@ -236,16 +232,6 @@ impl Feed {
         }
     }
 
-    fn sample(&mut self, performance: TimedTextPerformance) {
-        if let Some(previous) = self.sample.take() {
-            self.deliveries.remove(&previous);
-        }
-        let position = self.position();
-        self.deliveries
-            .insert(position, Delivery::Sample(performance));
-        self.sample = Some(position);
-    }
-
     fn read(&mut self, page: &mut Vec<Item>, replaying: bool) -> Option<Delivery> {
         let mut bytes = 0usize;
         while page.len() < PAGE_ITEMS {
@@ -270,7 +256,6 @@ impl Feed {
                 }
                 let delivery = self.deliveries.remove(&position);
                 match &delivery {
-                    Some(Delivery::Sample(_)) => self.sample = None,
                     Some(Delivery::Update(_)) => {
                         if let Some(probe) = &mut self.probe {
                             probe.received();
@@ -423,7 +408,7 @@ impl Observer {
             }
             if self.replacement_ready.is_some() {
                 if let Some(update) = self.replacement_controls.pop_front() {
-                    return Some(Event::Update((*update).clone(), None));
+                    return Some(Event::Update((*update).clone()));
                 }
                 if let Some(completed) = self.replacement_completed.take() {
                     return Some(Event::Completed(*completed));
@@ -432,10 +417,7 @@ impl Observer {
             }
             match delivery {
                 Some(Delivery::Update(update)) => {
-                    return Some(Event::Update((*update).clone(), None));
-                }
-                Some(Delivery::Sample(performance)) => {
-                    return Some(Event::TextPerformance(performance));
+                    return Some(Event::Update((*update).clone()));
                 }
                 Some(Delivery::Control { event, .. }) => return Some(*event),
                 Some(Delivery::Tool(_)) => {
@@ -461,7 +443,6 @@ impl Drop for Observer {
         let deliveries = std::mem::take(&mut feed.deliveries);
         let cut = feed.cut.take();
         feed.dirty_tools.clear();
-        feed.sample = None;
         let thread = feed.closed.then(|| std::mem::take(&mut feed.thread));
         self.lifetime.cancel();
         drop(feed);
@@ -708,12 +689,7 @@ impl Sender {
         Ok(())
     }
 
-    pub(super) fn update(
-        &mut self,
-        notification: SessionNotification,
-        performance: Option<TimedTextPerformance>,
-        projected: bool,
-    ) {
+    pub(super) fn update(&mut self, notification: SessionNotification, projected: bool) {
         let mut feed = lock(&self.feed);
         let attached = !feed.parked && !self.lifetime.is_cancelled();
         if let Some(probe) = &mut feed.probe {
@@ -734,9 +710,6 @@ impl Sender {
                 .insert(position, Delivery::Update(Arc::new(notification)));
         } else {
             feed.update(notification, attached, projected);
-            if let Some(performance) = performance.filter(|_| attached) {
-                feed.sample(performance);
-            }
         }
         drop(feed);
         if attached {
@@ -805,7 +778,6 @@ mod tests {
             result: Ok(PromptResponse::new(StopReason::EndTurn)),
             summary: String::new(),
             truncated: false,
-            text_performance: None,
             successful_prompt_window: None,
         })
     }
@@ -851,7 +823,7 @@ mod tests {
                     None,
                 )
                 .unwrap();
-            sender.update(notification(plan(index)), None, false);
+            sender.update(notification(plan(index)), false);
         }
         sender.send(completion(next), None).unwrap();
         sender.close();
@@ -863,7 +835,7 @@ mod tests {
             );
             assert!(matches!(observer.recv().await, Some(Event::Configured(_))));
             assert!(
-                matches!(observer.recv().await, Some(Event::Update(value, _)) if value.update == plan(index))
+                matches!(observer.recv().await, Some(Event::Update(value)) if value.update == plan(index))
             );
         }
         assert!(matches!(observer.recv().await, Some(Event::Completed(done)) if done.run == next));
@@ -885,7 +857,7 @@ mod tests {
         let text = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
             TextContent::new("headless history"),
         )));
-        sender.update(notification(text), None, false);
+        sender.update(notification(text), false);
         for index in 0..520 {
             sender
                 .send(Event::ModeSet(format!("mode-{index}").into()), None)
@@ -897,8 +869,8 @@ mod tests {
                 )
                 .unwrap();
             sender.send(completion(run), None).unwrap();
-            sender.update(notification(plan(index)), None, false);
-            sender.update(notification(commands(index)), None, false);
+            sender.update(notification(plan(index)), false);
+            sender.update(notification(commands(index)), false);
         }
         assert!(lock(&sender.feed).deliveries.is_empty());
         let id = PermissionId {
@@ -945,10 +917,10 @@ mod tests {
             matches!(observer.recv().await, Some(Event::EntryPage { changes }) if changes.len() == 1)
         );
         assert!(
-            matches!(observer.recv().await, Some(Event::Update(value, _)) if value.update == plan(519))
+            matches!(observer.recv().await, Some(Event::Update(value)) if value.update == plan(519))
         );
         assert!(
-            matches!(observer.recv().await, Some(Event::Update(value, _)) if value.update == commands(519))
+            matches!(observer.recv().await, Some(Event::Update(value)) if value.update == commands(519))
         );
         assert!(matches!(observer.recv().await, Some(Event::Completed(done)) if done.run == run));
         assert!(
@@ -973,12 +945,11 @@ mod tests {
     #[tokio::test]
     async fn replacing_a_tool_a_thousand_times_keeps_only_current_and_cut_payloads() {
         let (mut sender, observer) = channel();
-        sender.update(tool(ToolCall::new("tool", "first")), None, false);
+        sender.update(tool(ToolCall::new("tool", "first")), false);
         let bulky = "x".repeat(64 * 1024);
         for index in 0..1000 {
             sender.update(
                 tool(result("before cut", format!("{index}:{bulky}"))),
-                None,
                 false,
             );
         }
@@ -1004,18 +975,13 @@ mod tests {
             None,
         );
         for index in 0..1000 {
-            sender.update(
-                tool(result("after cut", format!("{index}:{bulky}"))),
-                None,
-                false,
-            );
+            sender.update(tool(result("after cut", format!("{index}:{bulky}"))), false);
             if index == 700 {
                 sender.send(Event::ModeSet("mode".into()), None).unwrap();
                 sender.update(
                     notification(SessionUpdate::AgentMessageChunk(ContentChunk::new(
                         ContentBlock::Text(TextContent::new("other entry")),
                     ))),
-                    None,
                     false,
                 );
             }

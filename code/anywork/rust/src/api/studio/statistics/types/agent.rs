@@ -384,6 +384,7 @@ pub struct BridgeAgentStatisticsSnapshot {
     pub active: Option<BridgeActiveStatistics>,
     pub context: Option<BridgeContextStatistics>,
     pub last_completed: Option<BridgeCompletedStatistics>,
+    pub latest_acp_generation: Option<BridgeCompletedStatistics>,
     pub totals: BridgeAgentUsageTotals,
     pub costs: BridgeCostSummary,
     pub health: BridgeStatisticsHealth,

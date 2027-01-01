@@ -128,8 +128,7 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
             .try_admit_receipt(native_event(&format!("{thread}-call"), 10, 1.0)?);
     }
     settle(&store).await?;
-    // 新 ACP 终态在受理时就绑定 Agent 身份：账本行与文本估算样本一同归属，不再产生
-    // 可被后续回填的未归属 ACP 样本；`NULL` 身份只属于迁移保全的旧记录。
+    // 已绑定身份的旧 ACP 终态与历史估算样本不参与后续回填。
     store.admit_acp_terminal(AcpTerminalFact {
         agent: agent("session-1", "agent-3")?,
         instance_id: "instance-3".into(),
@@ -139,16 +138,9 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
         record_id: "acp:gen:1".into(),
         completed_at: 1_700_000_000,
         observation_json: crate::test_support::acp_observation_json("acp:gen:1", None, 80, 2_000),
-        estimate: Some(AcpEstimateSample {
-            account_id: "agy".into(),
-            account_display_name: "Agy".into(),
-            model_id: None,
-            effort: None,
-            output_tokens: 80,
-            response_millis: 2_000,
-        }),
     })?;
     settle(&store).await?;
+    super::test_support::seed_legacy_acp_sample(&store, "acp:gen:1").await?;
     let db = &store.writer.db;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
     let owners = || async {
@@ -373,7 +365,7 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
     Ok(())
 }
 
-fn acp_terminal(record: &str, estimate: bool) -> Result<AcpTerminalFact> {
+fn acp_terminal(record: &str) -> Result<AcpTerminalFact> {
     Ok(AcpTerminalFact {
         agent: agent("session-1", "agent-1")?,
         instance_id: "instance-1".into(),
@@ -388,14 +380,6 @@ fn acp_terminal(record: &str, estimate: bool) -> Result<AcpTerminalFact> {
             80,
             2_000,
         ),
-        estimate: estimate.then(|| AcpEstimateSample {
-            account_id: "agy".into(),
-            account_display_name: "Agy".into(),
-            model_id: Some("gemini".into()),
-            effort: None,
-            output_tokens: 80,
-            response_millis: 2_000,
-        }),
     })
 }
 
@@ -506,7 +490,7 @@ async fn independent_generation_costs_survive_prompt_and_archive_replay() -> Res
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("calls.sqlite");
     let store = CallsStore::prepare(&path).await?;
-    let parent = acp_terminal("acp:gen:1", true)?;
+    let parent = acp_terminal("acp:gen:1")?;
     let key = parent.agent.clone();
     let initial = acp_generation(&parent.record_id, 42, 120, true)?;
     let mut measured = initial.clone();
@@ -584,12 +568,12 @@ async fn invalid_terminal_is_rejected_in_its_savepoint_and_kind_owns_record_iden
         Some(CallIdentity::new(owner.clone(), "native")?),
     );
     let _ = native.try_admit_receipt(native_event("same-id", 10, 0.25)?);
-    let mut bad = acp_terminal("invalid", false)?;
+    let mut bad = acp_terminal("invalid")?;
     let mut evidence: TerminalObservation = serde_json::from_str(&bad.observation_json)?;
     evidence.record_id = "different".into();
     bad.observation_json = serde_json::to_string(&evidence)?;
     store.admit_acp_terminal(bad)?;
-    store.admit_acp_terminal(acp_terminal("same-id", false)?)?;
+    store.admit_acp_terminal(acp_terminal("same-id")?)?;
     let batch = flush_material(&store).await?;
     assert!(
         matches!(batch.failures.as_slice(), [(_, message, _)] if message.contains("durable identity"))
@@ -620,7 +604,7 @@ async fn a_generation_never_changes_the_prompt_cost_selection() -> Result<()> {
         group_by: Some(CostGroupBy::Model),
         ..Default::default()
     };
-    let mut fact = acp_terminal("same-price", false)?;
+    let mut fact = acp_terminal("same-price")?;
     let mut original: TerminalObservation = serde_json::from_str(&fact.observation_json)?;
     original.costs = crate::test_support::estimated_usd("0.5");
     fact.observation_json = serde_json::to_string(&original)?;
@@ -661,11 +645,12 @@ async fn a_generation_never_changes_the_prompt_cost_selection() -> Result<()> {
 async fn a_late_generation_retracts_the_settled_estimate() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     let (_, failures, _) = flush(&store).await?;
     assert!(failures.is_empty(), "{failures:?}");
     let db = &store.writer.db;
     let key = agent("session-1", "agent-1")?;
+    super::test_support::seed_legacy_acp_sample(&store, "acp:gen:1").await?;
     let initial = store.read_agent_material(&key).await?;
     assert_eq!(initial.totals.estimated.output_tokens.known, 80);
     assert_eq!(initial.totals.acp_prompts.succeeded, 1);
@@ -1278,7 +1263,7 @@ async fn generation_details_never_advance_the_cost_scope_or_change_cost_material
     };
     let mut generations = Vec::new();
     for (account, before) in [("alpha", "0.25"), ("beta", "0.75")] {
-        let mut terminal = acp_terminal(account, false)?;
+        let mut terminal = acp_terminal(account)?;
         let mut observation: TerminalObservation =
             serde_json::from_str(&terminal.observation_json)?;
         observation.account_id = Some(account.to_owned());
@@ -1324,7 +1309,7 @@ async fn a_real_cost_change_advances_the_cost_scope_revision() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     let session_id = pl_protocol::SessionId::new("session-1")?;
-    let mut first = acp_terminal("alpha", false)?;
+    let mut first = acp_terminal("alpha")?;
     let mut observation: TerminalObservation = serde_json::from_str(&first.observation_json)?;
     observation.account_id = Some("alpha".to_owned());
     observation.costs = crate::test_support::estimated_usd("0.25");
@@ -1335,7 +1320,7 @@ async fn a_real_cost_change_advances_the_cost_scope_revision() -> Result<()> {
     let before = store.read_session_cost_rollup(Some(&session_id)).await?;
 
     // 另一条真实费用记录：费用材料与水位都必须推进。
-    let mut second = acp_terminal("beta", false)?;
+    let mut second = acp_terminal("beta")?;
     let mut observation: TerminalObservation = serde_json::from_str(&second.observation_json)?;
     observation.account_id = Some("beta".to_owned());
     observation.costs = crate::test_support::estimated_usd("0.75");
@@ -1840,7 +1825,7 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
         Some("0.35")
     );
 
-    let mut terminal = acp_terminal("replaceable", false)?;
+    let mut terminal = acp_terminal("replaceable")?;
     let mut observation: crate::TerminalObservation =
         serde_json::from_str(&terminal.observation_json)?;
     observation.costs = crate::test_support::estimated_usd("0.1");
@@ -2159,7 +2144,7 @@ async fn native_and_acp_share_admission_capacity_including_the_in_flight_batch()
     assert_eq!(before, MAX_QUEUE_MUTATIONS as u64);
     let pending = take_batch(&store.writer, true);
     assert!(!pending.is_empty());
-    let acp = acp_terminal("acp:gen:1", true)?;
+    let acp = acp_terminal("acp:gen:1")?;
     let acp_agent = acp.agent.clone();
     assert!(store.admit_acp_terminal(acp).is_err());
     assert_eq!(store.admitted_ticket(), before);
@@ -2167,7 +2152,7 @@ async fn native_and_acp_share_admission_capacity_including_the_in_flight_batch()
     assert!(!store.agent_progress(&native_agent).gap);
     clear_reservation(&store.writer);
     assert_eq!(
-        store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?,
+        store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?,
         before + 1
     );
     store.close().await
@@ -2289,7 +2274,7 @@ async fn native_append_reads_and_writes_bounded_material_at_each_history_size() 
 
 fn scoped_cost_prompt(id: u64, thread: &str, start: u64, end: u64) -> Result<AcpTerminalFact> {
     use crate::{AcpCostInterval, AcpPromptCostScope, AcpRemoteSession, TerminalObservation};
-    let mut fact = acp_terminal(&format!("scale:{id}"), false)?;
+    let mut fact = acp_terminal(&format!("scale:{id}"))?;
     fact.thread_id = thread.into();
     let mut terminal: TerminalObservation = serde_json::from_str(&fact.observation_json)?;
     terminal.acp_cost_scope = Some(AcpPromptCostScope {
@@ -3004,7 +2989,7 @@ async fn a_generation_may_precede_its_prompt_terminal_and_suppresses_the_estimat
     assert_eq!(early.totals.measured.output_tokens.known, 120);
     assert_eq!(early.totals.acp_prompts.succeeded, 0);
 
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     let settled = store.read_agent_material(&key).await?;
     assert_eq!(settled.totals.acp_prompts.succeeded, 1);
@@ -3028,7 +3013,7 @@ async fn a_generation_may_precede_its_prompt_terminal_and_suppresses_the_estimat
 async fn generation_replay_is_a_no_op_and_a_settled_field_change_conflicts() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     let key = agent("session-1", "agent-1")?;
@@ -3074,7 +3059,7 @@ async fn generation_replay_is_a_no_op_and_a_settled_field_change_conflicts() -> 
 async fn a_late_revision_completes_unknown_counters_only() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", false)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     // 首次只有输出证据：输入与缓存保持未知，不宣称零。
     store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, false)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
@@ -3131,7 +3116,7 @@ async fn generation_evidence_cannot_be_attributed_to_two_records() -> Result<()>
 async fn a_prompt_with_turn_level_evidence_rejects_new_generations() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", false)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     // 旧轮次实测原样保留：给它补明细会重复计量，必须拒绝。
     store
@@ -3157,7 +3142,7 @@ async fn terminal_usage_is_never_added_to_generation_details() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     let key = agent("session-1", "agent-1")?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
     store.admit_acp_generation(acp_generation("acp:gen:1", 1, 60, true)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
@@ -3210,9 +3195,9 @@ async fn last_completed_shows_the_measured_generation_of_its_own_round() -> Resu
         let round = "acp:gen:1";
         if generation_first {
             store.admit_acp_generation(acp_generation(round, 0, 120, true)?)?;
-            store.admit_acp_terminal(acp_terminal(round, true)?)?;
+            store.admit_acp_terminal(acp_terminal(round)?)?;
         } else {
-            store.admit_acp_terminal(acp_terminal(round, true)?)?;
+            store.admit_acp_terminal(acp_terminal(round)?)?;
             store.admit_acp_generation(acp_generation(round, 0, 120, true)?)?;
         }
         assert!(flush_material(&store).await?.failures.is_empty());
@@ -3254,7 +3239,7 @@ async fn last_completed_pairs_the_latest_generation_index() -> Result<()> {
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     let key = agent("session-1", "agent-1")?;
     let round = "acp:gen:1";
-    store.admit_acp_terminal(acp_terminal(round, true)?)?;
+    store.admit_acp_terminal(acp_terminal(round)?)?;
     // 索引较新的明细先入库，索引较旧的明细后到：入库顺序不决定展示。
     store.admit_acp_generation(acp_generation_with_timing(round, 1, 60, 250)?)?;
     store.admit_acp_generation(acp_generation_with_timing(round, 0, 120, 1_000)?)?;
@@ -3267,6 +3252,12 @@ async fn last_completed_pairs_the_latest_generation_index() -> Result<()> {
     assert_eq!(completed.record_id, round);
     assert_eq!(completed.usage.output_tokens, Some(60));
     assert_eq!(completed.response_millis, Some(250));
+    let latest = material
+        .latest_acp_generation
+        .context("latest generation")?;
+    assert_eq!(latest.unit, crate::ObservationUnit::AcpGeneration);
+    assert_eq!(latest.tokens_per_second, Some(240.0));
+    assert_ne!(latest.record_id, round);
     // 跨明细配对会得到 480 或 60；成组取最新索引才得到 240。
     assert!((completed.tokens_per_second.expect("rate") - 240.0).abs() < 1e-9);
     // 两条明细各自入账，展示投影不改变累计。
@@ -3283,8 +3274,8 @@ async fn a_late_generation_of_an_older_round_never_rolls_the_last_completed_back
     let key = agent("session-1", "agent-1")?;
     let older = "acp:instance-1:9";
     let newer = "acp:instance-1:10";
-    store.admit_acp_terminal(acp_terminal(older, true)?)?;
-    store.admit_acp_terminal(acp_terminal(newer, true)?)?;
+    store.admit_acp_terminal(acp_terminal(older)?)?;
+    store.admit_acp_terminal(acp_terminal(newer)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     let before = store.read_agent_material(&key).await?;
     assert_eq!(
@@ -3380,6 +3371,11 @@ async fn same_second_rounds_resolve_the_newest_sequence() -> Result<()> {
 
     let material = store.read_agent_material(&key).await?;
     let latest = material.completed.context("latest terminal")?;
+    let generation = agent_read::read_latest_acp_generation(db, &key)
+        .await?
+        .context("latest valid generation")?;
+    assert_eq!(generation.record_id, "agy:agy:conversation-uuid:1");
+    assert_eq!(generation.tokens_per_second, Some(240.0));
     // 同秒按数值序号取最大：字典序会选到 9。
     assert_eq!(latest.observation.record_id, newer);
     assert_eq!(latest.observation.completed_at, 1_700_000_000);
@@ -3401,7 +3397,7 @@ async fn same_second_rounds_resolve_the_newest_sequence() -> Result<()> {
 async fn history_reads_generation_usage_without_an_effective_revision() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_eq!(
@@ -3481,7 +3477,7 @@ async fn maintenance_five_adds_generation_columns_and_preserves_history() -> Res
 async fn a_generation_must_match_the_run_and_account_of_its_prompt() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", false)?)?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1")?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
 
     // 同一 prompt 的另一个 run：拒绝。
@@ -3527,7 +3523,7 @@ async fn a_terminal_arriving_after_details_must_match_their_run() -> Result<()> 
     assert!(flush_material(&store).await?.failures.is_empty());
 
     // 终态声明另一个 run：错位明细不得静默接受。
-    let mut terminal = acp_terminal("acp:gen:1", true)?;
+    let mut terminal = acp_terminal("acp:gen:1")?;
     terminal.run_id = Some("run-2".into());
     let mut observation: crate::TerminalObservation =
         serde_json::from_str(&terminal.observation_json)?;

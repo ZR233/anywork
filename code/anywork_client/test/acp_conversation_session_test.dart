@@ -73,23 +73,6 @@ AcpMessageEntryChangeView _message(
 );
 
 AcpSessionFrameView _text(String text) => _page([_message(0, text)]);
-AcpSessionFrameView _timedText(
-  String text,
-  AcpTextPerformanceView performance, {
-  AcpRunIdView? run,
-}) => _event(
-  AcpUpdateEventView(
-    AcpSessionNotificationView(
-      sessionId: _remote,
-      update: AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: text)),
-      ),
-    ),
-    textPerformance: performance,
-    textPerformanceRun: run,
-  ),
-);
-
 AcpSessionFrameView _ready({
   List<AcpSessionConfigOptionView>? configOptions,
   AcpSessionModeStateView? modes,
@@ -104,7 +87,6 @@ AcpSessionFrameView _ready({
 );
 AcpCompletedRunView _completion(
   AcpRunIdView run, {
-  AcpTextPerformanceView? textPerformance,
   AcpStopReasonView stopReason = AcpStopReasonView.endTurn,
 }) => AcpCompletedRunView(
   run: run,
@@ -112,7 +94,6 @@ AcpCompletedRunView _completion(
   result: AcpSuccessView(AcpPromptResponseView(stopReason: stopReason)),
   summary: 'done',
   truncated: false,
-  textPerformance: textPerformance,
 );
 
 AcpPermissionEventView _permission() => AcpPermissionEventView(
@@ -926,60 +907,6 @@ void main() {
     );
   });
 
-  test('text speed updates in flight, freezes on success and retains last valid value across sends and gaps', () async {
-    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
-    final port = _port(source);
-    final client = AcpSessionClient(port: port);
-    addTearDown(client.dispose);
-    final owner = await _open(client);
-    await owner.send(_input);
-    const live = (estimatedOutputTokens: 8, responseMillis: 500);
-    _push(
-      source,
-      _event(
-        AcpUpdateEventView(
-          const AcpSessionNotificationView(
-            sessionId: _remote,
-            update: AcpAgentMessageChunkView(
-              AcpContentChunkView(content: AcpTextContentView(text: 'hello')),
-            ),
-          ),
-          textPerformance: live,
-        ),
-      ),
-    );
-    final running = await owner.source.waitFor(
-      (state) => state.textPerformance == live,
-    );
-    expect(running.activeRun, _run);
-    expect(running.metricsLive, isTrue);
-    const finalSample = (estimatedOutputTokens: 8, responseMillis: 800);
-    _push(
-      source,
-      _event(
-        AcpCompletedEventView(_completion(_run, textPerformance: finalSample)),
-      ),
-    );
-    final finished = await owner.source.waitFor(
-      (state) => state.lastCompleted != null,
-    );
-    expect(finished.textPerformance, finalSample);
-    expect(finished.completedTurns, 1);
-    expect(finished.lastStopReasonRaw, 'endTurn');
-
-    port.run = _nextRun;
-    await owner.send(_input);
-    expect(owner.state.textPerformance, finalSample);
-    _push(
-      source,
-      _event(AcpGapEventView(AcpObservationGapView.windowExceeded)),
-    );
-    final gap = await owner.source.waitFor((state) => state.observationEnded);
-    expect(gap.disconnected, isFalse);
-    expect(gap.textPerformance, finalSample);
-    expect(gap.metricsLive, isFalse);
-  });
-
   test(
     'load replay usage hydrates baseline snapshot without marking metricsLive',
     () async {
@@ -1155,29 +1082,6 @@ void main() {
     expect(first.state.latestUsage, isNotNull);
   });
 
-  test('pure text performance keeps the entry snapshot unchanged', () async {
-    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
-    final client = AcpSessionClient(port: _port(source));
-    addTearDown(client.dispose);
-    final owner = await _open(client);
-    await owner.send(_input);
-    _push(source, _page([_message(0, 'body')]));
-    final before = await owner.source.waitFor(
-      (state) => state.content.isNotEmpty,
-    );
-    const performance = (estimatedOutputTokens: 12, responseMillis: 100);
-    _push(
-      source,
-      _event(AcpTextPerformanceEventView(performance: performance, run: _run)),
-    );
-    final after = await owner.source.waitFor(
-      (state) => state.textPerformance == performance,
-    );
-    expect(after.content, same(before.content));
-    expect(after.activeRun, _run);
-    expect(after.lastCompleted, isNull);
-  });
-
   test('send and raw updates leave entries to the session', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final port = _port(source);
@@ -1258,13 +1162,6 @@ void main() {
     expect(baseline.activeRun, _nextRun);
     expect(baseline.completedTurns, 1);
 
-    _push(
-      replacement,
-      _timedText('suffix', (
-        estimatedOutputTokens: 12,
-        responseMillis: 200,
-      ), run: _nextRun),
-    );
     _push(replacement, _page([_message(0, 'suffix')]));
     _push(replacement, _event(AcpCompletedEventView(completed)));
     _push(
@@ -2244,11 +2141,6 @@ void main() {
         currency: 'USD',
         updatedAt: 1700000011,
       ),
-      textPerformance: const AcpTextPerformanceSnapshotView(
-        estimatedOutputTokens: 120,
-        responseMillis: 2500,
-        updatedAt: 1700000012,
-      ),
       lastStopReason: 'endTurn',
       serverInfo: const AcpServerInfoView(
         name: 'claude-code',
@@ -2301,10 +2193,6 @@ void main() {
     expect(owner.state.latestUsage?.used, BigInt.from(48000));
     expect(owner.state.latestUsage?.size, BigInt.from(200000));
     expect(owner.state.latestCost, (amount: '0.42', currency: 'USD'));
-    expect(owner.state.textPerformance, (
-      estimatedOutputTokens: 120,
-      responseMillis: 2500,
-    ));
     expect(owner.state.serverInfo?.version, '1.4.5');
     expect(owner.state.snapshotConfig.single.valueLabel, 'Claude Sonnet');
     expect(owner.state.lastStopReasonRaw, 'endTurn');
@@ -2321,80 +2209,9 @@ void main() {
       owner.state.costUpdatedAt,
       DateTime.fromMillisecondsSinceEpoch(1700000011 * 1000, isUtc: true),
     );
-    expect(
-      owner.state.textPerformanceUpdatedAt,
-      DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
-    );
   });
 
-  test(
-    'resident estimate keeps its run and progress across retained text',
-    () async {
-      const baseline = (estimatedOutputTokens: 120, responseMillis: 2500);
-      const earlier = (estimatedOutputTokens: 10, responseMillis: 500);
-      const live = (estimatedOutputTokens: 140, responseMillis: 2600);
-      final source = ControlledAcpObservation([
-        AcpAcceptedFrameView(
-          target: _target,
-          hasObservation: true,
-          infoSnapshot: AcpSessionInfoSnapshotView(
-            textPerformance: const AcpTextPerformanceSnapshotView(
-              estimatedOutputTokens: 120,
-              responseMillis: 2500,
-              updatedAt: 1700000012,
-            ),
-            textPerformanceRun: _nextRun,
-            completedTurns: 1,
-            updatedAt: 1700000012,
-          ),
-        ),
-        _ready(),
-        _settled,
-      ]);
-      final client = AcpSessionClient(port: _port(source));
-      addTearDown(client.dispose);
-      final owner = await _open(client);
-      final baselineTime = owner.state.textPerformanceUpdatedAt;
-
-      _push(source, _timedText('earlier run', earlier, run: _run));
-      _push(
-        source,
-        _event(
-          AcpCompletedEventView(_completion(_run, textPerformance: earlier)),
-        ),
-      );
-      _push(
-        source,
-        _timedText('earlier in current run', earlier, run: _nextRun),
-      );
-      _push(
-        source,
-        _event(
-          AcpActiveSkillsUpdatedEventView([('baseline consumed', 'project')]),
-        ),
-      );
-      await owner.source.waitFor(
-        (state) =>
-            state.activeSkills.contains(('baseline consumed', 'project')),
-      );
-      expect(owner.state.lastCompleted, isNull);
-      expect(owner.state.completedTurns, 1);
-      expect(owner.state.textPerformance, baseline);
-      expect(owner.state.textPerformanceUpdatedAt, baselineTime);
-
-      _push(source, _timedText('current output', live, run: _nextRun));
-      _push(
-        source,
-        _event(AcpActiveSkillsUpdatedEventView([('skill', 'project')])),
-      );
-      await owner.source.waitFor(
-        (state) => state.activeSkills.contains(('skill', 'project')),
-      );
-      expect(owner.state.textPerformance, live);
-    },
-  );
-
-  test('live metric timestamps advance independently when cost is omitted or performance updates', () async {
+  test('live metric timestamps advance independently when cost is omitted or text arrives', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final client = AcpSessionClient(port: _port(source));
     addTearDown(client.dispose);
@@ -2421,7 +2238,6 @@ void main() {
     final firstUsageAt = owner.state.usageUpdatedAt;
     expect(firstCostAt, isNotNull);
     expect(firstUsageAt, isNotNull);
-    expect(owner.state.textPerformanceUpdatedAt, isNull);
 
     await Future<void>.delayed(const Duration(milliseconds: 5));
     _push(
@@ -2441,7 +2257,6 @@ void main() {
     await owner.source.waitFor((s) => s.latestUsage?.used == BigInt.from(200));
     expect(owner.state.usageUpdatedAt!.isAfter(firstUsageAt!), isTrue);
     expect(owner.state.costUpdatedAt, firstCostAt);
-    expect(owner.state.textPerformanceUpdatedAt, isNull);
 
     _push(
       source,
@@ -2453,11 +2268,15 @@ void main() {
               AcpContentChunkView(content: AcpTextContentView(text: 'hi')),
             ),
           ),
-          textPerformance: (estimatedOutputTokens: 16, responseMillis: 500),
         ),
       ),
     );
-    await owner.source.waitFor((s) => s.textPerformanceUpdatedAt != null);
+    _push(
+      source,
+      _event(AcpActiveSkillsUpdatedEventView([('marker', 'project')])),
+    );
+    await owner.source.waitFor((s) => s.activeSkills.isNotEmpty);
+    expect(owner.state.latestUsage?.used, BigInt.from(200));
     expect(owner.state.costUpdatedAt, firstCostAt);
   });
 }

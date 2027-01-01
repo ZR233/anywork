@@ -447,13 +447,6 @@ AcpResultView<AcpPromptResponseView> _promptResult(b.BridgeAcpPromptResult v) =>
         ),
       ),
     };
-AcpTextPerformanceView? _textPerformance(b.BridgeAcpTextPerformance? value) =>
-    value == null
-    ? null
-    : (
-        estimatedOutputTokens: value.estimatedOutputTokens.toInt(),
-        responseMillis: value.responseMillis.toInt(),
-      );
 
 AcpCompletedRunView _completed(b.BridgeAcpCompletedRun v) =>
     AcpCompletedRunView(
@@ -468,7 +461,6 @@ AcpCompletedRunView _completed(b.BridgeAcpCompletedRun v) =>
       result: _promptResult(v.result),
       summary: v.summary,
       truncated: v.truncated,
-      textPerformance: _textPerformance(v.textPerformance),
     );
 AcpServerInfoView _serverInfo(b.BridgeAcpServerInfoSnapshot v) =>
     AcpServerInfoView(name: v.name, version: v.version, title: v.title);
@@ -489,17 +481,6 @@ AcpSessionInfoSnapshotView _infoSnapshot(b.BridgeAcpSessionInfoSnapshot v) =>
               currency: v.cost!.currency,
               updatedAt: v.cost!.updatedAt.toInt(),
             ),
-      textPerformance: v.textPerformance == null
-          ? null
-          : AcpTextPerformanceSnapshotView(
-              estimatedOutputTokens: v.textPerformance!.estimatedOutputTokens
-                  .toInt(),
-              responseMillis: v.textPerformance!.responseMillis.toInt(),
-              updatedAt: v.textPerformance!.updatedAt.toInt(),
-            ),
-      textPerformanceRun: v.textPerformanceRun == null
-          ? null
-          : acpRunFromFrb(v.textPerformanceRun!),
       lastStopReason: v.lastStopReason,
       serverInfo: v.serverInfo == null ? null : _serverInfo(v.serverInfo!),
       activeConfig: [
@@ -709,25 +690,11 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
           ),
           serverInfo: serverInfo == null ? null : _serverInfo(serverInfo),
         ),
-      b.BridgeAcpSessionEvent_Update(
-        :final update,
-        :final textPerformance,
-        :final textPerformanceRun,
-      ) =>
-        AcpUpdateEventView(
-          _notification(update),
-          textPerformance: _textPerformance(textPerformance),
-          textPerformanceRun: textPerformanceRun == null
-              ? null
-              : acpRunFromFrb(textPerformanceRun),
-        ),
+      b.BridgeAcpSessionEvent_Update(:final update) => AcpUpdateEventView(
+        _notification(update),
+      ),
       b.BridgeAcpSessionEvent_EntryPage(:final changes) =>
         AcpEntryPageEventView(changes.map(_entryChange)),
-      b.BridgeAcpSessionEvent_TextPerformance(:final performance, :final run) =>
-        AcpTextPerformanceEventView(
-          performance: _textPerformance(performance)!,
-          run: acpRunFromFrb(run),
-        ),
       b.BridgeAcpSessionEvent_Ready(:final response) => AcpReadyEventView(
         _ready(response),
       ),

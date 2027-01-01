@@ -314,6 +314,11 @@ pub struct AgentUsageAccumulator {
 }
 
 impl AgentUsageAccumulator {
+    #[cfg(feature = "ledger")]
+    pub(crate) fn has_internal_api_calls(&self) -> bool {
+        self.internal_api_calls.sum > 0
+    }
+
     /// Replace one effective contribution. A failed adjustment leaves the aggregate intact.
     ///
     /// # Errors

@@ -174,16 +174,10 @@ pub struct OpenRequest {
     /// Some 要求 initialize.agentInfo.version 精确相等；None 仅校验 ACP V1。
     pub expected_server_version: Option<String>,
     pub prepare: Option<PrepareOpen>,
-    /// Called once for a successful text sample. The callback must only enqueue
-    /// data and must not call back into the session.
-    pub on_text_performance: Option<OnTextPerformance>,
     /// Optional typed statistics admission port; see [`AcpStatisticsPort`]. Every
     /// method must be nonblocking and must not call back into the session.
     pub statistics: Option<Arc<dyn AcpStatisticsPort>>,
 }
-
-pub type OnTextPerformance =
-    Arc<dyn Fn(RunId, TextPerformance, Option<String>, Option<String>) + Send + Sync>;
 
 /// Explicit synchronous rejection when an ACP statistics port cannot admit a terminal fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +205,6 @@ impl std::error::Error for AcpAdmissionError {}
 /// session.
 pub trait AcpStatisticsPort: Send + Sync + fmt::Debug {
     fn prompt_started(&self, event: PromptStarted);
-    fn text_progress(&self, event: TimedTextPerformance);
     fn usage_update(&self, event: UsageObservation);
     fn prompt_completed(&self, event: Box<PromptCompleted>) -> Result<(), AcpAdmissionError>;
     fn session_closed(&self, event: SessionClosed) -> Result<(), AcpAdmissionError>;
@@ -335,9 +328,8 @@ pub struct Completed {
     pub result: Result<PromptResponse, agent_client_protocol::Error>,
     pub summary: String,
     pub truncated: bool,
-    pub text_performance: Option<TextPerformance>,
     /// Local wall-clock bounds for matching a successful turn to a host-local
-    /// external record. Elapsed ACP time continues to use the monotonic clock.
+    /// external record.
     pub successful_prompt_window: Option<SuccessfulPromptWindow>,
 }
 
@@ -408,13 +400,6 @@ impl PromptTextFingerprints {
     }
 }
 
-/// Client-observed visible text and elapsed time from prompt dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TextPerformance {
-    pub characters: u64,
-    pub response_millis: u64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageSnapshot {
     pub used: u64,
@@ -429,13 +414,6 @@ pub struct CostSnapshot {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TimedTextPerformance {
-    pub run: RunId,
-    pub performance: TextPerformance,
-    pub updated_at: i64,
-}
-
 /// Raw statistics facts observable at the ACP protocol boundary. They describe
 /// one session's prompts only; account, directory, pricing and persistence
 /// semantics belong to the host. Every kind is self-contained (it repeats the
@@ -447,12 +425,10 @@ pub struct TimedTextPerformance {
 pub enum StatisticsObservation {
     /// The prompt request was admitted and handed to the SDK.
     PromptStarted(PromptStarted),
-    /// A live text sample, identical to the sample published to observers.
-    TextProgress(TimedTextPerformance),
     /// A `usage_update` notification arrived.
     UsageUpdate(UsageObservation),
     /// Exactly one terminal per prompt: the SDK settled the prompt request.
-    /// Boxed so the frequent live samples do not pay for the terminal's size.
+    /// Boxed so the usage updates do not pay for the terminal's size.
     PromptCompleted(Box<PromptCompleted>),
     /// The driver ended while this prompt had no settled result; this is its
     /// only terminal and never claims success.
@@ -526,9 +502,6 @@ pub struct PromptCompleted {
     /// Only for a successful prompt whose request carried text; the same
     /// window as [`Completed::successful_prompt_window`].
     pub successful_prompt_window: Option<SuccessfulPromptWindow>,
-    /// Text estimate for a successful prompt with visible text; `None` for
-    /// failed, cancelled, tool-only or empty prompts.
-    pub text_performance: Option<TextPerformance>,
     /// Session-level values retained by the owner at completion; `None` when
     /// this session has not reported them yet. They are not per-prompt totals.
     pub usage: Option<UsageSnapshot>,
@@ -593,7 +566,6 @@ impl PendingStatistics {
         };
         match observation {
             StatisticsObservation::PromptStarted(event) => self.observer.prompt_started(event),
-            StatisticsObservation::TextProgress(event) => self.observer.text_progress(event),
             StatisticsObservation::UsageUpdate(event) => self.observer.usage_update(event),
             StatisticsObservation::PromptCompleted(event) => {
                 let run = event.run;
@@ -654,7 +626,6 @@ pub struct Snapshot {
     pub auth_methods: Vec<crate::auth::AuthMethod>,
     pub latest_usage: Option<UsageSnapshot>,
     pub latest_cost: Option<CostSnapshot>,
-    pub latest_text_performance: Option<TimedTextPerformance>,
     pub completed_turns: u64,
     pub updated_at: Option<i64>,
 }

@@ -1,9 +1,10 @@
 //! AGY 生成明细测量 worker：每个 ACP 执行实例独占一个测量生命周期。
 //!
 //! 会话开始与活动期间只读增量：观察事件唤醒 worker，活动期间以约 100–250 ms 间隔检查；
-//! 终态到达后做有界退避补读；空闲时不扫描。生成完成即可入账，不等待成功终态；迟到的
+//! 终态到达后做有界补读；空闲时不扫描。生成完成即可入账，不等待成功终态；迟到的
 //! 修订归回原调用。归属无法证明的生成保持待定，绝不按最近一轮猜测。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,14 +19,14 @@ use crate::studio::runtime::acp_launch::{AcpThroughputSource, AntigravityArchive
 
 /// 活动期间的检查间隔；事件唤醒可以更早触发一次读取。
 const ACTIVE_INTERVAL: Duration = Duration::from_millis(180);
-/// 终态后的有界补读次数；每次读取失败或无新生成时递减。
+/// 终态后的有界补读次数；每次空闲读取都消耗一次，避免缺少输入用量时无限轮询。
 const TERMINAL_BACKFILL_READS: u32 = 3;
 /// 待定生成索引的保留上限；超出部分按测量缺口结算，不再重试。
 const PENDING_LIMIT: usize = 64;
 
 impl AcpResources {
     /// 远端会话建立后安装测量 worker：解析可识别的 AGY 库，再启动独占的测量生命周期。
-    /// 源不可识别（版本、名称或会话 id 不匹配）时不安装，估算保持原样且不算缺口。
+    /// 源不可识别（版本、名称或会话 id 不匹配）时不安装，速度未知且不算缺口。
     pub(in crate::studio::runtime::acp_business) async fn start_measurement_worker(
         self: &Arc<Self>,
         source: AcpThroughputSource,
@@ -68,7 +69,7 @@ pub(super) async fn measure(
 ) {
     let mut cursor: Option<i64> = None;
     let mut pending: Vec<i64> = Vec::new();
-    let mut incomplete: Vec<i64> = Vec::new();
+    let mut incomplete = BTreeMap::new();
     let mut backfill = TERMINAL_BACKFILL_READS;
     let mut settled = statistics.settled_prompts();
     loop {
@@ -102,17 +103,19 @@ pub(super) async fn measure(
             break;
         }
 
+        if !active {
+            backfill = backfill.saturating_sub(1);
+        }
         let windows = statistics.prompt_windows();
         let boundaries: Vec<PromptBoundary> = windows
             .iter()
             .filter_map(|window| boundary_for(archive, window))
             .collect();
-        let retry: Vec<i64> = pending.iter().chain(incomplete.iter()).copied().collect();
+        let retry: Vec<i64> = pending.iter().chain(incomplete.keys()).copied().collect();
         let Some(scan) =
             agy_telemetry::read_generations(&database, &boundaries, cursor, &retry).await
         else {
             // 源暂时不可读：保留游标与待定索引，等待下一次唤醒。
-            backfill = backfill.saturating_sub(1);
             continue;
         };
         cursor = scan.cursor.or(cursor);
@@ -129,7 +132,7 @@ pub(super) async fn measure(
             tracing::debug!(generation = index, "AGY generation failed verification");
         }
 
-        let mut still_incomplete = Vec::new();
+        let mut still_incomplete = BTreeMap::new();
         for usage in &scan.generations {
             let Some(window) = windows
                 .iter()
@@ -139,22 +142,22 @@ pub(super) async fn measure(
                 statistics.mark_measurement_gap();
                 continue;
             };
-            statistics.submit_generation(window, usage);
-            if usage.counters.input_tokens.is_none()
-                && let Ok(index) = i64::try_from(usage.generation_index)
-            {
+            let Ok(index) = i64::try_from(usage.generation_index) else {
+                statistics.mark_measurement_gap();
+                continue;
+            };
+            if incomplete.get(&index) != Some(usage) {
+                statistics.submit_generation(window, usage);
+            }
+            if usage.counters.input_tokens.is_none() {
                 // 游标推进后未知字段仍做有界补读；窗口结束后按缺口结算。
-                still_incomplete.push(index);
+                still_incomplete.insert(index, usage.clone());
             }
         }
         incomplete = still_incomplete;
-        if incomplete.len() > PENDING_LIMIT {
-            let overflow = incomplete.len() - PENDING_LIMIT;
+        while incomplete.len() > PENDING_LIMIT {
+            incomplete.pop_first();
             statistics.mark_measurement_gap();
-            incomplete.drain(..overflow);
-        }
-        if scan.generations.is_empty() {
-            backfill = backfill.saturating_sub(1);
         }
     }
     // 关闭时仍在待定或不完整的生成按测量缺口结算，不再重试。
@@ -202,7 +205,7 @@ mod tests {
     use anyhow::Result;
     use pl_acp::session::{
         PromptCompleted, PromptOutcome, PromptStarted, PromptTextFingerprints,
-        StatisticsObservation, SuccessfulPromptWindow, TextPerformance,
+        StatisticsObservation, SuccessfulPromptWindow,
     };
     use pl_studio_statistics::{Completeness, Evidence, HistoryQuery, Source};
 
@@ -269,10 +272,6 @@ mod tests {
                 finished_at,
                 text: matched_text(),
             }),
-            text_performance: Some(TextPerformance {
-                characters: 320,
-                response_millis: 2_000,
-            }),
             usage: None,
             cost: None,
         }))
@@ -305,6 +304,10 @@ mod tests {
         assert_eq!(settled.totals.measured.output_tokens.known, 80);
         assert_eq!(settled.totals.known_internal_api_calls.known, 2);
         assert_eq!(settled.totals.acp_prompts.succeeded, 0);
+        assert!(settled.last_completed.is_none());
+        let speed = crate::TokenSpeed::from_snapshot(&settled);
+        assert_eq!(speed.tokens_per_second, Some(40.0));
+        assert_eq!(speed.evidence, Some(Evidence::Measured));
         assert_eq!(
             settled.totals.measured.output_tokens.completeness,
             Completeness::Complete
@@ -344,6 +347,43 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), worker)
             .await
             .expect("the worker exits once the instance is cancelled")?;
+        harness.close().await
+    }
+
+    #[tokio::test]
+    async fn missing_input_settles_as_a_gap_without_losing_the_measured_rate() -> Result<()> {
+        let mut fixture = Fixture::new().await;
+        fixture.prompt(2, 100).await;
+        fixture.model(3, 101, 102, 40).await;
+        fixture.generation(0, &[3], 40).await;
+        let harness = harness(AcpCostSessionOrigin::Fresh).await;
+        harness.observe(completed_at(1, fixture::at(START), fixture::at(FINISH)));
+        let mut subscription = harness
+            .service
+            .subscribe_agent_watch(harness.agent.clone())
+            .await?;
+        let worker = tokio::spawn(measure(
+            fixture.database.clone(),
+            AntigravityArchive::Cli,
+            harness.statistics.clone(),
+            harness.cancellation.clone(),
+        ));
+        let snapshot = wait_for(&mut subscription, |snapshot| {
+            snapshot.health.measurement_unavailable
+        })
+        .await?;
+        assert_eq!(snapshot.totals.known_internal_api_calls.known, 1);
+        assert_eq!(
+            snapshot.totals.measured.input_tokens.completeness,
+            Completeness::Unknown
+        );
+        assert_eq!(
+            crate::TokenSpeed::from_snapshot(&snapshot).tokens_per_second,
+            Some(40.0)
+        );
+        harness.cancellation.cancel();
+        tokio::time::timeout(Duration::from_secs(10), worker).await??;
+        drop(subscription);
         harness.close().await
     }
 

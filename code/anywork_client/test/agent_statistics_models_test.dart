@@ -54,6 +54,26 @@ const _snapshotJson = '''
     "usageStatus": "partial",
     "evidence": "measured"
   },
+  "latestAcpGeneration": {
+    "recordId": "agy:account:session:4",
+    "source": "agYLog",
+    "unit": "acpGeneration",
+    "outcome": "succeeded",
+    "completedAt": 1699999999,
+    "tokensPerSecond": 62.5,
+    "ttftMillis": null,
+    "responseMillis": 2000,
+    "usage": {
+      "inputTokens": null,
+      "outputTokens": 125,
+      "cacheReadTokens": null,
+      "cacheWriteTokens": null,
+      "reasoningTokens": null,
+      "totalTokens": null
+    },
+    "usageStatus": "partial",
+    "evidence": "measured"
+  },
   "totals": {
     "measured": {
       "inputTokens": {
@@ -260,6 +280,7 @@ const _emptySnapshotJson = '''
   "context": null,
   "active": null,
   "lastCompleted": null,
+  "latestAcpGeneration": null,
   "totals": {
     "measured": {
       "inputTokens": {
@@ -629,6 +650,11 @@ void main() {
       expect(completed.usage.inputTokens, isNull);
       expect(completed.usageStatus, UsageReportStatus.partial);
       expect(completed.evidence, StatisticsEvidence.measured);
+      final latest = snapshot.latestAcpGeneration!;
+      expect(latest.unit, ObservationUnit.acpGeneration);
+      expect(latest.usage.outputTokens, 125);
+      expect(latest.tokensPerSecond, 62.5);
+      expect(latest.recordId, 'agy:account:session:4');
 
       final measured = snapshot.totals.measured;
       expect(measured.inputTokens.knownOrNull, 1000);
@@ -679,11 +705,14 @@ void main() {
         null,
         keepNull: true,
       );
+      absent.remove('latestAcpGeneration');
+      explicitNulls['latestAcpGeneration'] = null;
       expect(absent.containsKey('active'), isFalse);
       expect(explicitNulls['active'], isNull);
       final snapshot = AgentStatisticsSnapshot.fromJson(absent);
       expect(snapshot.active, isNull);
       expect(snapshot.lastCompleted, isNull);
+      expect(snapshot.latestAcpGeneration, isNull);
       expect(snapshot, AgentStatisticsSnapshot.fromJson(explicitNulls));
       // Null is preserved on the way out, exactly like serde encodes `None`.
       expect(snapshot.toJson()['active'], isNull);

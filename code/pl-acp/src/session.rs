@@ -848,7 +848,6 @@ fn make_channel<O>(
         on_host_context: None,
         completed_compactions: HashSet::new(),
         context_generation: 0,
-        on_text_performance: request.on_text_performance.clone(),
         statistics_port: request.statistics.clone(),
         statistics,
         next_run: 0,
@@ -880,7 +879,6 @@ fn make_channel<O>(
         auth_methods: Vec::new(),
         latest_usage: None,
         latest_cost: None,
-        latest_text_performance: None,
         completed_turns: 0,
         updated_at: None,
     }));
@@ -922,10 +920,8 @@ struct Active {
     summary: String,
     truncated: bool,
     local_stop: Option<LocalStop>,
-    started: tokio::time::Instant,
     started_at: SystemTime,
     prompt_text: Option<PromptTextFingerprints>,
-    text_characters: Option<u64>,
     model: Option<String>,
     effort: Option<String>,
     tool_names: HashMap<ToolCallId, String>,
@@ -934,15 +930,6 @@ struct Active {
 }
 
 impl Active {
-    fn text_performance(&self) -> Option<TextPerformance> {
-        let characters = self.text_characters.filter(|count| *count > 0)?;
-        let response_millis = u64::try_from(self.started.elapsed().as_millis()).ok()?;
-        (response_millis > 0 && self.local_stop.is_none()).then_some(TextPerformance {
-            characters,
-            response_millis,
-        })
-    }
-
     fn track_tool_call(
         &mut self,
         tool_call_id: &ToolCallId,
@@ -1098,7 +1085,6 @@ pub(crate) struct State {
     on_host_context: Option<OnHostContext>,
     completed_compactions: HashSet<CompactionId>,
     context_generation: u64,
-    on_text_performance: Option<OnTextPerformance>,
     statistics_port: Option<Arc<dyn AcpStatisticsPort>>,
     /// Statistics hook settlement: claims are counted under this lock and
     /// completions are published by the delivering task; see [`PendingStatistics`].
@@ -1132,7 +1118,6 @@ pub(crate) struct State {
     auth_methods: Vec<crate::auth::AuthMethod>,
     latest_usage: Option<UsageSnapshot>,
     latest_cost: Option<CostSnapshot>,
-    latest_text_performance: Option<TimedTextPerformance>,
     completed_turns: u64,
     updated_at: Option<i64>,
 }
@@ -1309,7 +1294,6 @@ impl State {
             auth_methods: self.auth_methods.clone(),
             latest_usage: self.latest_usage,
             latest_cost: self.latest_cost.clone(),
-            latest_text_performance: self.latest_text_performance,
             completed_turns: self.completed_turns,
             updated_at: self.updated_at,
         }
@@ -1343,7 +1327,6 @@ impl State {
         {
             return None;
         }
-        let mut text_performance = None;
         let mut pending = None;
         match &notification.update {
             SessionUpdate::CompactionUpdate(update)
@@ -1414,38 +1397,6 @@ impl State {
                 self.updated_at = Some(now);
             }
             SessionUpdate::AgentMessageChunk(chunk) => {
-                if let Some(run) = &mut self.active {
-                    match &chunk.content {
-                        ContentBlock::Text(text)
-                            if !text.text.is_empty()
-                                && text
-                                    .annotations
-                                    .as_ref()
-                                    .and_then(|annotations| annotations.audience.as_ref())
-                                    .is_none_or(|audience| audience.contains(&Role::User)) =>
-                        {
-                            run.text_characters = run.text_characters.and_then(|count| {
-                                count.checked_add(text.text.chars().count() as u64)
-                            });
-                            if let Some(performance) = run.text_performance() {
-                                let now = unix_seconds();
-                                let evidence = TimedTextPerformance {
-                                    run: run.id,
-                                    performance,
-                                    updated_at: now,
-                                };
-                                self.latest_text_performance = Some(evidence);
-                                text_performance = Some(evidence);
-                                self.updated_at = Some(now);
-                            }
-                        }
-                        ContentBlock::Text(_) => {}
-                        _ => run.text_characters = None,
-                    }
-                }
-                if let Some(evidence) = text_performance {
-                    pending = self.pending(|| StatisticsObservation::TextProgress(evidence));
-                }
                 if let (Some(run), ContentBlock::Text(text)) = (&mut self.active, &chunk.content)
                     && !run.truncated
                 {
@@ -1460,7 +1411,6 @@ impl State {
             }
             SessionUpdate::ToolCall(call) => {
                 if let Some(run) = &mut self.active {
-                    run.text_characters = None;
                     run.track_tool_call(
                         &call.tool_call_id,
                         Some(call.status),
@@ -1470,7 +1420,6 @@ impl State {
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 if let Some(run) = &mut self.active {
-                    run.text_characters = None;
                     run.track_tool_call(
                         &update.tool_call_id,
                         update.fields.status,
@@ -1494,8 +1443,7 @@ impl State {
         if projected {
             notification.meta = None;
         }
-        self.events
-            .update(notification, text_performance, projected);
+        self.events.update(notification, projected);
         if self.events.gap().is_some() {
             self.lose_observation();
         }
@@ -1738,11 +1686,6 @@ impl State {
         mut request: RequestPermissionRequest,
         responder: PermissionReply,
     ) {
-        if self.session_id.as_ref() == Some(&request.session_id)
-            && let Some(run) = &mut self.active
-        {
-            run.text_characters = None;
-        }
         let observable = self.events.gap().is_none();
         if !observable {
             self.cancel_permissions();
@@ -2800,10 +2743,8 @@ fn start_prompt(
         summary: String::new(),
         truncated: false,
         local_stop: None,
-        started: tokio::time::Instant::now(),
         started_at: SystemTime::now(),
         prompt_text,
-        text_characters: Some(0),
         model: selected(SessionConfigOptionCategory::Model),
         effort: selected(SessionConfigOptionCategory::ThoughtLevel),
         tool_names: HashMap::new(),
@@ -2845,12 +2786,6 @@ fn start_prompt(
                         .ok()
                         .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
                         && active.local_stop.is_none();
-                    let text_performance = success.then(|| active.text_performance()).flatten();
-                    if let (Some(report), Some(performance)) =
-                        (&owner.on_text_performance, text_performance)
-                    {
-                        report(id, performance, active.model.clone(), active.effort.clone());
-                    }
                     let active = owner.active.take().expect("matched run");
                     if result.is_ok() && recovery.is_some() && owner.recovery_prompt == recovery {
                         owner.recovery_prompt = None;
@@ -2873,13 +2808,6 @@ fn start_prompt(
                                 text,
                             });
                     let now = unix_seconds();
-                    if let Some(performance) = text_performance {
-                        owner.latest_text_performance = Some(TimedTextPerformance {
-                            run: id,
-                            performance,
-                            updated_at: now,
-                        });
-                    }
                     if result.is_ok() {
                         owner.completed_turns = owner.completed_turns.saturating_add(1);
                     }
@@ -2894,7 +2822,6 @@ fn start_prompt(
                         local_stop: active.local_stop,
                         summary: active.summary,
                         truncated: active.truncated,
-                        text_performance,
                         successful_prompt_window,
                     };
                     let outcome = if active.local_stop.is_some() {
@@ -2919,7 +2846,6 @@ fn start_prompt(
                             model: active.model.clone(),
                             effort: active.effort.clone(),
                             successful_prompt_window,
-                            text_performance,
                             usage: owner.latest_usage,
                             cost: owner.latest_cost.clone(),
                         }))

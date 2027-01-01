@@ -404,11 +404,6 @@ pub enum BridgeAcpPromptResult {
     Succeeded { response: BridgeAcpPromptResponse },
     Failed { failure: BridgeAcpBusinessFailure },
 }
-#[derive(Debug, Clone, PartialEq)]
-pub struct BridgeAcpTextPerformance {
-    pub estimated_output_tokens: u64,
-    pub response_millis: u64,
-}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeAcpUsageSnapshot {
     pub used: u64,
@@ -420,12 +415,6 @@ pub struct BridgeAcpCostSnapshot {
     /// Unclassified peer diagnostic; not an amount in the product ledger.
     pub amount: String,
     pub currency: String,
-    pub updated_at: i64,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeAcpTextPerformanceSnapshot {
-    pub estimated_output_tokens: u64,
-    pub response_millis: u64,
     pub updated_at: i64,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,8 +435,6 @@ pub struct BridgeAcpConfigItemSnapshot {
 pub struct BridgeAcpSessionInfoSnapshot {
     pub usage: Option<BridgeAcpUsageSnapshot>,
     pub cost: Option<BridgeAcpCostSnapshot>,
-    pub text_performance: Option<BridgeAcpTextPerformanceSnapshot>,
-    pub text_performance_run: Option<BridgeAcpRunId>,
     pub last_stop_reason: Option<String>,
     pub server_info: Option<BridgeAcpServerInfoSnapshot>,
     pub active_config: Vec<BridgeAcpConfigItemSnapshot>,
@@ -468,7 +455,6 @@ pub struct BridgeAcpCompletedRun {
     pub result: BridgeAcpPromptResult,
     pub summary: String,
     pub truncated: bool,
-    pub text_performance: Option<BridgeAcpTextPerformance>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeAcpObservationGap {
@@ -557,15 +543,9 @@ pub enum BridgeAcpSessionEvent {
     },
     Update {
         update: BridgeAcpSessionNotification,
-        text_performance: Option<BridgeAcpTextPerformance>,
-        text_performance_run: Option<BridgeAcpRunId>,
     },
     EntryPage {
         changes: Vec<BridgeAcpEntryChange>,
-    },
-    TextPerformance {
-        performance: BridgeAcpTextPerformance,
-        run: BridgeAcpRunId,
     },
     Ready {
         response: BridgeAcpNewSessionResponse,

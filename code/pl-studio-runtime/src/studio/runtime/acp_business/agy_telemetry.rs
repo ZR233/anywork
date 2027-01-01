@@ -98,7 +98,7 @@ pub(super) struct GenerationScan {
     pub(super) generations: Vec<GenerationUsage>,
     /// Highest generation index that must not be scanned again.
     pub(super) cursor: Option<i64>,
-    /// Generations whose owning prompt is not proven yet; they must be retried, never guessed.
+    /// The prompt, referenced steps or generation counters are not yet fully readable.
     pub(super) pending: Vec<i64>,
     /// Generations that failed verification and are settled as measurement gaps.
     pub(super) skipped: Vec<i64>,
@@ -218,19 +218,41 @@ async fn scan_generations(
             scan.pending.push(index);
             continue;
         }
+        // AGY can publish gen_metadata before its referenced steps finish. Advancing
+        // the cursor without retaining this index would permanently lose the sample.
+        let Some(steps) = referenced_steps(snapshot, conversation, &generation.step_indices).await
+        else {
+            scan.pending.push(index);
+            continue;
+        };
+        if generation
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.usage.as_ref())
+            .is_none()
+            || steps.iter().any(|step| {
+                step.step_type == PLANNER_RESPONSE
+                    && (step.status != Some(DONE)
+                        || step.metadata.as_ref().is_none_or(|metadata| {
+                            metadata.usage.is_none()
+                                || metadata.created_at.is_none()
+                                || metadata.finished_generating_at.is_none()
+                                || metadata.completed_at.is_none()
+                        }))
+            })
+        {
+            scan.pending.push(index);
+            continue;
+        }
         match verify_generation(
-            snapshot,
+            &steps,
             conversation,
             &prompts,
             index,
             &generation,
             &mut consumed_model_steps,
-        )
-        .await
-        {
+        ) {
             Some(usage) => scan.generations.push(usage),
-            // The owner is proven, so a failed generation is settled as a measurement gap
-            // instead of being retried forever.
             None => scan.skipped.push(index),
         }
     }
@@ -526,8 +548,8 @@ async fn new_generations(
     Some(generations)
 }
 
-async fn verify_generation(
-    snapshot: &mut SqliteConnection,
+fn verify_generation(
+    steps: &[ReferencedStep],
     conversation: Uuid,
     prompts: &PromptSteps,
     generation_index: i64,
@@ -551,7 +573,6 @@ async fn verify_generation(
         return None;
     }
 
-    let steps = referenced_steps(snapshot, conversation, &generation.step_indices).await?;
     let chat = generation.chat.as_ref()?;
     let chat_usage = chat.usage.as_ref()?;
     let output_tokens = chat_usage.total_output()?;
@@ -560,22 +581,14 @@ async fn verify_generation(
     }
     // steps 只用于校验与补充，计数始终按这一条生成。引用可以包含多个模型步（以及工具步）；
     // 只有与本生成输出一致的模型步才提供输入侧证据，冲突或缺失只让相关计数保持未知。
-    let mut model_steps = Vec::new();
-    for step in steps
+    let model_steps: Vec<_> = steps
         .iter()
         .filter(|step| step.step_type == PLANNER_RESPONSE)
-    {
-        if step.status != Some(DONE) {
-            continue;
-        }
-        let Some(metadata) = step.metadata.as_ref() else {
-            continue;
-        };
-        let Some(usage) = metadata.usage.as_ref() else {
-            continue;
-        };
-        model_steps.push((step, metadata, usage));
-    }
+        .filter_map(|step| {
+            let metadata = step.metadata.as_ref()?;
+            Some((step, metadata, metadata.usage.as_ref()?))
+        })
+        .collect();
     // 没有任何已完成模型步时既无计时也无归属时间，无法入账。
     let (step, metadata, step_usage) = model_steps
         .iter()

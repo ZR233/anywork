@@ -822,15 +822,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeAcpTextPerformance dco_decode_box_autoadd_bridge_acp_text_performance(
-    dynamic raw,
-  );
-
-  @protected
-  BridgeAcpTextPerformanceSnapshot
-  dco_decode_box_autoadd_bridge_acp_text_performance_snapshot(dynamic raw);
-
-  @protected
   BridgeAcpToolCall dco_decode_box_autoadd_bridge_acp_tool_call(dynamic raw);
 
   @protected
@@ -2524,13 +2515,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpSubmittedAttachment dco_decode_bridge_acp_submitted_attachment(
     dynamic raw,
   );
-
-  @protected
-  BridgeAcpTextPerformance dco_decode_bridge_acp_text_performance(dynamic raw);
-
-  @protected
-  BridgeAcpTextPerformanceSnapshot
-  dco_decode_bridge_acp_text_performance_snapshot(dynamic raw);
 
   @protected
   BridgeAcpToolCall dco_decode_bridge_acp_tool_call(dynamic raw);
@@ -5370,14 +5354,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_acp_session_info_snapshot(dynamic raw);
 
   @protected
-  BridgeAcpTextPerformance?
-  dco_decode_opt_box_autoadd_bridge_acp_text_performance(dynamic raw);
-
-  @protected
-  BridgeAcpTextPerformanceSnapshot?
-  dco_decode_opt_box_autoadd_bridge_acp_text_performance_snapshot(dynamic raw);
-
-  @protected
   BridgeAcpToolKind? dco_decode_opt_box_autoadd_bridge_acp_tool_kind(
     dynamic raw,
   );
@@ -6800,17 +6776,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpStringField sse_decode_box_autoadd_bridge_acp_string_field(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeAcpTextPerformance sse_decode_box_autoadd_bridge_acp_text_performance(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeAcpTextPerformanceSnapshot
-  sse_decode_box_autoadd_bridge_acp_text_performance_snapshot(
     SseDeserializer deserializer,
   );
 
@@ -9014,15 +8979,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpSubmittedAttachment sse_decode_bridge_acp_submitted_attachment(
     SseDeserializer deserializer,
   );
-
-  @protected
-  BridgeAcpTextPerformance sse_decode_bridge_acp_text_performance(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeAcpTextPerformanceSnapshot
-  sse_decode_bridge_acp_text_performance_snapshot(SseDeserializer deserializer);
 
   @protected
   BridgeAcpToolCall sse_decode_bridge_acp_tool_call(
@@ -12606,18 +12562,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeAcpTextPerformance?
-  sse_decode_opt_box_autoadd_bridge_acp_text_performance(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeAcpTextPerformanceSnapshot?
-  sse_decode_opt_box_autoadd_bridge_acp_text_performance_snapshot(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeAcpToolKind? sse_decode_opt_box_autoadd_bridge_acp_tool_kind(
     SseDeserializer deserializer,
   );
@@ -14330,18 +14274,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_acp_string_field(
     BridgeAcpStringField self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_bridge_acp_text_performance(
-    BridgeAcpTextPerformance self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_bridge_acp_text_performance_snapshot(
-    BridgeAcpTextPerformanceSnapshot self,
     SseSerializer serializer,
   );
 
@@ -16874,18 +16806,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_submitted_attachment(
     BridgeAcpSubmittedAttachment self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_acp_text_performance(
-    BridgeAcpTextPerformance self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_acp_text_performance_snapshot(
-    BridgeAcpTextPerformanceSnapshot self,
     SseSerializer serializer,
   );
 
@@ -21200,18 +21120,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_acp_session_info_snapshot(
     BridgeAcpSessionInfoSnapshot? self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_opt_box_autoadd_bridge_acp_text_performance(
-    BridgeAcpTextPerformance? self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_opt_box_autoadd_bridge_acp_text_performance_snapshot(
-    BridgeAcpTextPerformanceSnapshot? self,
     SseSerializer serializer,
   );
 

@@ -386,6 +386,7 @@ pub(in crate::api::studio) fn bridge_agent_snapshot(
                 observed_at: context.observed_at,
             }),
         last_completed: value.last_completed.as_ref().map(completed),
+        latest_acp_generation: value.latest_acp_generation.as_ref().map(completed),
         totals: totals(&value.totals),
         costs: (&value.costs).into(),
         health: health(&value.health),

@@ -611,7 +611,6 @@ mod acp_child_report_tests {
             result: Ok(schema::PromptResponse::new(schema::StopReason::EndTurn)),
             summary: String::new(),
             truncated: false,
-            text_performance: None,
             successful_prompt_window: None,
         };
         assert_eq!(completion_outcome(&completed), ReportOutcome::Cancelled);

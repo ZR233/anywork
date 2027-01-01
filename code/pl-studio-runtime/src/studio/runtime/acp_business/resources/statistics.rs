@@ -7,23 +7,16 @@
 //!
 //! | SDK 事实                          | 统计输入                                                                |
 //! |-----------------------------------|-------------------------------------------------------------------------|
-//! | `PromptStarted`                   | 登记 run 的 Live 基线，报告缺 start 时到达的占用；迟到的 start 不产生样本        |
-//! | `TextProgress`                    | `Live`：估算输出 token 与 elapsed，`Evidence::Estimated`                  |
+//! | `PromptStarted`                   | 记录本轮边界，报告已知的上下文占用 |
 //! | `UsageUpdate { run, usage }`      | `Live`：只带上下文 used/size，不带 token——它是当前占用，不是累计用量        |
 //! | `UsageUpdate { cost }`            | `AcpCost`：对端累计快照；接管会话的首个报告是 baseline 候选                 |
-//! | `PromptCompleted`                 | 每个 prompt 恰好一条 `Terminal`；成功且有窗口时申请 AGY 实测               |
+//! | `PromptCompleted`                 | 结束本轮测量窗口，提交唯一的 `Terminal`               |
 //! | `SessionClosed`                   | 该 prompt 唯一的 `Terminal`；`cancel_requested` → Cancelled，否则 Unknown  |
 //!
 //! `usage.used/size` 永远不会进入 token 计数；对端 `cost` 是会话级累计快照，只经
 //! `AcpCost` 进入归属计算，从不写进单条终态。
 //!
-//! 协议驱动任务与 SDK 回调任务之间不保证 `PromptStarted`、`TextProgress`、
-//! `UsageUpdate` 的到达顺序。基线按 run 登记在一个有界单 run 槽里：占用保留为该 run 的
-//! 最新占用，尚未见到 start 时随它的 start 或首条进度一起报告，之后的每条进度也带上，
-//! 首个样本被合并也不丢；迟到的 start 不重置已有 elapsed。Live 样本的序号在基线锁内
-//! 预留，锁外受理乱序到达时读端按序号丢弃旧样本。已出终态的 run 是 `sequence` 水位：
-//! 不比它新的 start/进度/占用，以及比当前 run 更旧的同类事实，都是迟到旧事实，不报告
-//! 也不改基线。
+//! 同一轮的开始和占用通知可能乱序。锁内登记轮次并预留序号，锁外提交。已结束的轮次不能重新打开。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -37,7 +30,7 @@ use pl_acp::session::StatisticsObservation;
 use pl_acp::session::{
     AcpAdmissionError, AcpStatisticsPort, CostSnapshot, PromptCompleted, PromptOutcome,
     PromptStarted, PromptTextFingerprints, RunId, SessionClosed, SuccessfulPromptWindow,
-    TimedTextPerformance, UsageObservation, UsageSnapshot,
+    UsageObservation, UsageSnapshot,
 };
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
@@ -88,7 +81,7 @@ pub(super) struct AcpStatistics {
     remote_session: OnceLock<String>,
     /// 本实例内单调的来源序号，供 Live 差分与费用报告排序。
     sequence: AtomicU64,
-    /// 当前 run 的 Live 基线：最近一次报告的 elapsed 与缺 start 时暂存的上下文占用。
+    /// 当前轮次与可能先于开始通知到达的占用。
     live: StateCell<LiveBaseline>,
     /// 本实例已派发 prompt 的冻结边界（有界）；生成明细按它们归属。
     windows: Mutex<VecDeque<PromptWindow>>,
@@ -151,10 +144,6 @@ impl AcpStatisticsPort for AcpStatistics {
         self.started(&event);
     }
 
-    fn text_progress(&self, event: TimedTextPerformance) {
-        self.text_progress(&event);
-    }
-
     fn usage_update(&self, event: UsageObservation) {
         self.usage_update(&event);
     }
@@ -194,7 +183,6 @@ impl AcpStatistics {
     fn observe(&self, observation: StatisticsObservation) {
         match observation {
             StatisticsObservation::PromptStarted(started) => self.started(&started),
-            StatisticsObservation::TextProgress(progress) => self.text_progress(&progress),
             StatisticsObservation::UsageUpdate(update) => self.usage_update(&update),
             StatisticsObservation::PromptCompleted(completed) => {
                 let _ = self.completed(&completed);
@@ -205,10 +193,15 @@ impl AcpStatistics {
         }
     }
 
-    /// SDK 回调可能跑在另一任务上：start 晚于同一 run 的进度/占用到达时基线已有更准
-    /// 的 elapsed，占用也已随进度报告过，迟到的 start 不再产生样本、不重置基线。已结束
-    /// 或比当前 run 更旧的 start 是迟到旧事实，不能重置前台。
     fn started(&self, started: &PromptStarted) {
+        let (sequence, context) = {
+            let mut live = self.live.lock();
+            if live.is_stale(started.run) || live.run == Some(started.run) {
+                return;
+            }
+            live.run = Some(started.run);
+            (self.next_sequence(), live.context_of(started.run))
+        };
         self.record_window(PromptWindow {
             run: started.run,
             record_id: self.record_id(started.run),
@@ -219,49 +212,7 @@ impl AcpStatistics {
             effort: started.effort.clone(),
         });
         self.activity.notify_one();
-        // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
-        let sample = {
-            let mut live = self.live.lock();
-            if live.is_stale(started.run) {
-                return;
-            }
-            if matches!(live.run, Some((current, _)) if current == started.run) {
-                return;
-            }
-            live.run = Some((started.run, 0));
-            // 缺 start 时到达的占用随 start 一起报告；它仍留在槽里，之后的进度继续带上。
-            live.context_of(started.run)
-                .map(|context| (self.next_sequence(), context))
-        };
-        if let Some((sequence, (used, size))) = sample {
-            self.submit_live(sequence, started.run, 0, None, Some(used), Some(size));
-        }
-    }
-
-    fn text_progress(&self, progress: &TimedTextPerformance) {
-        self.activity.notify_one();
-        let elapsed_ms = progress.performance.response_millis;
-        // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
-        let (sequence, context) = {
-            let mut live = self.live.lock();
-            if live.is_stale(progress.run) {
-                return;
-            }
-            live.run = Some((progress.run, elapsed_ms));
-            (self.next_sequence(), live.context_of(progress.run))
-        };
-        let (context_used_tokens, context_size_tokens) =
-            context.map_or((None, None), |(used, size)| (Some(used), Some(size)));
-        self.submit_live(
-            sequence,
-            progress.run,
-            elapsed_ms,
-            Some(pl_model::completion::estimate_text_tokens(
-                progress.performance.characters,
-            )),
-            context_used_tokens,
-            context_size_tokens,
-        );
+        self.submit_live(sequence, started.run, context);
     }
 
     fn usage_update(&self, update: &UsageObservation) {
@@ -283,12 +234,7 @@ impl AcpStatistics {
                 };
                 let sample = update.run.and_then(|run| {
                     live.context = Some((run, update.usage));
-                    match live.run {
-                        Some((current, elapsed_ms)) if current == run => {
-                            Some((run, self.next_sequence(), elapsed_ms))
-                        }
-                        _ => None,
-                    }
+                    (live.run == Some(run)).then(|| (run, self.next_sequence()))
                 });
                 (Some(context), sample)
             }
@@ -299,15 +245,8 @@ impl AcpStatistics {
         {
             self.sink.mark_gap(gap_kind(error));
         }
-        if let Some((run, sequence, elapsed_ms)) = sample {
-            self.submit_live(
-                sequence,
-                run,
-                elapsed_ms,
-                None,
-                Some(update.usage.used),
-                Some(update.usage.size),
-            );
+        if let Some((run, sequence)) = sample {
+            self.submit_live(sequence, run, Some((update.usage.used, update.usage.size)));
         }
         if let Some(cost) = &update.cost {
             self.cost(cost);
@@ -315,11 +254,6 @@ impl AcpStatistics {
     }
 
     fn completed(&self, done: &PromptCompleted) -> Result<(), AcpAdmissionError> {
-        // 文本估算沿用每 4 个 Unicode 标量向上取整；协议从不报告 token 用量，所以估算
-        // 只以 Estimated 入账，AGY 实测之后在同一 record 上成组替换。
-        let output_tokens = done
-            .text_performance
-            .map(|text| pl_model::completion::estimate_text_tokens(text.characters));
         let response_millis = done.successful_prompt_window.map(window_millis);
         let record_id = self.record_id(done.run);
         let terminal = TerminalObservation {
@@ -342,21 +276,14 @@ impl AcpStatistics {
             requested_service_tier: None,
             correlation: self.correlation(done.run),
             call_count: None,
-            usage: UsageCounters {
-                output_tokens,
-                ..UsageCounters::default()
-            },
+            usage: UsageCounters::default(),
             timing: TimingObservation {
                 response_millis,
                 first_output_source: FirstOutputSource::Unobserved,
                 ..TimingObservation::default()
             },
             usage_status: UsageReportStatus::Missing,
-            evidence: if output_tokens.is_some() {
-                Evidence::Estimated
-            } else {
-                Evidence::Unknown
-            },
+            evidence: Evidence::Unknown,
             costs: self.terminal_costs(),
             acp_cost_scope: self.remote_scope(),
             field_issues: Vec::new(),
@@ -614,6 +541,14 @@ impl AcpStatistics {
             .windows
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 终态可能在开始通知释放基线锁后抢先登记。
+        if window.finished_at.is_none()
+            && windows
+                .iter()
+                .any(|current| current.run == window.run && current.finished_at.is_some())
+        {
+            return;
+        }
         windows.retain(|current| current.run != window.run);
         windows.push_back(window);
         while windows.len() > WINDOW_LIMIT {
@@ -623,15 +558,7 @@ impl AcpStatistics {
 
     /// 受理一条 Live 样本；`sequence` 必须已在基线锁内预留，样本的先后因此与基线的
     /// 先后一致，锁外受理即使乱序到达，读端也按序号丢弃旧样本。
-    fn submit_live(
-        &self,
-        sequence: u64,
-        run: RunId,
-        elapsed_ms: u64,
-        output_tokens: Option<u64>,
-        context_used_tokens: Option<u64>,
-        context_size_tokens: Option<u64>,
-    ) {
+    fn submit_live(&self, sequence: u64, run: RunId, context: Option<(u64, u64)>) {
         let live = LiveObservation {
             instance_id: self.generation.clone(),
             run_id: run_id(run),
@@ -639,14 +566,13 @@ impl AcpStatistics {
             purpose: None,
             transport_attempt: 0,
             source_sequence: sequence,
-            elapsed_ms,
-            output_tokens,
-            context_used_tokens,
-            context_size_tokens,
+            elapsed_ms: 0,
+            output_tokens: None,
+            context_used_tokens: context.map(|(used, _)| used),
+            context_size_tokens: context.map(|(_, size)| size),
             phase: StatisticsPhase::Running,
             usage_status: UsageReportStatus::Missing,
-            // 同一 run 的全部 Live 样本必须同一种证据，reducer 才不会把它们当作新 attempt。
-            evidence: Evidence::Estimated,
+            evidence: Evidence::Unknown,
         };
         if self.sink.try_submit(StatisticsInput::Live(live)).is_err() {
             self.sink.mark_gap(StatisticsGapKind::LiveGap);
@@ -664,11 +590,11 @@ impl AcpStatistics {
         }
     }
 
-    /// 终态已受理：这个 run 不再报告 Live，迟到的进度/占用不能附到别的 run 上；它成为
-    /// 水位，不比它新的 start/usage/progress 都是迟到旧事实。
+    /// 终态已受理：这个 run 不再报告 Live，迟到的占用不能附到别的 run 上；它成为
+    /// 水位，不比它新的 start/usage 都是迟到旧事实。
     fn forget_run(&self, run: RunId) {
         let mut live = self.live.lock();
-        if matches!(live.run, Some((current, _)) if current == run) {
+        if live.run == Some(run) {
             live.run = None;
         }
         if matches!(live.context, Some((current, _)) if current == run) {
@@ -685,12 +611,10 @@ impl AcpStatistics {
     }
 }
 
-/// 当前 run 的 Live 基线：run 与最近一次报告的 elapsed（上下文 Live 样本沿用它，不把 0
-/// 当成观测值）；该 run 最近一份上下文占用，随它的每条进度样本一起报告，首个样本被
-/// 合并也不丢；最近一个已出终态的 run 水位。单 run、单槽，有界。
+/// 只保留当前轮次、最近一次上下文占用与终态水位。
 #[derive(Default)]
 struct LiveBaseline {
-    run: Option<(RunId, u64)>,
+    run: Option<RunId>,
     context: Option<(RunId, UsageSnapshot)>,
     settled: Option<RunId>,
 }
@@ -704,15 +628,14 @@ impl LiveBaseline {
             .map(|(_, usage)| (usage.used, usage.size))
     }
 
-    /// 迟到的旧事实：run 已结束（含同一 run 再来的 start/进度/占用），或比当前登记的
+    /// 迟到的旧事实：run 已结束（含同一 run 再来的 start/占用），或比当前登记的
     /// run 更旧。跨任务的到达顺序不保证，这类样本不能重置前台，也不改占用槽。instance
     /// 在一个执行代次内固定，来自别的 instance 的 run 无从比较，同样拒绝。
     fn is_stale(&self, run: RunId) -> bool {
         let ended = |last: RunId| last.instance != run.instance || run.sequence <= last.sequence;
         let older =
             |current: RunId| current.instance != run.instance || run.sequence < current.sequence;
-        matches!(self.settled, Some(last) if ended(last))
-            || matches!(self.run, Some((current, _)) if older(current))
+        matches!(self.settled, Some(last) if ended(last)) || self.run.is_some_and(older)
     }
 }
 
@@ -768,7 +691,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
     use anyhow::{Result, bail};
     use pl_acp::session::{
         CostSnapshot, PromptStarted, PromptTextFingerprint, PromptTextFingerprints,
-        SessionCloseReason, TextPerformance, TimedTextPerformance, UsageObservation, UsageSnapshot,
+        SessionCloseReason, UsageObservation, UsageSnapshot,
     };
     use pl_protocol::{AgentId, SessionId, ThreadId};
     use pl_studio_statistics::{AgentKey, AgentStatisticsSnapshot};
@@ -931,21 +854,6 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         })
     }
 
-    pub(in crate::studio::runtime::acp_business::resources) fn progress(
-        sequence: u64,
-        characters: u64,
-        elapsed_ms: u64,
-    ) -> StatisticsObservation {
-        StatisticsObservation::TextProgress(TimedTextPerformance {
-            run: run(sequence),
-            performance: TextPerformance {
-                characters,
-                response_millis: elapsed_ms,
-            },
-            updated_at: i64::try_from(EPOCH + sequence * 10).unwrap(),
-        })
-    }
-
     pub(in crate::studio::runtime::acp_business::resources) fn usage_update(
         sequence: Option<u64>,
         used: u64,
@@ -967,13 +875,11 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         })
     }
 
-    /// A settled prompt: `window_millis` is the real prompt window (`None` = tool-only turn or
-    /// failure without a window), `text` is the visible text `(characters, elapsed ms)`.
+    /// 已结束的请求，窗口只表示整轮耗时。
     pub(in crate::studio::runtime::acp_business::resources) fn completed(
         sequence: u64,
         outcome: PromptOutcome,
         window_millis: Option<u64>,
-        text: Option<(u64, u64)>,
     ) -> StatisticsObservation {
         let started_at = at(EPOCH + sequence * 10);
         StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
@@ -988,10 +894,6 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
                 started_at,
                 finished_at: started_at + Duration::from_millis(millis),
                 text: unmatched_text(),
-            }),
-            text_performance: text.map(|(characters, response_millis)| TextPerformance {
-                characters,
-                response_millis,
             }),
             usage: Some(UsageSnapshot {
                 used: 40_000,
@@ -1141,10 +1043,10 @@ mod tests {
         // 六个 prompt 各自恰好一条终态：成功有文、成功无文（工具轮）、失败、取消、
         // 关闭且本地发过取消、关闭且无法判定。
         for observation in [
-            completed(1, PromptOutcome::Succeeded, Some(2_000), Some((320, 2_000))),
-            completed(2, PromptOutcome::Succeeded, Some(3_000), None),
-            completed(3, PromptOutcome::Failed, None, None),
-            completed(4, PromptOutcome::Cancelled, None, None),
+            completed(1, PromptOutcome::Succeeded, Some(2_000)),
+            completed(2, PromptOutcome::Succeeded, Some(3_000)),
+            completed(3, PromptOutcome::Failed, None),
+            completed(4, PromptOutcome::Cancelled, None),
             closed(5, true),
             closed(6, false),
         ] {
@@ -1161,10 +1063,10 @@ mod tests {
             ),
             (2, 1, 2, 1)
         );
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 80);
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 0);
         assert_eq!(
             snapshot.totals.estimated.output_tokens.completeness,
-            Completeness::Complete
+            Completeness::Unknown
         );
         assert_eq!(
             snapshot.totals.measured.output_tokens.completeness,
@@ -1226,7 +1128,7 @@ mod tests {
                 (
                     record(1),
                     Outcome::Succeeded,
-                    Evidence::Estimated,
+                    Evidence::Unknown,
                     Source::AcpProtocol,
                     None
                 ),
@@ -1244,13 +1146,13 @@ mod tests {
         assert_eq!(first.account_id.as_deref(), Some("agy"));
         assert_eq!(first.account_name.as_deref(), Some("Antigravity"));
         assert_eq!(first.timing.response_millis, Some(2_000));
-        assert_eq!(first.usage.output_tokens, Some(80));
+        assert_eq!(first.usage.output_tokens, None);
         assert!(matches!(
             first.costs.actual.value,
             pl_studio_statistics::CostValue::Unknown { .. }
         ));
         assert!(first.call_count.is_none());
-        // 工具轮：有真实窗口就报告耗时，但没有正文就不估算 token。
+        // 工具轮仅报告实际耗时。
         let second = &page.items[4].observation;
         assert_eq!(second.timing.response_millis, Some(3_000));
         assert_eq!(second.usage.output_tokens, None);
@@ -1264,18 +1166,16 @@ mod tests {
         // 第一轮：差分速度 + 上下文占用 + 对端累计费用。
         for observation in [
             started(1),
-            progress(1, 160, 1_000),
-            progress(1, 320, 2_000),
             usage_update(Some(1), 40_000, 200_000, Some(0.20)),
             usage_update(Some(1), 40_000, 200_000, Some(0.20)),
-            completed(1, PromptOutcome::Succeeded, Some(2_000), Some((320, 2_000))),
+            completed(1, PromptOutcome::Succeeded, Some(2_000)),
         ] {
             harness.statistics.observe(observation);
         }
         let snapshot = harness.snapshot().await?;
         assert_eq!(
-            snapshot.totals.estimated.output_tokens.known, 80,
-            "160/320 chars estimate to 40/80 tokens; the 40k context is not a token total"
+            snapshot.totals.estimated.output_tokens.known, 0,
+            "context occupancy never contributes to token counts"
         );
         assert_eq!(
             snapshot.totals.measured.output_tokens.completeness,
@@ -1292,35 +1192,12 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, record(1));
 
-        // 第二轮：订阅后观察实时速度与上下文；usage_update 不能清掉速率。
+        // 第二轮只报告上下文，不生成速度。
         let mut subscription = harness
             .service
             .subscribe_agent_watch(harness.agent.clone())
             .await?;
         harness.statistics.observe(started(2));
-        harness.statistics.observe(progress(2, 160, 1_000));
-        wait_for(&mut subscription, |snapshot| {
-            snapshot
-                .active
-                .as_ref()
-                .is_some_and(|active| active.live_rate.is_none())
-        })
-        .await?;
-        harness.statistics.observe(progress(2, 320, 2_000));
-        let live = wait_for(&mut subscription, |snapshot| {
-            snapshot
-                .active
-                .as_ref()
-                .is_some_and(|active| active.live_rate.is_some())
-        })
-        .await?;
-        let active = live.active.as_ref().expect("active run");
-        assert_eq!(active.run_id, "7:2");
-        assert_eq!(active.evidence, Evidence::Estimated);
-        assert_eq!(
-            active.live_rate.as_ref().map(|rate| rate.interval_tokens),
-            Some(40)
-        );
         harness
             .statistics
             .observe(usage_update(Some(2), 40_000, 200_000, Some(0.35)));
@@ -1333,17 +1210,11 @@ mod tests {
         .await?;
         let active = live.active.as_ref().expect("active run");
         assert_eq!(active.context_size_tokens, Some(200_000));
-        assert_eq!(
-            active.live_rate.as_ref().map(|rate| rate.interval_tokens),
-            Some(40),
-            "a context-only sample keeps the last valid rate"
-        );
-        harness.statistics.observe(completed(
-            2,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
+        assert!(active.live_rate.is_none());
+        assert_eq!(active.evidence, Evidence::Unknown);
+        harness
+            .statistics
+            .observe(completed(2, PromptOutcome::Succeeded, Some(2_000)));
         let done = wait_for(&mut subscription, |snapshot| {
             snapshot.active.is_none()
                 && snapshot
@@ -1353,10 +1224,9 @@ mod tests {
         })
         .await?;
         let done = done.last_completed.as_ref().expect("completed");
-        assert_eq!(done.usage.output_tokens, Some(80));
-        assert_eq!(done.evidence, Evidence::Estimated);
-        let rate = done.tokens_per_second.expect("estimated rate");
-        assert!((rate - 40.0).abs() < 1e-9, "80 tokens over 2 s: {rate}");
+        assert_eq!(done.usage.output_tokens, None);
+        assert_eq!(done.evidence, Evidence::Unknown);
+        assert!(done.tokens_per_second.is_none());
 
         // prompt 之间的 usage_update：没有 run，不能附到任何 Live；费用照常归属。
         harness
@@ -1365,7 +1235,7 @@ mod tests {
         let snapshot = harness.snapshot().await?;
         assert!(snapshot.costs.actual.amounts.is_empty());
         assert!(snapshot.costs.actual.coverage.has_unresolved_reports);
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 160);
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 0);
         assert_eq!(snapshot.totals.acp_prompts.succeeded, 2);
         drop(subscription);
         harness.close().await
@@ -1404,41 +1274,28 @@ mod tests {
         assert_eq!(active.context_size_tokens, Some(200_000));
         assert_eq!(active.elapsed_ms, 0);
         assert!(active.live_rate.is_none());
-        // 不等读端排空、连续输入进度与新占用：之后的进度样本也带上 run 的最新占用。
+        // 先预留一个较小的序号，模拟旧样本晚于新样本交付。
         let delayed_sequence = harness.statistics.next_sequence();
-        for observation in [
-            progress(1, 160, 1_000),
-            usage_update(Some(1), 51_000, 200_000, None),
-            progress(1, 320, 2_000),
-        ] {
-            harness.statistics.observe(observation);
-        }
-        // 在后续样本之前取得序号的旧观测最后才交付。
-        harness.statistics.submit_live(
-            delayed_sequence,
-            run(1),
-            0,
-            None,
-            Some(50_000),
-            Some(200_000),
-        );
+        harness
+            .statistics
+            .observe(usage_update(Some(1), 51_000, 200_000, None));
+        harness
+            .statistics
+            .submit_live(delayed_sequence, run(1), Some((50_000, 200_000)));
         let live = wait_for(&mut subscription, |snapshot| {
             snapshot
                 .active
                 .as_ref()
-                .is_some_and(|active| active.elapsed_ms == 2_000)
+                .is_some_and(|active| active.context_used_tokens == Some(51_000))
         })
         .await?;
         let active = live.active.as_ref().expect("active run");
-        assert_eq!(active.elapsed_ms, 2_000);
+        assert_eq!(active.elapsed_ms, 0);
         assert_eq!(active.context_used_tokens, Some(51_000));
         assert_eq!(active.context_size_tokens, Some(200_000));
-        harness.statistics.observe(completed(
-            1,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
+        harness
+            .statistics
+            .observe(completed(1, PromptOutcome::Succeeded, Some(2_000)));
         let snapshot = harness.snapshot().await?;
         assert!(!snapshot.health.statistics_gap);
         assert!(!snapshot.health.live_gap);
@@ -1448,85 +1305,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_start_does_not_reset_the_elapsed_baseline() -> Result<()> {
+    async fn late_start_cannot_reopen_a_settled_measurement_window() -> Result<()> {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
-        let mut subscription = harness
-            .service
-            .subscribe_agent_watch(harness.agent.clone())
-            .await?;
-        // 占用 → start → 进度连续到达、不等读端排空：start 的样本即使被合并，首条进度
-        // 也带着这份占用，并沿用进度的 elapsed，不是 0。
-        for observation in [
-            usage_update(Some(1), 40_000, 200_000, None),
-            started(1),
-            progress(1, 160, 1_000),
-        ] {
-            harness.statistics.observe(observation);
-        }
-        let live = wait_for(&mut subscription, |snapshot| {
-            snapshot
-                .active
-                .as_ref()
-                .is_some_and(|active| active.elapsed_ms == 1_000)
-        })
-        .await?;
-        let active = live.active.as_ref().expect("active run");
-        assert_eq!(active.run_id, "7:1");
-        assert_eq!(active.context_used_tokens, Some(40_000));
-        assert!(active.live_rate.is_none());
-        // 迟到的 start 不重置基线：之后的占用仍沿用最近一次进度的 elapsed。
-        harness.statistics.observe(started(1));
         harness
             .statistics
-            .observe(usage_update(Some(1), 41_000, 200_000, None));
-        let live = wait_for(&mut subscription, |snapshot| {
-            snapshot
-                .active
-                .as_ref()
-                .is_some_and(|active| active.context_used_tokens == Some(41_000))
-        })
-        .await?;
-        assert_eq!(live.active.as_ref().expect("active run").elapsed_ms, 1_000);
-        // 差分基线也没有被打断：下一条进度仍按 (40 tokens, 1 s) 起算。
-        harness.statistics.observe(progress(1, 320, 2_000));
-        let live = wait_for(&mut subscription, |snapshot| {
-            snapshot
-                .active
-                .as_ref()
-                .is_some_and(|active| active.live_rate.is_some())
-        })
-        .await?;
-        let active = live.active.as_ref().expect("active run");
-        assert_eq!(
-            active
-                .live_rate
-                .as_ref()
-                .map(|rate| (rate.interval_tokens, rate.interval_millis)),
-            Some((40, 1_000))
-        );
-        assert_eq!(
-            active.context_used_tokens,
-            Some(41_000),
-            "the progress sample carries the run's latest occupancy"
-        );
-        harness.statistics.observe(completed(
-            1,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
-        wait_for(&mut subscription, |snapshot| {
-            snapshot.active.is_none()
-                && snapshot
-                    .last_completed
-                    .as_ref()
-                    .is_some_and(|done| done.record_id == record(1))
-        })
-        .await?;
-        let snapshot = harness.snapshot().await?;
-        assert!(!snapshot.health.statistics_gap);
-        assert!(!snapshot.health.live_gap);
-        drop(subscription);
+            .observe(completed(1, PromptOutcome::Succeeded, Some(1000)));
+        harness.statistics.observe(started(1));
+        assert!(!harness.statistics.has_open_prompt());
+        assert_eq!(harness.statistics.prompt_windows().len(), 1);
         harness.close().await
     }
 
@@ -1538,12 +1324,9 @@ mod tests {
             .subscribe_agent_watch(harness.agent.clone())
             .await?;
         // run 1 已出终态：之后迟到的 start/占用不能把前台重新拉回 run 1。
-        harness.statistics.observe(completed(
-            1,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
+        harness
+            .statistics
+            .observe(completed(1, PromptOutcome::Succeeded, Some(2_000)));
         wait_for(&mut subscription, |snapshot| {
             snapshot
                 .last_completed
@@ -1559,25 +1342,23 @@ mod tests {
             harness.snapshot().await?.active.is_none(),
             "an ended run is never revived"
         );
-        // run 2 进行中：比它更旧的 start/进度/占用被拒绝，前台保持 run 2 的最后样本。
+        // run 2 进行中：比它更旧的 start/占用被拒绝，前台保持 run 2 的最后样本。
         harness.statistics.observe(started(2));
-        harness.statistics.observe(progress(2, 160, 1_000));
         wait_for(&mut subscription, |snapshot| {
             snapshot
                 .active
                 .as_ref()
-                .is_some_and(|active| active.run_id == "7:2" && active.elapsed_ms == 1_000)
+                .is_some_and(|active| active.run_id == "7:2")
         })
         .await?;
         harness.statistics.observe(started(1));
-        harness.statistics.observe(progress(1, 320, 2_000));
         harness
             .statistics
             .observe(usage_update(Some(1), 40_000, 200_000, None));
         let snapshot = harness.snapshot().await?;
         let active = snapshot.active.as_ref().expect("run 2 stays active");
         assert_eq!(active.run_id, "7:2");
-        assert_eq!(active.elapsed_ms, 1_000);
+        assert_eq!(active.elapsed_ms, 0);
         assert!(active.context_used_tokens.is_none());
         // 比当前 run 更新的占用照常暂存：不抢前台，等它的 start 到达再报告。
         harness
@@ -1599,12 +1380,9 @@ mod tests {
         assert_eq!(active.context_used_tokens, Some(50_000));
         assert_eq!(active.elapsed_ms, 0);
         // 被拒绝的旧事实不是账本丢失：没有缺口，终态仍恰好一条。
-        harness.statistics.observe(completed(
-            3,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
+        harness
+            .statistics
+            .observe(completed(3, PromptOutcome::Succeeded, Some(2_000)));
         wait_for(&mut subscription, |snapshot| {
             snapshot.active.is_none()
                 && snapshot
@@ -1655,26 +1433,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generations_book_their_own_rows_and_retract_the_estimate() -> Result<()> {
+    async fn generations_book_their_own_rows_without_prompt_estimates() -> Result<()> {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         harness.statistics.observe(started(1));
-        harness.statistics.observe(completed(
-            1,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
+        harness
+            .statistics
+            .observe(completed(1, PromptOutcome::Succeeded, Some(2_000)));
         harness.statistics.observe(started(2));
-        harness.statistics.observe(completed(
-            2,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((160, 2_000)),
-        ));
+        harness
+            .statistics
+            .observe(completed(2, PromptOutcome::Succeeded, Some(2_000)));
         let snapshot = harness.snapshot().await?;
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 120);
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 0);
 
-        // 生成明细：按自身证据入账，撤回所属轮次的整轮估算，不新建第二笔轮次。
+        // 生成明细只记入所属轮次，不新建轮次。
         let window = window_of(&harness, 1);
         harness
             .statistics
@@ -1682,8 +1454,8 @@ mod tests {
         let snapshot = harness.snapshot().await?;
         assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
         assert_eq!(
-            snapshot.totals.estimated.output_tokens.known, 40,
-            "record 1 的估算被撤回，而不是与明细相加"
+            snapshot.totals.estimated.output_tokens.known, 0,
+            "生成明细只计入实测值"
         );
         assert_eq!(
             snapshot.totals.measured.output_tokens.completeness,
@@ -1697,21 +1469,18 @@ mod tests {
         assert!(!snapshot.health.statistics_gap);
         assert!(!snapshot.health.measurement_unavailable);
 
-        // 明细先于终态的轮次：终态照常结算，但不再叠加整轮估算。
+        // 明细先于终态，终态照常结算。
         harness.statistics.observe(started(3));
         let early = window_of(&harness, 3);
         harness
             .statistics
             .submit_generation(&early, &usage(1, 3, 60));
-        harness.statistics.observe(completed(
-            3,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((160, 2_000)),
-        ));
+        harness
+            .statistics
+            .observe(completed(3, PromptOutcome::Succeeded, Some(2_000)));
         let snapshot = harness.snapshot().await?;
         assert_eq!(snapshot.totals.measured.output_tokens.known, 180);
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 40);
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 0);
         assert_eq!(snapshot.totals.acp_prompts.succeeded, 3);
 
         // 重放同一证据：no-op。
@@ -1746,21 +1515,18 @@ mod tests {
     async fn an_unattributable_or_failed_measurement_only_marks_the_gap() -> Result<()> {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         harness.statistics.observe(started(1));
-        harness.statistics.observe(completed(
-            1,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
+        harness
+            .statistics
+            .observe(completed(1, PromptOutcome::Succeeded, Some(2_000)));
         let snapshot = harness.snapshot().await?;
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 80);
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 0);
 
-        // 归属无法证明或读取失败：只标记测量缺口，估算保持原样，不中断对话。
+        // 归属无法证明或读取失败时只标记测量缺口。
         harness.statistics.mark_measurement_gap();
         let snapshot = harness.snapshot().await?;
         assert!(snapshot.health.measurement_unavailable);
         assert!(!snapshot.health.statistics_gap, "没有持久事实丢失");
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 80);
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 0);
         assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
 
         // 关闭开始后不再准入新的明细；迟到的明细只记测量缺口。
@@ -1781,16 +1547,13 @@ mod tests {
         harness.statistics.retain_remote_session("remote-1");
         harness
             .statistics
-            .observe(completed(1, PromptOutcome::Failed, None, None));
+            .observe(completed(1, PromptOutcome::Failed, None));
         harness.statistics.end_execution();
         // 迟到的协议事实：终态是账本丢失，Live 只是前台缺口，费用同样被拒绝。
-        harness.statistics.observe(completed(
-            2,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
-        harness.statistics.observe(progress(3, 160, 1_000));
+        harness
+            .statistics
+            .observe(completed(2, PromptOutcome::Succeeded, Some(2_000)));
+        harness.statistics.observe(started(3));
         harness
             .statistics
             .observe(usage_update(Some(3), 1, 1, Some(0.20)));

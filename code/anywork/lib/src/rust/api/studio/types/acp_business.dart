@@ -18,7 +18,7 @@ import 'presentation.dart';
 import 'thread_stream.dart';
 part 'acp_business.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 class BridgeAcpAgentCapabilities {
   final bool image;
@@ -296,7 +296,6 @@ class BridgeAcpCompletedRun {
   final BridgeAcpPromptResult result;
   final String summary;
   final bool truncated;
-  final BridgeAcpTextPerformance? textPerformance;
 
   const BridgeAcpCompletedRun({
     required this.run,
@@ -305,7 +304,6 @@ class BridgeAcpCompletedRun {
     required this.result,
     required this.summary,
     required this.truncated,
-    this.textPerformance,
   });
 
   @override
@@ -315,8 +313,7 @@ class BridgeAcpCompletedRun {
       localStop.hashCode ^
       result.hashCode ^
       summary.hashCode ^
-      truncated.hashCode ^
-      textPerformance.hashCode;
+      truncated.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -328,8 +325,7 @@ class BridgeAcpCompletedRun {
           localStop == other.localStop &&
           result == other.result &&
           summary == other.summary &&
-          truncated == other.truncated &&
-          textPerformance == other.textPerformance;
+          truncated == other.truncated;
 }
 
 /// Compact acknowledgement for the frozen operation. `target_instance` binds it
@@ -1226,16 +1222,10 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   }) = BridgeAcpSessionEvent_Initialized;
   const factory BridgeAcpSessionEvent.update({
     required BridgeAcpSessionNotification update,
-    BridgeAcpTextPerformance? textPerformance,
-    BridgeAcpRunId? textPerformanceRun,
   }) = BridgeAcpSessionEvent_Update;
   const factory BridgeAcpSessionEvent.entryPage({
     required List<BridgeAcpEntryChange> changes,
   }) = BridgeAcpSessionEvent_EntryPage;
-  const factory BridgeAcpSessionEvent.textPerformance({
-    required BridgeAcpTextPerformance performance,
-    required BridgeAcpRunId run,
-  }) = BridgeAcpSessionEvent_TextPerformance;
   const factory BridgeAcpSessionEvent.ready({
     required BridgeAcpNewSessionResponse response,
   }) = BridgeAcpSessionEvent_Ready;
@@ -1343,8 +1333,6 @@ class BridgeAcpSessionInfo {
 class BridgeAcpSessionInfoSnapshot {
   final BridgeAcpUsageSnapshot? usage;
   final BridgeAcpCostSnapshot? cost;
-  final BridgeAcpTextPerformanceSnapshot? textPerformance;
-  final BridgeAcpRunId? textPerformanceRun;
   final String? lastStopReason;
   final BridgeAcpServerInfoSnapshot? serverInfo;
   final List<BridgeAcpConfigItemSnapshot> activeConfig;
@@ -1354,8 +1342,6 @@ class BridgeAcpSessionInfoSnapshot {
   const BridgeAcpSessionInfoSnapshot({
     this.usage,
     this.cost,
-    this.textPerformance,
-    this.textPerformanceRun,
     this.lastStopReason,
     this.serverInfo,
     required this.activeConfig,
@@ -1367,8 +1353,6 @@ class BridgeAcpSessionInfoSnapshot {
   int get hashCode =>
       usage.hashCode ^
       cost.hashCode ^
-      textPerformance.hashCode ^
-      textPerformanceRun.hashCode ^
       lastStopReason.hashCode ^
       serverInfo.hashCode ^
       activeConfig.hashCode ^
@@ -1382,8 +1366,6 @@ class BridgeAcpSessionInfoSnapshot {
           runtimeType == other.runtimeType &&
           usage == other.usage &&
           cost == other.cost &&
-          textPerformance == other.textPerformance &&
-          textPerformanceRun == other.textPerformanceRun &&
           lastStopReason == other.lastStopReason &&
           serverInfo == other.serverInfo &&
           activeConfig == other.activeConfig &&
@@ -1524,54 +1506,6 @@ class BridgeAcpSubmittedAttachment {
           previewAttachmentId == other.previewAttachmentId &&
           domain == other.domain &&
           location == other.location;
-}
-
-class BridgeAcpTextPerformance {
-  final BigInt estimatedOutputTokens;
-  final BigInt responseMillis;
-
-  const BridgeAcpTextPerformance({
-    required this.estimatedOutputTokens,
-    required this.responseMillis,
-  });
-
-  @override
-  int get hashCode => estimatedOutputTokens.hashCode ^ responseMillis.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeAcpTextPerformance &&
-          runtimeType == other.runtimeType &&
-          estimatedOutputTokens == other.estimatedOutputTokens &&
-          responseMillis == other.responseMillis;
-}
-
-class BridgeAcpTextPerformanceSnapshot {
-  final BigInt estimatedOutputTokens;
-  final BigInt responseMillis;
-  final PlatformInt64 updatedAt;
-
-  const BridgeAcpTextPerformanceSnapshot({
-    required this.estimatedOutputTokens,
-    required this.responseMillis,
-    required this.updatedAt,
-  });
-
-  @override
-  int get hashCode =>
-      estimatedOutputTokens.hashCode ^
-      responseMillis.hashCode ^
-      updatedAt.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeAcpTextPerformanceSnapshot &&
-          runtimeType == other.runtimeType &&
-          estimatedOutputTokens == other.estimatedOutputTokens &&
-          responseMillis == other.responseMillis &&
-          updatedAt == other.updatedAt;
 }
 
 class BridgeAcpUsageSnapshot {

@@ -63,9 +63,7 @@ mod summary;
 mod usage;
 
 // 这些合同由运行时统计服务在受理时构造；存储层测试同样直接构造它们。
-pub(crate) use acp::{
-    AcpCostFact, AcpEstimateSample, AcpGenerationFact, AcpGenerationSample, AcpTerminalFact,
-};
+pub(crate) use acp::{AcpCostFact, AcpGenerationFact, AcpGenerationSample, AcpTerminalFact};
 pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial};
 use identity::ensure_thread_owner;
 pub use identity::{CallAgentKey, CallIdentity, ThreadAgentMapping};
@@ -1390,6 +1388,11 @@ impl CallsStore {
         } else {
             None
         };
+        let latest_acp_generation = if exists && totals.has_internal_api_calls() {
+            agent_read::read_latest_acp_generation(&tx, agent).await?
+        } else {
+            None
+        };
         let persisted_gaps = gaps::read_agent_gaps(&tx, agent).await?;
         let native_thread_usage = match thread_id {
             Some(thread) => Some(Arc::new(native::read_thread_usage(&tx, thread).await?)),
@@ -1408,6 +1411,7 @@ impl CallsStore {
             native_thread_usage,
             cost,
             completed,
+            latest_acp_generation,
             gaps_stale: false,
             admission_gaps,
         })

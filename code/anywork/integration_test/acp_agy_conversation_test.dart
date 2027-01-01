@@ -21,6 +21,8 @@ import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/statistics.dart'
     show
         AgentKey,
+        AgentStatisticsSnapshot,
+        CompletedStatistics,
         ObservationUnit,
         StatisticsEvidence,
         StatisticsModelMatchState,
@@ -588,10 +590,7 @@ void main() {
       final marker = 'ACP284LIVEOK${DateTime.now().millisecondsSinceEpoch}';
       final prompt = remote?.promptA('${marker}A') ?? 'hi';
       final startupMarker = '${marker}READY';
-      const speedPrompt =
-          'Respond with a numbered list of 40 original short '
-          'sentences about clouds. Reply only with the list. Do not use tools.';
-      final observedSpeeds = <AcpTextPerformanceView>{};
+      const speedPrompt = '请用中文列出 30 句描写云的短句，每句单独一行并编号。只输出列表，不调用工具。';
       final startupPrompt = draftOnly
           ? '用一句中文描写绝地武士点亮发光武器的场景，写出武器的标准中文名称。不使用工具。'
           : remote == null
@@ -634,16 +633,6 @@ void main() {
         timeout: const Duration(seconds: 90),
       );
       final owner = graph.client.acpSessions.conversationForThread(threadId)!;
-      if (verifySpeed) {
-        final samples = owner.source.watch((state) {
-          if (state.activeRun != null || state.sendPending) {
-            if (state.textPerformance case final sample?) {
-              observedSpeeds.add(sample);
-            }
-          }
-        });
-        addTearDown(samples.cancel);
-      }
       await scene.until(
         () => owner.state.ready && !owner.state.openPending,
         'real ACP owner ready',
@@ -692,6 +681,30 @@ void main() {
         };
       }
       await metadata.release();
+      final agent = AgentKey(sessionId: row.sessionId, agentId: row.agentId);
+      double? shown() => tester
+          .widget<AcpThroughputReadoutView>(
+            find.byType(AcpThroughputReadoutView),
+          )
+          .tokensPerSecond;
+      AgentStatisticsSnapshot? snapshot() =>
+          graph.agentStatisticsRepository.stateOf(agent)?.snapshot;
+      if (verifySpeed) {
+        final observation = graph.agentStatisticsRepository.observe(
+          agent,
+          (_) {},
+        );
+        addTearDown(observation.cancel);
+        await scene.until(
+          () => find.byType(AcpThroughputReadoutView).evaluate().length == 1,
+          'ACP status bar',
+        );
+        if (owner.state.lastCompleted == null &&
+            snapshot()?.latestAcpGeneration == null) {
+          expect(shown(), isNull);
+          await scene.capture('agy-awaiting-log');
+        }
+      }
       void checkOwner() {
         expect(graph.client.drafts.composer(threadId).state.error, isNull);
         expect(owner.state.error, isNull);
@@ -820,53 +833,45 @@ void main() {
         await record('draft-scenario-completed');
         return;
       }
+      final requireMeasurement =
+          managed ||
+          Platform.environment['ANYWORK_AGY_REQUIRE_MEASUREMENT'] == '1';
+      final expectedReportedModel =
+          Platform.environment['ANYWORK_AGY_EXPECT_REPORTED_MODEL'];
+      final multiGeneration =
+          Platform.environment['ANYWORK_AGY_MULTI_GENERATION'] == '1';
       if (verifySpeed) {
-        final agent = AgentKey(sessionId: row.sessionId, agentId: row.agentId);
-        final requireMeasurement =
-            managed ||
-            Platform.environment['ANYWORK_AGY_REQUIRE_MEASUREMENT'] == '1';
-        final expectedReportedModel =
-            Platform.environment['ANYWORK_AGY_EXPECT_REPORTED_MODEL'];
-        if (requireMeasurement || expectedReportedModel != null) {
-          // 终态最近实测速度来自本轮最新生成；AGY 日志补读可能晚于 prompt 终态，
-          // 因此这里给出有界等待，但不放宽来源要求。
-          await scene.until(
-            () =>
-                graph.agentStatisticsRepository
-                    .stateOf(agent)
-                    ?.snapshot
-                    ?.lastCompleted
-                    ?.source ==
-                StatisticsSource.agYLog,
-            'AGY measurement is committed for the current Agent',
-            timeout: const Duration(seconds: 120),
-          );
-        }
-        final performance = owner.state.lastCompleted!.textPerformance;
-        expect(
-          performance,
-          isNotNull,
-          reason: 'Agy produced no text speed sample',
+        final requiresGenerations =
+            requireMeasurement ||
+            expectedReportedModel != null ||
+            multiGeneration;
+        await scene.until(
+          () {
+            final latest = snapshot()?.latestAcpGeneration;
+            if (latest == null) {
+              return !requiresGenerations &&
+                  snapshot()?.lastCompleted != null &&
+                  shown() == null;
+            }
+            return snapshot()?.lastCompleted?.source ==
+                    StatisticsSource.agYLog &&
+                shown() == latest.tokensPerSecond;
+          },
+          'AGY status bar agrees with the committed generation',
+          timeout: const Duration(seconds: 120),
         );
-        expect(owner.state.textPerformance, performance);
-        final estimatedSpeed =
-            performance!.estimatedOutputTokens *
-            1000 /
-            performance.responseMillis;
-        await tester.pump();
+      }
+      final first = verifySpeed ? snapshot()!.latestAcpGeneration : null;
+      if (verifySpeed && first == null) {
+        expect(shown(), isNull);
+        await record('no-generation-speed-unavailable');
+      }
+      if (first != null) {
+        expect(first.evidence, StatisticsEvidence.measured);
+        expect(first.tokensPerSecond, greaterThan(0));
         final readout = tester.widget<AcpThroughputReadoutView>(
           find.byType(AcpThroughputReadoutView),
         );
-        // 速度读数统一来自 Agent 统计快照：尚未被 AGY 实测升级时必须是正文估算值
-        // （界面标注 ≈），被实测升级后与估算分离，不再用估算冒充实测。
-        expect(readout.tokensPerSecond, isNotNull);
-        if (requireMeasurement) expect(readout.estimated, isFalse);
-        if (readout.estimated) {
-          expect(readout.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
-        } else {
-          expect(readout.tokensPerSecond, greaterThan(0));
-        }
-        expect(observedSpeeds, isNotEmpty, reason: 'No pre-completion speed');
         final settingsContext = tester.element(
           find.byKey(StudioDriverKeys.shell),
         );
@@ -900,8 +905,6 @@ void main() {
         List<StatisticsSample> generations() => samples()
             .where((sample) => sample.unit == ObservationUnit.acpGeneration)
             .toList();
-        final requiresGenerations =
-            requireMeasurement || expectedReportedModel != null;
         // 账本按生成索引取该轮最新明细；调用 id 末段即生成索引（`agy:账号:会话:索引`）。
         int generationIndex(StatisticsSample row) =>
             int.tryParse(row.callId.split(':').last) ?? -1;
@@ -913,17 +916,14 @@ void main() {
               return byTime != 0 ? byTime : a.callId.compareTo(b.callId);
             });
         List<StatisticsSample> orderedGenerations() => sorted(generations());
-        List<StatisticsSample> orderedRows() =>
-            sorted(requiresGenerations ? generations() : samples());
         // 成本是默认分区：滚动视图在任一分区都存在，只有本次行真正渲染才算就绪。
         await scene.until(
           () {
-            final rows = orderedRows();
+            final rows = orderedGenerations();
             if (rows.isEmpty) return false;
-            if (requiresGenerations &&
-                !rows.every(
-                  (sample) => sample.source == StatisticsSource.agYLog,
-                )) {
+            if (!rows.every(
+              (sample) => sample.source == StatisticsSource.agYLog,
+            )) {
               return false;
             }
             return find
@@ -937,7 +937,7 @@ void main() {
           'AGY generation rows reach the production statistics history',
           timeout: const Duration(seconds: 120),
         );
-        final ordered = orderedRows();
+        final ordered = orderedGenerations();
         final sample = ordered.last;
         final generationRows = generations();
         final historyRow = find.byKey(
@@ -982,36 +982,18 @@ void main() {
           // 同一轮验收不切换配置模型，生成行的配置模型身份保持稳定。
           expect(row.modelId, generationRows.first.modelId);
         }
-        // 正文估算行仍保持估算证据，不会被当作实测。
-        for (final estimate in samples().where(
-          (row) => row.isAcpTextEstimate,
-        )) {
-          expect(estimate.evidence, StatisticsEvidence.estimated);
-        }
-        if (requireMeasurement) {
-          final completed = graph.agentStatisticsRepository
-              .stateOf(agent)
-              ?.snapshot
-              ?.lastCompleted;
-          expect(completed?.source, StatisticsSource.agYLog);
-          // 终态最近实测速度来自本轮最新生成。
-          expect(
-            readout.tokensPerSecond,
-            closeTo(sample.tokensPerSecond!, 0.0001),
-          );
-          expect(
-            completed?.tokensPerSecond,
-            closeTo(sample.tokensPerSecond!, 0.0001),
-          );
-        }
-        if (!requiresGenerations && generations().isEmpty) {
-          // 未要求实测且没有生成行时，仍核对正文估算行与本次 prompt 的真实读数。
-          expect(sample.isAcpTextEstimate, isTrue);
-          expect(sample.evidence, StatisticsEvidence.estimated);
-          expect(sample.completionTokens, performance.estimatedOutputTokens);
-          expect(sample.totalResponseMillis, performance.responseMillis);
-          expect(sample.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
-        }
+        expect(samples().any((row) => row.isAcpTextEstimate), isFalse);
+        final completed = snapshot()?.lastCompleted;
+        expect(completed?.source, StatisticsSource.agYLog);
+        expect(first.recordId, sample.callId);
+        expect(
+          readout.tokensPerSecond,
+          closeTo(sample.tokensPerSecond!, 0.0001),
+        );
+        expect(
+          completed?.tokensPerSecond,
+          closeTo(sample.tokensPerSecond!, 0.0001),
+        );
         if (expectedReportedModel != null) {
           for (final row in generationRows) {
             expect(row.reportedModel, expectedReportedModel);
@@ -1080,12 +1062,6 @@ void main() {
           () => find.byType(AcpConversationComposerView).evaluate().length == 1,
           'return to the ACP conversation',
         );
-        evidence['textPerformance'] = {
-          'liveSamples': observedSpeeds.length,
-          'estimatedOutputTokens': performance.estimatedOutputTokens,
-          'responseMillis': performance.responseMillis,
-          'tokensPerSecond': estimatedSpeed,
-        };
         evidence['globalHistorySource'] = sample.source.name;
         evidence['globalHistoryCallCount'] = sample.callCount;
         evidence['globalHistoryUnit'] = sample.unit?.name;
@@ -1097,9 +1073,9 @@ void main() {
         evidence['settingsHistoryRowVisible'] = true;
         evidence['measuredThroughputChannel'] = 'agent-statistics';
         await record('real-agy-speed-visible-and-recorded');
-        if (Platform.environment['ANYWORK_AGY_MULTI_GENERATION'] == '1') {
-          // 可选典型工具场景：让同一会话用工具读取隔离项目 README，促发多次生成。
-          final previousKeys = generations().map((row) => row.callKey).toSet();
+        if (multiGeneration) {
+          // 让同一会话依次读取隔离项目中的两个示例文件。
+          final previousKeys = ordered.map((row) => row.callKey).toSet();
           final previousCompletion =
               owner.state.lastCompleted!.completionSequence;
           await tester.enterText(
@@ -1107,9 +1083,7 @@ void main() {
               of: find.byType(AcpConversationComposerView),
               matching: find.byType(TextField),
             ),
-            'Use your file reading tool to read README.md in the project root, '
-            'then reply with its exact content and nothing else. '
-            'Do not run commands and do not use the network.',
+            '请先使用文件读取工具读取项目根目录 README.md，再单独使用一次文件读取工具读取 notes.txt。不要执行命令、联网或写入文件。最后引用这两个文件各自的第一行，并用中文写 25 句关于云的短句。',
           );
           final send = find.byKey(
             ValueKey(AcpViewKeyValues.composerPrimaryAction(threadId)),
@@ -1122,6 +1096,43 @@ void main() {
           );
           await tester.tap(send);
           evidence['promptCount'] = (evidence['promptCount'] as int) + 1;
+          // 逐次验证两条工具生成，不能等整轮结束才展示，也不能复用上一条的耗时。
+          Future<CompletedStatistics> nextGeneration(
+            CompletedStatistics previous,
+          ) async {
+            await scene.until(
+              () {
+                checkOwner();
+                final latest = snapshot()?.latestAcpGeneration;
+                return latest != null &&
+                    latest.recordId != previous.recordId &&
+                    shown() == latest.tokensPerSecond;
+              },
+              'tool generation reaches the status bar',
+              timeout: const Duration(seconds: 120),
+            );
+            expect(owner.state.activeRun, isNotNull);
+            expect(
+              owner.state.lastCompleted!.completionSequence,
+              previousCompletion,
+            );
+            final latest = snapshot()!.latestAcpGeneration!;
+            expect(latest.evidence, StatisticsEvidence.measured);
+            expect(latest.tokensPerSecond, greaterThan(0));
+            expect(
+              latest.tokensPerSecond,
+              closeTo(
+                latest.usage.outputTokens! * 1000 / latest.responseMillis!,
+                0.0001,
+              ),
+            );
+            return latest;
+          }
+
+          final inTurn = await nextGeneration(first);
+          await scene.capture('agy-in-turn');
+          final secondTool = await nextGeneration(inTurn);
+          await scene.capture('agy-second-tool');
           // 统计页保持打开：新的生成行必须增量出现在已打开的调用记录里。
           final reopenedContext = tester.element(
             find.byKey(StudioDriverKeys.shell),
@@ -1140,26 +1151,22 @@ void main() {
               matching: find.text(labels.statisticsTabHistory),
             ),
           );
-          bool newRowsVisible(int count) {
-            final added = generations().where(
-              (row) => !previousKeys.contains(row.callKey),
-            );
-            return added.length >= count &&
-                added.every(
-                  (row) =>
-                      find
-                          .byKey(
-                            StudioDriverKeys.statisticsHistoryCall(row.callKey),
-                          )
-                          .evaluate()
-                          .length ==
-                      1,
-                );
-          }
+          bool rowVisible(StatisticsSample row) =>
+              find
+                  .byKey(StudioDriverKeys.statisticsHistoryCall(row.callKey))
+                  .evaluate()
+                  .length ==
+              1;
 
+          final toolIds = {inTurn.recordId, secondTool.recordId};
           await scene.until(
-            () => newRowsVisible(1),
-            'first tool generation is visible before the prompt completes',
+            () {
+              final tools = generations()
+                  .where((row) => toolIds.contains(row.callId))
+                  .toList();
+              return tools.length == 2 && tools.every(rowVisible);
+            },
+            'both tool generations are visible before the prompt completes',
             timeout: const Duration(seconds: 120),
           );
           expect(
@@ -1167,6 +1174,7 @@ void main() {
             previousCompletion,
             reason: 'The open statistics page must update during the turn',
           );
+          await scene.capture('agy-tool-history');
           await scene.until(
             () {
               checkOwner();
@@ -1178,13 +1186,22 @@ void main() {
             'the tool prompt completes while the statistics page stays open',
             timeout: const Duration(seconds: 240),
           );
+          // 历史列表按需构建。前两行已在运行中核对，这里验证新增的最终回答。
           await scene.until(
-            () => newRowsVisible(2),
-            'new generation rows appear incrementally on the open page',
+            () {
+              final rows = orderedGenerations();
+              return rows.length >= previousKeys.length + 3 &&
+                  !toolIds.contains(rows.last.callId) &&
+                  snapshot()?.latestAcpGeneration?.recordId ==
+                      rows.last.callId &&
+                  rowVisible(rows.last);
+            },
+            'final generation appears incrementally on the open page',
             timeout: const Duration(seconds: 120),
           );
           final grown = orderedGenerations();
-          expect(grown.length, greaterThanOrEqualTo(previousKeys.length + 2));
+          expect(grown.map((row) => row.callKey), containsAll(previousKeys));
+          expect(grown.length, greaterThanOrEqualTo(previousKeys.length + 3));
           for (final row in grown) {
             expect(row.agent, agent);
             expect(row.unit, ObservationUnit.acpGeneration);
@@ -1200,18 +1217,35 @@ void main() {
                 find.byType(AcpConversationComposerView).evaluate().length == 1,
             'return to the ACP conversation after the tool prompt',
           );
+          await scene.until(() {
+            return snapshot()?.latestAcpGeneration?.recordId ==
+                    grown.last.callId &&
+                shown() == grown.last.tokensPerSecond;
+          }, 'final generation reaches the status bar');
+          for (final tool in [inTurn, secondTool]) {
+            expect(tool.recordId, isNot(grown.last.callId));
+            expect(
+              tool.tokensPerSecond,
+              grown
+                  .singleWhere((row) => row.callId == tool.recordId)
+                  .tokensPerSecond,
+            );
+          }
+          await scene.capture('agy-after-tool');
           await record('multi-generation-statistics-observed');
         }
-        if (statisticsOnly) {
-          await closeHarness();
-          evidence['coverage'] = evidence['multiGenerationIncremental'] == true
-              ? 'real AGY prompts and in-turn updates on the open history page'
-              : 'one real AGY prompt and production settings history';
-          evidence['verdict'] = 'passed';
-          evidence['shutdown'] = 'completed';
-          await record('statistics-acceptance-complete');
-          return;
-        }
+      }
+      if (statisticsOnly) {
+        await closeHarness();
+        evidence['coverage'] = first == null
+            ? 'no measured generation, status unavailable'
+            : evidence['multiGenerationIncremental'] == true
+            ? 'real AGY prompts and in-turn updates on the open history page'
+            : 'one real AGY prompt and production settings history';
+        evidence['verdict'] = 'passed';
+        evidence['shutdown'] = 'completed';
+        await record('statistics-acceptance-complete');
+        return;
       }
       if (programOnly) {
         const source = """local pid = tools.exec({

@@ -53,6 +53,7 @@ pub(crate) struct AgentMaterial {
     pub(crate) native_thread_usage: Option<Arc<any_agent::thread::UsageSummary>>,
     pub(crate) cost: crate::CostSummary,
     pub(crate) completed: Option<AgentLatestRow>,
+    pub(crate) latest_acp_generation: Option<crate::CompletedStatistics>,
     pub(crate) gaps_stale: bool,
     pub(crate) admission_gaps: Vec<crate::AdmissionGapSummary>,
 }
@@ -543,7 +544,7 @@ pub(super) async fn read_agent_completed_sample(
     let generation = if latest.kind == StatisticsRecordKind::Acp
         && latest.observation.unit == ObservationUnit::AcpPrompt
     {
-        latest_valid_generation(db, agent, &latest.observation.record_id).await?
+        latest_valid_generation(db, agent, Some(&latest.observation.record_id)).await?
     } else {
         None
     };
@@ -558,16 +559,41 @@ pub(super) async fn read_agent_completed_sample(
     Ok(Some(latest))
 }
 
+/// 单独读取 ACP 会话的最新实测生成，不等待所属轮次结束。
+pub(super) async fn read_latest_acp_generation(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<Option<crate::CompletedStatistics>> {
+    Ok(latest_valid_generation(db, agent, None)
+        .await?
+        .as_ref()
+        .map(crate::CompletedStatistics::from_terminal))
+}
+
 /// 单批读取的生成明细条数；常规首批即命中有效明细，无效时才按索引降序继续翻页。
 const GENERATION_PAGE: i64 = 4;
 
-/// 该轮次最新一条能成对给出实测速率的生成明细；按生成索引降序 keyset 有界分页，
+/// 该轮次或会话最新一条能成对给出实测速率的生成明细；按生成索引降序 keyset 有界分页，
 /// 不读可裁剪的性能样本，也不整轮拉回全部明细正文。
 async fn latest_valid_generation(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
-    parent_record_id: &str,
+    parent_record_id: Option<&str>,
 ) -> Result<Option<TerminalObservation>> {
+    let mut scope_values = agent_values(agent);
+    let scope = if let Some(parent) = parent_record_id {
+        scope_values.push(parent.into());
+        "acp_parent_record_id=?"
+    } else {
+        // 先用 Agent 索引定位最近的外部会话，再按会话内的生成序号倒序查询。
+        // 修订和迟写顺序都不能让较旧的生成覆盖新读数。
+        scope_values.extend(agent_values(agent));
+        "(agy_account_id,agy_conversation_id)=(
+            SELECT agy_account_id,agy_conversation_id FROM api_call_ledger
+            WHERE session_id=? AND agent_id=? AND kind='acp' AND agy_generation_index IS NOT NULL
+            ORDER BY recorded_at DESC, inference_id DESC LIMIT 1
+        )"
+    };
     // 首批不设上界，索引恰为 i64::MAX 的明细不会漏；之后严格小于本批最小索引，不重复也不跳行。
     let mut upper: Option<i64> = None;
     loop {
@@ -576,8 +602,7 @@ async fn latest_valid_generation(
         } else {
             ""
         };
-        let mut values = agent_values(agent);
-        values.push(parent_record_id.into());
+        let mut values = scope_values.clone();
         if let Some(upper) = upper {
             values.push(upper.into());
         }
@@ -588,7 +613,7 @@ async fn latest_valid_generation(
                     "SELECT agy_generation_index,
                             COALESCE(effective_observation_json,observation_json) AS observation_json
                      FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
-                       AND acp_parent_record_id=? AND agy_generation_index IS NOT NULL{predicate}
+                       AND {scope} AND agy_generation_index IS NOT NULL{predicate}
                      ORDER BY agy_generation_index DESC LIMIT ?"
                 ),
                 values,
@@ -603,9 +628,7 @@ async fn latest_valid_generation(
             next = Some(next.map_or(index, |current| current.min(index)));
             let observation: TerminalObservation =
                 serde_json::from_str(&row.try_get::<String>("", "observation_json")?)?;
-            if observation.unit == ObservationUnit::AcpGeneration
-                && crate::terminal_throughput_sample(&observation).is_some()
-            {
+            if is_measured_generation(&observation) {
                 return Ok(Some(observation));
             }
         }
@@ -618,6 +641,13 @@ async fn latest_valid_generation(
         };
         upper = Some(next);
     }
+}
+
+fn is_measured_generation(observation: &TerminalObservation) -> bool {
+    observation.unit == ObservationUnit::AcpGeneration
+        && observation.source == Source::AgYLog
+        && observation.evidence == Evidence::Measured
+        && crate::terminal_throughput_sample(observation).is_some()
 }
 
 /// 轮次的展示投影：身份、run、时间、结果与费用沿用轮次，源、证据与速率成组取自同一条明细。

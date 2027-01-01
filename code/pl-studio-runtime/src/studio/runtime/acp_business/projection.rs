@@ -82,12 +82,6 @@ pub(super) fn run(run: sdk::RunId) -> AcpRunId {
         sequence: run.sequence,
     }
 }
-pub(super) fn text_performance(value: sdk::TextPerformance) -> AcpTextPerformance {
-    AcpTextPerformance {
-        estimated_output_tokens: pl_model::completion::estimate_text_tokens(value.characters),
-        response_millis: value.response_millis,
-    }
-}
 
 pub(super) fn completed(completed: sdk::Completed) -> AcpCompletedRun {
     AcpCompletedRun {
@@ -103,7 +97,6 @@ pub(super) fn completed(completed: sdk::Completed) -> AcpCompletedRun {
             .map_err(|error| failure(sdk::Error::Rpc(error))),
         summary: completed.summary,
         truncated: completed.truncated,
-        text_performance: completed.text_performance.map(text_performance),
     }
 }
 pub(super) fn gap(gap: sdk::Gap) -> AcpObservationGap {
@@ -249,15 +242,6 @@ pub(super) fn info_snapshot(snapshot: &sdk::Snapshot) -> Option<AcpSessionInfoSn
         currency: c.currency.clone(),
         updated_at: c.updated_at,
     });
-    let text_performance = snapshot
-        .latest_text_performance
-        .map(|p| AcpTextPerformanceSnapshot {
-            estimated_output_tokens: pl_model::completion::estimate_text_tokens(
-                p.performance.characters,
-            ),
-            response_millis: p.performance.response_millis,
-            updated_at: p.updated_at,
-        });
     let last_stop_reason = snapshot
         .last_completed
         .as_ref()
@@ -269,7 +253,6 @@ pub(super) fn info_snapshot(snapshot: &sdk::Snapshot) -> Option<AcpSessionInfoSn
     let completed_turns = (snapshot.completed_turns > 0).then_some(snapshot.completed_turns);
     if usage.is_none()
         && cost.is_none()
-        && text_performance.is_none()
         && last_stop_reason.is_none()
         && server.is_none()
         && active_config.is_empty()
@@ -281,15 +264,10 @@ pub(super) fn info_snapshot(snapshot: &sdk::Snapshot) -> Option<AcpSessionInfoSn
         .updated_at
         .or_else(|| usage.as_ref().map(|u| u.updated_at))
         .or_else(|| cost.as_ref().map(|c| c.updated_at))
-        .or_else(|| text_performance.as_ref().map(|p| p.updated_at))
         .unwrap_or(0);
     Some(AcpSessionInfoSnapshot {
         usage,
         cost,
-        text_performance,
-        text_performance_run: snapshot
-            .latest_text_performance
-            .map(|sample| run(sample.run)),
         last_stop_reason,
         server_info: server,
         active_config,
@@ -385,7 +363,6 @@ mod tests {
             auth_methods: Vec::new(),
             latest_usage: None,
             latest_cost: None,
-            latest_text_performance: None,
             completed_turns: 0,
             updated_at: None,
         }
@@ -443,17 +420,6 @@ mod tests {
             currency: "USD".into(),
             updated_at: 1_700_000_010,
         });
-        sdk_snap.latest_text_performance = Some(sdk::TimedTextPerformance {
-            run: sdk::RunId {
-                instance: 1,
-                sequence: 3,
-            },
-            performance: sdk::TextPerformance {
-                characters: 160,
-                response_millis: 1_000,
-            },
-            updated_at: 1_700_000_012,
-        });
         sdk_snap.completed_turns = 3;
         sdk_snap.updated_at = Some(1_700_000_012);
         sdk_snap.last_completed = Some(sdk::Completed {
@@ -465,7 +431,6 @@ mod tests {
             result: Ok(PromptResponse::new(StopReason::EndTurn)),
             summary: String::new(),
             truncated: false,
-            text_performance: None,
             successful_prompt_window: None,
             local_stop: None,
         });
@@ -497,12 +462,6 @@ mod tests {
         assert_eq!(
             info.cost.as_ref().map(|c| (c.amount, c.currency.as_str())),
             Some((0.42, "USD"))
-        );
-        assert_eq!(
-            info.text_performance
-                .as_ref()
-                .map(|p| (p.estimated_output_tokens, p.response_millis)),
-            Some((pl_model::completion::estimate_text_tokens(160), 1_000))
         );
         assert_eq!(info.last_stop_reason.as_deref(), Some("endTurn"));
         assert_eq!(info.completed_turns, Some(3));
