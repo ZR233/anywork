@@ -132,10 +132,9 @@ compaction thresholds.
 
 ### Response idle timeout
 
-Native accounts default to a 300-second response idle timeout covering HTTP
-response headers, HTTP body read idle wait, and Responses WebSocket idle wait.
+Native streaming HTTP and Responses WebSocket requests allow 120 seconds from send to first meaningful progress (including HTTP headers), then 300 seconds between progress events. Keepalives do not count as progress.
 Add `response_idle_timeout_secs` inside an existing `[models.accounts.<id>]`
-table to override it:
+table to override both intervals:
 
 ```toml
 [models.accounts.my-slow-gateway]
@@ -143,7 +142,10 @@ response_idle_timeout_secs = 600
 ```
 
 Allowed values are integers from `15` through `3600` seconds. Omit the field
-(or leave the field empty in Settings) to restore the 300-second default.
+(or leave the field empty in Settings) to restore the two defaults.
+An explicit `300` sets both intervals to 300 seconds; it is not the same as
+omitting the field. Local consumer backpressure does not consume these budgets,
+and continuous meaningful progress has no total-duration limit.
 Values outside `15..=3600` (including `0`) are rejected during validation.
 Connection establishment and WebSocket handshake/send remain capped at 15
 seconds. Reload settings after a manual file edit or reopen the account in

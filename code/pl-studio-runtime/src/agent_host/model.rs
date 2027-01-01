@@ -54,8 +54,8 @@ pub(crate) fn model_identity(route: &ResolvedModelRoute) -> String {
         "effort": route.effort, "billingContext": route.billing_context, "contextPolicy": route.context,
         "explicitReference": route.model.rates.explicit_reference, "remoteCompactionPolicy": route.remote_compaction_policy,
     });
-    if route.response_idle_timeout != pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT {
-        identity["responseIdleTimeout"] = serde_json::json!(route.response_idle_timeout.as_secs());
+    if let Some(timeout) = route.response_idle_timeout {
+        identity["responseIdleTimeout"] = serde_json::json!(timeout.as_secs());
     }
     if let Some(service_tier) = &route.service_tier {
         identity["serviceTier"] = serde_json::Value::String(service_tier.clone());
@@ -79,6 +79,22 @@ mod tests {
         assert_eq!(model_identity(&route), initial);
         route.model.spec.metadata.instructions.push_str("more");
         assert_ne!(model_identity(&route), initial);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_300_second_timeout_is_distinct_from_the_two_phase_defaults() -> Result<()> {
+        let config = crate::config::StudioConfig::default_config()?;
+        let mut route = config.models.resolve_route(
+            crate::config::root_agent_route_id(),
+            &config.mode_model_routes[&crate::mode::ThreadModeId::auto()],
+        )?;
+        route.response_idle_timeout = None;
+        let defaults = model_identity(&route);
+        route.response_idle_timeout = Some(std::time::Duration::from_secs(300));
+        assert_ne!(model_identity(&route), defaults);
+        route.response_idle_timeout = None;
+        assert_eq!(model_identity(&route), defaults);
         Ok(())
     }
 }

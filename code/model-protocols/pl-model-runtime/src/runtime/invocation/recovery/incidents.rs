@@ -86,7 +86,7 @@ impl Invocation<'_> {
                 transport: pending.initial_transport,
                 fallback_transport: pending.fallback_transport,
                 retry,
-                max_retries: MODEL_MAX_RETRIES,
+                max_retries: if exhausted { retry } else { MODEL_MAX_RETRIES },
                 recoverable: false,
                 reason_kind: Some(classify_connection_reason(&error)),
                 reason: Some(error.to_string()),

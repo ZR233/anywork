@@ -32,6 +32,32 @@ type ResponsesTypedInputItem =
     wire::ResponsesItem<Vec<ResponsesContent>, ResponsesToolOutput, ResponsesTool, ToolCallCaller>;
 
 const DATA_UNAVAILABLE: &str = "tool_data_unavailable";
+const MAX_REPLAY_REASONING_ITEMS: usize = 64;
+const MAX_REPLAY_REASONING_BYTES: usize = 512 * 1024;
+
+/// Filters pathological encrypted-reasoning chains from one assistant response.
+/// Ordinary responses keep their complete replay; an oversized response keeps its
+/// visible message and tool calls while dropping opaque reasoning that cannot be
+/// replayed safely within bounded request frames.
+pub fn replay_output_items(output: &[Value]) -> impl Iterator<Item = &Value> {
+    let retain_reasoning = {
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        for item in output {
+            if item.get("type").and_then(Value::as_str) != Some("reasoning") {
+                continue;
+            }
+            count = count.saturating_add(1);
+            bytes = bytes.saturating_add(
+                serde_json::to_vec(item).map_or(usize::MAX, |encoded| encoded.len()),
+            );
+        }
+        count <= MAX_REPLAY_REASONING_ITEMS && bytes <= MAX_REPLAY_REASONING_BYTES
+    };
+    output.iter().filter(move |item| {
+        retain_reasoning || item.get("type").and_then(Value::as_str) != Some("reasoning")
+    })
+}
 
 fn hosted_result_schema<'a>(
     name: &str,
@@ -86,12 +112,32 @@ fn hosted_result(data: Option<&Value>, content: &MessageContent) -> String {
 /// WebSocket continuation compares this same representation with the next request.
 pub fn project_responses_history_item(mut value: Value, chatgpt: bool) -> Value {
     let strip_status = !chatgpt && ResponsesContextItem::kind_from_wire(&value).is_some();
+    let kind = value.get("type").and_then(Value::as_str).map(str::to_owned);
     let Some(object) = value.as_object_mut() else {
         return value;
     };
-    if strip_status {
+    // These fields are output-only or SDK-only metadata. Codex's typed request model and the
+    // official ResponseInputItems helper omit them before sending them back as input.
+    object.remove("created_by");
+    if strip_status || kind.as_deref() == Some("reasoning") {
         // Strict gateways reject output-only status on native context items.
         object.remove("status");
+    }
+    if kind.as_deref() == Some("reasoning") {
+        let keep_content = object
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|part| part.get("type").and_then(Value::as_str) == Some("reasoning_text"))
+            });
+        if !keep_content {
+            object.remove("content");
+        }
+    }
+    if kind.as_deref() == Some("function_call") {
+        object.remove("parsed_arguments");
     }
     // Keep opaque reasoning and compaction state. Ordinary output token replay
     // is redundant when the complete text or tool input is already present.
@@ -128,6 +174,7 @@ fn trim_output_text_metadata(parts: &mut [Value]) -> bool {
         }
         if let Some(fields) = part.as_object_mut() {
             fields.remove("logprobs");
+            fields.remove("parsed");
             if let Some(annotations) = fields.get_mut("annotations").and_then(Value::as_array_mut) {
                 annotations.clear();
             }
@@ -211,8 +258,8 @@ impl ResponsesRequestBody {
                 let span = replay_spans
                     .next()
                     .ok_or_else(|| protocol_error("replay span disappeared"))?;
-                for value in span.output.iter().cloned() {
-                    input.push(ResponsesInputItem::replay(value, chatgpt)?);
+                for value in replay_output_items(&span.output) {
+                    input.push(ResponsesInputItem::replay(value.clone(), chatgpt)?);
                 }
                 replay_end = span.start + span.semantic.len();
                 continue;
@@ -591,4 +638,111 @@ fn responses_content_for_message(
         }
     }
     Ok(response_content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reasoning(index: usize, bytes: usize) -> Value {
+        json!({
+            "type": "reasoning",
+            "id": format!("rs-{index}"),
+            "summary": [],
+            "encrypted_content": "x".repeat(bytes),
+        })
+    }
+
+    #[test]
+    fn replay_keeps_bounded_reasoning_and_drops_oversized_chains() {
+        let mut ordinary = vec![reasoning(0, 8)];
+        ordinary.push(json!({"type": "message", "role": "assistant", "content": []}));
+        assert_eq!(replay_output_items(&ordinary).count(), 2);
+
+        let mut excessive = (0..=MAX_REPLAY_REASONING_ITEMS)
+            .map(|index| reasoning(index, 8))
+            .collect::<Vec<_>>();
+        excessive.push(json!({"type": "custom_tool_call", "call_id": "call-1"}));
+        let kept = replay_output_items(&excessive).collect::<Vec<_>>();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["type"], "custom_tool_call");
+
+        let mut oversized = vec![
+            reasoning(0, MAX_REPLAY_REASONING_BYTES / 2),
+            reasoning(1, MAX_REPLAY_REASONING_BYTES / 2),
+            json!({"type": "message", "role": "assistant", "content": []}),
+        ];
+        oversized.push(reasoning(2, 1));
+        let kept = replay_output_items(&oversized).collect::<Vec<_>>();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["type"], "message");
+    }
+
+    #[test]
+    fn history_projection_omits_output_only_and_sdk_only_fields() {
+        let reasoning = project_responses_history_item(
+            json!({
+                "type": "reasoning",
+                "id": "rs-1",
+                "summary": [],
+                "content": [],
+                "status": "completed",
+                "created_by": "server",
+                "encrypted_content": "opaque",
+            }),
+            true,
+        );
+        assert!(reasoning.get("content").is_none());
+        assert!(reasoning.get("status").is_none());
+        assert!(reasoning.get("created_by").is_none());
+        assert_eq!(reasoning["encrypted_content"], "opaque");
+
+        let detailed = project_responses_history_item(
+            json!({
+                "type": "reasoning",
+                "id": "rs-2",
+                "summary": [],
+                "content": [{"type": "reasoning_text", "text": "detail"}],
+                "encrypted_content": "opaque",
+            }),
+            true,
+        );
+        assert_eq!(detailed["content"][0]["type"], "reasoning_text");
+
+        let call = project_responses_history_item(
+            json!({
+                "type": "function_call",
+                "id": "fc-1",
+                "call_id": "call-1",
+                "name": "lookup",
+                "arguments": "{}",
+                "parsed_arguments": {"q": "x"},
+                "created_by": "server",
+            }),
+            true,
+        );
+        assert!(call.get("parsed_arguments").is_none());
+        assert!(call.get("created_by").is_none());
+
+        let message = project_responses_history_item(
+            json!({
+                "type": "message",
+                "id": "msg-1",
+                "role": "assistant",
+                "content": [{
+                    "type": "output_text",
+                    "text": "answer",
+                    "parsed": {"secret": true},
+                    "logprobs": [{"token": "answer"}],
+                    "annotations": [{"type": "url_citation"}],
+                }],
+            }),
+            true,
+        );
+        let part = &message["content"][0];
+        assert!(part.get("parsed").is_none());
+        assert!(part.get("logprobs").is_none());
+        assert_eq!(part["annotations"], json!([]));
+    }
 }

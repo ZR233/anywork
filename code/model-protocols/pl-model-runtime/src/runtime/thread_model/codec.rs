@@ -837,6 +837,15 @@ fn response_inner(
     } else {
         pl_model_types::model::ModelTurnAction::Finish
     };
+    let mut response = response;
+    if matches!(
+        response.replay,
+        Some(crate::completion::AssistantReplay::Responses { .. })
+    ) {
+        // The persisted assistant frame already carries the complete native output in replay.
+        // Keep the runtime-only native-item duplicate out of durable context storage.
+        response.responses_context_items.clear();
+    }
     let bindings = response
         .tool_calls
         .iter()

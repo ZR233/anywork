@@ -5421,6 +5421,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get conversationActivityWaitingApi => '等待响应';
 
   @override
+  String conversationActivityWaitingDuration(String duration) {
+    return '已等待 $duration';
+  }
+
+  @override
   String get conversationActivitySteering => '正在接续';
 
   @override
@@ -9936,6 +9941,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountResponseIdleTimeoutRange => '请输入 15–3600 秒之间的整数。';
+
+  @override
+  String get accountResponseIdleTimeoutHelper =>
+      '留空使用默认值：首个响应 120 秒，后续进展间隔 300 秒；填写后同时覆盖两段。';
 
   @override
   String get acpModelPriceInput => '输入';

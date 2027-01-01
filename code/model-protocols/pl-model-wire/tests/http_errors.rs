@@ -181,46 +181,51 @@ async fn sse_body_idle_timeout_is_classified_as_stream_timeout() {
     use pl_model_wire::transport::sse_frames;
     use pl_protocol::ProviderFailureStage;
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/responses", listener.local_addr().unwrap());
-    let client = reqwest::Client::builder()
-        .read_timeout(Duration::from_secs(15))
-        .build()
-        .unwrap();
-    let send_headers = async {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut headers = Vec::new();
-        while !headers.ends_with(b"\r\n\r\n") {
-            headers.push(socket.read_u8().await.unwrap());
-            assert!(headers.len() <= 4096);
-        }
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\n").await.unwrap();
-        socket
-    };
-    let (mut stream, _socket) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            sse_frames(client.get(url), Duration::from_secs(15), None),
-            send_headers
-        )
-    })
-    .await
-    .map(|(stream, socket)| (stream.unwrap(), socket))
-    .unwrap();
-    tokio::time::pause();
-    let next = stream.next();
-    tokio::pin!(next);
-    assert!(futures::poll!(&mut next).is_pending());
-    tokio::time::advance(Duration::from_secs(16)).await;
-    let item = tokio::time::timeout(Duration::from_secs(1), next)
+    for reqwest_protection in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder();
+        let client = if reqwest_protection {
+            client.read_timeout(Duration::from_secs(15))
+        } else {
+            client
+        };
+        let client = client.build().unwrap();
+        let send_headers = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(socket.read_u8().await.unwrap());
+                assert!(headers.len() <= 4096);
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\n").await.unwrap();
+            socket
+        };
+        let (mut stream, _socket) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                sse_frames(client.get(url), Duration::from_secs(15), None),
+                send_headers
+            )
+        })
         .await
+        .map(|(stream, socket)| (stream.unwrap(), socket))
         .unwrap();
-    tokio::time::resume();
-    let Some(Err(PureError::Provider(failure))) = item else {
-        panic!("expected a typed body read failure");
-    };
-    assert_eq!(failure.kind, ProviderFailureKind::Transport);
-    assert_eq!(failure.context.stage, ProviderFailureStage::Stream);
-    assert!(is_timeout_failure(&failure));
+        tokio::time::pause();
+        let next = stream.next();
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        tokio::time::advance(Duration::from_secs(16)).await;
+        let item = tokio::time::timeout(Duration::from_secs(1), next)
+            .await
+            .unwrap();
+        tokio::time::resume();
+        let Some(Err(PureError::Provider(failure))) = item else {
+            panic!("expected a typed body read failure");
+        };
+        assert_eq!(failure.kind, ProviderFailureKind::Transport);
+        assert_eq!(failure.context.stage, ProviderFailureStage::Stream);
+        assert!(is_timeout_failure(&failure));
+    }
 }
 
 #[tokio::test]

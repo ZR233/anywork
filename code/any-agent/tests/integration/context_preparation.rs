@@ -1338,7 +1338,7 @@ impl any_agent::model::ModelSession for CapacityModel {
             let (_, retry, _) = grant
                 .consume(&request.thread_id, &request.turn_id, input_bytes, 1)
                 .unwrap();
-            assert_eq!(retry, 1);
+            assert_eq!(retry.retry, 1);
             assert!(
                 grant
                     .consume(&request.thread_id, &request.turn_id, input_bytes, 1)
@@ -1372,7 +1372,10 @@ impl any_agent::model::ModelSession for CapacityModel {
                             request.thread_id.clone(),
                             request.turn_id.clone(),
                             request.attempt_id.clone(),
-                            1,
+                            any_agent::model::ModelRecoveryRetryState {
+                                retry: 1,
+                                ..Default::default()
+                            },
                             input_bytes,
                             1,
                             None,

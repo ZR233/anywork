@@ -317,7 +317,10 @@ async fn http_request_timeouts_wait_on_the_shared_budget_and_cancel_during_backo
     use tokio::time::{Instant, advance, pause, resume, timeout};
 
     const ROUTE_WAIT: Duration = Duration::from_millis(600);
-    for cancel in [false, true] {
+    // Place the single timeout retry at every shared budget position. Earlier
+    // rate limits spend general retries, not the timeout allowance.
+    for (route_limits, seconds) in [5_u64, 10, 20, 40, 60].into_iter().enumerate() {
+        let cancel = route_limits == 0;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let admissions = Arc::new(AtomicUsize::new(0));
         let runtime = loopback_runtime(
@@ -341,7 +344,7 @@ async fn http_request_timeouts_wait_on_the_shared_budget_and_cancel_during_backo
         tokio::pin!(client);
         let mut frozen_input = None;
         let mut rate_limit_sent_at = None;
-        let attempts = if cancel { 1 } else { 6 };
+        let attempts = if cancel { 1 } else { route_limits + 2 };
         let mut result = None;
         for attempt in 0..attempts {
             // Let actual TCP I/O run normally; pause only once the request has arrived.
@@ -360,7 +363,7 @@ async fn http_request_timeouts_wait_on_the_shared_budget_and_cancel_during_backo
                     "retried before Retry-After"
                 );
             }
-            if !cancel && attempt == 0 {
+            if attempt < route_limits {
                 let body =
                     r#"{"error":{"code":"route_rate_limit_exceeded","message":"route busy"}}"#;
                 rate_limit_sent_at = Some(Instant::now());
@@ -379,7 +382,10 @@ async fn http_request_timeouts_wait_on_the_shared_budget_and_cancel_during_backo
             }
             let before_retry = admissions.load(Ordering::Relaxed);
             pause();
-            advance(pl_model_wire::transport::HTTP_REQUEST_TIMEOUT + Duration::from_secs(1)).await;
+            advance(
+                pl_model_wire::transport::DEFAULT_FIRST_PROGRESS_TIMEOUT + Duration::from_secs(1),
+            )
+            .await;
             if !cancel && attempt == attempts - 1 {
                 result = Some(timeout(Duration::from_secs(1), &mut client).await.unwrap());
                 resume();
@@ -404,29 +410,29 @@ async fn http_request_timeouts_wait_on_the_shared_budget_and_cancel_during_backo
         assert_eq!(failure.kind, ProviderFailureKind::Transport);
         assert_eq!(failure.context.stage, ProviderFailureStage::Request);
         assert!(!failure.message.contains("connect=true"));
+        assert_eq!(error.settlements.len(), attempts);
         let progress = error.partial_progress.unwrap();
         let failed = &progress.observation().failed;
-        let expected_seconds: &[u64] = if cancel { &[5] } else { &[10, 20, 40, 60] };
-        assert_eq!(failed.len(), expected_seconds.len() + usize::from(!cancel));
+        assert_eq!(failed.len(), route_limits + 1);
         let mut decisions = failed.iter().map(|failed| {
             pl_model::runtime::model_recovery_decision(failed.recovery.as_ref().unwrap()).unwrap()
         });
-        if !cancel {
+        for index in 0..route_limits {
             let route_limit = decisions.next().unwrap();
-            assert_eq!(route_limit.retry, 1);
+            assert_eq!(route_limit.retry, index as u32 + 1);
             assert_eq!(route_limit.failure_kind, ProviderFailureKind::RateLimit);
             let failure = route_limit.provider_failure.unwrap();
             assert_eq!(failure.code.as_deref(), Some("route_rate_limit_exceeded"));
             assert_eq!(failure.retry.retry_after_ms(), Some(600));
         }
-        for (index, (decision, seconds)) in decisions.zip(expected_seconds).enumerate() {
-            assert_eq!(decision.retry, index as u32 + if cancel { 1 } else { 2 });
-            assert_eq!(decision.failure_kind, ProviderFailureKind::Transport);
-            assert!(
-                ((seconds * 900)..=(seconds * 1100)).contains(&decision.effective_wait_millis),
-                "{decision:?}"
-            );
-        }
+        let decision = decisions.next().unwrap();
+        assert_eq!(decision.retry, route_limits as u32 + 1);
+        assert_eq!(decision.failure_kind, ProviderFailureKind::Transport);
+        assert!(
+            ((seconds * 900)..=(seconds * 1100)).contains(&decision.effective_wait_millis),
+            "{decision:?}"
+        );
+        assert!(decisions.next().is_none());
         session.close().await.unwrap();
     }
 }
@@ -469,9 +475,9 @@ async fn route_timeout_controls_http_and_websocket_stream_idle_and_retry_delay()
                 },
             )
             .unwrap();
-        assert_eq!(route.response_idle_timeout, Duration::from_secs(15));
+        assert_eq!(route.response_idle_timeout, Some(Duration::from_secs(15)));
         // Only the frozen test route uses a sub-second value, outside the persisted range.
-        route.response_idle_timeout = Duration::from_millis(200);
+        route.response_idle_timeout = Some(Duration::from_millis(200));
         let runtime = pl_model::runtime::from_route(&route).unwrap();
         let session = ModelSession::default();
         let cancellation = CancellationToken::new();

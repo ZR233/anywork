@@ -12,6 +12,8 @@ mod cache_tests;
 pub(in crate::runtime) mod chatgpt_tests;
 #[cfg(test)]
 mod chatgpt_wire_tests;
+#[cfg(test)]
+mod progress_tests;
 pub(crate) use recovery::InvocationReport;
 
 use super::{ModelInvocationContext, ModelRuntime};
@@ -22,7 +24,6 @@ use pl_model_types::model::{ApiStatsObservation, ModelStreamSender, ModelTelemet
 use pl_protocol::PureError;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 use tokio::time::Instant;
 
 type Outcome = std::result::Result<CompletionResponse, CompletionFailure>;
@@ -187,7 +188,6 @@ fn finish_observation(
 struct OpenedCompletionStream {
     events: CompletionEventStream,
     sent_model: String,
-    idle_timeout: Option<Duration>,
 }
 fn trace_label(mode: crate::protocol::ConnectionMode) -> &'static str {
     match mode {

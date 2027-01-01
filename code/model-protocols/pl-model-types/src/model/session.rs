@@ -2248,13 +2248,24 @@ pub struct ModelError {
     pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
+/// Retry consumption carried across transport changes and context compaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModelRecoveryRetryState {
+    /// Shared retry ordinal for the resumed attempt, never reset by compaction.
+    pub retry: u32,
+    /// A response-wait timeout already consumed its one retry.
+    pub response_timeout_retried: bool,
+    /// An accepted/uncertain ordinary generation already consumed its one replay.
+    pub uncertain_replay_used: bool,
+}
+
 /// Runtime-issued, single-use permission to resume a context-limited logical request.
 #[derive(Debug, Clone)]
 pub struct ModelContextRecovery {
     thread_id: String,
     turn_id: String,
     attempt_id: String,
-    next_retry: u32,
+    retry_state: ModelRecoveryRetryState,
     input_bytes: usize,
     binding: u64,
     earliest_send: Option<std::time::Instant>,
@@ -2269,7 +2280,7 @@ impl ModelContextRecovery {
         thread_id: String,
         turn_id: String,
         attempt_id: String,
-        next_retry: u32,
+        retry_state: ModelRecoveryRetryState,
         input_bytes: usize,
         binding: u64,
         earliest_send: Option<std::time::Instant>,
@@ -2278,7 +2289,7 @@ impl ModelContextRecovery {
             thread_id,
             turn_id,
             attempt_id,
-            next_retry,
+            retry_state,
             input_bytes,
             binding,
             earliest_send,
@@ -2300,17 +2311,17 @@ impl ModelContextRecovery {
         turn: &str,
         input_bytes: usize,
         binding: u64,
-    ) -> Option<(&str, u32, Option<std::time::Instant>)> {
+    ) -> Option<(&str, ModelRecoveryRetryState, Option<std::time::Instant>)> {
         if self.thread_id != thread
             || self.turn_id != turn
             || self.binding != binding
-            || self.next_retry == 0
+            || self.retry_state.retry == 0
             || input_bytes >= self.input_bytes
             || self.consumed.swap(true, Ordering::AcqRel)
         {
             return None;
         }
-        Some((&self.attempt_id, self.next_retry, self.earliest_send))
+        Some((&self.attempt_id, self.retry_state, self.earliest_send))
     }
 }
 

@@ -1,7 +1,7 @@
 //! Canonical 流式补全：收集编排与子状态机入口。
 //!
 //! [`decode_wire_stream`] 把 provider 原始流解码为 canonical 事件流，
-//! [`collect_completion_event_stream_with_idle_timeout`] 驱动 [`StreamCompletionAccumulator`]
+//! [`collect_completion_event_stream`] 驱动 [`StreamCompletionAccumulator`]
 //! 累积出 `CompletionResponse`。生命周期合法性（`lifecycle`）、工具调用增量
 //! （`tool_stream`）与标签式可见输出（`tagged_output`）按各自职责维护。
 
@@ -12,12 +12,11 @@ pub(crate) use pl_model_wire::completion::stream::current;
 pub(crate) mod decode;
 pub(crate) use pl_model_wire::completion::stream::event;
 mod lifecycle;
+pub(crate) mod progress;
 pub(crate) use pl_model_wire::completion::stream::replay;
 use pl_model_wire::completion::stream::tagged_output;
 mod tool_identity;
 mod tool_stream;
-
-use std::time::Duration;
 
 use futures::StreamExt;
 use tracing::Instrument;
@@ -64,10 +63,9 @@ pub(crate) struct StreamCollectContext<'a> {
         generation = context.generation,
     )
 )]
-pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
+pub(crate) async fn collect_completion_event_stream(
     mut stream: CompletionEventStream,
     context: StreamCollectContext<'_>,
-    idle_timeout: Option<Duration>,
     accumulator: Option<StreamCompletionAccumulator>,
     mut current: Option<&mut crate::runtime::current::CurrentProducer>,
 ) -> std::result::Result<crate::completion::CompletionResponse, crate::completion::CompletionFailure>
@@ -126,13 +124,7 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
         };
 
     loop {
-        let next_event = async {
-            match idle_timeout {
-                Some(timeout) => tokio::time::timeout(timeout, stream.next()).await,
-                None => Ok(stream.next().await),
-            }
-        }
-        .instrument(tracing::debug_span!(
+        let next_event = stream.next().instrument(tracing::debug_span!(
             "model_wait",
             stage = "provider_read",
             stage_started_at = ?std::time::Instant::now(),
@@ -149,27 +141,18 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
             }
         };
         let event = match waiting.await {
-            Ok(Ok(Some(Ok(event)))) => event,
-            Ok(Ok(None)) => {
+            Ok(Some(Ok(event))) => event,
+            Ok(None) => {
                 on_stream_end();
                 break;
             }
-            outcome => {
+            Ok(Some(Err(error))) => {
                 on_stream_end();
-                let error = match outcome {
-                    Err(()) => None,
-                    Ok(Err(source)) => Some(
-                        pl_model_wire::provider_error::transport_failure(
-                            pl_protocol::ProviderFailureStage::Stream,
-                            "stream error: idle timeout waiting for provider event",
-                        )
-                        .with_source(source)
-                        .into(),
-                    ),
-                    Ok(Ok(Some(Err(error)))) => Some(error),
-                    _ => unreachable!(),
-                };
-                return Err(interrupt(error, current));
+                return Err(interrupt(Some(error), current));
+            }
+            Err(()) => {
+                on_stream_end();
+                return Err(interrupt(None, current));
             }
         };
         let admission = async {
@@ -342,7 +325,7 @@ mod admission_tests {
             }),
         ])
         .boxed();
-        let result = collect_completion_event_stream_with_idle_timeout(
+        let result = collect_completion_event_stream(
             stream,
             StreamCollectContext {
                 observer: None,
@@ -357,7 +340,6 @@ mod admission_tests {
                 generation: 0,
                 pending_reconnect: None,
             },
-            None,
             None,
             None,
         )

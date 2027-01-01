@@ -3,6 +3,7 @@ mod incidents;
 mod settlement;
 
 use super::Outcome;
+use super::attempt::{is_connection_limit_rejection, subscription_generation_replay};
 use super::timing::InferenceTimer;
 use super::trace_label;
 use crate::completion::{CompletionFailure, CompletionRequest, CompletionTraceContext};
@@ -14,7 +15,7 @@ use crate::runtime::transport_policy::{
     MODEL_MAX_RETRIES, RESPONSES_WEBSOCKET_MAX_RETRIES, model_request_retry_delay,
 };
 use crate::runtime::{ModelInvocationContext, ModelRuntime};
-use pl_model_types::model::{ModelContextRecovery, ModelRecoveryPhase};
+use pl_model_types::model::{ModelContextRecovery, ModelRecoveryPhase, ModelRecoveryRetryState};
 use pl_model_wire::provider_error::is_timeout_failure;
 use pl_protocol::{
     ProviderFailureKind, ProviderFailureStage, ProviderRecovery, PureError, RetryDisposition,
@@ -30,6 +31,20 @@ pub(crate) struct InvocationReport {
     pub(crate) settlements: Vec<pl_model_types::context::OpaquePayload>,
     pub(crate) retry: Option<u32>,
     pub(crate) usage_is_terminal: bool,
+}
+
+impl InvocationReport {
+    pub(crate) fn retry_limit(&self) -> Option<u32> {
+        // A timeout or uncertain delivery can exhaust its allowance before
+        // reaching the shared ceiling. Report the effective cap at that point.
+        self.retry.map(|retry| {
+            if self.stop == Some(ModelRecoveryStopReason::BudgetExhausted) {
+                retry
+            } else {
+                MODEL_MAX_RETRIES
+            }
+        })
+    }
 }
 
 struct PendingReconnect {
@@ -57,6 +72,8 @@ struct Invocation<'a> {
     retry: u32,
     sent: u32,
     websocket_failures: u32,
+    response_timeout_retried: bool,
+    uncertain_replay_used: bool,
     http_fallbacks: u64,
     attachments_prepared: bool,
     refreshed_attachments: bool,
@@ -152,7 +169,7 @@ impl<'a> Invocation<'a> {
             .map_err(PureError::from)?
             .len();
         let original_id = identity.inference_id.as_str();
-        let (logical_id, retry, earliest_send) = match context
+        let (logical_id, retry_state, earliest_send) = match context
             .stream
             .as_ref()
             .and_then(|stream| stream.context_recovery())
@@ -169,14 +186,14 @@ impl<'a> Invocation<'a> {
                         input_bytes,
                         runtime.connection_fingerprint(),
                     )
-                    .filter(|(_, retry, _)| *retry <= MODEL_MAX_RETRIES)
+                    .filter(|(_, state, _)| state.retry <= MODEL_MAX_RETRIES)
                     .ok_or_else(|| {
                         PureError::Protocol(
                             "context recovery input did not shrink or the grant is no longer available".into()
                         )
                     })?
             }
-            None => (original_id, 0, None),
+            None => (original_id, ModelRecoveryRetryState::default(), None),
         };
         if let Some(deadline) = earliest_send {
             let wait = wait_for_retry(Instant::from_std(deadline), cancellation);
@@ -194,9 +211,11 @@ impl<'a> Invocation<'a> {
             input_bytes,
             cancellation,
             started_metrics: context.session.orchestration_snapshot(),
-            retry,
+            retry: retry_state.retry,
             sent: 0,
             websocket_failures: 0,
+            response_timeout_retried: retry_state.response_timeout_retried,
+            uncertain_replay_used: retry_state.uncertain_replay_used,
             http_fallbacks: 0,
             attachments_prepared: false,
             refreshed_attachments: false,
@@ -500,7 +519,11 @@ impl<'a> Invocation<'a> {
                     trace.session_id.clone(),
                     trace.turn_id.clone(),
                     trace.inference_id.clone(),
-                    retry + 1,
+                    ModelRecoveryRetryState {
+                        retry: retry + 1,
+                        response_timeout_retried: self.response_timeout_retried,
+                        uncertain_replay_used: self.uncertain_replay_used,
+                    },
                     self.input_bytes,
                     self.runtime.connection_fingerprint(),
                     failure.retry_deadline(),
@@ -521,12 +544,23 @@ impl<'a> Invocation<'a> {
             ProviderRecovery::FullContext => transport == ConnectionMode::WebSocket,
             ProviderRecovery::None => failure.retry.is_retryable(),
         };
+        let response_timeout = !preparation_failed
+            && (transport == ConnectionMode::Http
+                || failure.context.stage == ProviderFailureStage::Stream)
+            && is_timeout_failure(failure);
+        let uncertain_replay = !preparation_failed
+            && self.runtime.endpoint.chatgpt_subscription().is_some()
+            && subscription_generation_replay(failure, transport, &context.purpose);
+        let replay_limit_reached = (response_timeout && self.response_timeout_retried)
+            || (uncertain_replay && self.uncertain_replay_used);
 
-        if !retryable || retry >= MODEL_MAX_RETRIES {
+        if !retryable || retry >= MODEL_MAX_RETRIES || replay_limit_reached {
             return Err(self.stop_reconnecting(error, retryable).await);
         }
         self.retry += 1;
-        let plan = self.plan_retry(&error, transport, preparation_failed, can_fallback);
+        self.response_timeout_retried |= response_timeout;
+        self.uncertain_replay_used |= uncertain_replay;
+        let plan = self.plan_retry(&error, transport, response_timeout, can_fallback);
         self.retry_after(error, transport, preparation_failed, plan)
             .await
     }
@@ -535,7 +569,7 @@ impl<'a> Invocation<'a> {
         &mut self,
         error: &CompletionFailure,
         transport: ConnectionMode,
-        preparation_failed: bool,
+        response_timeout: bool,
         can_fallback: bool,
     ) -> RetryPlan {
         let failure = error
@@ -547,10 +581,6 @@ impl<'a> Invocation<'a> {
         let logical_id = self.logical_id;
         let now = Instant::now();
         let frame_fallback = can_fallback && is_frame_fault(failure);
-        let timeout_failure = !preparation_failed
-            && (failure.context.stage == ProviderFailureStage::Stream
-                || transport == ConnectionMode::Http)
-            && is_timeout_failure(failure);
         let deadline = failure
             .retry_deadline()
             .map(Instant::from_std)
@@ -558,17 +588,21 @@ impl<'a> Invocation<'a> {
                 if frame_fallback {
                     now
                 } else {
-                    now + model_request_retry_delay(retry, logical_id, timeout_failure)
+                    now + model_request_retry_delay(retry, logical_id, response_timeout)
                 }
             });
         let is_connection_failure = failure.kind == ProviderFailureKind::Transport;
-        if can_fallback && is_connection_failure {
+        // A documented connection-lifetime refusal means rotate the socket,
+        // not that WebSocket itself is unavailable. It never arms sticky HTTP.
+        let connection_limit = is_connection_limit_rejection(failure);
+        if can_fallback && is_connection_failure && !connection_limit {
             self.websocket_failures += 1;
         }
         let recovery = if frame_fallback
             || (can_fallback
                 && recovery == ProviderRecovery::None
                 && is_connection_failure
+                && !connection_limit
                 && self.websocket_failures > RESPONSES_WEBSOCKET_MAX_RETRIES)
         {
             ProviderRecovery::HttpFallback

@@ -9,6 +9,7 @@ use crate::runtime::{ModelInvocationContext, ModelRuntime};
 use crate::stream::{CompletionEventStream, StreamCollectContext};
 use futures::StreamExt;
 use pl_model_types::model::{ApiAttemptOutcome, ApiFirstOutput, ApiStatsObservation};
+use pl_model_wire::provider_error::is_timeout_failure;
 use pl_protocol::PureError;
 use std::sync::{
     Arc,
@@ -184,7 +185,7 @@ impl StreamAttemptExecution<'_> {
                     is_compaction,
                 );
                 let on_stream_end = || inference_timer.mark_terminal();
-                let result = crate::stream::collect_completion_event_stream_with_idle_timeout(
+                let result = crate::stream::collect_completion_event_stream(
                     tracked_stream,
                     StreamCollectContext {
                         observer: context.observer.as_ref(),
@@ -207,14 +208,23 @@ impl StreamAttemptExecution<'_> {
                             .as_ref()
                             .map_or(0, |p| p.latest().observation().generation),
                     },
-                    opened.idle_timeout,
                     Some(accumulator),
                     current.as_deref_mut(),
                 )
                 .await;
                 let replay_safe = if let Some(rejected) = &dispatch.subscription_rejection {
-                    rejected.load(Ordering::Acquire)
-                        && subscription_stream_rejected(transport, &result, &context.purpose)
+                    (rejected.load(Ordering::Acquire)
+                        && subscription_stream_rejected(transport, &result, &context.purpose))
+                        || (!replay_unsafe.load(Ordering::Acquire)
+                            && result.as_ref().err().is_some_and(|error| {
+                                error.source.provider_failure_ref().is_some_and(|failure| {
+                                    subscription_generation_replay(
+                                        failure,
+                                        transport,
+                                        &context.purpose,
+                                    )
+                                })
+                            }))
                 } else {
                     !replay_unsafe.load(Ordering::Acquire)
                 };
@@ -239,7 +249,14 @@ impl StreamAttemptExecution<'_> {
                         || (!has_hosted_tools
                             && (dispatch.subscription_rejection.is_none()
                                 || (transport == crate::protocol::ConnectionMode::Http
-                                    && subscription_http_rejected(&error)))));
+                                    && subscription_http_rejected(&error))
+                                || error.provider_failure_ref().is_some_and(|failure| {
+                                    subscription_generation_replay(
+                                        failure,
+                                        transport,
+                                        &context.purpose,
+                                    )
+                                }))));
                 let failure = if cancelled {
                     CompletionFailure::cancelled(error, Box::default())
                 } else {
@@ -349,14 +366,39 @@ fn subscription_stream_rejected(
         return false;
     };
     match transport {
-        // The WS transport grants this hint only for an explicit first-frame
-        // rejection of the ID it supplied, before any generation.
-        ConnectionMode::WebSocket => failure.context.recovery == ProviderRecovery::FullContext,
+        // The decoder proves this was the very first wire frame and contained
+        // no usage/output. Either rejection confirms no generation was accepted.
+        ConnectionMode::WebSocket => {
+            failure.context.recovery == ProviderRecovery::FullContext
+                || is_connection_limit_rejection(failure)
+                || (failure.kind == ProviderFailureKind::ContextLimit
+                    && matches!(purpose, InvocationPurpose::Completion))
+        }
         ConnectionMode::Http => {
             failure.kind == ProviderFailureKind::ContextLimit
                 && matches!(purpose, InvocationPurpose::Completion)
         }
     }
+}
+
+pub(super) fn is_connection_limit_rejection(failure: &pl_protocol::ProviderFailure) -> bool {
+    failure.kind == pl_protocol::ProviderFailureKind::Transport
+        && failure.code.as_deref() == Some("websocket_connection_limit_reached")
+}
+
+pub(super) fn subscription_generation_replay(
+    failure: &pl_protocol::ProviderFailure,
+    transport: crate::protocol::ConnectionMode,
+    purpose: &InvocationPurpose,
+) -> bool {
+    matches!(purpose, InvocationPurpose::Completion)
+        && ((is_timeout_failure(failure)
+            && (transport == crate::protocol::ConnectionMode::Http
+                || failure.context.stage == pl_protocol::ProviderFailureStage::Stream))
+            || (transport == crate::protocol::ConnectionMode::WebSocket
+                && failure.context.stage == pl_protocol::ProviderFailureStage::Stream
+                && failure.kind == pl_protocol::ProviderFailureKind::Transport
+                && failure.code.is_none()))
 }
 
 fn subscription_http_rejected(error: &PureError) -> bool {

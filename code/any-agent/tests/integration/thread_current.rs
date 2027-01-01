@@ -1674,7 +1674,7 @@ impl ModelSession for RecordingSession {
             let (_, retry, _) = grant
                 .consume(&request.thread_id, &request.turn_id, input_bytes, 1)
                 .unwrap();
-            assert_eq!(retry, 1);
+            assert_eq!(retry.retry, 1);
         }
         let prepared = PreparedModelCall::new(async move {
             executions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1684,7 +1684,10 @@ impl ModelSession for RecordingSession {
                         request.thread_id.clone(),
                         request.turn_id.clone(),
                         request.attempt_id.clone(),
-                        1,
+                        any_agent::model::ModelRecoveryRetryState {
+                            retry: 1,
+                            ..Default::default()
+                        },
                         input_bytes,
                         1,
                         None,

@@ -52,7 +52,10 @@ impl Owner {
             .revision
             .checked_add(1)
             .ok_or(ThreadError::RevisionExhausted)?;
-        let id = unique_id("task-receipt", &self.state.context.records)?;
+        let id = unique_id(
+            &format!("task-receipt:{revision}"),
+            &self.state.context.records,
+        )?;
         let receipt = task::TaskReceipt::from(&task);
         let receipt = serde_json::to_string(&receipt).map_err(|_| ThreadError::InvalidOutput)?;
         let content = vec![ContextContent::Text {

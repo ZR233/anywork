@@ -212,9 +212,7 @@ pub(super) fn failure_error_with_report(
                 _ => pl_model_wire::provider_error::redact_secret_like_values(&error.to_string()),
             }),
         retry_count: report.retry,
-        max_retries: report
-            .retry
-            .map(|_| crate::runtime::transport_policy::MODEL_MAX_RETRIES),
+        max_retries: report.retry_limit(),
         timing: failure.timing.as_deref().copied(),
         provider_failure: failure.source.provider_failure_ref().cloned(),
         message: failure.source.to_string(),

@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::{
     Duration, EndpointAuthorization, ModelInvocationContext, ModelRuntime, TcpListener, prompt,
     wire_fixture,
@@ -75,6 +77,166 @@ async fn siwc_ws_reuses_exact_prefix_and_recovers_only_an_explicit_expired_id() 
 }
 
 #[tokio::test]
+async fn siwc_ws_renews_between_requests_without_interrupting_the_active_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let session = ModelSession::default();
+    let context = scoped(&session, "same-scope");
+    let (mut old, count, affinity, trace) = prime_connection(&listener, &runtime, &context).await;
+    advance_connection_age(55 * 60 - 2).await;
+    let client = async {
+        let mut request = follow_up();
+        for _ in 0..3 {
+            let response = runtime
+                .complete(request.clone(), context.clone())
+                .await
+                .unwrap();
+            assert_eq!(response.settlements.len(), 1);
+            request.input.push(request.input[0].clone());
+        }
+        let stats = session.orchestration_snapshot();
+        assert_eq!(stats.continuation_attempts, 2);
+        assert_eq!(stats.continuation_used, 2);
+        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+        session.close().await.unwrap();
+    };
+    let server = async {
+        assert_eq!(receive(&mut old).await["previous_response_id"], "first");
+        // Cross the renewal threshold while a response is still pending.
+        advance_connection_age(2).await;
+        send(&mut old, empty_completion("second")).await;
+        assert!(matches!(
+            old.next().await,
+            None | Some(Err(_) | Ok(Message::Close(_)))
+        ));
+        let (mut new, next_affinity, next_trace) = upgrade(&listener, "synthetic-access").await;
+        assert_eq!(affinity, next_affinity);
+        assert_ne!(trace, next_trace);
+        let full = receive(&mut new).await;
+        assert_full(&full);
+        assert_eq!(input_len(&full), count + 2);
+        send(&mut new, empty_completion("third")).await;
+        let incremental = receive(&mut new).await;
+        assert_eq!(incremental["previous_response_id"], "third");
+        assert_eq!(input_len(&incremental), 1);
+        send(&mut new, empty_completion("fourth")).await;
+    };
+    bounded(client, server).await;
+}
+
+#[tokio::test]
+async fn siwc_ws_idle_hour_close_starts_a_fresh_connection_without_replaying() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let session = ModelSession::default();
+    let context = scoped(&session, "same-scope");
+    let (mut old, count, _, _) = prime_connection(&listener, &runtime, &context).await;
+    advance_connection_age(60 * 60).await;
+    old.close(Some(CloseFrame {
+        code: CloseCode::Normal,
+        reason: "expired".into(),
+    }))
+    .await
+    .unwrap();
+
+    let client = async {
+        let second = runtime.complete(follow_up(), context).await.unwrap();
+        assert_eq!(second.settlements.len(), 1);
+        assert_eq!(session.orchestration_snapshot().continuation_attempts, 0);
+        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+        session.close().await.unwrap();
+    };
+    let server = async {
+        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+        let request = receive(&mut socket).await;
+        assert_full(&request);
+        assert_eq!(input_len(&request), count + 1);
+        send(&mut socket, empty_completion("new")).await;
+    };
+    bounded(client, server).await;
+}
+
+#[tokio::test]
+async fn siwc_ws_reset_during_incremental_request_replays_full_input_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let session = ModelSession::default();
+    let context = scoped(&session, "same-scope");
+    let (mut old, count, _, _) = prime_connection(&listener, &runtime, &context).await;
+    let client = async {
+        let response = runtime.complete(follow_up(), context).await.unwrap();
+        assert_eq!(response.content.as_deref(), Some("recovered"));
+        let receipts: Vec<_> = response
+            .settlements
+            .iter()
+            .map(|entry| crate::runtime::model_saved_sub_attempt_receipt(entry).unwrap())
+            .collect();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(
+            receipts[0].logical_request_id,
+            receipts[1].logical_request_id
+        );
+        assert_eq!(receipts[0].attempt_id, receipts[1].attempt_id);
+        assert_eq!((receipts[0].generation, receipts[1].generation), (0, 1));
+        assert_ne!(
+            receipts[0].billing.inference_id,
+            receipts[1].billing.inference_id
+        );
+        let failure = receipts[0].provider_failure.as_ref().unwrap();
+        assert_eq!(failure.kind, ProviderFailureKind::Transport);
+        assert_eq!(failure.context.stage, ProviderFailureStage::Stream);
+        assert_eq!(failure.message, "Responses WebSocket connection failed");
+        assert!(receipts[1].provider_failure.is_none());
+        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+        session.close().await.unwrap();
+    };
+    let server = async {
+        let delta = receive(&mut old).await;
+        assert_eq!(delta["previous_response_id"], "first");
+        // A transport reset, not a WebSocket close frame or an explicit rejection.
+        drop(old);
+        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+        let request = receive(&mut socket).await;
+        assert_full(&request);
+        assert_eq!(input_len(&request), count + 1);
+        assert_eq!(request["input"][count], delta["input"][0]);
+        for event in pl_provider_fixture::responses_text("recovered", "fresh", "fixture-model") {
+            send(&mut socket, event).await;
+        }
+    };
+    bounded(client, server).await;
+}
+
+async fn prime_connection(
+    listener: &TcpListener,
+    runtime: &ModelRuntime,
+    context: &ModelInvocationContext,
+) -> (WebSocketStream<TcpStream>, usize, String, uuid::Uuid) {
+    let first = async {
+        let (mut socket, affinity, trace) = upgrade(listener, "synthetic-access").await;
+        let request = receive(&mut socket).await;
+        assert_full(&request);
+        send(&mut socket, empty_completion("first")).await;
+        (socket, input_len(&request), affinity, trace)
+    };
+    let (response, connection) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(runtime.complete(prompt(), context.clone()), first)
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().settlements.len(), 1);
+    connection
+}
+
+async fn advance_connection_age(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
 async fn siwc_ws_continues_after_bound_reasoning_with_output_status() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, runtime) = ws_fixture(&listener);
@@ -113,7 +275,7 @@ async fn siwc_ws_continues_after_bound_reasoning_with_output_status() {
             .unwrap();
         assert_eq!(response.orchestration.continuation_used, 1);
         // Even a change to a retained native field breaks the exact prefix.
-        request.replay_spans[0].output[0]["status"] = json!("incomplete");
+        request.replay_spans[0].output[1]["status"] = json!("incomplete");
         request.input.push(request.input[0].clone());
         let response = runtime.complete(request, context).await.unwrap();
         assert_eq!(response.orchestration.continuation_used, 0);
@@ -141,7 +303,7 @@ async fn siwc_ws_continues_after_bound_reasoning_with_output_status() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|item| item["type"] == "reasoning" && item["status"] == "incomplete")
+                .any(|item| item["type"] == "message" && item["status"] == "incomplete")
         );
         send(&mut socket, empty_completion("rewritten")).await;
     };
@@ -280,7 +442,7 @@ async fn siwc_ws_never_reuses_the_socket_with_a_replaced_registration() {
 }
 
 #[tokio::test]
-async fn siwc_ws_ambiguous_send_or_stream_never_replays_or_sets_sticky_fallback() {
+async fn siwc_ws_plain_disconnect_replays_but_ambiguous_business_rejection_does_not() {
     let mut billed = expired_id();
     billed["usage"] = json!({"input_tokens":11,"output_tokens":3,"total_tokens":14});
     let mut generated = expired_id();
@@ -295,12 +457,26 @@ async fn siwc_ws_ambiguous_send_or_stream_never_replays_or_sets_sticky_fallback(
         (false, Some(billed), true),
         (false, Some(generated), false),
     ] {
+        let replays = rejection.is_none();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_temp, runtime) = ws_fixture(&listener);
         let session = ModelSession::default();
         let client = async {
             let context = scoped(&session, "same-scope");
             runtime.complete(prompt(), context.clone()).await.unwrap();
+            if replays {
+                let response = runtime.complete(follow_up(), context).await.unwrap();
+                assert_eq!(response.settlements.len(), 2);
+                if has_usage {
+                    let receipt: crate::runtime::billing::ModelSubAttemptReceipt =
+                        serde_json::from_str(response.settlements[0].content()).unwrap();
+                    assert_eq!(receipt.billing.accounting.usage.total_tokens, Some(14));
+                    assert!(!receipt.billing.attempt.unwrap().usage_is_terminal);
+                }
+                assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+                session.close().await.unwrap();
+                return;
+            }
             let failure = runtime
                 .complete(follow_up(), context.clone())
                 .await
@@ -344,7 +520,8 @@ async fn siwc_ws_ambiguous_send_or_stream_never_replays_or_sets_sticky_fallback(
             }
             drop(socket);
             let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
-            // Only the client's explicit next invocation may reconnect.
+            // Both safe replay and an explicit next invocation must discard the
+            // failed connection and send full frozen input, never the stale ID.
             assert_full(&receive(&mut socket).await);
             send(&mut socket, empty_completion("next")).await;
         };
@@ -580,7 +757,7 @@ fn ws_fixture(listener: &TcpListener) -> (tempfile::TempDir, ModelRuntime) {
 }
 
 fn mock_client(proxy: Option<&str>) -> reqwest::Client {
-    let builder = crate::runtime::client::inference_http_client(Duration::from_secs(5))
+    let builder = crate::runtime::client::inference_http_client()
         .http1_only()
         .no_proxy();
     let builder = if let Some(proxy) = proxy {

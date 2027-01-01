@@ -143,7 +143,11 @@ impl ModelSession {
         &self,
     ) -> Result<(), pl_protocol::PureError> {
         let mut transport = self.lock_responses_websocket().await;
-        if transport.subscription_auth.is_some() {
+        if transport
+            .active
+            .as_ref()
+            .is_some_and(|active| active.subscription_auth.is_some())
+        {
             transport.invalidate();
             transport.reap_retired().await?;
         }
@@ -237,13 +241,22 @@ impl ModelSession {
 
 #[derive(Default)]
 pub(crate) struct ResponsesWebSocketSession {
-    pub(super) connection_key: Option<(u64, super::cache_key::SessionAffinity)>,
-    pub(super) subscription_auth: Option<SubscriptionConnectionAuth>,
-    pub(crate) connection: Option<ResponsesWebSocketConnection>,
+    pub(super) active: Option<ActiveResponsesConnection>,
     retired: Vec<ResponsesWebSocketConnection>,
-    pub(crate) last_request: Option<Map<String, Value>>,
-    pub(crate) last_response_id: Option<String>,
-    pub(crate) last_response_items: Vec<Value>,
+}
+
+/// The continuation is meaningful only on the authenticated socket that produced it.
+pub(super) struct ActiveResponsesConnection {
+    pub(super) key: (u64, super::cache_key::SessionAffinity),
+    pub(super) subscription_auth: Option<SubscriptionConnectionAuth>,
+    pub(super) socket: ResponsesWebSocketConnection,
+    pub(super) continuation: Option<ResponsesContinuation>,
+}
+
+pub(super) struct ResponsesContinuation {
+    pub(super) request: Map<String, Value>,
+    pub(super) response_id: String,
+    pub(super) items: Vec<Value>,
 }
 
 /// In-memory only, with no debug representation. Compare the exact sensitive
@@ -256,16 +269,23 @@ pub(super) struct SubscriptionConnectionAuth {
 }
 
 impl ResponsesWebSocketSession {
+    pub(super) fn can_reuse(
+        &self,
+        key: &(u64, super::cache_key::SessionAffinity),
+        auth: Option<&SubscriptionConnectionAuth>,
+    ) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            &active.key == key
+                && active.subscription_auth.as_ref() == auth
+                && active.socket.can_reuse()
+        })
+    }
+
     pub(crate) fn invalidate(&mut self) {
-        self.connection_key = None;
-        self.subscription_auth = None;
-        if let Some(connection) = self.connection.take() {
-            connection.retire();
-            self.retired.push(connection);
+        if let Some(active) = self.active.take() {
+            active.socket.retire();
+            self.retired.push(active.socket);
         }
-        self.last_request = None;
-        self.last_response_id = None;
-        self.last_response_items.clear();
     }
 
     pub(crate) async fn reap_retired(&mut self) -> Result<(), pl_protocol::PureError> {

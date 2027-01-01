@@ -60,20 +60,6 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                 return Ok(Some(classified));
             }
             let code = error.code.as_deref();
-            if subscription.is_some()
-                && code == Some("websocket_connection_limit_reached")
-                && matches!(status, Some(401 | 402 | 403 | 407 | 429))
-            {
-                // An authentication, access, or rate-limit status cannot
-                // become a connection-lifetime failure eligible for fallback.
-                let fallback = official_http_fallback(status, http_bad_gateway);
-                let kind = if status == Some(429) {
-                    Kind::RateLimit
-                } else {
-                    fallback.kind
-                };
-                return Ok(Some(error.classify(kind, fallback.retryable)));
-            }
             let recovery = match (code, error.param.as_deref(), input.entry, status) {
                 (Some("file_not_found" | "file_expired"), _, _, _) => {
                     ProviderRecovery::RefreshAttachments
@@ -190,6 +176,17 @@ impl From<OfficialError> for ClassifiedProviderError {
             });
         let (kind, retryable) = if let Some(kind) = error.terminal_kind.or(permanent) {
             (kind, false)
+        } else if code == Some("websocket_connection_limit_reached")
+            && matches!(status, Some(401 | 402 | 403 | 407 | 429))
+        {
+            // Credential/access/quota facts take priority over connection age,
+            // for both subscription and API-key accounts.
+            let kind = if status == Some(429) {
+                Kind::RateLimit
+            } else {
+                fallback.kind
+            };
+            (kind, fallback.retryable)
         } else if code == Some("websocket_connection_limit_reached") {
             // This is the documented connection lifetime limit, not provider overload.
             (Kind::Transport, true)
@@ -808,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn siwc_connection_limit_code_cannot_override_protected_status() {
+    fn connection_limit_code_cannot_override_protected_status_for_any_account() {
         let endpoint = subscription_endpoint();
         for entry in [
             ProviderErrorEntry::HttpResponse,
@@ -846,8 +843,39 @@ mod tests {
                     })
                     .unwrap()
                     .unwrap();
-                assert_eq!(api_key.kind, Kind::Transport, "{entry:?} {status}");
-                assert!(api_key.retryable, "{entry:?} {status}");
+                assert_eq!(api_key.kind, kind, "{entry:?} {status}");
+                assert_eq!(api_key.retryable, retryable, "{entry:?} {status}");
+            }
+        }
+    }
+
+    #[test]
+    fn connection_limit_code_does_not_hide_a_permanent_error_type() {
+        let endpoint = subscription_endpoint();
+        for endpoint in [Some(&endpoint), None] {
+            for (error_type, kind) in [
+                ("invalid_api_key", Kind::Authentication),
+                ("permission_denied", Kind::Authorization),
+                ("insufficient_quota", Kind::Quota),
+            ] {
+                let body = json!({
+                    "type":"error","status":429,
+                    "error":{"code":"websocket_connection_limit_reached","type":error_type,"message":"denied"}
+                });
+                let classified = OpenAiErrorPolicy
+                    .decode_error(ProviderErrorInput {
+                        entry: ProviderErrorEntry::WebSocket,
+                        event_name: None,
+                        wire_api: Some(WireApi::Responses),
+                        endpoint,
+                        http_status: None,
+                        payload: Some(&body),
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(classified.kind, kind);
+                assert!(!classified.retryable);
+                assert_eq!(classified.recovery, ProviderRecovery::None);
             }
         }
     }

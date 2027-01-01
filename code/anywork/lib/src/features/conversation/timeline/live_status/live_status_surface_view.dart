@@ -191,11 +191,13 @@ class _WorkingCard extends StatelessWidget {
     required bool expandable,
   }) {
     return TimelineActivityClock(
-      startedAtMillis: working.startedAtMs,
+      // Both durations stay bound to their own start; the shared clock ticks
+      // whenever either authoritative timestamp exists.
+      startedAtMillis: working.startedAtMs ?? working.waitingApiStartedAtMs,
       running: true,
       now: now,
       builder: (context, seconds) {
-        final duration = seconds == null
+        final duration = working.startedAtMs == null || seconds == null
             ? null
             : activityDurationLabel(
                 context,
@@ -209,10 +211,25 @@ class _WorkingCard extends StatelessWidget {
             ? null
             : (now?.call() ?? DateTime.now()).millisecondsSinceEpoch -
                   waitingApiStartedAtMs;
+        final showWaitingDuration =
+            working.activityKind == ConversationActivityKind.waitingApi &&
+            waitingApiElapsedMs != null &&
+            waitingApiElapsedMs >= const Duration(seconds: 60).inMilliseconds;
+        final formattedWaitingDuration = showWaitingDuration
+            ? TimelineConnectionSpec.formatConnectionDuration(
+                context.l10n,
+                waitingApiElapsedMs,
+              )
+            : null;
+        final waitingDuration = formattedWaitingDuration == null
+            ? null
+            : context.l10n.conversationActivityWaitingDuration(
+                formattedWaitingDuration,
+              );
         final canShowSummaryWhileWaitingApi =
             waitingApiElapsedMs != null &&
             waitingApiElapsedMs >= 0 &&
-            waitingApiElapsedMs < const Duration(seconds: 60).inMilliseconds;
+            !showWaitingDuration;
         final phaseTitle = working.waitingForEvent
             ? context.l10n.timelineToolStateWaiting
             : switch (working.activityKind) {
@@ -233,6 +250,7 @@ class _WorkingCard extends StatelessWidget {
         final label = displaySummary && plain.isNotEmpty
             ? plain
             : fallbackTitle;
+        final metaParts = <String>[?waitingDuration, ?duration];
         return WorkGroupActivityHeader(
           key: ValueKey('live-work-header:${working.threadId}'),
           label: label,
@@ -245,12 +263,12 @@ class _WorkingCard extends StatelessWidget {
                   strutStyle: TimelineActivityRow.headerStrutStyle,
                 )
               : null,
-          semanticsLabel: duration == null ? label : '$label，$duration',
+          semanticsLabel: [label, ...metaParts].join('，'),
           icon: Icons.psychology_outlined,
           iconColor: StudioTone.active.indicator(context),
           expandable: expandable,
           expanded: expanded,
-          meta: duration,
+          meta: metaParts.isEmpty ? null : metaParts.join(' · '),
           metaKey: const ValueKey('conversation-activity-trailing-meta'),
         );
       },

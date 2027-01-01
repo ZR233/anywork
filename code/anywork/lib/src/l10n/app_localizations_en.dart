@@ -5690,6 +5690,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get conversationActivityWaitingApi => 'Waiting for response';
 
   @override
+  String conversationActivityWaitingDuration(String duration) {
+    return 'Waited $duration';
+  }
+
+  @override
   String get conversationActivitySteering => 'Resuming with new input';
 
   @override
@@ -10454,6 +10459,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get accountResponseIdleTimeoutRange =>
       'Enter a whole number from 15 to 3600 seconds.';
+
+  @override
+  String get accountResponseIdleTimeoutHelper =>
+      'Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.';
 
   @override
   String get acpModelPriceInput => 'In';

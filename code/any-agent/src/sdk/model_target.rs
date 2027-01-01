@@ -116,7 +116,7 @@ impl ModelTarget {
             context,
             effort: None,
             service_tier: None,
-            response_idle_timeout: pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT,
+            response_idle_timeout: None,
             remote_compaction_policy,
             compaction_mode,
         })

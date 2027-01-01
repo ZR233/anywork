@@ -209,6 +209,50 @@ async fn inserted_input_cannot_bypass_a_pending_execution_permission() {
     thread.close().await.unwrap();
 }
 
+impl ModelSession for GatedModel {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        if let Some(grant) = request
+            .stream
+            .as_ref()
+            .and_then(|members| members.context_recovery())
+        {
+            let (_, retry, _) = grant
+                .consume(
+                    &request.thread_id,
+                    &request.turn_id,
+                    serde_json::to_vec(&request.context.records).unwrap().len(),
+                    1,
+                )
+                .expect("forced recovery must dispatch a shorter request with the same binding");
+            assert_eq!(retry.retry, 1);
+        }
+        if let Some(entered) = self.prepare_entered.take() {
+            entered
+                .send(())
+                .expect("prepare gate owner must still exist");
+        }
+        if let Some(release) = self.prepare_release.take() {
+            release.await.expect("prepare gate must be opened");
+        }
+        if let Some(kind) = self.prepare_failure.take() {
+            return Err(model_failure(kind));
+        }
+        let entered = self.execute_entered.take();
+        let release = self.execute_release.take();
+        let failure_kind = self.execute_failure.take();
+        Ok(PreparedModelCall::new(gated_call(
+            entered,
+            release,
+            failure_kind,
+            request,
+        )))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
 /// One gated provider call: report entry, wait for the gate (or the Turn cancellation) and then either
 /// fail with the injected kind or return the scripted response.
 async fn gated_call(
@@ -242,7 +286,10 @@ async fn gated_call(
                         request.thread_id.clone(),
                         request.turn_id.clone(),
                         request.attempt_id.clone(),
-                        1,
+                        any_agent::model::ModelRecoveryRetryState {
+                            retry: 1,
+                            ..Default::default()
+                        },
                         serde_json::to_vec(&request.context.records).unwrap().len(),
                         1,
                         None,
@@ -251,50 +298,6 @@ async fn gated_call(
             Err(error)
         }
         None => Ok(response(&request, Vec::new())),
-    }
-}
-
-impl ModelSession for GatedModel {
-    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
-        if let Some(grant) = request
-            .stream
-            .as_ref()
-            .and_then(|members| members.context_recovery())
-        {
-            let (_, retry, _) = grant
-                .consume(
-                    &request.thread_id,
-                    &request.turn_id,
-                    serde_json::to_vec(&request.context.records).unwrap().len(),
-                    1,
-                )
-                .expect("forced recovery must dispatch a shorter request with the same binding");
-            assert_eq!(retry, 1);
-        }
-        if let Some(entered) = self.prepare_entered.take() {
-            entered
-                .send(())
-                .expect("prepare gate owner must still exist");
-        }
-        if let Some(release) = self.prepare_release.take() {
-            release.await.expect("prepare gate must be opened");
-        }
-        if let Some(kind) = self.prepare_failure.take() {
-            return Err(model_failure(kind));
-        }
-        let entered = self.execute_entered.take();
-        let release = self.execute_release.take();
-        let failure_kind = self.execute_failure.take();
-        Ok(PreparedModelCall::new(gated_call(
-            entered,
-            release,
-            failure_kind,
-            request,
-        )))
-    }
-
-    async fn close(&mut self) -> Result<(), ModelError> {
-        Ok(())
     }
 }
 

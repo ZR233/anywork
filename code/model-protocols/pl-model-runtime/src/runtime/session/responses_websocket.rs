@@ -1,8 +1,10 @@
 use futures::{SinkExt, StreamExt};
 use pl_protocol::PureError;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -10,6 +12,8 @@ use crate::runtime::invocation::AttemptSubmission;
 use crate::runtime::responses_websocket::error::{connection_error, protocol_error, socket_error};
 
 const MAX_QUEUED_BYTES: u32 = 64 * 1024 * 1024;
+// Leave five minutes before the Responses service's 60-minute connection limit.
+const MAX_REUSE_AGE: Duration = Duration::from_secs(55 * 60);
 
 enum WebSocketCommand {
     Send {
@@ -33,6 +37,7 @@ struct QueuedMessage {
 /// 回复 ping。有响应积压时以原帧数和字节预算向套接字施加背压，不把消费者暂慢
 /// 当作断线。该类型只管理物理连接，不持有 continuation 或 provider 配置。
 pub(crate) struct ResponsesWebSocketConnection {
+    connected_at: Instant,
     command_tx: mpsc::Sender<WebSocketCommand>,
     message_rx: mpsc::Receiver<QueuedMessage>,
     terminal_rx: Option<oneshot::Receiver<PureError>>,
@@ -44,6 +49,7 @@ impl ResponsesWebSocketConnection {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        let connected_at = Instant::now();
         let (command_tx, mut command_rx) = mpsc::channel(8);
         let (message_tx, message_rx) = mpsc::channel(32);
         let (terminal_tx, terminal_rx) = oneshot::channel();
@@ -133,6 +139,7 @@ impl ResponsesWebSocketConnection {
             let _ = terminal_tx.send(terminal);
         });
         Self {
+            connected_at,
             command_tx,
             message_rx,
             terminal_rx: Some(terminal_rx),
@@ -156,12 +163,14 @@ impl ResponsesWebSocketConnection {
         }
     }
 
-    pub(crate) fn is_closed(&self) -> bool {
-        self.command_tx.is_closed()
-            || self
+    /// Only check between requests: never interrupt an active response.
+    pub(super) fn can_reuse(&self) -> bool {
+        self.connected_at.elapsed() < MAX_REUSE_AGE
+            && !self.command_tx.is_closed()
+            && self
                 .pump_task
                 .as_ref()
-                .is_none_or(|task| task.is_finished())
+                .is_some_and(|task| !task.is_finished())
     }
 
     pub(crate) fn retire(&self) {
@@ -252,7 +261,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             assert!(
-                !connection.is_closed(),
+                connection.can_reuse(),
                 "full queue must keep its original owner"
             );
             connection.close().await.unwrap();
