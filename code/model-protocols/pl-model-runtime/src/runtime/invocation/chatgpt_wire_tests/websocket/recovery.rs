@@ -645,9 +645,7 @@ async fn oversized_frame_falls_back_only_before_output_and_retries_ws_after_cool
                     body.as_object_mut().unwrap().remove("tools");
                 }
                 body["stream"] = json!(true);
-                let raw = serde_json::value::to_raw_value(&body).unwrap();
-                let full = serde_json::from_str::<&serde_json::value::RawValue>(http).unwrap();
-                assert!(codex_utils_json_equality::equivalent(&raw, full));
+                assert_eq!(body, serde_json::from_str::<Value>(http).unwrap());
                 let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
                 assert_full(&receive(&mut socket).await);
                 send(&mut socket, empty_completion("after-cooldown")).await;

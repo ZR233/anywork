@@ -62,10 +62,16 @@ impl ModelRuntime {
             let (prepared, _) =
                 self.prepare_request_body(request.clone(), None, &InvocationPurpose::Completion)?;
             if let Some(input) = prepared.request.body.get("input") {
-                return Ok(codex_utils_string::serialized_json_bytes(input)?);
+                return Ok(
+                    usize::try_from(pl_model_types::context::encoded_json_bytes(input)?)
+                        .unwrap_or(usize::MAX),
+                );
             }
         }
-        Ok(codex_utils_string::serialized_json_bytes(&request.input)?)
+        Ok(
+            usize::try_from(pl_model_types::context::encoded_json_bytes(&request.input)?)
+                .unwrap_or(usize::MAX),
+        )
     }
 
     pub(in crate::runtime) fn prepare_request_body(

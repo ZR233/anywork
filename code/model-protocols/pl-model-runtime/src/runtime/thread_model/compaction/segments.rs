@@ -5,8 +5,8 @@ use super::{
     ContextSource, ModelError, ModelFailureKind, ModelRequest, ThreadCompaction,
     ThreadCompactionOptions, ThreadModel, failure, instructions,
 };
+use crate::completion::estimate_text_tokens;
 use crate::{completion::CompletionRequest, runtime::thread_model::estimate::upload_tokens};
-use codex_utils_string::{approx_tokens_from_byte_count, truncate_middle_with_marker};
 
 impl ThreadModel {
     pub(super) async fn reduce(
@@ -35,8 +35,8 @@ impl ThreadModel {
             .max_output_tokens
             .unwrap_or_default()
             .max(window / 20);
-        let overhead = approx_tokens_from_byte_count(
-            options.instructions.len() + options.requirement.len() + 2,
+        let overhead = estimate_text_tokens(
+            (options.instructions.len() + options.requirement.len() + 2) as u64,
         );
         let limit = window.saturating_sub(reserve).saturating_sub(overhead);
         let mut budget = SegmentBudget {
@@ -229,12 +229,12 @@ impl Segments {
                     if let ContextContent::Text { text } = part
                         && text.len() > cap
                     {
-                        *text = truncate_middle_with_marker(
-                            text,
-                            cap,
-                            "\n[... omitted for compaction ...]\n",
-                        )
-                        .into();
+                        const MARKER: &str = "\n[... omitted for compaction ...]\n";
+                        let payload = cap - MARKER.len();
+                        let head = &text[..text.floor_char_boundary(payload / 2)];
+                        let tail =
+                            &text[text.ceil_char_boundary(text.len() - payload.div_ceil(2))..];
+                        *text = format!("{head}{MARKER}{tail}").into();
                     }
                 }
             }

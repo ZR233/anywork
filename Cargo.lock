@@ -1088,25 +1088,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
-name = "codex-utils-json-equality"
-version = "0.0.0"
-source = "git+https://github.com/openai/codex?rev=cfbdbdcc4a6308425c91e70d30fca332f1bdd530#cfbdbdcc4a6308425c91e70d30fca332f1bdd530"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "codex-utils-string"
-version = "0.0.0"
-source = "git+https://github.com/openai/codex?rev=cfbdbdcc4a6308425c91e70d30fca332f1bdd530#cfbdbdcc4a6308425c91e70d30fca332f1bdd530"
-dependencies = [
- "regex-lite",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4448,7 +4429,6 @@ dependencies = [
 name = "pl-model-openai-wire"
 version = "0.1.0"
 dependencies = [
- "codex-utils-string",
  "pl-model-openai-schema",
  "pl-model-types",
  "pl-model-wire",
@@ -4481,8 +4461,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "clap",
- "codex-utils-json-equality",
- "codex-utils-string",
  "futures",
  "hex",
  "hyper-rustls",
@@ -5940,12 +5918,6 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
-
-[[package]]
-name = "regex-lite"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"

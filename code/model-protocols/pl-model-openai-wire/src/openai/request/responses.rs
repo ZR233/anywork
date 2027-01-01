@@ -49,15 +49,15 @@ pub fn replay_output_items(output: &[Value]) -> impl Iterator<Item = &Value> {
 /// A replay guard, independent of the model context window. Plain reasoning
 /// (including provider-specific text) never consumes the encrypted replay budget.
 pub fn oversized_reasoning(output: &[Value]) -> bool {
-    let mut bytes = 0usize;
+    let mut bytes = 0u64;
     for (index, item) in output
         .iter()
         .filter(|item| encrypted_reasoning(item))
         .enumerate()
     {
         bytes = bytes
-            .saturating_add(codex_utils_string::serialized_json_bytes(item).unwrap_or(usize::MAX));
-        if index >= MAX_REPLAY_REASONING_ITEMS || bytes > MAX_REPLAY_REASONING_BYTES {
+            .saturating_add(pl_model_types::context::encoded_json_bytes(item).unwrap_or(u64::MAX));
+        if index >= MAX_REPLAY_REASONING_ITEMS || bytes > MAX_REPLAY_REASONING_BYTES as u64 {
             return true;
         }
     }

@@ -1,6 +1,7 @@
 //! Count the exact replay units selected by the adapter. A service measurement
 //! covers an immutable prefix, not the tools and user input appended afterwards.
 use super::{EncodedRequest, ThreadModel};
+use crate::completion::estimate_text_tokens as tokens;
 use crate::{
     completion::{CompletionRequest, ContentPart, ModelContextItem, ResponsesContextItem},
     runtime::{
@@ -8,7 +9,7 @@ use crate::{
         responses_websocket::{self, ReplayIdentity},
     },
 };
-use codex_utils_string::{approx_tokens_from_byte_count as tokens, serialized_json_bytes};
+use pl_model_types::context::encoded_json_bytes;
 use pl_model_types::model::{
     EstimateAccuracy, ModelError, ModelRequest, PreviousContextUsage, TokenEstimate,
 };
@@ -116,10 +117,10 @@ pub(super) fn measure(
     let (mut total, end, included) = observed.unwrap_or_default();
     if observed.is_none() {
         if let Some(system) = &request.system_prompt {
-            total = tokens(system.content().len());
+            total = tokens(system.content().len() as u64);
         }
         for tool in &request.tools {
-            total = total.saturating_add(tokens(serialized_json_bytes(tool).ok()?));
+            total = total.saturating_add(tokens(encoded_json_bytes(tool).ok()?));
         }
     }
     let mut lower_bound = false;
@@ -161,16 +162,16 @@ pub(super) fn measure(
                 for part in &message.content.parts {
                     match part {
                         ContentPart::Text { text } => {
-                            total = total.saturating_add(tokens(text.len()))
+                            total = total.saturating_add(tokens(text.len() as u64))
                         }
                         ContentPart::Attachment { .. } => lower_bound = true,
                     }
                 }
                 if let Some(text) = &message.reasoning_content {
-                    total = total.saturating_add(tokens(text.len()));
+                    total = total.saturating_add(tokens(text.len() as u64));
                 }
                 if let Some(calls) = &message.tool_calls {
-                    total = total.saturating_add(tokens(serialized_json_bytes(calls).ok()?));
+                    total = total.saturating_add(tokens(encoded_json_bytes(calls).ok()?));
                 }
             }
             ModelContextItem::Compaction { encrypted_content } => {
@@ -197,7 +198,7 @@ fn native_tokens(item: &Value, covered: bool, add_old_reasoning: bool, omit: boo
                 return Some(if omit || (covered && !add_old_reasoning) {
                     0
                 } else {
-                    tokens((cipher.len().saturating_mul(3) / 4).saturating_sub(650))
+                    tokens((cipher.len().saturating_mul(3) / 4).saturating_sub(650) as u64)
                 });
             }
             Some("compaction") => {
@@ -213,7 +214,7 @@ fn native_tokens(item: &Value, covered: bool, add_old_reasoning: bool, omit: boo
     Some(if covered {
         0
     } else {
-        tokens(serialized_json_bytes(item).ok()?)
+        tokens(encoded_json_bytes(item).ok()?)
     })
 }
 

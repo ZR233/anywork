@@ -457,9 +457,8 @@ fn retained_users(
         let cost = record.content.iter().try_fold(0u64, |total, item| {
             if let ContextContent::Text { text } = item {
                 Some(
-                    total.saturating_add(codex_utils_string::approx_tokens_from_byte_count(
-                        text.len(),
-                    )),
+                    total
+                        .saturating_add(crate::completion::estimate_text_tokens(text.len() as u64)),
                 )
             } else {
                 None

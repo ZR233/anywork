@@ -244,7 +244,7 @@ pub(super) async fn stream_responses(
         input_items,
         wire_input_items,
         context_bytes = input
-            .and_then(|input| codex_utils_string::serialized_json_bytes(input).ok())
+            .and_then(|input| pl_model_types::context::encoded_json_bytes(input).ok())
             .unwrap_or(0),
         request_bytes = request_text.len(),
         previous_prefix_items,
