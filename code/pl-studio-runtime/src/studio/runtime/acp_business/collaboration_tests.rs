@@ -3829,6 +3829,7 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
         let definitions = fixture.runtime.config_runtime.read_acp_definitions();
         let mut delegate = definitions.definitions["business-peer"].definition.clone();
         delegate.id = "delegate-peer".into();
+        delegate.display_name = "Delegate peer".into();
         fixture
             .runtime
             .config_runtime
@@ -3852,17 +3853,19 @@ async fn automatic_delegation_catalog_and_spawn_share_account_identity_and_live_
             .config_runtime
             .update(current.revision, |config| {
                 let mut config = config.clone();
-                for id in ["delegate-peer", "acp:delegate-peer"] {
-                    config.models.accounts.insert(
-                        AccountId::new(id)?,
-                        AccountConfig::from_explicit_models(
-                            pl_model::protocol::providers::openai::compatible_endpoint(
-                                "Native compatibility fixture",
-                                "http://127.0.0.1:9",
-                            ),
-                            vec![CatalogModel::compatible("gemini-helium")],
+                for (id, name) in [
+                    ("delegate-peer", "Native delegate fixture"),
+                    ("acp:delegate-peer", "ACP native delegate fixture"),
+                ] {
+                    let mut account = AccountConfig::from_explicit_models(
+                        pl_model::protocol::providers::openai::compatible_endpoint(
+                            "Native compatibility fixture",
+                            "http://127.0.0.1:9",
                         ),
+                        vec![CatalogModel::compatible("gemini-helium")],
                     );
+                    account.name = name.into();
+                    config.models.accounts.insert(AccountId::new(id)?, account);
                 }
                 Ok(config)
             })?;
@@ -4637,6 +4640,7 @@ async fn missing_spawn_profile_and_removed_acp_account_do_not_reserve_children()
         let accounts = config.read_acp_definitions();
         let mut independent = accounts.definitions["business-peer"].definition.clone();
         independent.id = "soon-removed".into();
+        independent.display_name = "Soon removed peer".into();
         config.save_acp_definition(&independent, None)?;
         save_acp_profile(
             &fixture,
@@ -4724,6 +4728,7 @@ async fn acp_spawn_with_stale_connection_revision_discards_its_reservation() -> 
         let definitions = config.read_acp_definitions();
         let mut child_account = definitions.definitions["business-peer"].definition.clone();
         child_account.id = "changing-peer".into();
+        child_account.display_name = "Changing peer".into();
         config.save_acp_definition(&child_account, None)?;
         save_acp_profile(
             &fixture,

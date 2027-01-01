@@ -868,6 +868,7 @@ async fn acp_different_accounts_keep_remote_ids_and_retirement_isolated() -> Res
         std::fs::write(other_root.join("mode"), "replay")?;
         let mut definition = entry.definition.clone();
         definition.id = "other-peer".into();
+        definition.display_name = "Other peer".into();
         definition.env.insert(
             "ACP_FIXTURE_ROOT".into(),
             other_root.to_string_lossy().into_owned(),

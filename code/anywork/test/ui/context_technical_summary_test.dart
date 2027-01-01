@@ -2,6 +2,7 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/agent_info/widgets/agent_statistics_history_dialog.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/presentation/providers/agent_statistics_providers.dart';
+import 'package:anywork/src/presentation/providers/account_domains.dart';
 import 'package:anywork/src/shared/context_technical_summary.dart';
 import 'package:anywork/src/shared/studio_hover_detail.dart';
 import 'package:anywork_client/lifecycle.dart';
@@ -701,6 +702,9 @@ void main() {
         ProviderScope(
           overrides: [
             agentStatisticsRepositoryProvider.overrideWithValue(repo),
+            accountDisplayNamesProvider.overrideWithValue(const {
+              'acc-1': 'Example account',
+            }),
           ],
           child: _wrap(
             const AgentStatisticsHistoryDialog(
@@ -713,7 +717,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('inf-1'), findsOneWidget);
-      expect(find.text('acc-1 / model-x'), findsOneWidget);
+      expect(find.text('Example account / model-x'), findsOneWidget);
+      expect(find.textContaining('acc-1'), findsNothing);
       expect(find.textContaining('Cache write: 5'), findsOneWidget);
       expect(find.textContaining('Total: 125'), findsOneWidget);
       expect(find.textContaining('Missing usage'), findsOneWidget);

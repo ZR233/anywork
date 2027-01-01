@@ -44,7 +44,7 @@ class StartModelSelectorView extends StatelessWidget {
                 option.accountId == accountId && option.modelId == modelId,
           );
     final fallbackLabel = isAcp
-        ? service?.name ?? state.accountId!
+        ? service?.name ?? l10n.accountUnavailable
         : state.modelId ?? l10n.statusPlannerModel;
     return ModelRouteSelector(
       options: options,

@@ -111,18 +111,44 @@ class AccountConnectionControl extends StatelessWidget {
   }
 }
 
+class AccountNativeDisplayNameField extends StatelessWidget {
+  const AccountNativeDisplayNameField({
+    required this.value,
+    required this.onChanged,
+    super.key,
+  });
+  final NativeAccountEditorPresentation value;
+  final void Function(NativeAccountField field, String raw) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final isGemini = value.geminiConnection != null;
+    return AccountRawTextField(
+      key: ValueKey(
+        AccountViewKeyValues.editorField(
+          value.editorId,
+          NativeAccountField.name.name,
+        ),
+      ),
+      value: isGemini ? value.name.copyWith(helper: null) : value.name,
+      enabled: !value.saving,
+      label: l10n.settingsDisplayName,
+      onChanged: (raw) => onChanged(NativeAccountField.name, raw),
+    );
+  }
+}
+
 class AccountNativeConnectionFields extends StatelessWidget {
   const AccountNativeConnectionFields({
     required this.value,
     required this.onChanged,
-    this.billingControl,
     this.onRemoteCompactionPolicyChanged,
     this.hideApiCredentials = false,
     super.key,
   });
   final NativeAccountEditorPresentation value;
   final void Function(NativeAccountField field, String raw) onChanged;
-  final Widget? billingControl;
   final ValueChanged<RemoteCompactionPolicy>? onRemoteCompactionPolicyChanged;
   final bool hideApiCredentials;
 
@@ -177,19 +203,6 @@ class AccountNativeConnectionFields extends StatelessWidget {
               ),
             ],
           ),
-        AccountRawTextField(
-          key: ValueKey(
-            AccountViewKeyValues.editorField(
-              value.editorId,
-              NativeAccountField.name.name,
-            ),
-          ),
-          value: isGemini ? value.name.copyWith(helper: null) : value.name,
-          enabled: !value.saving,
-          label: l10n.settingsDisplayName,
-          onChanged: (raw) => onChanged(NativeAccountField.name, raw),
-        ),
-        ?billingControl,
         AccountEditorGrid(
           fields: [
             if (value.showRemoteCompactionPolicy)
@@ -248,27 +261,34 @@ class AccountNativeConnectionFields extends StatelessWidget {
             ),
           ],
         ),
-        ExpansionTile(
-          key: PageStorageKey('native-editor-advanced:${value.editorId}'),
-          title: Text(l10n.accountsAdvancedSection),
-          tilePadding: EdgeInsets.zero,
-          children: [
-            AccountFacts(
-              facts: [
-                if (value.accountKey != null)
-                  AccountDisplayFact(
-                    label: l10n.settingsAccountId,
-                    value: value.accountKey!.id,
-                  ),
-                AccountDisplayFact(
-                  label: l10n.settingsAccountTemplate,
-                  value: value.templateKey.id,
-                ),
-                AccountDisplayFact(
-                  label: l10n.settingsAccountProtocol,
-                  value: context.protocolKindLabel(value.protocolLabel),
-                ),
-              ],
+      ],
+    );
+  }
+}
+
+class AccountNativeAdvancedSection extends StatelessWidget {
+  const AccountNativeAdvancedSection({required this.value, super.key});
+  final NativeAccountEditorPresentation value;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return ExpansionTile(
+      key: PageStorageKey('native-editor-advanced:${value.editorId}'),
+      title: Text(l10n.accountsAdvancedSection),
+      tilePadding: EdgeInsets.zero,
+      shape: const Border(),
+      collapsedShape: const Border(),
+      children: [
+        AccountFacts(
+          facts: [
+            AccountDisplayFact(
+              label: l10n.settingsAccountTemplate,
+              value: value.templateKey.id,
+            ),
+            AccountDisplayFact(
+              label: l10n.settingsAccountProtocol,
+              value: context.protocolKindLabel(value.protocolLabel),
             ),
           ],
         ),

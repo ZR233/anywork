@@ -69,7 +69,7 @@ class StatisticsConnector extends ConsumerStatefulWidget {
 
 class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
   var _groupBy = UsageCostGroupBy.model;
-  var _period = CostPeriod.lastWeek;
+  var _period = CostPeriod.today;
   late DateTime _now = widget.now();
 
   CostLedgerProjection? _lastProjection;
@@ -153,12 +153,13 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
     // These are display projections only. Do not acquire unrelated directory
     // demands while the costs pane is hidden.
     final displayGroup = reuseLastProjection ? _lastGroupBy : _groupBy;
-    final accountNames =
-        displayProjection != null && displayGroup == UsageCostGroupBy.account
-        ? {
-            for (final account in ref.watch(accountsStateProvider).accounts)
-              account.identity.accountId: account.name,
-          }
+    final needsAccountNames =
+        widget.visible &&
+        ((displayProjection != null &&
+                displayGroup == UsageCostGroupBy.account) ||
+            section != StatisticsSection.costs);
+    final accountNames = needsAccountNames
+        ? ref.watch(accountDisplayNamesProvider)
         : const <String, String>{};
     final showAgents =
         displayProjection != null && displayGroup == UsageCostGroupBy.agent;
@@ -175,12 +176,13 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
         costRefreshing: ledger?.isLoading ?? false,
         onRefresh: _refresh,
       ),
-      toolbar: const _StatisticsToolbarSlot(),
+      toolbar: _StatisticsToolbarSlot(accountNames: accountNames),
       footer: section == StatisticsSection.costs
           ? null
           : const _StatisticsPaginationSlot(),
       child: _StatisticsBodySlot(
         window: window,
+        accountNames: accountNames,
         costStatistics: ledger == null
             ? null
             : CostStatisticsPanel(
@@ -259,7 +261,9 @@ class _StatisticsHeaderSlotState extends ConsumerState<_StatisticsHeaderSlot> {
 
 /// Section switch and filter bar; it reads the partition and its filters.
 class _StatisticsToolbarSlot extends ConsumerStatefulWidget {
-  const _StatisticsToolbarSlot();
+  const _StatisticsToolbarSlot({required this.accountNames});
+
+  final Map<String, String> accountNames;
 
   @override
   ConsumerState<_StatisticsToolbarSlot> createState() =>
@@ -271,7 +275,7 @@ class _StatisticsToolbarSlotState
   StatisticsSection? _section;
   StatisticsFiltersProjection? _filters;
   Object? _notifier;
-  Widget? _child;
+  StatisticsToolbarView? _child;
 
   @override
   Widget build(BuildContext context) {
@@ -284,6 +288,7 @@ class _StatisticsToolbarSlotState
     final viewModel = ref.read(statisticsViewModelProvider.notifier);
     if (_child == null ||
         _section != section ||
+        !identical(_child?.accountNames, widget.accountNames) ||
         !identical(filters, _filters) ||
         !identical(viewModel, _notifier)) {
       _section = section;
@@ -298,6 +303,7 @@ class _StatisticsToolbarSlotState
         onServiceTierChanged: viewModel.selectServiceTier,
         onObservationFiltersChanged: viewModel.selectObservations,
         onMismatchesOnlyChanged: viewModel.setMismatchesOnly,
+        accountNames: widget.accountNames,
       );
     }
     return _child!;
@@ -343,10 +349,12 @@ class _StatisticsPaginationSlotState
 class _StatisticsBodySlot extends ConsumerStatefulWidget {
   const _StatisticsBodySlot({
     required this.window,
+    required this.accountNames,
     required this.costStatistics,
   });
 
   final StatisticsWindow window;
+  final Map<String, String> accountNames;
   final Widget? costStatistics;
 
   @override
@@ -357,6 +365,7 @@ class _StatisticsBodySlot extends ConsumerStatefulWidget {
 class _StatisticsBodySlotState extends ConsumerState<_StatisticsBodySlot> {
   Object? _projection;
   StatisticsWindow? _window;
+  Map<String, String>? _accountNames;
   Widget? _costStatistics;
   Object? _notifier;
   Widget? _child;
@@ -378,10 +387,12 @@ class _StatisticsBodySlotState extends ConsumerState<_StatisticsBodySlot> {
     if (_child == null ||
         _projection != projection ||
         _window != widget.window ||
+        !identical(_accountNames, widget.accountNames) ||
         !identical(_costStatistics, widget.costStatistics) ||
         !identical(viewModel, _notifier)) {
       _projection = projection;
       _window = widget.window;
+      _accountNames = widget.accountNames;
       _costStatistics = widget.costStatistics;
       _notifier = viewModel;
       _child = StatisticsBodyView(
@@ -391,6 +402,7 @@ class _StatisticsBodySlotState extends ConsumerState<_StatisticsBodySlot> {
         summaries: projection.summaries,
         history: projection.history,
         mismatchesOnly: projection.mismatchesOnly,
+        accountNames: widget.accountNames,
         costStatistics: widget.costStatistics,
         onOpenHistoryForModel: viewModel.openHistoryForModel,
       );

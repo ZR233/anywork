@@ -2240,7 +2240,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'No model mismatches match these filters.';
 
   @override
-  String get statisticsModel => 'Account / model';
+  String get statisticsModel => 'Model / Account';
 
   @override
   String get statisticsHistoryModelHeader => 'Model';
@@ -2268,15 +2268,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get statisticsModelUnreported => 'Not reported';
-
-  @override
-  String get statisticsModelLegacyUnknown => 'Not collected';
-
-  @override
-  String get statisticsMetricNotCollected => 'Not collected';
-
-  @override
-  String get statisticsModelUnavailable => 'Unavailable';
 
   @override
   String get statisticsReasoningEffort => 'Reasoning effort';
@@ -3229,7 +3220,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsNewAccount => 'New account';
 
   @override
-  String get settingsAccountId => 'Account ID';
+  String get accountNameDuplicate => 'This account name is already in use';
+
+  @override
+  String get accountUnavailable => 'Account unavailable';
+
+  @override
+  String get statisticsSampleWindow => 'Latest 3,000 valid samples';
 
   @override
   String get settingsAccountTemplate => 'Account template';
@@ -4105,14 +4102,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsAgentProfileOpenAcpAccounts => 'Open ACP account settings';
 
   @override
-  String settingsAgentProfileAcpAccountDisabled(String name, String id) {
-    return '$name ($id, disabled)';
+  String settingsAgentProfileAcpAccountDisabled(String name) {
+    return '$name (disabled)';
   }
 
   @override
-  String settingsAgentProfileAcpAccountUnverified(String id) {
-    return '$id (not verified against account settings)';
-  }
+  String get settingsAgentProfileAcpAccountUnverified =>
+      'Not verified against account settings';
 
   @override
   String get settingsAgentProfileEffortDefault => 'Use model default';
@@ -10284,6 +10280,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get statisticsViewRecords => 'Records';
+
+  @override
+  String get statisticsBreakdownEffortTier => 'Effort / tier';
+
+  @override
+  String get statisticsBreakdownThroughput => 'Throughput';
 
   @override
   String get timelineConnectionModelIncidentRecovered =>

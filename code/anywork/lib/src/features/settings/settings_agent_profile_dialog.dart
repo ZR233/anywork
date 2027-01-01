@@ -388,14 +388,11 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
     final filtered = modelTextFilterMessage(context, _selectedModel);
     if (filtered != null) return filtered;
     if (!_providerUnavailable && !_modelUnavailable) return null;
-    final accountName =
-        widget.accounts
-            .where((account) => account.id == _accountId)
-            .firstOrNull
-            ?.name ??
-        _accountId;
-    return context.l10n.settingsAgentRouteUnavailable(
-      [accountName, _model].where((part) => part.isNotEmpty).join(' / '),
+    return unavailableModelRouteLabel(
+      context,
+      widget.accounts,
+      _accountId,
+      _model,
     );
   }
 

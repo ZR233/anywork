@@ -6,6 +6,10 @@
 
 pub use pl_studio_config::acp;
 pub use pl_studio_config::mcp;
+#[cfg(all(test, feature = "config-document-migration"))]
+mod account_name_migration_tests;
+#[cfg(test)]
+mod account_name_tests;
 pub mod acp_resource;
 mod bot_credentials;
 mod credential;

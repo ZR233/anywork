@@ -222,10 +222,6 @@ class _AcpDetails extends StatelessWidget {
             AccountFacts(
               facts: [
                 AccountDisplayFact(
-                  label: l10n.settingsAccountId,
-                  value: accountKey.id,
-                ),
-                AccountDisplayFact(
                   label: l10n.settingsAccountProtocol,
                   value: 'ACP',
                 ),

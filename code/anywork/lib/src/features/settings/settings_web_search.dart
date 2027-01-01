@@ -19,10 +19,12 @@ class WebSearchSettingsCard extends StatefulWidget {
   const WebSearchSettingsCard({
     super.key,
     required this.settings,
+    this.accountName,
     required this.onSave,
   });
 
   final WebSearchSettingsView settings;
+  final String? accountName;
   final Future<WebSearchSettingsView> Function(List<SettingsFieldCommand>)
   onSave;
 
@@ -240,14 +242,16 @@ class WebSearchSettingsCardState extends State<WebSearchSettingsCard> {
           label: context.l10n.settingsWebSearchEffectiveMode,
           value: _modeLabel(context, settings.effectiveMode),
         ),
-        _WebSearchStatusValue(
-          label: context.l10n.settingsWebSearchAccount,
-          value: settings.accountId ?? context.l10n.settingsNotAvailable,
-        ),
-        _WebSearchStatusValue(
-          label: context.l10n.settingsWebSearchModel,
-          value: settings.modelId ?? context.l10n.settingsNotAvailable,
-        ),
+        if (widget.accountName case final name? when name.isNotEmpty)
+          _WebSearchStatusValue(
+            label: context.l10n.settingsWebSearchAccount,
+            value: name,
+          ),
+        if (settings.modelId case final model? when model.isNotEmpty)
+          _WebSearchStatusValue(
+            label: context.l10n.settingsWebSearchModel,
+            value: model,
+          ),
       ],
     );
   }
@@ -528,11 +532,13 @@ class DeepSeekWebSearchSettingsCard extends StatefulWidget {
   const DeepSeekWebSearchSettingsCard({
     super.key,
     required this.settings,
+    this.accountName,
     required this.onSearchChanged,
     required this.onFetchChanged,
   });
 
   final DeepSeekWebSearchSettingsView settings;
+  final String? accountName;
   final Future<void> Function(bool) onSearchChanged;
   final Future<void> Function(bool) onFetchChanged;
 
@@ -618,10 +624,11 @@ class _DeepSeekWebSearchSettingsCardState
                 label: context.l10n.settingsDeepSeekWebFetchEffective,
                 value: _enabledLabel(context, settings.effectiveFetchEnabled),
               ),
-              _WebSearchStatusValue(
-                label: context.l10n.settingsDeepSeekWebSearchAccount,
-                value: settings.accountId ?? context.l10n.settingsNotAvailable,
-              ),
+              if (widget.accountName case final name? when name.isNotEmpty)
+                _WebSearchStatusValue(
+                  label: context.l10n.settingsDeepSeekWebSearchAccount,
+                  value: name,
+                ),
             ],
           ),
           const SizedBox(height: 12),

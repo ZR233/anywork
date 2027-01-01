@@ -102,6 +102,38 @@ Widget accountTemplateOpenaiEditorPreview() => accountNativeEditorPreviewHost(
 );
 
 @Preview(
+  name: 'Template / openai exists → create OpenAI2 available',
+  group: 'Accounts · Templates',
+  size: Size(900, 1100),
+)
+Widget accountTemplateOpenaiAvailableNamePreview() =>
+    accountNativeEditorPreviewHost(
+      AccountTemplatePreviewFixtures.createEditor('openai').copyWith(
+        name: const AccountTextPresentation(raw: 'OpenAI2'),
+        credential: const AccountTextPresentation(
+          raw: 'synthetic-preview-key-not-a-secret',
+        ),
+        canSave: true,
+      ),
+    );
+
+@Preview(
+  name: 'Template / openai exists → duplicate OpenAI blocked',
+  group: 'Accounts · Templates',
+  size: Size(900, 1100),
+)
+Widget accountTemplateOpenaiDuplicateNamePreview() =>
+    accountNativeEditorPreviewHost(
+      AccountTemplatePreviewFixtures.createEditor('openai').copyWith(
+        name: const AccountTextPresentation(raw: 'OpenAI', error: '此账号名称已被使用'),
+        credential: const AccountTextPresentation(
+          raw: 'synthetic-preview-key-not-a-secret',
+        ),
+        canSave: false,
+      ),
+    );
+
+@Preview(
   name: 'Template / openai / ChatGPT subscription editor',
   group: 'Accounts · Templates',
   size: Size(900, 900),

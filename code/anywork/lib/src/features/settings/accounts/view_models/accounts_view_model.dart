@@ -6,6 +6,7 @@ import 'package:anywork_client/studio_client.dart'
     show OperationId, OperationState, OperationPhase;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../../shared/account_display_label.dart';
 import '../../../../presentation/providers/account_domains.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_state.dart';
@@ -351,8 +352,10 @@ class AccountsViewModel extends _$AccountsViewModel {
     _summaryDemand = _accounts.observeSummaries();
   }
 
-  String accountName(AccountDisplayKey key) =>
-      _accounts.state.value.account(domainIdentity(key))?.name ?? key.id;
+  String? accountName(AccountDisplayKey key) {
+    final summary = _accounts.state.value.account(domainIdentity(key));
+    return accountDisplayLabel(accountId: key.id, currentName: summary?.name);
+  }
 
   bool needsReplacement(AccountDisplayKey key) =>
       key.kind == AccountKind.native &&

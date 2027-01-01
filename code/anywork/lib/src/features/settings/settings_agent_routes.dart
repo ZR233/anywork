@@ -38,11 +38,11 @@ class AgentRouteConnector extends ConsumerWidget {
     final unresolvedLabel =
         modelTextFilterMessage(context, route.descriptor) ??
         (route.unavailable
-            ? context.l10n.settingsAgentRouteUnavailable(
-                [
-                  route.accountId,
-                  route.modelId,
-                ].where((part) => part.isNotEmpty).join(' / '),
+            ? unavailableModelRouteLabel(
+                context,
+                accounts,
+                route.accountId,
+                route.modelId,
               )
             : route.descriptor == null
             ? (options.isEmpty

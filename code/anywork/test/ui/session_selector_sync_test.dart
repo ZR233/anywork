@@ -312,6 +312,22 @@ void main() {
       expect(find.text(l10n.settingsUsageUnsupported), findsOneWidget);
       expect(find.byTooltip(l10n.composerEffortUnsupported), findsOneWidget);
       expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(
+        harness(
+          const ReasoningEffortSelector(
+            accounts: [],
+            accountId: 'removed-account',
+            modelId: 'previous-model',
+            effort: null,
+          ),
+          locale: locale,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.accountUnavailable), findsOneWidget);
+      expect(find.byTooltip(l10n.accountUnavailable), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   }
 

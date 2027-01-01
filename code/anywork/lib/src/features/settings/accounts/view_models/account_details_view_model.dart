@@ -9,6 +9,7 @@ import 'package:anywork_client/studio_client.dart' show OperationPhase;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
+import '../../../../shared/account_display_label.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_state.dart';
 import 'account_projection.dart';
@@ -237,7 +238,13 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
             ),
       details: AccountDetailsPresentation(
         key: _key,
-        name: summary?.name ?? native?.name ?? acp?.account.name ?? _key.id,
+        name:
+            accountDisplayLabel(
+              accountId: _key.id,
+              currentName: summary?.name,
+              historicalName: native?.name ?? acp?.account.name,
+            ) ??
+            _strings['accountUnavailable'],
         iconKey: summary?.brandKey,
         enabled: native?.enabled ?? acp?.account.enabled,
         endpoint: summary?.chatgptConnection == null ? native?.baseUrl : null,
@@ -308,10 +315,6 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
                           _strings,
                         ),
                   advanced: [
-                    AccountDisplayFact(
-                      label: _strings['accountId'],
-                      value: _key.id,
-                    ),
                     if (native?.templateId case final template?)
                       AccountDisplayFact(
                         label: _strings['template'],

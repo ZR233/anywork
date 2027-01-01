@@ -231,7 +231,8 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
           templateKey?.id ?? '',
         );
         if (template != null) {
-          _raw = NativeAccountDraft.fromTemplate(template);
+          _raw = NativeAccountDraft.fromTemplate(template)
+              .withName(_availableTemplateName(template.displayName));
           _baseline = _raw;
         }
       } else {
@@ -242,7 +243,7 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
           _acpSource = template == null
               ? AcpAccountSource.local
               : AcpAccountSource.managed;
-          _acpName = template?.displayName ?? 'agy';
+          _acpName = _availableTemplateName(template?.displayName ?? 'agy');
           _baselineAcpName = _acpName;
           _acpKey = AccountAcpKey(
             target: _key.target,
@@ -1366,6 +1367,7 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
         (_acpName?.trim().isEmpty == true
             ? _strings['required']
             : _acpValidation);
+    final nameValidation = _nameValidation(draft?.name ?? _acpName ?? '');
     final login = _currentChatGptLogin;
     final keepsSavedChatGpt =
         (!_key.creating || _created) &&
@@ -1411,6 +1413,7 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
         !_stale &&
         !unknownTemplate &&
         validation == null &&
+        nameValidation == null &&
         authenticationReady &&
         (acpKey == null ||
             _acpSource != AcpAccountSource.managed ||
@@ -1487,7 +1490,9 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
               ],
               name: AccountTextPresentation(
                 raw: draft.name,
-                error: draft.name.trim().isEmpty ? _strings['required'] : null,
+                error: draft.name.trim().isEmpty
+                    ? _strings['required']
+                    : nameValidation,
                 helper: template?.description,
               ),
               endpoint: AccountTextPresentation(
@@ -1630,7 +1635,12 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                             ?.displayName ??
                         _initialAcp?.template?.wire ??
                         '',
-              name: AccountTextPresentation(raw: _acpName!),
+              name: AccountTextPresentation(
+                raw: _acpName!,
+                error: _acpName!.trim().isEmpty
+                    ? _strings['required']
+                    : nameValidation,
+              ),
               billing: AccountBillingPresentation(
                 effective: _acpBillingPolicy ?? const BillingPolicy.unknown(),
                 billingPolicyOverride: _acpBillingPolicy,
@@ -1676,6 +1686,28 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
               saveAndConnect: _key.creating && !_created,
               error: error ?? validation,
             ),
+    );
+  }
+
+  String _availableTemplateName(String templateName) {
+    final baseName = templateName.trim();
+    if (!_nameTaken(baseName)) return baseName;
+    var suffix = 2;
+    while (_nameTaken('$baseName$suffix')) {
+      suffix++;
+    }
+    return '$baseName$suffix';
+  }
+
+  String? _nameValidation(String raw) =>
+      _nameTaken(raw.trim()) ? _strings['accountNameDuplicate'] : null;
+
+  bool _nameTaken(String candidate) {
+    if (candidate.isEmpty) return false;
+    return _accounts.state.value.accounts.any(
+      (account) =>
+          account.identity != domainIdentity(_key.target) &&
+          account.name.trim() == candidate,
     );
   }
 

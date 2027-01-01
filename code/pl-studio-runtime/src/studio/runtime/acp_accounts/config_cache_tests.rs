@@ -141,6 +141,7 @@ async fn named_model_refresh_does_not_block_or_replace_another_accounts_choices(
             .definition
             .clone();
         definition.id = "other-peer".into();
+        definition.display_name = "Other peer".into();
         definition.env.insert(
             "ACP_FIXTURE_ROOT".into(),
             other_root.to_string_lossy().into_owned(),

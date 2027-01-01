@@ -477,6 +477,8 @@ class ReasoningEffortSelector extends StatelessWidget {
   })
   _presentation(BuildContext context) {
     final currentModel = modelForRoute(accounts, accountId, modelId);
+    final accountAvailable =
+        accountId.isEmpty || accounts.any((account) => account.id == accountId);
     final efforts = currentModel?.reasoningEfforts ?? const [];
     final selectedEffort = effort?.isNotEmpty == true
         ? effort
@@ -486,7 +488,9 @@ class ReasoningEffortSelector extends StatelessWidget {
           );
     final unavailable =
         selectedEffort == null || !efforts.contains(selectedEffort);
-    final label = unavailable
+    final label = !accountAvailable
+        ? context.l10n.accountUnavailable
+        : unavailable
         ? context.l10n.settingsAgentRouteUnavailable(
             selectedEffort ?? context.l10n.settingsMissing,
           )
@@ -496,7 +500,7 @@ class ReasoningEffortSelector extends StatelessWidget {
         currentModel != null &&
         efforts.isNotEmpty &&
         blockedReason == null;
-    final currentLabel = efforts.isEmpty
+    final currentLabel = accountAvailable && efforts.isEmpty
         ? context.l10n.settingsUsageUnsupported
         : label;
     return (
@@ -532,7 +536,10 @@ class ReasoningEffortSelector extends StatelessWidget {
       ),
       tooltip:
           blockedReason ??
-          (efforts.isEmpty
+          (accountId.isNotEmpty &&
+                  !accounts.any((account) => account.id == accountId)
+              ? context.l10n.accountUnavailable
+              : efforts.isEmpty
               ? context.l10n.composerEffortUnsupported
               : context.l10n.statusReasoningEffort),
       enabled: selectionEnabled,
@@ -544,6 +551,13 @@ class ReasoningEffortSelector extends StatelessWidget {
               context,
               onExplain,
               context.l10n.statusSelectorsNotReady,
+            )
+          : accountId.isNotEmpty &&
+                !accounts.any((account) => account.id == accountId)
+          ? () => _explainSelection(
+              context,
+              onExplain,
+              context.l10n.accountUnavailable,
             )
           : null,
       onSelected: (nextEffort) {

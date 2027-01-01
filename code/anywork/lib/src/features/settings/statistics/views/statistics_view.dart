@@ -6,6 +6,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../settings_common.dart';
 import '../state/statistics_view_state.dart';
+import '../widgets/statistics_formatters.dart';
 import '../widgets/statistics_history_widgets.dart';
 import '../widgets/statistics_status_widgets.dart';
 import '../widgets/statistics_summary_widgets.dart';
@@ -59,25 +60,39 @@ class StatisticsHeaderView extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 8,
-        children: [
-          SettingsHeader(
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final title = SettingsHeader(
             title: context.l10n.settingsStatisticsTitle,
             subtitle: '',
-          ),
-          _buildRefreshAction(context),
-        ],
+          );
+          final refresh = _buildRefreshAction(context);
+          if (constraints.maxWidth < 260 * textScale) {
+            return Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [title, refresh],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: title),
+              const SizedBox(width: 12),
+              refresh,
+            ],
+          );
+        },
       ),
       if (showPerformanceStatus &&
           visible &&
           status.hasSnapshot &&
           status.showsMaterialStatus)
         Padding(
-          padding: const EdgeInsets.only(top: 10),
+          padding: const EdgeInsets.only(top: 8),
           child: StatisticsStatusLine(status: status),
         ),
       if (showPerformanceStatus && visible)
@@ -90,13 +105,19 @@ class StatisticsHeaderView extends StatelessWidget {
 
   Widget _buildRefreshAction(BuildContext context) => FilledButton.tonalIcon(
     key: StudioDriverKeys.statisticsRefresh,
+    style: FilledButton.styleFrom(
+      backgroundColor: statisticsGroupSurface(context.colors),
+      foregroundColor: context.colors.onSurface,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      visualDensity: VisualDensity.compact,
+    ),
     onPressed: visible && !refreshing ? onRefresh : null,
     icon: refreshing
         ? const SizedBox.square(
-            dimension: 16,
+            dimension: 15,
             child: CircularProgressIndicator(strokeWidth: 2),
           )
-        : const Icon(Icons.refresh, size: 18),
+        : const Icon(Icons.refresh, size: 17),
     label: Text(
       refreshing
           ? context.l10n.statisticsRefreshing
@@ -116,6 +137,7 @@ class StatisticsToolbarView extends StatelessWidget {
     required this.onServiceTierChanged,
     required this.onObservationFiltersChanged,
     required this.onMismatchesOnlyChanged,
+    this.accountNames = const {},
     super.key,
   });
 
@@ -127,6 +149,7 @@ class StatisticsToolbarView extends StatelessWidget {
   final ValueChanged<String?>? onServiceTierChanged;
   final ValueChanged<StatisticsObservationFilters>? onObservationFiltersChanged;
   final ValueChanged<bool> onMismatchesOnlyChanged;
+  final Map<String, String> accountNames;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -134,7 +157,7 @@ class StatisticsToolbarView extends StatelessWidget {
     children: [
       LayoutBuilder(builder: _buildSectionSwitch),
       if (section == StatisticsSection.history) ...[
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         StatisticsHistoryHeader(
           // DropdownMenu retains its display text when only the label changes.
           // Recreate those fields on language changes, not on resize or selection.
@@ -150,12 +173,14 @@ class StatisticsToolbarView extends StatelessWidget {
           onObservationFiltersChanged: onObservationFiltersChanged,
           mismatchesOnly: filters.mismatchesOnly,
           onMismatchesOnlyChanged: onMismatchesOnlyChanged,
+          accountNames: accountNames,
         ),
       ],
     ],
   );
 
   Widget _buildSectionSwitch(BuildContext context, BoxConstraints constraints) {
+    final colors = context.colors;
     final labels = {
       StatisticsSection.costs: context.l10n.statisticsTabCosts,
       StatisticsSection.summaries: context.l10n.statisticsTabPerformance,
@@ -165,14 +190,25 @@ class StatisticsToolbarView extends StatelessWidget {
     final segmentWidth = 7 * MediaQuery.textScalerOf(context).scale(14) + 20;
     if (constraints.maxWidth < labels.length * segmentWidth) {
       return Wrap(
-        spacing: 6,
+        spacing: 8,
         runSpacing: 4,
         children: [
           for (final entry in labels.entries)
             ChoiceChip(
               label: Text(entry.value),
+              labelStyle: context.text.labelLarge?.copyWith(
+                color: entry.key == section
+                    ? colors.onPrimary
+                    : colors.onSurfaceVariant,
+                fontWeight: entry.key == section
+                    ? FontWeight.w500
+                    : FontWeight.w400,
+              ),
               labelPadding: const EdgeInsets.symmetric(horizontal: 2),
               showCheckmark: false,
+              side: BorderSide.none,
+              backgroundColor: colors.surfaceContainerLow,
+              selectedColor: colors.primary,
               selected: entry.key == section,
               onSelected: (selected) {
                 if (selected) onSectionChanged(entry.key);
@@ -184,8 +220,31 @@ class StatisticsToolbarView extends StatelessWidget {
     return Align(
       alignment: Alignment.centerLeft,
       child: SegmentedButton<StatisticsSection>(
-        style: SegmentedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+        style: ButtonStyle(
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 14),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? colors.primary
+                : colors.surfaceContainerLow,
+          ),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? colors.onPrimary
+                : colors.onSurfaceVariant,
+          ),
+          textStyle: WidgetStateProperty.resolveWith(
+            (states) => context.text.labelLarge?.copyWith(
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w500
+                  : FontWeight.w400,
+            ),
+          ),
+          side: WidgetStatePropertyAll(
+            BorderSide(color: colors.outlineVariant.withValues(alpha: 0.55)),
+          ),
+          visualDensity: VisualDensity.compact,
         ),
         showSelectedIcon: false,
         segments: [
@@ -211,55 +270,77 @@ class StatisticsPaginationView extends StatelessWidget {
   final ValueChanged<int> onPageChanged;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    alignment: WrapAlignment.spaceBetween,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 16,
-    runSpacing: 8,
-    children: [
-      Text(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      const tabular = [FontFeature.tabularFigures()];
+      final rangeText = Text(
         context.l10n.statisticsItemRange(
           pagination.firstItem,
           pagination.lastItem,
           pagination.itemCount,
         ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: context.text.bodySmall?.copyWith(
           color: context.colors.onSurfaceVariant,
+          fontFeatures: tabular,
         ),
-      ),
-      Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
+      );
+      final controls = Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
             key: StudioDriverKeys.statisticsPreviousPage,
             tooltip: context.l10n.statisticsPreviousPage,
+            visualDensity: VisualDensity.compact,
             onPressed: pagination.pageIndex > 0
                 ? () => onPageChanged(pagination.pageIndex - 1)
                 : null,
-            icon: const Icon(Icons.chevron_left),
+            icon: const Icon(Icons.chevron_left, size: 20),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
               context.l10n.statisticsPageNumber(
                 pagination.itemCount == 0 ? 0 : pagination.pageIndex + 1,
                 pagination.itemCount == 0 ? 0 : pagination.pageCount,
               ),
               key: StudioDriverKeys.statisticsPageNumber,
-              style: context.text.labelLarge,
+              style: context.text.labelMedium?.copyWith(
+                color: context.colors.onSurface,
+                fontFeatures: tabular,
+              ),
             ),
           ),
           IconButton(
             key: StudioDriverKeys.statisticsNextPage,
             tooltip: context.l10n.statisticsNextPage,
+            visualDensity: VisualDensity.compact,
             onPressed: pagination.pageIndex + 1 < pagination.pageCount
                 ? () => onPageChanged(pagination.pageIndex + 1)
                 : null,
-            icon: const Icon(Icons.chevron_right),
+            icon: const Icon(Icons.chevron_right, size: 20),
           ),
         ],
-      ),
-    ],
+      );
+      final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      if (constraints.maxWidth < 280 * textScale) {
+        return Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 4,
+          children: [rangeText, controls],
+        );
+      }
+      return Row(
+        children: [
+          Expanded(child: rangeText),
+          const SizedBox(width: 12),
+          controls,
+        ],
+      );
+    },
   );
 }
 
@@ -278,6 +359,7 @@ class StatisticsBodyView extends StatefulWidget {
     required this.mismatchesOnly,
     this.costStatistics,
     this.onOpenHistoryForModel,
+    this.accountNames = const {},
     super.key,
   });
 
@@ -289,6 +371,7 @@ class StatisticsBodyView extends StatefulWidget {
   final bool mismatchesOnly;
   final Widget? costStatistics;
   final ValueChanged<String>? onOpenHistoryForModel;
+  final Map<String, String> accountNames;
 
   @override
   State<StatisticsBodyView> createState() => _StatisticsBodyViewState();
@@ -299,6 +382,7 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
   ScrollController? _inheritedScroll;
   final _rows = <String, _RenderedRow>{};
   StatisticsSummariesProjection? _renderedSummaries;
+  Map<String, String>? _renderedAccountNames;
   bool? _renderedCompact;
   Widget? _metrics;
   Widget? _summarySection;
@@ -340,27 +424,13 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
     super.dispose();
   }
 
-  Widget _row(StatisticsSample sample, bool compact) {
-    final cached = _rows[sample.callKey];
-    if (cached != null &&
-        identical(cached.sample, sample) &&
-        cached.compact == compact) {
-      return cached.widget;
-    }
-    final key = StudioDriverKeys.statisticsHistoryCall(sample.callKey);
-    final widget = compact
-        ? StatisticsCompactHistoryCard(key: key, sample: sample)
-        : StatisticsWideHistoryRow(key: key, sample: sample);
-    _rows[sample.callKey] = _RenderedRow(sample, compact, widget);
-    return widget;
-  }
-
   @override
   Widget build(BuildContext context) {
     final isCosts = widget.section == StatisticsSection.costs;
     final isHistory = widget.section == StatisticsSection.history;
     final history = widget.history;
     final pageHistory = history.page;
+    final columns = statisticsHistoryColumns(pageHistory);
     // Rows outside the current page are dropped, so the cache stays bounded.
     if (_rows.length > pageHistory.length) {
       final live = {for (final sample in pageHistory) sample.callKey};
@@ -373,8 +443,10 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
             constraints.maxWidth < (isHistory ? 1100 : 900) * textScale;
         if (widget.section == StatisticsSection.summaries) {
           if (!identical(_renderedSummaries, widget.summaries) ||
+              !identical(_renderedAccountNames, widget.accountNames) ||
               _renderedCompact != compact) {
             _renderedSummaries = widget.summaries;
+            _renderedAccountNames = widget.accountNames;
             _renderedCompact = compact;
             _metrics = StatisticsPerformanceMetrics(
               summaries: widget.summaries.total,
@@ -383,6 +455,7 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
               compact: compact,
               summaries: widget.summaries.page,
               showEmptyState: widget.summaries.showEmptyState,
+              accountNames: widget.accountNames,
               onOpenHistoryForModel: widget.onOpenHistoryForModel,
             );
           }
@@ -408,8 +481,20 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
             if (widget.section == StatisticsSection.summaries)
               SliverToBoxAdapter(
                 child: _summarySection ?? const SizedBox.shrink(),
-              )
-            else if (isHistory && history.filtered.isEmpty) ...[
+              ),
+            if (isHistory)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    context.l10n.statisticsSampleWindow,
+                    style: context.text.bodySmall?.copyWith(
+                      color: context.colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            if (isHistory && history.filtered.isEmpty) ...[
               if (history.showEmptyState)
                 SliverFillRemaining(
                   hasScrollBody: false,
@@ -425,11 +510,13 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
                 ),
             ] else if (isHistory) ...[
               if (!compact)
-                const SliverToBoxAdapter(child: StatisticsWideHistoryHeader()),
+                SliverToBoxAdapter(
+                  child: StatisticsWideHistoryHeader(columns: columns),
+                ),
               SliverList.builder(
                 itemCount: pageHistory.length,
                 itemBuilder: (context, index) =>
-                    _row(pageHistory[index], compact),
+                    _row(pageHistory[index], compact, columns),
               ),
             ],
             if (!widget.status.hasSnapshot && widget.status.isRefreshing)
@@ -443,13 +530,58 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
       },
     );
   }
+
+  Widget _row(
+    StatisticsSample sample,
+    bool compact,
+    StatisticsHistoryColumns columns,
+  ) {
+    final cached = _rows[sample.callKey];
+    final currentAccountName = widget.accountNames[sample.accountId];
+    if (cached != null &&
+        identical(cached.sample, sample) &&
+        cached.currentAccountName == currentAccountName &&
+        cached.compact == compact &&
+        (compact || cached.columns == columns)) {
+      return cached.widget;
+    }
+    final key = StudioDriverKeys.statisticsHistoryCall(sample.callKey);
+    final rowWidget = compact
+        ? StatisticsCompactHistoryCard(
+            key: key,
+            sample: sample,
+            currentAccountName: currentAccountName,
+          )
+        : StatisticsWideHistoryRow(
+            key: key,
+            sample: sample,
+            currentAccountName: currentAccountName,
+            columns: columns,
+          );
+    _rows[sample.callKey] = _RenderedRow(
+      sample,
+      compact,
+      currentAccountName,
+      columns,
+      rowWidget,
+    );
+    return rowWidget;
+  }
 }
 
 final class _RenderedRow {
-  const _RenderedRow(this.sample, this.compact, this.widget);
+  const _RenderedRow(
+    this.sample,
+    this.compact,
+    this.currentAccountName,
+    this.columns,
+    this.widget,
+  );
 
   final StatisticsSample sample;
   final bool compact;
+  final String? currentAccountName;
+  final StatisticsHistoryColumns columns;
   final Widget widget;
 }
 

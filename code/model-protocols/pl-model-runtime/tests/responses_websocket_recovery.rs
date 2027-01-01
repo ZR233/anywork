@@ -18,43 +18,6 @@ use serde_json::json;
 const MODEL: &str = "ws-test-model";
 const PROMPT: &str = "continue";
 
-fn request() -> CompletionRequest {
-    CompletionRequest::builder()
-        .messages(vec![Message {
-            role: MessageRole::User,
-            content: MessageContent::text(PROMPT),
-            presentation: Default::default(),
-            reasoning_content: None,
-            tool_calls: None,
-            tool_result: None,
-            metadata: Default::default(),
-        }])
-        .build()
-}
-
-fn runtime(
-    fixture: &FixtureServer,
-    token: Option<&str>,
-    policy: &'static dyn ProviderErrorPolicy,
-) -> ModelRuntime {
-    let mut endpoint = pl_model_openai::endpoint::endpoint(Some(fixture.base_url()));
-    endpoint.bearer_token = token.map(str::to_owned);
-    let mut model = CatalogModel::compatible(MODEL);
-    model
-        .spec
-        .binding
-        .set_transport(ModelTransportProfile::responses_websocket());
-    ModelRuntime::bind_with_files(
-        "fixture",
-        endpoint,
-        model,
-        &pl_model_openai_wire::OPENAI_WIRE_CODEC,
-        policy,
-        &pl_model_openai_wire::files::OpenAiFiles::new(),
-    )
-    .unwrap()
-}
-
 #[tokio::test]
 async fn oversized_numeric_retry_header_takes_precedence_over_finite_error_body() {
     let frame = r#"{"type":"error","headers":{"retry-after-ms":184467440737095516160},
@@ -220,6 +183,13 @@ async fn websocket_partial_usage_stays_with_the_failed_attempt_after_disconnect_
             serde_json::from_str(response.settlements[0].content()).unwrap();
         let successful: ModelSubAttemptReceipt =
             serde_json::from_str(response.settlements[1].content()).unwrap();
+        for receipt in [&failed, &successful] {
+            assert_eq!(receipt.billing.account_id, "fixture");
+            assert_eq!(
+                receipt.billing.account_display_name.as_deref(),
+                Some("Research workspace")
+            );
+        }
         assert_eq!(failed.provider_failure.unwrap().kind, expected_kind);
         assert_eq!(failed.billing.accounting.usage.input_tokens, Some(11));
         assert_eq!(failed.billing.accounting.usage.output_tokens, Some(5));
@@ -318,4 +288,42 @@ async fn websocket_full_request_cannot_retry_as_an_invalid_continuation() {
     assert_eq!(failure.settlements.len(), 1);
     session.close().await.unwrap();
     assert_eq!(fixture.finish().await.unwrap().len(), 1);
+}
+
+fn runtime(
+    fixture: &FixtureServer,
+    token: Option<&str>,
+    policy: &'static dyn ProviderErrorPolicy,
+) -> ModelRuntime {
+    let mut endpoint = pl_model_openai::endpoint::endpoint(Some(fixture.base_url()));
+    endpoint.name = "Research workspace".into();
+    endpoint.bearer_token = token.map(str::to_owned);
+    let mut model = CatalogModel::compatible(MODEL);
+    model
+        .spec
+        .binding
+        .set_transport(ModelTransportProfile::responses_websocket());
+    ModelRuntime::bind_with_files(
+        "fixture",
+        endpoint,
+        model,
+        &pl_model_openai_wire::OPENAI_WIRE_CODEC,
+        policy,
+        &pl_model_openai_wire::files::OpenAiFiles::new(),
+    )
+    .unwrap()
+}
+
+fn request() -> CompletionRequest {
+    CompletionRequest::builder()
+        .messages(vec![Message {
+            role: MessageRole::User,
+            content: MessageContent::text(PROMPT),
+            presentation: Default::default(),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_result: None,
+            metadata: Default::default(),
+        }])
+        .build()
 }

@@ -648,6 +648,80 @@ void main() {
     },
   );
   testWidgets(
+    'a rendered native create blocks a trimmed duplicate name until it is changed',
+    (tester) async {
+      final h = await _mountRouter(tester);
+      Object? caseFailure;
+      StackTrace? caseStack;
+      try {
+        final source = h.accounts.state.value;
+        h.accounts.state.publish(
+          AccountsState(
+            stamp: source.stamp,
+            templates: source.templates,
+            accounts: [
+              ...source.accounts,
+              vmSummary(
+                const NativeAccountIdentity('taken-template-name'),
+                name: nativeTemplate.displayName,
+              ),
+            ],
+          ),
+        );
+
+        const create = AccountCreateRoute();
+        h.router.go(create.location);
+        await _at(tester, h.router, create.location);
+        await pumpClientUntil(
+          tester,
+          () => find.byType(AccountTemplateSelector).evaluate().isNotEmpty,
+          'native create editor',
+        );
+
+        final session = _captureMountedOwner(
+          h.container,
+          _actualEditorEntry(tester),
+        );
+        final editor = session.currentEditor!;
+        final name = _editorInput(editor.editorId, 'name');
+        final save = find.byKey(const ValueKey<String>('account-save'));
+        final duplicateMessage = AppLocalizations.of(tester.element(name))
+            .accountNameDuplicate;
+
+        expect(
+          tester.widget<EditableText>(name).controller.text,
+          '${nativeTemplate.displayName}2',
+        );
+        await tester.ensureVisible(save);
+        expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+
+        const duplicateInput = '  Native brand  ';
+        await tester.enterText(name, duplicateInput);
+        await tester.pump();
+        expect(
+          tester.widget<EditableText>(name).controller.text,
+          duplicateInput,
+        );
+        expect(find.text(duplicateMessage), findsOneWidget);
+        expect(tester.widget<FilledButton>(save).onPressed, isNull);
+        expect(h.accounts.creates, isEmpty);
+
+        await tester.enterText(name, 'My available account');
+        await tester.pump();
+        expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+        await tester.pumpAndSettle();
+        expect(find.text(duplicateMessage), findsNothing);
+        expect(h.accounts.creates, isEmpty);
+      } catch (error, stack) {
+        caseFailure = error;
+        caseStack = stack;
+        rethrow;
+      } finally {
+        await _closeAfterCase(h.close, caseFailure, caseStack);
+      }
+    },
+  );
+  testWidgets(
     'model tabs and typed parents retain the account draft; leaving the account asks once',
     (tester) async {
       final h = await _mountRouter(tester);

@@ -64,11 +64,36 @@ class CostStatisticsDailyChart extends StatelessWidget {
                   .map((entry) => entry.amount.knownAmount)
                   .reduce((a, b) => compareCostAmounts(a, b) >= 0 ? a : b);
               return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 8,
                 children: [
-                  Text(
-                    '$currency · ${sumCostAmounts(entries.map((e) => e.amount.knownAmount))}',
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        currency,
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        costMoneyLabel(
+                          context,
+                          currency,
+                          sumCostAmounts(
+                            entries.map((e) => e.amount.knownAmount),
+                          ),
+                        ),
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                      ),
+                    ],
                   ),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -117,6 +142,14 @@ class CostStatisticsDailyChart extends StatelessWidget {
                                         ),
                                       ),
                                     ),
+                                    Divider(
+                                      height: 1,
+                                      thickness: 0.7,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .outlineVariant
+                                          .withValues(alpha: 0.6),
+                                    ),
                                     const SizedBox(height: 6),
                                     Text(
                                       entry.group.utcDay == null
@@ -130,6 +163,17 @@ class CostStatisticsDailyChart extends StatelessWidget {
                                                 isUtc: true,
                                               ),
                                             ),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
                                     ),
                                   ],
                                 ),

@@ -718,9 +718,9 @@ void main() {
             SettingsSection.mcp,
             SettingsSection.lsp,
             SettingsSection.ssh,
+            SettingsSection.general,
             SettingsSection.statistics,
             SettingsSection.security,
-            SettingsSection.general,
             SettingsSection.bots,
           ],
         );
@@ -916,6 +916,18 @@ void main() {
         await tester.pumpAndSettle();
         final back = find.byKey(StudioDriverKeys.settingsBack);
         final scope = find.byKey(const ValueKey('settings-scope'));
+        expect(
+          tester
+              .getTopLeft(find.byKey(StudioDriverKeys.settingsTab('general')))
+              .dy,
+          lessThan(
+            tester
+                .getTopLeft(
+                  find.byKey(StudioDriverKeys.settingsTab('statistics')),
+                )
+                .dy,
+          ),
+        );
         expect(
           tester.getBottomLeft(back).dy,
           lessThanOrEqualTo(tester.getTopLeft(scope).dy),

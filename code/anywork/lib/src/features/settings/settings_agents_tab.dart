@@ -62,7 +62,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
               .settingsCommands
               .saveUserAgentProfile,
           accounts: ref.watch(modelSelectionAccountsProvider),
-          acpAccounts: ref.watch(agentProfileAcpAccountsProvider),
+          acpAccounts: ref.watch(accountSummariesProvider),
           onOpenAcpAccounts: () => Navigator.pop(context, true),
         ),
       ),
@@ -87,7 +87,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
     final acpAccounts =
         visible &&
             profiles.any((profile) => profile.binding is AcpAgentBindingView)
-        ? ref.watch(agentProfileAcpAccountsProvider)
+        ? ref.watch(accountSummariesProvider)
         : null;
     final filtered = profiles.where((profile) {
       final name = profile.system

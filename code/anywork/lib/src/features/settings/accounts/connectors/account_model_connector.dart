@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/routing/app_route.dart';
 import '../../../../l10n/app_localizations.dart';
+import '../../../../shared/account_display_label.dart';
 import '../state/account_presentations.dart';
 import '../view_models/account_details_view_model.dart';
 import '../view_models/account_models_view_model.dart';
@@ -129,7 +130,12 @@ class _AccountModelConnectorState extends ConsumerState<AccountModelConnector> {
         return AccountModelDetailsView(
           key: ValueKey(key),
           value: model,
-          accountName: account?.name ?? key.account.id,
+          accountName:
+              accountDisplayLabel(
+                accountId: key.account.id,
+                currentName: account?.name,
+              ) ??
+              AppLocalizations.of(context).accountUnavailable,
           iconKey: account?.iconKey,
           tab: widget.tab,
           onTabChanged: (tab) => AccountModelRoute(

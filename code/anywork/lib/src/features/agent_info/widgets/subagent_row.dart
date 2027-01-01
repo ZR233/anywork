@@ -194,7 +194,10 @@ class SubagentRow extends StatelessWidget {
         ? subtitle
         : [
             if (modelName.isNotEmpty && modelName != identity.model) modelName,
-            '${identity.account} / ${identity.model}',
+            if (identity.account.isNotEmpty)
+              '${identity.account} / ${identity.model}'
+            else
+              identity.model,
             if (effort.isNotEmpty) l10n.agentInfoEffortValue(effort),
           ].join('\n');
     return Column(

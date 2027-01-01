@@ -3,6 +3,7 @@ import 'dart:async';
 import '../support/test_app_lifecycle.dart';
 
 import 'package:anywork/src/presentation/providers/cost_ledger_provider.dart';
+import 'package:anywork/src/presentation/providers/account_domains.dart';
 import 'package:anywork/src/domain/models/cost_ledger.dart';
 import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
 import 'package:anywork/src/features/settings/settings_common.dart';
@@ -11,6 +12,7 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/settings/statistics/connectors/statistics_connector.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_view_model.dart';
+import 'package:anywork/src/features/settings/statistics/widgets/statistics_formatters.dart';
 import 'package:anywork/src/features/settings/statistics/widgets/statistics_history_widgets.dart';
 import 'package:anywork/src/features/settings/statistics/widgets/statistics_summary_widgets.dart';
 import 'package:anywork/src/features/settings/statistics/state/statistics_view_state.dart';
@@ -32,13 +34,14 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'costs is default, scopes 30 days and stops ledger demand when hidden',
+    'costs is default, scopes local today and stops ledger demand when hidden',
     (tester) async {
       final queries = <CostLedgerQuery>[];
       final repository = _FixtureStatisticsRepository(_snapshot());
       final container = ProviderContainer(
         overrides: [
           statisticsRepositoryProvider.overrideWithValue(repository),
+          accountDisplayNamesProvider.overrideWithValue(const {}),
           costLedgerProvider.overrideWith((ref, query) async {
             queries.add(query);
             return (
@@ -65,9 +68,10 @@ void main() {
       // Costs have their own ledger query; they do not lease the statistics
       // feed or its performance/history material.
       expect(repository.visibleDemands, 0);
+      expect(queries.single.endUtc, greaterThan(queries.single.startUtc!));
       expect(
         queries.single.endUtc! - queries.single.startUtc!,
-        const Duration(days: 7).inSeconds,
+        lessThanOrEqualTo(const Duration(days: 1).inSeconds),
       );
       expect(find.byKey(StudioDriverKeys.statisticsPageNumber), findsNothing);
       expect(
@@ -122,6 +126,7 @@ void main() {
           statisticsRepositoryProvider.overrideWithValue(
             _FixtureStatisticsRepository(_snapshot()),
           ),
+          accountDisplayNamesProvider.overrideWithValue(const {}),
           costLedgerProvider.overrideWith((ref, query) {
             final result = Completer<CostLedgerProjection>();
             requests.add(result);
@@ -270,8 +275,9 @@ void main() {
         tester
             .widgetList<SettingsMetric>(find.byType(SettingsMetric))
             .map((metric) => metric.value),
-        ['0', '0', '0', '—'],
+        ['0', '0', '0'],
       );
+      expect(find.text('—'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -294,7 +300,19 @@ void main() {
     expect(find.text('10'), findsOneWidget);
     expect(find.text('30'), findsOneWidget);
     expect(find.text('380'), findsOneWidget);
-    expect(find.text('Unknown'), findsNWidgets(3));
+    expect(find.text('Unknown'), findsNothing);
+    final calls = find.byType(StatisticsWideHistoryRow);
+    expect(calls, findsNWidgets(3));
+    for (var index = 0; index < 3; index++) {
+      expect(
+        find.descendant(
+          of: calls.at(index),
+          matching: find.text('AGY archive · synthetic'),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(find.text('synthetic-agy-archive'), findsNothing);
     final zeroCounterRow = find.byType(StatisticsWideHistoryRow).at(1);
     expect(
       find.descendant(of: zeroCounterRow, matching: find.text('0')),
@@ -311,6 +329,233 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'empty history columns disappear and reappear for explicit zero',
+    (tester) async {
+      final missing = StatisticsSample.fromJson({
+        ..._snapshot().history.first.toJson(),
+        'unit': null,
+        'usage': null,
+        'effort': null,
+        'accountDisplayName': 'account-a',
+        'completionTokens': null,
+        'ttftMillis': null,
+        'decodeMillis': null,
+        'totalResponseMillis': null,
+        'tokensPerSecond': null,
+      });
+      final zero = StatisticsSample.fromJson({
+        ...missing.toJson(),
+        'callId': 'call-zero',
+        'completionTokens': 0,
+        'ttftMillis': 0,
+      });
+      StatisticsSnapshot publication(int revision) => StatisticsSnapshot(
+        ownerEpoch: 'owner',
+        feedId: 'feed',
+        publicationRevision: revision,
+        summariesRevision: 1,
+        historyRevision: revision,
+        summaries: const [],
+        history: [missing, if (revision == 2) zero],
+        statisticsPending: false,
+        statisticsGap: false,
+        readFailed: false,
+      );
+      final repository = _FixtureStatisticsRepository(publication(1));
+      await _pumpStatistics(
+        tester,
+        repository,
+        logicalSize: const Size(1320, 1400),
+        section: StatisticsSection.history,
+      );
+      await tester.pumpAndSettle();
+      final header = find.byType(StatisticsWideHistoryHeader);
+      expect(header, findsOneWidget);
+      final l10n = AppLocalizations.of(tester.element(header));
+      for (final label in [
+        l10n.statisticsOutputTokens,
+        l10n.statisticsUnit,
+        l10n.statisticsReasoningEffort,
+        l10n.statisticsRequestedServiceTier,
+        l10n.statisticsSpeed,
+        l10n.statisticsTotalResponse,
+        l10n.statisticsDecode,
+        'TTFT',
+      ]) {
+        expect(
+          find.descendant(of: header, matching: find.text(label)),
+          findsNothing,
+        );
+      }
+      expect(find.textContaining('account-a'), findsNothing);
+      expect(find.text('0'), findsNothing);
+      repository.publish(publication(2));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.statisticsOutputTokens), findsOneWidget);
+      expect(find.text('TTFT'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
+      expect(find.text('0 ms'), findsOneWidget);
+      expect(
+        tester.getCenter(find.text('0')).dx,
+        closeTo(
+          tester.getCenter(find.text(l10n.statisticsOutputTokens)).dx,
+          50,
+        ),
+      );
+      final first = find.byKey(
+        StudioDriverKeys.statisticsHistoryCall(missing.callKey),
+      );
+      expect(first, findsOneWidget);
+      expect(
+        find.descendant(of: first, matching: find.text('0')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renaming an account refreshes selected filters without changing the calls',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1320, 1400);
+      addTearDown(tester.view.reset);
+      var names = const <String, String>{'account-a': 'Original'};
+      final snapshot = _snapshot();
+      final repository = _FixtureStatisticsRepository(snapshot);
+      final container = ProviderContainer(
+        overrides: [
+          statisticsRepositoryProvider.overrideWithValue(repository),
+          accountDisplayNamesProvider.overrideWith((ref) => names),
+        ],
+      );
+      addTearDown(container.dispose);
+      final subscription = container.listen(
+        statisticsViewModelProvider,
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      final vm = container.read(statisticsViewModelProvider.notifier);
+      vm.selectSection(StatisticsSection.history);
+      await tester.pumpWidget(_connectorHost(container));
+      await tester.pumpAndSettle();
+      final model = snapshot.summaries.single.filterKey;
+      vm.selectModel(model);
+      vm.selectObservations((
+        source: null,
+        evidence: null,
+        account: 'account-a',
+        agent: null,
+      ));
+      await tester.pumpAndSettle();
+      final selected = container
+          .read(statisticsViewModelProvider)
+          .filteredHistory;
+      expect(selected.map((call) => call.callId), ['call-1', 'call-2']);
+
+      void expectLabels(String expected) {
+        final fields = tester
+            .widgetList<EditableText>(
+              find.descendant(
+                of: find.byType(StatisticsHistoryHeader),
+                matching: find.byType(EditableText),
+              ),
+            )
+            .map((field) => field.controller.text);
+        expect(fields, containsAll([expected, '$expected · shared-model']));
+        final calls = find.byType(StatisticsWideHistoryRow);
+        expect(
+          find.descendant(of: calls, matching: find.text(expected)),
+          findsNWidgets(2),
+        );
+        final state = container.read(statisticsViewModelProvider);
+        expect(state.modelFilter, model);
+        expect(state.observationFilters.account, 'account-a');
+        expect(state.filteredHistory, same(selected));
+      }
+
+      expectLabels('Original');
+      names = const {'account-a': 'Renamed'};
+      container.invalidate(accountDisplayNamesProvider);
+      await tester.pumpAndSettle();
+      expectLabels('Renamed');
+      names = const {};
+      container.invalidate(accountDisplayNamesProvider);
+      await tester.pumpAndSettle();
+      expectLabels('Alpha');
+      expect(find.textContaining('account-a'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'history and summary labels follow renamed accounts and fallback after removal',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 1400);
+      addTearDown(tester.view.reset);
+      final names = ValueNotifier<Map<String, String>>({
+        'account-a': 'Current Account',
+        'synthetic-agy-archive': 'Current AGY Account',
+      });
+      addTearDown(names.dispose);
+      final summary = _snapshot().summaries.single;
+      final sample = statisticsUsageSnapshot().history.first;
+
+      Widget app() => MaterialApp(
+        locale: const Locale('en'),
+        theme: pureStudioTheme(),
+        localizationsDelegates: [
+          AppLocalizations.delegate,
+          ...GlobalMaterialLocalizations.delegates,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ValueListenableBuilder<Map<String, String>>(
+            valueListenable: names,
+            builder: (context, currentNames, _) => Column(
+              children: [
+                StatisticsSummarySection(
+                  compact: true,
+                  summaries: [summary],
+                  showEmptyState: false,
+                  accountNames: currentNames,
+                ),
+                StatisticsCompactHistoryCard(
+                  sample: sample,
+                  currentAccountName: currentNames[sample.accountId],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(app());
+      expect(find.text('Current Account'), findsOneWidget);
+      expect(find.text('Current AGY Account'), findsOneWidget);
+      expect(find.text('account-a'), findsNothing);
+      expect(find.text('synthetic-agy-archive'), findsNothing);
+
+      names.value = {
+        'account-a': 'Renamed Account',
+        'synthetic-agy-archive': 'Renamed AGY Account',
+      };
+      await tester.pump();
+      expect(find.text('Renamed Account'), findsOneWidget);
+      expect(find.text('Renamed AGY Account'), findsOneWidget);
+      expect(find.text('Current Account'), findsNothing);
+
+      names.value = const {};
+      await tester.pump();
+      expect(find.text('Alpha'), findsOneWidget);
+      expect(find.text('AGY archive · synthetic'), findsOneWidget);
+      expect(find.text('account-a'), findsNothing);
+      expect(find.text('synthetic-agy-archive'), findsNothing);
+    },
+  );
 
   for (final locale in [const Locale('en'), const Locale('zh')]) {
     for (final compact in [false, true]) {
@@ -337,13 +582,6 @@ void main() {
           );
           await tester.pumpAndSettle();
           final summary = find.byKey(StudioDriverKeys.statisticsSummary);
-          expect(
-            find.descendant(
-              of: summary,
-              matching: find.text(l10n.statisticsRequestedServiceTier),
-            ),
-            compact ? findsNothing : findsOneWidget,
-          );
           const tiers = [
             null,
             'standard',
@@ -367,14 +605,23 @@ void main() {
               'high',
               requestedServiceTier: tiers[index],
             );
-            expect(find.byKey(key), findsOneWidget);
-            expect(
-              find.descendant(
-                of: summary,
-                matching: find.textContaining(labels[index]),
-              ),
-              findsWidgets,
-            );
+            final row = find.descendant(of: summary, matching: find.byKey(key));
+            expect(row, findsOneWidget);
+            if (compact) {
+              expect(
+                find.descendant(of: row, matching: find.text('high')),
+                findsOneWidget,
+              );
+              expect(
+                find.descendant(of: row, matching: find.text(labels[index])),
+                findsOneWidget,
+              );
+            } else {
+              expect(
+                find.descendant(of: row, matching: find.text(labels[index])),
+                findsOneWidget,
+              );
+            }
           }
           if (!compact) {
             final table = tester.widget<DataTable>(find.byType(DataTable));
@@ -384,7 +631,12 @@ void main() {
             ); // One total plus seven independent combinations.
             // The total row keeps its own sample count in the rendered cell;
             // the breakdown rows below it never merge into that number.
-            expect(table.rows.first.cells, hasLength(8));
+            expect(
+              table.rows.every(
+                (row) => row.cells.length == table.columns.length,
+              ),
+              isTrue,
+            );
             expect(
               find.descendant(of: summary, matching: find.text('7')),
               findsOneWidget,
@@ -1081,7 +1333,9 @@ void main() {
       }
 
       await pump(null, MetricAvailability.missingOutput);
-      expect(find.text('Unknown'), findsOneWidget);
+      expect(find.text('Unknown'), findsNothing);
+      expect(find.text('Output tokens'), findsNothing);
+      expect(find.text('0'), findsNothing);
       expect(find.textContaining('Output usage unknown'), findsNothing);
       expect(
         find.byWidgetPredicate(
@@ -1103,6 +1357,7 @@ void main() {
 
       await pump(0, MetricAvailability.invalidUsage);
       expect(find.text('Unknown'), findsNothing);
+      expect(find.text('Output tokens'), findsOneWidget);
       expect(find.text('0'), findsOneWidget);
       // 诊断事实不从输出值反推，也不在历史行内联展示。
       expect(
@@ -1293,17 +1548,16 @@ void main() {
         );
         expect(action, findsOneWidget);
         if (wide) {
-          expect(tester.widget<TextButton>(action).onPressed, isNotNull);
+          final historyButton = tester.widget<IconButton>(action);
+          expect(historyButton.onPressed, isNotNull);
+          expect(historyButton.tooltip, 'Records');
           expect(
-            find.descendant(of: action, matching: find.text('Records')),
+            find.descendant(of: summaryLabel, matching: find.text('Alpha')),
             findsOneWidget,
           );
           expect(
-            find.descendant(
-              of: summaryLabel,
-              matching: find.text('Alpha · account-a'),
-            ),
-            findsOneWidget,
+            find.descendant(of: summaryLabel, matching: find.text('account-a')),
+            findsNothing,
           );
         } else {
           expect(
@@ -1705,6 +1959,88 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a newly visible TTFT column refreshes cached sibling rows', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1320, 1600);
+    addTearDown(tester.view.reset);
+    final base = _pagedSnapshot(
+      summaryCount: 3,
+      historyCount: 3,
+      includeTtft: false,
+    );
+    final repository = _FixtureStatisticsRepository(base);
+    await _pumpStatistics(tester, repository);
+    await tester.pumpAndSettle();
+
+    repository.publish(
+      _withChangedSummary(base, 'model-1', ttftSampleCount: 1),
+    );
+    await tester.pumpAndSettle();
+
+    final table = tester.widget<DataTable>(find.byType(DataTable).first);
+    expect(
+      table.rows.every((row) => row.cells.length == table.columns.length),
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final width in [900.0, 956.0, 1180.0]) {
+    for (final textScale in [1.0, 1.5]) {
+      testWidgets(
+        'performance layout fits ${width.toInt()}px at ${textScale}x text scale',
+        (tester) async {
+          final base = _pagedSnapshot(
+            summaryCount: 2,
+            historyCount: 2,
+            accountDisplayName: 'A long friendly account name · 用于检查缩放和列宽',
+          );
+          await _pumpStatistics(
+            tester,
+            _FixtureStatisticsRepository(base),
+            logicalSize: Size(width, 1400),
+            textScale: textScale,
+          );
+          await tester.pumpAndSettle();
+          // The settings page has a 28px gutter on either side.
+          final shouldBeCompact = width - 56 < 900 * textScale;
+          expect(
+            find.byType(DataTable),
+            shouldBeCompact ? findsNothing : findsOneWidget,
+          );
+          if (!shouldBeCompact) {
+            final table = tester.widget<DataTable>(
+              find.byType(DataTable).first,
+            );
+            expect(
+              table.rows.every(
+                (row) => row.cells.length == table.columns.length,
+              ),
+              isTrue,
+            );
+            final bounds = tester.getRect(find.byType(DataTable));
+            expect(bounds.width, lessThanOrEqualTo(width - 56));
+            final l10n = AppLocalizations.of(
+              tester.element(find.byType(DataTable)),
+            );
+            for (final title in [
+              l10n.statisticsSpeed,
+              l10n.statisticsAverageTtft,
+              l10n.statisticsAverageResponse,
+            ]) {
+              final rect = tester.getRect(find.text(title));
+              expect(rect.left, greaterThanOrEqualTo(bounds.left));
+              expect(rect.right, lessThanOrEqualTo(bounds.right));
+            }
+          }
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
   testWidgets('a publication keeps the expanded breakdown mounted', (
     tester,
   ) async {
@@ -1745,6 +2081,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         statisticsRepositoryProvider.overrideWithValue(repository),
+        accountDisplayNamesProvider.overrideWithValue(const {}),
         costLedgerProvider.overrideWith((ref, query) async {
           return (
             revision: BigInt.one,
@@ -1889,6 +2226,7 @@ void main() {
     (tester) async {
       final base = _snapshot().history.first;
       StatisticsSample row({
+        String? accountDisplayName,
         String? modelId,
         String? sentModel,
         String? reportedModel,
@@ -1908,7 +2246,7 @@ void main() {
         throughputAvailability: base.throughputAvailability,
         completedAt: base.completedAt,
         accountId: base.accountId,
-        accountDisplayName: base.accountDisplayName,
+        accountDisplayName: accountDisplayName ?? base.accountDisplayName,
         modelId: modelId,
         sentModel: sentModel,
         reportedModel: reportedModel,
@@ -1955,6 +2293,12 @@ void main() {
         findsOneWidget,
       );
       expect(find.text(l10n.statisticsModelMismatchBadge), findsNothing);
+      final identityTooltip = tester.widget<Tooltip>(
+        find.byType(Tooltip).first,
+      );
+      expect(identityTooltip.message, contains('configured-model'));
+      expect(identityTooltip.message, isNot(contains(base.accountId)));
+      expect(identityTooltip.message, isNot(contains('Unavailable')));
 
       // 无发送证据 + 报告与配置相同：不展示上游行，也无误报徽标。
       await pump(
@@ -2003,6 +2347,543 @@ void main() {
       );
       expect(find.text(l10n.statisticsModelMismatchBadge), findsOneWidget);
       expect(tester.takeException(), isNull);
+
+      // A legacy sample without account or model facts has no invented
+      // "not collected" values, ID fallback, or empty accessible tooltip.
+      await pump(
+        row(
+          accountDisplayName: base.accountId,
+          modelId: null,
+          sentModel: null,
+          reportedModel: null,
+        ),
+      );
+      context = tester.element(find.byType(StatisticsWideHistoryRow));
+      l10n = AppLocalizations.of(context);
+      expect(find.text('Not collected'), findsNothing);
+      expect(find.text('Unavailable'), findsNothing);
+      expect(find.text(base.accountId), findsNothing);
+      expect(find.byType(Tooltip), findsNothing);
+
+      await pump(
+        row(
+          modelId: 'configured-model',
+          state: StatisticsModelMatchState.unreported,
+        ),
+      );
+      context = tester.element(find.byType(StatisticsWideHistoryRow));
+      l10n = AppLocalizations.of(context);
+      expect(find.text(l10n.statisticsModelUnreported), findsOneWidget);
+      expect(find.text('Unavailable'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'wide performance table aligns numeric columns, indents breakdowns, fixes record axis, and trims full TTFT suffix',
+    (tester) async {
+      final base = _snapshot();
+      final shortRow = base.summaries.single;
+      final fullCoverage = StatisticsSummary(
+        accountId: 'account-a',
+        accountDisplayName: 'Alpha',
+        modelId: 'gpt-4.1-mini-with-a-very-long-model-identifier',
+        sampleCount: 46,
+        completionTokens: 12000,
+        totalTtftMillis: 46000,
+        ttftSampleCount: 46,
+        totalResponseMillis: 184000,
+        tokensPerSecond: 92,
+        averageTtftMillis: 1000,
+        averageResponseMillis: 4000,
+        effortBreakdowns: const [],
+      );
+      final partialCoverage = StatisticsSummary(
+        accountId: 'account-b',
+        accountDisplayName: 'Beta',
+        modelId: 'm-short',
+        sampleCount: 10,
+        completionTokens: 4000,
+        totalTtftMillis: 4800,
+        ttftSampleCount: 4,
+        totalResponseMillis: 25000,
+        tokensPerSecond: 64,
+        averageTtftMillis: 1200,
+        averageResponseMillis: 2500,
+        effortBreakdowns: shortRow.effortBreakdowns,
+      );
+      final snapshot = StatisticsSnapshot(
+        ownerEpoch: base.ownerEpoch,
+        feedId: base.feedId,
+        publicationRevision: base.publicationRevision,
+        summariesRevision: base.summariesRevision,
+        historyRevision: base.historyRevision,
+        summaries: [fullCoverage, partialCoverage],
+        history: base.history,
+        statisticsPending: false,
+        statisticsGap: false,
+        readFailed: false,
+      );
+      await _pumpStatistics(
+        tester,
+        _FixtureStatisticsRepository(snapshot),
+        logicalSize: const Size(1320, 1400),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(tester.element(find.byType(DataTable)));
+      final speedLeft = tester.getTopLeft(find.text(l10n.statisticsSpeed)).dx;
+      final ttftLeft = tester
+          .getTopLeft(find.text(l10n.statisticsAverageTtft))
+          .dx;
+      final responseLeft = tester
+          .getTopLeft(find.text(l10n.statisticsAverageResponse))
+          .dx;
+      final outputLeft = tester
+          .getTopLeft(find.text(l10n.statisticsOutputTokens))
+          .dx;
+      final samplesLeft = tester
+          .getTopLeft(find.text(l10n.statisticsSamples))
+          .dx;
+      expect(speedLeft, lessThan(ttftLeft));
+      expect(ttftLeft, lessThan(responseLeft));
+      expect(responseLeft, lessThan(outputLeft));
+      expect(outputLeft, lessThan(samplesLeft));
+
+      // Full coverage omits redundant "46 first-content samples"; partial keeps it.
+      expect(find.text(l10n.statisticsTtftSampleCount(46)), findsNothing);
+      expect(find.text(l10n.statisticsTtftSampleCount(4)), findsOneWidget);
+
+      // Records icon column stays fixed regardless of model name length.
+      final longRecords = tester.getRect(
+        find.byKey(
+          ValueKey('statistics-summary-history:${fullCoverage.filterKey}'),
+        ),
+      );
+      final shortRecords = tester.getRect(
+        find.byKey(
+          ValueKey('statistics-summary-history:${partialCoverage.filterKey}'),
+        ),
+      );
+      expect(longRecords.right, closeTo(shortRecords.right, 0.5));
+
+      // Model names share the same vertical axis with or without expand arrow.
+      final longModelLeft = tester
+          .getTopLeft(find.text(fullCoverage.modelId))
+          .dx;
+      final shortModelLeft = tester
+          .getTopLeft(find.text(partialCoverage.modelId))
+          .dx;
+      expect(longModelLeft, closeTo(shortModelLeft, 0.5));
+
+      // Expand child row and verify >= 16px indentation right of model name.
+      await tester.tap(
+        find.byKey(
+          ValueKey('statistics-summary-expand:${partialCoverage.filterKey}'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final childRow = find.byKey(
+        StudioDriverKeys.statisticsSummaryEffortRow(
+          partialCoverage.accountId,
+          partialCoverage.modelId,
+          'high',
+        ),
+      );
+      final childLabelLeft = tester
+          .getTopLeft(
+            find.descendant(of: childRow, matching: find.text('high')),
+          )
+          .dx;
+      expect(childLabelLeft - shortModelLeft, greaterThanOrEqualTo(16));
+
+      // Numeric cells align right edges with their headers.
+      final speedHeaderRight = tester
+          .getTopRight(find.text(l10n.statisticsSpeed))
+          .dx;
+      final speedCellRight = tester
+          .getTopRight(find.text('92 t/s', findRichText: true))
+          .dx;
+      expect(speedCellRight, closeTo(speedHeaderRight, 1.0));
+
+      // First column header reads "Model / Account" and aligns with model names.
+      final modelHeaderFinder = find.text(l10n.statisticsModel);
+      expect(modelHeaderFinder, findsOneWidget);
+      expect(
+        tester.getTopLeft(modelHeaderFinder).dx,
+        closeTo(longModelLeft, 0.5),
+      );
+      final modelText = tester.widget<Text>(find.text(fullCoverage.modelId));
+      expect(modelText.style?.fontSize, greaterThanOrEqualTo(15));
+      final accountText = tester.widget<Text>(find.text('Alpha'));
+      expect(accountText.style?.fontSize, greaterThanOrEqualTo(12));
+
+      // Level-1 selected tab uses solid primary/onPrimary contrast.
+      final theme = Theme.of(
+        tester.element(find.byType(SegmentedButton<StatisticsSection>)),
+      );
+      final segButton = tester.widget<SegmentedButton<StatisticsSection>>(
+        find.byType(SegmentedButton<StatisticsSection>),
+      );
+      expect(
+        segButton.style?.backgroundColor?.resolve({WidgetState.selected}),
+        theme.colorScheme.primary,
+      );
+      expect(
+        segButton.style?.foregroundColor?.resolve({WidgetState.selected}),
+        theme.colorScheme.onPrimary,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'compact 420px performance and history cards place model above account and pair primary readings',
+    (tester) async {
+      final base = _snapshot();
+      final summary = base.summaries.single;
+      await _pumpStatistics(
+        tester,
+        _FixtureStatisticsRepository(base),
+        logicalSize: const Size(420, 1000),
+      );
+      await tester.pumpAndSettle();
+
+      final rowKey = StudioDriverKeys.statisticsSummaryRow(
+        summary.accountId,
+        summary.modelId,
+      );
+      final card = find.byKey(rowKey);
+      final modelTop = tester
+          .getTopLeft(
+            find.descendant(of: card, matching: find.text(summary.modelId)),
+          )
+          .dy;
+      final accountTop = tester
+          .getTopLeft(find.descendant(of: card, matching: find.text('Alpha')))
+          .dy;
+      expect(modelTop, lessThan(accountTop));
+
+      final l10n = AppLocalizations.of(tester.element(card));
+      final speedTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: card,
+              matching: find.text(l10n.statisticsSpeed),
+            ),
+          )
+          .dy;
+      final responseTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: card,
+              matching: find.text(l10n.statisticsAverageResponse),
+            ),
+          )
+          .dy;
+      expect(speedTop, closeTo(responseTop, 0.5));
+      // Even when the English throughput label wraps to multiple lines, both
+      // primary value tops and secondary value tops stay horizontally aligned.
+      final speedValueTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: card,
+              matching: find.text('100 t/s', findRichText: true),
+            ),
+          )
+          .dy;
+      final responseValueTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: card,
+              matching: find.text('1.3 s', findRichText: true),
+            ),
+          )
+          .dy;
+      expect(speedValueTop, closeTo(responseValueTop, 0.5));
+      final ttftValueTop = tester
+          .getTopLeft(find.descendant(of: card, matching: find.text('300 ms')))
+          .dy;
+      final outputValueTop = tester
+          .getTopLeft(find.descendant(of: card, matching: find.text('200')))
+          .dy;
+      final samplesValueTop = tester
+          .getTopLeft(find.descendant(of: card, matching: find.text('2')))
+          .dy;
+      expect(ttftValueTop, closeTo(outputValueTop, 0.5));
+      expect(outputValueTop, closeTo(samplesValueTop, 0.5));
+
+      final recordsRect = tester.getRect(
+        find.byKey(
+          ValueKey(
+            'statistics-summary-history-${summary.accountId}-${summary.modelId}',
+          ),
+        ),
+      );
+      final cardRect = tester.getRect(card);
+      expect(recordsRect.center.dx, greaterThan(cardRect.center.dx));
+
+      // Expanding the compact breakdown shows all three aligned column headers.
+      await tester.tap(
+        find.byKey(ValueKey('statistics-summary-expand:${summary.filterKey}')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.text(l10n.statisticsBreakdownEffortTier),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.text(l10n.statisticsBreakdownThroughput),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card, matching: find.text(l10n.statisticsSamples)),
+        findsAtLeastNWidgets(2),
+      );
+
+      await _selectStatisticsSection(tester, StatisticsSection.history);
+      final historyCard = find.byType(StatisticsCompactHistoryCard).first;
+      final hModelTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: historyCard,
+              matching: find.text(summary.modelId),
+            ),
+          )
+          .dy;
+      final hAccountTop = tester
+          .getTopLeft(
+            find.descendant(of: historyCard, matching: find.text('Alpha')),
+          )
+          .dy;
+      expect(hModelTop, lessThan(hAccountTop));
+
+      final hSpeedTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: historyCard,
+              matching: find.text(l10n.statisticsSpeed),
+            ),
+          )
+          .dy;
+      final hResponseTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: historyCard,
+              matching: find.text(l10n.statisticsTotalResponse),
+            ),
+          )
+          .dy;
+      expect(hSpeedTop, closeTo(hResponseTop, 0.5));
+      final hSpeedValueTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: historyCard,
+              matching: find.text('100 t/s', findRichText: true),
+            ),
+          )
+          .dy;
+      final hResponseValueTop = tester
+          .getTopLeft(
+            find.descendant(
+              of: historyCard,
+              matching: find.text('1.3 s', findRichText: true),
+            ),
+          )
+          .dy;
+      expect(hSpeedValueTop, closeTo(hResponseValueTop, 0.5));
+      final hTtftValueTop = tester
+          .getTopLeft(
+            find.descendant(of: historyCard, matching: find.text('300 ms')),
+          )
+          .dy;
+      final hDecodeValueTop = tester
+          .getTopLeft(
+            find.descendant(of: historyCard, matching: find.text('1.0 s')),
+          )
+          .dy;
+      final hOutputValueTop = tester
+          .getTopLeft(
+            find.descendant(of: historyCard, matching: find.text('100')),
+          )
+          .dy;
+      expect(hTtftValueTop, closeTo(hDecodeValueTop, 0.5));
+      expect(hDecodeValueTop, closeTo(hOutputValueTop, 0.5));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'default SettingsMetric allows wrapping and does not split arbitrary values',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: pureStudioTheme(),
+          home: const Scaffold(
+            body: SizedBox(
+              width: 120,
+              child: SettingsMetric(
+                'A long metric label that should wrap naturally',
+                'Custom note value',
+              ),
+            ),
+          ),
+        ),
+      );
+      final labelText = tester.widget<Text>(
+        find.text('A long metric label that should wrap naturally'),
+      );
+      final valueText = tester.widget<Text>(find.text('Custom note value'));
+      expect(labelText.maxLines, isNull);
+      expect(labelText.overflow, isNull);
+      expect(valueText.maxLines, isNull);
+      expect(valueText.overflow, isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'intermediate width at 1.5x text scale handles zero, missing TTFT, long names, and mismatch safely',
+    (tester) async {
+      final base = _snapshot();
+      final zeroSummary = StatisticsSummary(
+        accountId: 'account-z',
+        accountDisplayName: 'Zero account with a long descriptive label',
+        modelId: 'very-long-zero-sample-model-identifier-for-wrap-check',
+        sampleCount: 0,
+        completionTokens: 0,
+        totalTtftMillis: 0,
+        ttftSampleCount: 0,
+        totalResponseMillis: 0,
+        tokensPerSecond: 0,
+        averageTtftMillis: null,
+        averageResponseMillis: 0,
+        effortBreakdowns: const [],
+      );
+      final missingTtft = StatisticsSummary(
+        accountId: 'account-m',
+        accountDisplayName: 'Missing TTFT',
+        modelId: 'missing-ttft-model',
+        sampleCount: 3,
+        completionTokens: 900,
+        totalTtftMillis: 0,
+        ttftSampleCount: 0,
+        totalResponseMillis: 3000,
+        tokensPerSecond: 45,
+        averageTtftMillis: null,
+        averageResponseMillis: 1000,
+        effortBreakdowns: const [],
+      );
+      final snapshot = StatisticsSnapshot(
+        ownerEpoch: base.ownerEpoch,
+        feedId: base.feedId,
+        publicationRevision: base.publicationRevision,
+        summariesRevision: base.summariesRevision,
+        historyRevision: base.historyRevision,
+        summaries: [zeroSummary, missingTtft],
+        history: base.history,
+        statisticsPending: false,
+        statisticsGap: false,
+        readFailed: false,
+      );
+      await _pumpStatistics(
+        tester,
+        _FixtureStatisticsRepository(snapshot),
+        logicalSize: const Size(760, 1200),
+        textScale: 1.5,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(zeroSummary.modelId), findsOneWidget);
+      expect(find.text(missingTtft.modelId), findsOneWidget);
+      expect(find.text('0'), findsAtLeastNWidgets(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'expanded wide table child row fill follows light/dark theme switches',
+    (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1180, 900);
+      addTearDown(tester.view.reset);
+
+      final summary = _snapshot().summaries.single;
+      final summaries = [summary];
+      final lightTheme = pureStudioTheme();
+      final darkTheme = ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: lightTheme.colorScheme.primary,
+          brightness: Brightness.dark,
+        ),
+      );
+
+      Widget host(ThemeData theme) => MaterialApp(
+        locale: const Locale('en'),
+        theme: theme,
+        localizationsDelegates: [
+          AppLocalizations.delegate,
+          ...GlobalMaterialLocalizations.delegates,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: StatisticsSummarySection(
+            compact: false,
+            summaries: summaries,
+            showEmptyState: false,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(host(lightTheme));
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(ValueKey('statistics-summary-expand:${summary.filterKey}')),
+      );
+      await tester.pumpAndSettle();
+
+      final childKey = StudioDriverKeys.statisticsSummaryEffortRow(
+        summary.accountId,
+        summary.modelId,
+        'high',
+      );
+      expect(find.byKey(childKey), findsOneWidget);
+      final lightFill = tester
+          .widget<DataTable>(find.byType(DataTable))
+          .rows[1]
+          .color
+          ?.resolve(const {});
+      expect(lightFill, statisticsSubtleSurface(lightTheme.colorScheme));
+
+      // Keep same summary identity, expansion state, and window width while toggling theme.
+      await tester.pumpWidget(host(darkTheme));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(childKey), findsOneWidget);
+      final darkFill = tester
+          .widget<DataTable>(find.byType(DataTable))
+          .rows[1]
+          .color
+          ?.resolve(const {});
+      expect(darkFill, statisticsSubtleSurface(darkTheme.colorScheme));
+      expect(darkFill, isNot(equals(lightFill)));
+
+      await tester.pumpWidget(host(lightTheme));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(childKey), findsOneWidget);
+      final restoredFill = tester
+          .widget<DataTable>(find.byType(DataTable))
+          .rows[1]
+          .color
+          ?.resolve(const {});
+      expect(restoredFill, statisticsSubtleSurface(lightTheme.colorScheme));
+      expect(tester.takeException(), isNull);
     },
   );
 }
@@ -2031,8 +2912,9 @@ StatisticsSnapshot _withChangedRow(StatisticsSnapshot base, int index) {
 /// One delivery that changes exactly one aggregate and keeps the other objects.
 StatisticsSnapshot _withChangedSummary(
   StatisticsSnapshot base,
-  String modelId,
-) {
+  String modelId, {
+  int? ttftSampleCount,
+}) {
   return StatisticsSnapshot(
     ownerEpoch: base.ownerEpoch,
     feedId: base.feedId,
@@ -2048,11 +2930,15 @@ StatisticsSnapshot _withChangedSummary(
             modelId: summary.modelId,
             sampleCount: summary.sampleCount + 5,
             completionTokens: summary.completionTokens,
-            totalTtftMillis: summary.totalTtftMillis,
-            ttftSampleCount: summary.ttftSampleCount,
+            totalTtftMillis: ttftSampleCount == null
+                ? summary.totalTtftMillis
+                : 300,
+            ttftSampleCount: ttftSampleCount ?? summary.ttftSampleCount,
             totalResponseMillis: summary.totalResponseMillis,
             tokensPerSecond: summary.tokensPerSecond,
-            averageTtftMillis: summary.averageTtftMillis,
+            averageTtftMillis: ttftSampleCount == null
+                ? summary.averageTtftMillis
+                : 300,
             averageResponseMillis: summary.averageResponseMillis,
             effortBreakdowns: summary.effortBreakdowns,
           )
@@ -2091,6 +2977,8 @@ Future<void> _selectStatisticsSection(
 StatisticsSnapshot _pagedSnapshot({
   required int summaryCount,
   required int historyCount,
+  bool includeTtft = true,
+  String? accountDisplayName,
 }) {
   final base = _snapshot();
   final baseSummary = base.summaries.single;
@@ -2104,15 +2992,16 @@ StatisticsSnapshot _pagedSnapshot({
       for (var index = 0; index < summaryCount; index++)
         StatisticsSummary(
           accountId: baseSummary.accountId,
-          accountDisplayName: baseSummary.accountDisplayName,
+          accountDisplayName:
+              accountDisplayName ?? baseSummary.accountDisplayName,
           modelId: 'model-$index',
           sampleCount: baseSummary.sampleCount,
           completionTokens: baseSummary.completionTokens,
-          totalTtftMillis: baseSummary.totalTtftMillis,
-          ttftSampleCount: baseSummary.ttftSampleCount,
+          totalTtftMillis: includeTtft ? baseSummary.totalTtftMillis : 0,
+          ttftSampleCount: includeTtft ? baseSummary.ttftSampleCount : 0,
           totalResponseMillis: baseSummary.totalResponseMillis,
           tokensPerSecond: baseSummary.tokensPerSecond,
-          averageTtftMillis: baseSummary.averageTtftMillis,
+          averageTtftMillis: includeTtft ? baseSummary.averageTtftMillis : null,
           averageResponseMillis: baseSummary.averageResponseMillis,
           effortBreakdowns: baseSummary.effortBreakdowns,
         ),
@@ -2269,6 +3158,7 @@ Future<void> _pumpStatistics(
   Size? logicalSize,
   Locale locale = const Locale('en'),
   StatisticsSection section = StatisticsSection.summaries,
+  double textScale = 1.0,
 }) async {
   if (logicalSize != null) {
     tester.view.devicePixelRatio = 1.0;
@@ -2276,7 +3166,10 @@ Future<void> _pumpStatistics(
     addTearDown(tester.view.reset);
   }
   final container = ProviderContainer(
-    overrides: [statisticsRepositoryProvider.overrideWithValue(repository)],
+    overrides: [
+      statisticsRepositoryProvider.overrideWithValue(repository),
+      accountDisplayNamesProvider.overrideWithValue(const {}),
+    ],
   );
   addTearDown(container.dispose);
   final subscription = container.listen(statisticsViewModelProvider, (_, _) {});
@@ -2294,7 +3187,13 @@ Future<void> _pumpStatistics(
           ...GlobalMaterialLocalizations.delegates,
         ],
         supportedLocales: AppLocalizations.supportedLocales,
-        home: const Scaffold(body: StatisticsConnector(visible: true)),
+        home: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: const Scaffold(body: StatisticsConnector(visible: true)),
+          ),
+        ),
       ),
     ),
   );

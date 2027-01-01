@@ -109,10 +109,7 @@ class AccountGeminiConnectionPanel extends StatelessWidget {
         DecoratedBox(
           decoration: BoxDecoration(
             color: colors.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: colors.outlineVariant.withValues(alpha: 0.72),
-            ),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -253,7 +250,6 @@ class _GeminiCapabilityBadge extends StatelessWidget {
       decoration: BoxDecoration(
         color: colors.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: colors.outlineVariant.withValues(alpha: 0.6)),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),

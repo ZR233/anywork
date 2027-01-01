@@ -1,4 +1,5 @@
 import 'package:anywork/src/features/settings/accounts/widgets/account_editor_fields.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/account_editor_grid.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -55,6 +56,35 @@ void main() {
     expect(tester.getTopLeft(save).dy, lessThan(420));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'account editor grid spans single and odd trailing fields full width',
+    (tester) async {
+      _setWindow(tester, 960, 480);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 800,
+              child: Column(
+                children: const [
+                  AccountEditorGrid(fields: [Text('Solo')]),
+                  AccountEditorGrid(
+                    fields: [Text('First'), Text('Second'), Text('Third')],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.getSize(find.text('Solo')).width, closeTo(800, 0.5));
+      expect(tester.getSize(find.text('First')).width, closeTo(392, 0.5));
+      expect(tester.getSize(find.text('Second')).width, closeTo(392, 0.5));
+      expect(tester.getSize(find.text('Third')).width, closeTo(800, 0.5));
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 void _setWindow(WidgetTester tester, double width, double height) {

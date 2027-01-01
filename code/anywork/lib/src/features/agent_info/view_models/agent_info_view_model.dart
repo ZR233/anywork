@@ -3,6 +3,7 @@ import 'package:anywork_client/conversation.dart' show ThreadSessionState;
 import 'package:anywork_client/models.dart';
 
 import '../../../l10n/app_localizations.dart';
+import '../../../shared/account_display_label.dart';
 import '../models/agent_info_view_data.dart';
 
 Object nativeAgentInfoMetadata(ThreadSessionState state) {
@@ -65,8 +66,9 @@ AcpAgentInfoMetadata acpAgentInfoMetadata(
 
 NativeAgentInfoViewData nativeAgentInfoViewData(
   NativeAgentInfoSnapshot snapshot,
-  AppLocalizations l10n,
-) {
+  AppLocalizations l10n, {
+  String? currentAccountName,
+}) {
   final route = snapshot.modelRoute;
   final runtime = snapshot.latestRuntimeModel;
   final workspace = snapshot.workspace;
@@ -98,7 +100,10 @@ NativeAgentInfoViewData nativeAgentInfoViewData(
     threadId: snapshot.threadId,
     parentThreadId: snapshot.parentThreadId,
     snapshotAt: _snapshotTime(snapshot.snapshotAt),
-    account: route?.accountId,
+    account: accountDisplayLabel(
+      accountId: route?.accountId ?? '',
+      currentName: currentAccountName,
+    ),
     agentSource: snapshot.agent?.source,
     agentScope: snapshot.agent?.scope,
     agentRevision: snapshot.agent?.revision,
@@ -156,8 +161,9 @@ AgentPromptBlockViewData _promptBlock(PromptSourceBlock block) =>
 
 AcpAgentInfoViewData acpAgentInfoViewData(
   AcpAgentInfoSnapshot snapshot,
-  AppLocalizations l10n,
-) {
+  AppLocalizations l10n, {
+  String? currentAccountName,
+}) {
   final instructions = snapshot.hostInstructions;
   final hostState = snapshot.latestTurnHostState;
   final workspace = snapshot.workspace;
@@ -168,8 +174,12 @@ AcpAgentInfoViewData acpAgentInfoViewData(
     name:
         server?.title ??
         server?.name ??
-        snapshot.accountDisplayName ??
-        snapshot.accountId,
+        accountDisplayLabel(
+          accountId: snapshot.accountId,
+          currentName: currentAccountName,
+          historicalName: snapshot.accountDisplayName,
+        ) ??
+        snapshot.role,
     role: snapshot.role,
     isChild: snapshot.isChild,
     status: switch (snapshot.connectionStatus) {
@@ -199,7 +209,11 @@ AcpAgentInfoViewData acpAgentInfoViewData(
     threadId: snapshot.threadId,
     parentThreadId: snapshot.parentThreadId,
     snapshotAt: _snapshotTime(snapshot.snapshotAt),
-    account: snapshot.accountDisplayName ?? snapshot.accountId,
+    account: accountDisplayLabel(
+      accountId: snapshot.accountId,
+      currentName: currentAccountName,
+      historicalName: snapshot.accountDisplayName,
+    ),
     accountId: snapshot.accountId,
     agentId: snapshot.agentId,
     serviceKind: snapshot.serviceKind,

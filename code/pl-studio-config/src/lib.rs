@@ -8,6 +8,7 @@
 // 迁移后的实现仍以 crate 名引用本 crate 的模块，保持单一路径。
 extern crate self as pl_studio_config;
 
+mod account_names;
 pub mod acp;
 pub mod acp_resource;
 pub mod agent_profile;

@@ -3672,6 +3672,163 @@ void main() {
       (null, BillingKind.unknown),
     );
   });
+  test('template names choose the lowest free suffix and duplicate names block saves across account kinds', () async {
+    final h = AccountsVmHarness();
+    addTearDown(h.dispose);
+    final source = h.accounts.state.value;
+    final accounts = [
+      ...source.accounts,
+      vmSummary(
+        const NativeAccountIdentity('existing-native'),
+        name: 'Native brand',
+      ),
+      vmSummary(
+        const AcpAccountIdentity('existing-acp'),
+        name: 'Native brand2',
+        acpEnabled: false,
+      ),
+      vmSummary(
+        const NativeAccountIdentity('existing-native-4'),
+        name: 'Native brand4',
+      ),
+    ];
+    void publishAccounts(List<AccountSummary> values) =>
+        h.accounts.state.publish(
+          AccountsState(
+            stamp: source.stamp,
+            accounts: values,
+            templates: source.templates,
+            stale: source.stale,
+          ),
+        );
+    publishAccounts(accounts);
+    final session = await h.session(
+      const AccountEditorEntryKey.creating(routeEntryId: 'names'),
+    );
+    final key = session.currentEditor!;
+    final owner = await h.editor(key);
+    owner.setStrings(
+      const AccountStrings({'accountNameDuplicate': '此账号名称已被使用'}),
+    );
+    expect(h.editorState(key).native!.name.raw, 'Native brand3');
+    expect(h.editorState(key).dirty, isFalse);
+    expect(h.editorState(key).canSave, isTrue);
+
+    owner.changeField(NativeAccountField.name, ' Native brand2 ');
+    expect(h.editorState(key).native!.name.error, '此账号名称已被使用');
+    expect(h.editorState(key).canSave, isFalse);
+    expect(await owner.save(), isFalse);
+    expect(h.accounts.creates, isEmpty);
+    owner.changeField(NativeAccountField.name, 'native brand2');
+    expect(h.editorState(key).native!.name.error, isNull);
+    expect(h.editorState(key).canSave, isTrue);
+
+    publishAccounts([
+      ...accounts,
+      vmSummary(
+        const AcpAccountIdentity('new-conflict'),
+        name: 'native brand2',
+      ),
+    ]);
+    expect(h.editorState(key).native!.name.error, '此账号名称已被使用');
+    expect(h.editorState(key).canSave, isFalse);
+  });
+  test(
+    'switching to ACP proposes a free name and blocks a duplicate save',
+    () async {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      final source = h.accounts.state.value;
+      h.accounts.state.publish(
+        AccountsState(
+          stamp: source.stamp,
+          templates: source.templates,
+          accounts: [
+            ...source.accounts,
+            vmSummary(
+              const NativeAccountIdentity('other-service'),
+              name: 'agy',
+            ),
+          ],
+        ),
+      );
+      final session = await h.session(
+        const AccountEditorEntryKey.creating(routeEntryId: 'switch-to-acp'),
+      );
+      final initial = session.currentEditor!;
+      final key = session.replaceTemplate(
+        source: initial,
+        template: const AccountTemplateKey(
+          kind: AccountKind.acp,
+          id: 'command',
+        ),
+        token: session.beginTemplateReplacement(initial)!,
+      )!;
+      final owner = await h.editor(key);
+      owner.setStrings(
+        const AccountStrings({'accountNameDuplicate': '此账号名称已被使用'}),
+      );
+      expect(h.editorState(key).acp!.name.raw, 'agy2');
+      owner.changeAcpCommand('agy');
+      expect(h.editorState(key).canSave, isTrue);
+      owner.changeName(' agy ');
+      expect(h.editorState(key).acp!.name.error, '此账号名称已被使用');
+      expect(h.editorState(key).canSave, isFalse);
+      expect(await owner.save(), isFalse);
+      expect(h.acp.saves, isEmpty);
+    },
+  );
+  test(
+    'editing excludes only the same account identity when validating names',
+    () async {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      h.accounts.put(vmNative(name: 'Owned name'));
+      final source = h.accounts.state.value;
+      h.accounts.state.publish(
+        AccountsState(
+          stamp: source.stamp,
+          templates: source.templates,
+          accounts: [
+            vmSummary(
+              const NativeAccountIdentity('native'),
+              name: 'Owned name',
+            ),
+          ],
+        ),
+      );
+      final owner = await h.editor(editKey('same-identity'));
+      owner.setStrings(
+        const AccountStrings({'accountNameDuplicate': '此账号名称已被使用'}),
+      );
+      expect(
+        h.editorState(editKey('same-identity')).native!.name.error,
+        isNull,
+      );
+
+      h.accounts.state.publish(
+        AccountsState(
+          stamp: source.stamp,
+          templates: source.templates,
+          accounts: [
+            vmSummary(
+              const NativeAccountIdentity('native'),
+              name: 'Owned name',
+            ),
+            vmSummary(
+              const AcpAccountIdentity('native'),
+              name: 'Owned name',
+              acpEnabled: false,
+            ),
+          ],
+        ),
+      );
+      expect(
+        h.editorState(editKey('same-identity')).native!.name.error,
+        '此账号名称已被使用',
+      );
+    },
+  );
   test('creating Native with default waits for durable creation and retries only the remaining default or field diff', () async {
     final board = MutationBoard(clientId: 'create-default');
     final h = AccountsVmHarness(

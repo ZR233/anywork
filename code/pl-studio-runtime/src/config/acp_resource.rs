@@ -220,7 +220,7 @@ mod tests {
         let minimal = "schema_version=1\nid='user.one-2_3'\ncommand='agent'";
         let decoded = AcpServiceDefinition::decode(minimal, "user.one-2_3").unwrap();
         assert!(decoded.enabled);
-        assert_eq!(decoded.display_name, decoded.id);
+        assert_eq!(decoded.display_name, "ACP");
         for extra in [
             "cwd='/secret'",
             "provider='vendor'",

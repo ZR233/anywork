@@ -6,6 +6,7 @@ import 'package:anywork/src/features/settings/statistics/view_models/statistics_
 import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/presentation/providers/cost_ledger_provider.dart';
+import 'package:anywork/src/presentation/providers/account_domains.dart';
 import 'package:anywork/src/shared/billing/cost_overview.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/models.dart';
@@ -42,14 +43,24 @@ CostLedgerProjection _projection(List<CostLedgerGroup> groups) => (
   groups: groups,
 );
 
-Widget _host(Widget panel, {Locale locale = const Locale('en')}) => MaterialApp(
+Widget _host(
+  Widget panel, {
+  Locale locale = const Locale('en'),
+  double textScale = 1.0,
+}) => MaterialApp(
   locale: locale,
   supportedLocales: AppLocalizations.supportedLocales,
   localizationsDelegates: [
     AppLocalizations.delegate,
     ...GlobalMaterialLocalizations.delegates,
   ],
-  home: Scaffold(body: SingleChildScrollView(child: panel)),
+  home: Builder(
+    builder: (context) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(textScale)),
+      child: Scaffold(body: SingleChildScrollView(child: panel)),
+    ),
+  ),
 );
 
 CostStatisticsPanel _panel(
@@ -93,6 +104,7 @@ ProviderContainer _ledgerContainer(
     retry: (_, _) => null,
     overrides: [
       statisticsRepositoryProvider.overrideWithValue(repository),
+      accountDisplayNamesProvider.overrideWithValue(const {}),
       costLedgerProvider.overrideWith((ref, query) => read(query)),
     ],
   );
@@ -119,7 +131,10 @@ Future<void> _showConnector(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  // The connector can keep a loading shimmer alive while a query is pending;
+  // advance the fixture without waiting for every animation to settle.
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 void main() {
@@ -219,13 +234,18 @@ void main() {
       expect(queries.single, (
         sessionId: null,
         groupBy: UsageCostGroupBy.model,
-        startUtc: _epochSeconds(now) - 604800,
-        endUtc: _epochSeconds(now),
+        startUtc: _epochSeconds(DateTime(2026, 3, 7)),
+        endUtc: _epochSeconds(DateTime(2026, 3, 8)),
       ));
       final today = _periodLabel('Today');
-      if (trigger != 'period change') {
+      if (trigger == 'period change') {
+        await tester.tap(_periodLabel('Last 7 days'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+      } else {
         await tester.tap(today);
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
         expect(queries.last.startUtc, _epochSeconds(DateTime(2026, 3, 7)));
         expect(queries.last.endUtc, _epochSeconds(DateTime(2026, 3, 8)));
       }
@@ -253,7 +273,8 @@ void main() {
           expect(find.byKey(_periodKey), findsNothing);
           await show();
       }
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       final expectedQuery = (
         sessionId: null,
         groupBy: UsageCostGroupBy.model,
@@ -288,6 +309,9 @@ void main() {
       return _projection([]);
     });
     await _showConnector(tester, container, now: () => now);
+    await tester.tap(_periodLabel('Last 7 days'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     final previousAmount = find.text(r'$11.00', findRichText: true);
     final failed = find.text('Unable to read cost ledger');
@@ -298,7 +322,8 @@ void main() {
     expect(failed, findsNothing);
 
     todayRequest.completeError(StateError('Today query failed'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(
       tester
           .widget<SegmentedButton<CostPeriod>>(find.byKey(_periodKey))
@@ -444,6 +469,24 @@ void main() {
         ),
       );
       expect(find.text('Friendly Account'), findsOneWidget);
+      expect(find.text('account-id'), findsNothing);
+      await tester.pumpWidget(
+        _host(
+          CostStatisticsPanel(
+            projection: accountProjection,
+            loading: false,
+            error: false,
+            groupBy: UsageCostGroupBy.account,
+            period: CostPeriod.allTime,
+            onGroupByChanged: (_) {},
+            onPeriodChanged: (_) {},
+          ),
+        ),
+      );
+      final unavailable = AppLocalizations.of(
+        tester.element(find.byType(CostStatisticsPanel)),
+      ).accountUnavailable;
+      expect(find.text(unavailable), findsOneWidget);
       expect(find.text('account-id'), findsNothing);
       StudioAgentView agent(
         String session,
@@ -688,6 +731,111 @@ void main() {
     await tester.tap(find.text(l10n.costTelemetryTitle));
     await tester.pumpAndSettle();
     expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('费用页不使用外层Card.outlined并保持分组和覆盖开关同行', (tester) async {
+    final data = _projection([
+      (
+        id: 'm1',
+        utcDay: null,
+        agent: null,
+        costs: CostSummary(standard: _priced('1.20'), actual: _priced('0.50')),
+      ),
+    ]);
+    await tester.pumpWidget(_host(_panel(data)));
+    await tester.pumpAndSettle();
+    final panel = find.byType(CostStatisticsPanel);
+    expect(
+      find.descendant(of: panel, matching: find.byType(Card)),
+      findsNothing,
+    );
+    final groupRow = find.byKey(const ValueKey('statistics-cost-group'));
+    final toggle = find.descendant(of: panel, matching: find.byType(Switch));
+    expect(
+      tester.getCenter(toggle).dy,
+      closeTo(tester.getCenter(groupRow).dy, 24),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('长币种金额在中间宽度和大字号下不截断且保留未计价项', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(540, 1000);
+    addTearDown(tester.view.reset);
+    final data = _projection([
+      (
+        id: 'very-long-model-name-for-currency-wrapping-check',
+        utcDay: null,
+        agent: null,
+        costs: CostSummary(
+          standard: _priced('98765432.10', currency: 'CHF'),
+          actual: _priced('123456.78', currency: 'CHF'),
+        ),
+      ),
+      (
+        id: 'unpriced-model',
+        utcDay: null,
+        agent: null,
+        costs: const CostSummary(standard: _unknown, actual: _unknown),
+      ),
+    ]);
+    await tester.pumpWidget(_host(_panel(data), textScale: 1.5));
+    await tester.pumpAndSettle();
+    final panelContext = tester.element(find.byType(CostStatisticsPanel));
+    expect(MediaQuery.textScalerOf(panelContext).scale(14), closeTo(21, 0.01));
+    final amountFinder = find.textContaining('98,765,432.10');
+    expect(amountFinder, findsOneWidget);
+    final amountText = tester.widget<Text>(amountFinder);
+    expect(amountText.maxLines, isNull);
+    expect(amountText.overflow, isNot(TextOverflow.ellipsis));
+    expect(find.textContaining('Unpriced ·'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('420px中文下标准费用与计价覆盖同行且5个分组同排', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.reset);
+    final data = _projection([
+      (
+        id: 'm1',
+        utcDay: null,
+        agent: null,
+        costs: CostSummary(standard: _priced('1.20'), actual: _priced('0.50')),
+      ),
+    ]);
+    await tester.pumpWidget(_host(_panel(data), locale: const Locale('zh')));
+    await tester.pumpAndSettle();
+    final panel = find.byType(CostStatisticsPanel);
+    final l10n = AppLocalizations.of(tester.element(panel));
+    final standardInToolbar = find.descendant(
+      of: find.byType(CostStatisticsPanel),
+      matching: find.text(l10n.costStandard),
+    );
+    final toggle = find.descendant(of: panel, matching: find.byType(Switch));
+    expect(
+      tester.getCenter(standardInToolbar.last).dy,
+      closeTo(tester.getCenter(toggle).dy, 24),
+    );
+    final chipCenters = [
+      for (final group in [
+        UsageCostGroupBy.model,
+        UsageCostGroupBy.account,
+        UsageCostGroupBy.purpose,
+        UsageCostGroupBy.agent,
+        UsageCostGroupBy.utcDay,
+      ])
+        tester
+            .getCenter(
+              find.byKey(ValueKey('statistics-cost-group-${group.name}')),
+            )
+            .dy,
+    ];
+    for (final dy in chipCenters.skip(1)) {
+      expect(dy, closeTo(chipCenters.first, 2));
+    }
+    expect(chipCenters.first, greaterThan(tester.getCenter(toggle).dy));
     expect(tester.takeException(), isNull);
   });
 }

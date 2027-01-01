@@ -139,10 +139,23 @@ class _AccountTemplateSelectorState extends State<AccountTemplateSelector> {
               template.key.id == 'command',
         )
         .firstOrNull;
+    final colors = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SegmentedButton<AccountKind>(
+          style: SegmentedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            backgroundColor: colors.surfaceContainerLow,
+            selectedBackgroundColor: colors.primaryContainer,
+            selectedForegroundColor: colors.onPrimaryContainer,
+            foregroundColor: colors.onSurfaceVariant,
+            side: BorderSide(
+              color: colors.outlineVariant.withValues(alpha: 0.55),
+            ),
+            visualDensity: VisualDensity.compact,
+          ),
+          showSelectedIcon: false,
           segments: [
             ButtonSegment(
               value: AccountKind.native,
@@ -168,7 +181,7 @@ class _AccountTemplateSelectorState extends State<AccountTemplateSelector> {
                 },
         ),
         if (kind == AccountKind.native) ...[
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           DropdownMenu<AccountTemplateKey>(
             controller: _search,
             expandedInsets: EdgeInsets.zero,

@@ -98,6 +98,24 @@ List<ModelSelectionOption> buildModelSelectionOptions(
   }.values.toList(growable: false);
 }
 
+/// A removed account has no label, but the configured model can still identify
+/// the broken route. Never show a storage key as a replacement account name.
+String unavailableModelRouteLabel(
+  BuildContext context,
+  List<ModelSelectionAccount> accounts,
+  String accountId,
+  String modelId,
+) {
+  final name = accounts
+      .where((account) => account.id == accountId)
+      .firstOrNull
+      ?.name;
+  final label = [?name, modelId].where((part) => part.isNotEmpty).join(' / ');
+  return label.isEmpty
+      ? context.l10n.accountUnavailable
+      : context.l10n.settingsAgentRouteUnavailable(label);
+}
+
 typedef ModelSelectionOptionKeyBuilder = Key Function(
   ModelSelectionOption option,
 );

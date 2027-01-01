@@ -26,12 +26,53 @@ final accountsStateProvider = Provider.autoDispose<AccountsState>((ref) {
   return observeClient(ref, accounts.state, (_) => ref.invalidateSelf());
 });
 
-final _modelSelectionDemandProvider = Provider.autoDispose<void>((ref) {
+/// Name-only consumers do not need the model directory or account details.
+final accountSummariesProvider = Provider.autoDispose<AccountsState>((ref) {
+  ref.watch(_accountSummariesDemandProvider);
+  return ref.watch(accountsStateProvider);
+});
+
+// Keep the lease alive across state publications. If the last consumer
+// releases it on every update, reopening can itself publish a new snapshot.
+final _accountSummariesDemandProvider = Provider.autoDispose<void>((ref) {
   useClientResource(
     ref,
     () => ref.read(accountsRepositoryProvider).observeSummaries(),
-    owner: 'model-selection-accounts',
+    owner: 'account-summaries',
   );
+});
+
+final accountDisplayNamesProvider = Provider.autoDispose<Map<String, String>>((
+  ref,
+) {
+  final accounts = ref.watch(accountSummariesByIdProvider);
+  return Map.unmodifiable({
+    for (final entry in accounts.entries)
+      if (entry.value.name.trim().isNotEmpty)
+        entry.key: entry.value.name.trim(),
+  });
+});
+
+/// Some historical data has a bare ID, without the Native/ACP discriminator.
+/// Do not attribute it to whichever account happened to load last.
+final accountSummariesByIdProvider =
+    Provider.autoDispose<Map<String, AccountSummary>>((ref) {
+      final accounts = ref.watch(accountSummariesProvider).accounts;
+      final summaries = <String, AccountSummary>{};
+      final seen = <String>{};
+      for (final account in accounts) {
+        final id = account.identity.accountId;
+        if (seen.add(id)) {
+          summaries[id] = account;
+        } else {
+          summaries.remove(id);
+        }
+      }
+      return Map.unmodifiable(summaries);
+    });
+
+final _modelSelectionDemandProvider = Provider.autoDispose<void>((ref) {
+  ref.watch(_accountSummariesDemandProvider);
   useClientResource(
     ref,
     () => ref.read(modelsRepositoryProvider).observeDirectory(),

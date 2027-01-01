@@ -16,6 +16,8 @@ class GeneralTab extends StatefulWidget {
     required this.settings,
     required this.webSearch,
     required this.deepSeekWebSearch,
+    this.webSearchAccountName,
+    this.deepSeekAccountName,
     required this.onCommand,
     required this.onSaveWebSearch,
     required this.onDeepSeekSearchChanged,
@@ -25,6 +27,8 @@ class GeneralTab extends StatefulWidget {
   final GeneralSettingsView settings;
   final WebSearchSettingsView webSearch;
   final DeepSeekWebSearchSettingsView deepSeekWebSearch;
+  final String? webSearchAccountName;
+  final String? deepSeekAccountName;
   final Future<void> Function(SettingsFieldCommand) onCommand;
   final Future<WebSearchSettingsView> Function(List<SettingsFieldCommand>)
   onSaveWebSearch;
@@ -88,11 +92,13 @@ class _GeneralTabState extends State<GeneralTab> {
                 WebSearchSettingsCard(
                   key: const ValueKey('web_search_settings'),
                   settings: widget.webSearch,
+                  accountName: widget.webSearchAccountName,
                   onSave: widget.onSaveWebSearch,
                 ),
                 DeepSeekWebSearchSettingsCard(
                   key: const ValueKey('deepseek_web_search_settings'),
                   settings: widget.deepSeekWebSearch,
+                  accountName: widget.deepSeekAccountName,
                   onSearchChanged: widget.onDeepSeekSearchChanged,
                   onFetchChanged: widget.onDeepSeekFetchChanged,
                 ),

@@ -56,6 +56,27 @@ SubagentListData _list(
 );
 
 void main() {
+  test('subagent model details show a current account name, never its ID', () {
+    final route = NewThreadModelRoute(
+      accountId: 'account-1',
+      modelId: 'model-1',
+    );
+    final root = _agent('root', parent: null, role: 'root', route: route);
+
+    final named = subagentListData(
+      threadId: root.threadId,
+      agents: [root],
+      nativeAccountNames: const {'account-1': 'Friendly account'},
+    ).members.single;
+    expect(named.modelIdentity?.account, 'Friendly account');
+
+    final unnamed = subagentListData(
+      threadId: root.threadId,
+      agents: [root],
+    ).members.single;
+    expect(unnamed.modelIdentity?.account, isEmpty);
+  });
+
   test(
     'member projection separates activity, close intent and stop target',
     () {

@@ -8,7 +8,9 @@ import '../../../../domain/models/cost_ledger.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/billing/cost_format.dart';
 import '../../../../shared/billing/cost_overview.dart';
+import '../../../../shared/account_display_label.dart';
 import 'cost_statistics_daily_chart.dart';
+import 'statistics_formatters.dart';
 
 enum CostPeriod { today, lastWeek, last30Days, allTime }
 
@@ -83,7 +85,13 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
         ),
       );
     } else if (groupBy == UsageCostGroupBy.account) {
-      label = widget.accountNames[group.id] ?? label;
+      label = group.id == null
+          ? context.l10n.costUnattributed
+          : accountDisplayLabel(
+                  accountId: group.id!,
+                  currentName: widget.accountNames[group.id],
+                ) ??
+                context.l10n.accountUnavailable;
     } else if (groupBy == UsageCostGroupBy.agent && agent != null) {
       label = agent.task.isEmpty ? agent.agentId : agent.task;
     }
@@ -109,7 +117,6 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
     final data = widget.projection;
     final byDay =
         (widget.snapshotGroupBy ?? widget.groupBy) == UsageCostGroupBy.utcDay;
@@ -146,7 +153,49 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
     final rows = [
       for (final (index, group) in visible.indexed) _row(context, group, index),
     ];
-    return Card.outlined(
+    final colors = context.colors;
+    final hairline = colors.outlineVariant.withValues(alpha: 0.5);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 16,
+      children: [
+        _buildPeriodAndOverviewGroup(
+          context,
+          data: data,
+          loading: widget.loading,
+          error: widget.error,
+        ),
+        if (data != null) ...[
+          _buildBreakdownGroup(
+            context,
+            byDay: byDay,
+            visible: visible,
+            rows: rows,
+            hairline: hairline,
+          ),
+          _buildDiagnosticsAndPagination(
+            context,
+            data: data,
+            groupCount: groups.length,
+            page: page,
+            pageCount: pageCount,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPeriodAndOverviewGroup(
+    BuildContext context, {
+    required CostLedgerProjection? data,
+    required bool loading,
+    required bool error,
+  }) {
+    final l10n = context.l10n;
+    final colors = context.colors;
+    return Material(
+      color: statisticsGroupSurface(colors),
+      borderRadius: BorderRadius.circular(12),
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
@@ -154,12 +203,42 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 16,
+              spacing: 12,
               children: [
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: SegmentedButton<CostPeriod>(
                     key: const ValueKey('statistics-cost-period'),
+                    style: ButtonStyle(
+                      padding: const WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      minimumSize: const WidgetStatePropertyAll(Size(0, 34)),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      backgroundColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.selected)
+                            ? colors.primaryContainer
+                            : colors.surfaceContainerLow,
+                      ),
+                      foregroundColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.selected)
+                            ? colors.onPrimaryContainer
+                            : colors.onSurfaceVariant,
+                      ),
+                      textStyle: WidgetStateProperty.resolveWith(
+                        (states) => context.text.labelMedium?.copyWith(
+                          fontWeight: states.contains(WidgetState.selected)
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                      side: WidgetStatePropertyAll(
+                        BorderSide(
+                          color: colors.outlineVariant.withValues(alpha: 0.55),
+                        ),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
                     showSelectedIcon: false,
                     segments: [
                       ButtonSegment(
@@ -184,17 +263,28 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                         widget.onPeriodChanged(values.single),
                   ),
                 ),
-                if (widget.error) Text(l10n.costReadFailed),
-                if (data == null && widget.loading)
+                if (error)
+                  Text(
+                    l10n.costReadFailed,
+                    style: context.text.bodySmall?.copyWith(
+                      color: colors.error,
+                    ),
+                  ),
+                if (data == null && loading)
                   const SizedBox(
                     height: 24,
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (data == null)
-                  Text(l10n.costNoRecords),
-                if (data != null) ...[
+                  Text(
+                    l10n.costNoRecords,
+                    style: context.text.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  )
+                else
                   AnimatedOpacity(
-                    opacity: widget.loading ? 0.62 : 1,
+                    opacity: loading ? 0.62 : 1,
                     duration: const Duration(milliseconds: 150),
                     child: CostDualKpiStrip(
                       key: const ValueKey('statistics-dual-cost-overview'),
@@ -206,131 +296,10 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                       }),
                     ),
                   ),
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    spacing: 16,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Wrap(
-                        key: const ValueKey('statistics-cost-group'),
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final group in [
-                            UsageCostGroupBy.model,
-                            UsageCostGroupBy.account,
-                            UsageCostGroupBy.purpose,
-                            UsageCostGroupBy.agent,
-                            UsageCostGroupBy.utcDay,
-                          ])
-                            ChoiceChip(
-                              key: ValueKey(
-                                'statistics-cost-group-${group.name}',
-                              ),
-                              label: Text(switch (group) {
-                                UsageCostGroupBy.agent => l10n.costGroupAgent,
-                                UsageCostGroupBy.account =>
-                                  l10n.costGroupAccount,
-                                UsageCostGroupBy.model => l10n.costGroupModel,
-                                UsageCostGroupBy.purpose =>
-                                  l10n.costGroupPurpose,
-                                UsageCostGroupBy.utcDay => l10n.costGroupDay,
-                              }),
-                              selected: widget.groupBy == group,
-                              onSelected: (_) => widget.onGroupByChanged(group),
-                            ),
-                        ],
-                      ),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(StudioRadii.md),
-                        onTap: () =>
-                            setState(() => _showCoverage = !_showCoverage),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(child: Text(l10n.costTelemetryTitle)),
-                            Semantics(
-                              label: l10n.costTelemetryTitle,
-                              child: Switch(
-                                value: _showCoverage,
-                                onChanged: (value) =>
-                                    setState(() => _showCoverage = value),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (byDay)
-                    CostStatisticsDailyChart(
-                      groups: visible,
-                      dimension: _dimension,
-                      showInlineCoverage: _showCoverage,
-                    )
-                  else
-                    CostBreakdownBarList(
-                      rows: rows,
-                      dimension: _dimension,
-                      showInlineCoverage: _showCoverage,
-                      collapseUnpriced: true,
-                    ),
-                  const Divider(height: 1),
-                  CostTelemetryDrawer(
-                    title: l10n.costLedgerDiagnostics,
-                    costs: data.costs,
-                    extraLines: ledgerHealthLabels(
-                      context,
-                      pending: data.health.statisticsPending,
-                      gap: data.health.statisticsGap,
-                      readFailed: data.health.readFailed,
-                    ),
-                  ),
-                  Wrap(
-                    key: const ValueKey('statistics-cost-range'),
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        l10n.statisticsItemRange(
-                          groups.isEmpty ? 0 : page * _pageSize + 1,
-                          ((page + 1) * _pageSize).clamp(0, groups.length),
-                          groups.length,
-                        ),
-                      ),
-                      Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          IconButton(
-                            tooltip: l10n.statisticsPreviousPage,
-                            onPressed: page > 0
-                                ? () => setState(() => _page = page - 1)
-                                : null,
-                            icon: const Icon(Icons.chevron_left),
-                          ),
-                          Text(
-                            l10n.statisticsPageNumber(
-                              groups.isEmpty ? 0 : page + 1,
-                              groups.isEmpty ? 0 : pageCount,
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: l10n.statisticsNextPage,
-                            onPressed: page + 1 < pageCount
-                                ? () => setState(() => _page = page + 1)
-                                : null,
-                            icon: const Icon(Icons.chevron_right),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
               ],
             ),
           ),
-          if (widget.loading)
+          if (loading)
             const Positioned(
               top: 0,
               left: 0,
@@ -339,6 +308,269 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
             ),
         ],
       ),
+    );
+  }
+
+  Widget _buildBreakdownGroup(
+    BuildContext context, {
+    required bool byDay,
+    required List<CostLedgerGroup> visible,
+    required List<CostBreakdownRow> rows,
+    required Color hairline,
+  }) {
+    final l10n = context.l10n;
+    final colors = context.colors;
+    final activeLabel = _dimension == CostDimension.standard
+        ? l10n.costStandard
+        : l10n.costActual;
+    return Material(
+      color: statisticsGroupSurface(colors),
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final textScale =
+                    MediaQuery.textScalerOf(context).scale(14) / 14;
+                final singleRow = constraints.maxWidth >= 640 * textScale;
+                final activeTitle = Text(
+                  activeLabel,
+                  style: context.text.labelMedium?.copyWith(
+                    color: colors.onPrimaryContainer,
+                    fontWeight: FontWeight.w600,
+                  ),
+                );
+                final groupChips = Wrap(
+                  key: const ValueKey('statistics-cost-group'),
+                  spacing: 4,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    for (final group in [
+                      UsageCostGroupBy.model,
+                      UsageCostGroupBy.account,
+                      UsageCostGroupBy.purpose,
+                      UsageCostGroupBy.agent,
+                      UsageCostGroupBy.utcDay,
+                    ])
+                      ChoiceChip(
+                        key: ValueKey('statistics-cost-group-${group.name}'),
+                        showCheckmark: false,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                        side: widget.groupBy == group
+                            ? BorderSide(
+                                color: colors.primary.withValues(alpha: 0.45),
+                              )
+                            : BorderSide(
+                                color: colors.outlineVariant.withValues(
+                                  alpha: 0.55,
+                                ),
+                              ),
+                        backgroundColor: colors.surfaceContainerLow.withValues(
+                          alpha: 0.55,
+                        ),
+                        selectedColor: colors.primaryContainer,
+                        labelStyle: context.text.labelMedium?.copyWith(
+                          color: widget.groupBy == group
+                              ? colors.onPrimaryContainer
+                              : colors.onSurfaceVariant,
+                          fontWeight: widget.groupBy == group
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                        label: Text(switch (group) {
+                          UsageCostGroupBy.agent => l10n.costGroupAgent,
+                          UsageCostGroupBy.account => l10n.costGroupAccount,
+                          UsageCostGroupBy.model => l10n.costGroupModel,
+                          UsageCostGroupBy.purpose => l10n.costGroupPurpose,
+                          UsageCostGroupBy.utcDay => l10n.costGroupDay,
+                        }),
+                        selected: widget.groupBy == group,
+                        onSelected: (_) => widget.onGroupByChanged(group),
+                      ),
+                  ],
+                );
+                final coverageToggle = InkWell(
+                  borderRadius: BorderRadius.circular(StudioRadii.md),
+                  onTap: () => setState(() => _showCoverage = !_showCoverage),
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            l10n.costTelemetryTitle,
+                            style: context.text.labelMedium?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        Semantics(
+                          label: l10n.costTelemetryTitle,
+                          child: Switch(
+                            value: _showCoverage,
+                            onChanged: (value) =>
+                                setState(() => _showCoverage = value),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+                if (singleRow) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      activeTitle,
+                      const SizedBox(width: 8),
+                      Expanded(child: groupChips),
+                      const SizedBox(width: 12),
+                      coverageToggle,
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 8,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(child: activeTitle),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          flex: 2,
+                          child: Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: coverageToggle,
+                          ),
+                        ),
+                      ],
+                    ),
+                    groupChips,
+                  ],
+                );
+              },
+            ),
+          ),
+          Divider(height: 1, thickness: 0.7, color: hairline),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: byDay
+                ? CostStatisticsDailyChart(
+                    groups: visible,
+                    dimension: _dimension,
+                    showInlineCoverage: _showCoverage,
+                  )
+                : CostBreakdownBarList(
+                    rows: rows,
+                    dimension: _dimension,
+                    showInlineCoverage: _showCoverage,
+                    collapseUnpriced: true,
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDiagnosticsAndPagination(
+    BuildContext context, {
+    required CostLedgerProjection data,
+    required int groupCount,
+    required int page,
+    required int pageCount,
+  }) {
+    final l10n = context.l10n;
+    const tabular = [FontFeature.tabularFigures()];
+    final rangeText = Text(
+      l10n.statisticsItemRange(
+        groupCount == 0 ? 0 : page * _pageSize + 1,
+        ((page + 1) * _pageSize).clamp(0, groupCount),
+        groupCount,
+      ),
+      style: context.text.bodySmall?.copyWith(
+        color: context.colors.onSurfaceVariant,
+        fontFeatures: tabular,
+      ),
+    );
+    final pageControls = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: l10n.statisticsPreviousPage,
+          visualDensity: VisualDensity.compact,
+          onPressed: page > 0 ? () => setState(() => _page = page - 1) : null,
+          icon: const Icon(Icons.chevron_left, size: 20),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(
+            l10n.statisticsPageNumber(
+              groupCount == 0 ? 0 : page + 1,
+              groupCount == 0 ? 0 : pageCount,
+            ),
+            style: context.text.labelMedium?.copyWith(
+              color: context.colors.onSurface,
+              fontFeatures: tabular,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: l10n.statisticsNextPage,
+          visualDensity: VisualDensity.compact,
+          onPressed: page + 1 < pageCount
+              ? () => setState(() => _page = page + 1)
+              : null,
+          icon: const Icon(Icons.chevron_right, size: 20),
+        ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        CostTelemetryDrawer(
+          title: l10n.costLedgerDiagnostics,
+          costs: data.costs,
+          extraLines: ledgerHealthLabels(
+            context,
+            pending: data.health.statisticsPending,
+            gap: data.health.statisticsGap,
+            readFailed: data.health.readFailed,
+          ),
+        ),
+        LayoutBuilder(
+          key: const ValueKey('statistics-cost-range'),
+          builder: (context, constraints) {
+            final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+            if (constraints.maxWidth < 280 * textScale) {
+              return Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 4,
+                children: [rangeText, pageControls],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: rangeText),
+                const SizedBox(width: 12),
+                pageControls,
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 }

@@ -814,6 +814,11 @@ impl ConfigRuntime {
         }
         self.store.paths().ensure_user_configuration()?;
         let mut next_config = edit(&before.desired, &before.snapshot.config)?;
+        crate::account_names::validate_native_names(
+            &before.desired,
+            &next_config,
+            &before.snapshot.acp,
+        )?;
         for account in next_config.models.accounts.values_mut() {
             account.clear_model_catalog_overlay();
         }

@@ -4151,7 +4151,7 @@ abstract class AppLocalizations {
   /// No description provided for @statisticsModel.
   ///
   /// In en, this message translates to:
-  /// **'Account / model'**
+  /// **'Model / Account'**
   String get statisticsModel;
 
   /// No description provided for @statisticsHistoryModelHeader.
@@ -4207,24 +4207,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not reported'**
   String get statisticsModelUnreported;
-
-  /// No description provided for @statisticsModelLegacyUnknown.
-  ///
-  /// In en, this message translates to:
-  /// **'Not collected'**
-  String get statisticsModelLegacyUnknown;
-
-  /// No description provided for @statisticsMetricNotCollected.
-  ///
-  /// In en, this message translates to:
-  /// **'Not collected'**
-  String get statisticsMetricNotCollected;
-
-  /// No description provided for @statisticsModelUnavailable.
-  ///
-  /// In en, this message translates to:
-  /// **'Unavailable'**
-  String get statisticsModelUnavailable;
 
   /// No description provided for @statisticsReasoningEffort.
   ///
@@ -5880,11 +5862,23 @@ abstract class AppLocalizations {
   /// **'New account'**
   String get settingsNewAccount;
 
-  /// No description provided for @settingsAccountId.
+  /// No description provided for @accountNameDuplicate.
   ///
   /// In en, this message translates to:
-  /// **'Account ID'**
-  String get settingsAccountId;
+  /// **'This account name is already in use'**
+  String get accountNameDuplicate;
+
+  /// No description provided for @accountUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Account unavailable'**
+  String get accountUnavailable;
+
+  /// No description provided for @statisticsSampleWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest 3,000 valid samples'**
+  String get statisticsSampleWindow;
 
   /// No description provided for @settingsAccountTemplate.
   ///
@@ -7443,14 +7437,14 @@ abstract class AppLocalizations {
   /// No description provided for @settingsAgentProfileAcpAccountDisabled.
   ///
   /// In en, this message translates to:
-  /// **'{name} ({id}, disabled)'**
-  String settingsAgentProfileAcpAccountDisabled(String name, String id);
+  /// **'{name} (disabled)'**
+  String settingsAgentProfileAcpAccountDisabled(String name);
 
   /// No description provided for @settingsAgentProfileAcpAccountUnverified.
   ///
   /// In en, this message translates to:
-  /// **'{id} (not verified against account settings)'**
-  String settingsAgentProfileAcpAccountUnverified(String id);
+  /// **'Not verified against account settings'**
+  String get settingsAgentProfileAcpAccountUnverified;
 
   /// No description provided for @settingsAgentProfileEffortDefault.
   ///
@@ -18395,6 +18389,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Records'**
   String get statisticsViewRecords;
+
+  /// No description provided for @statisticsBreakdownEffortTier.
+  ///
+  /// In en, this message translates to:
+  /// **'Effort / tier'**
+  String get statisticsBreakdownEffortTier;
+
+  /// No description provided for @statisticsBreakdownThroughput.
+  ///
+  /// In en, this message translates to:
+  /// **'Throughput'**
+  String get statisticsBreakdownThroughput;
 
   /// No description provided for @timelineConnectionModelIncidentRecovered.
   ///

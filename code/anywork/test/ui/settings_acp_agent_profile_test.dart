@@ -1,10 +1,11 @@
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/routing/app_route.dart';
-import 'package:anywork/src/features/settings/agent_profile_acp_accounts.dart';
 import 'package:anywork/src/features/settings/settings_agent_profile_dialog.dart';
 import 'package:anywork/src/features/settings/settings_agents_tab.dart';
 import 'package:anywork/src/features/settings/settings_section.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/presentation/providers/account_domains.dart';
+import 'package:anywork/src/shared/account_display_label.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +17,7 @@ import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
 import '../support/test_app_lifecycle.dart';
 import '../support/test_statistics_feed.dart';
+import '../unit/accounts_view_models_test.dart' show VmAccounts, vmSummary;
 
 const _backendKey = ValueKey('agent-profile-backend');
 const _connectionKey = ValueKey('agent-profile-acp-account');
@@ -51,15 +53,6 @@ const _disabled = AccountSummary(
   capabilities: _accountCapabilities,
 );
 
-AccountsState _accounts(List<AccountSummary> values) => AccountsState(
-  stamp: const ResourceStamp(
-    resourceKey: 'accounts',
-    ownerEpoch: 'test',
-    revision: 1,
-  ),
-  accounts: values,
-);
-
 const _definition = AgentDefinitionView(
   definitionId: 'acp-reviewer',
   displayName: 'Reviewer profile',
@@ -83,87 +76,99 @@ class _ProfileTransport extends RecordingDemoTransport {
   }
 }
 
-Future<AppGraph> _graph(
-  WidgetTester tester,
-  _ProfileTransport transport,
-) async {
-  final graph = testAppGraph(
-    transport: transport,
-    clientId: 'settings-acp-profiles',
-    statisticsFeed: const TestStatisticsFeedPort(),
-  );
-  addTearDown(() async {
-    final report = await pumpClientFuture(
-      tester,
-      graph.close(budget: ClientCloseBudget(const Duration(seconds: 5))),
-      'close ACP Profile test graph',
-    );
-    expect(report.complete, isTrue);
-  });
-  await pumpClientFuture(
-    tester,
-    graph.client.bootstrap(),
-    'bootstrap Profiles',
-  );
-  return graph;
-}
-
-const _delegates = [
-  AppLocalizations.delegate,
-  ...GlobalMaterialLocalizations.delegates,
-];
-
-Widget _host(Widget child) => MaterialApp(
-  locale: const Locale('en'),
-  localizationsDelegates: _delegates,
-  supportedLocales: AppLocalizations.supportedLocales,
-  home: Scaffold(body: child),
-);
-
-Future<void> _tap(WidgetTester tester, Finder finder) async {
-  await tester.ensureVisible(finder);
-  await tester.tap(finder);
-  await tester.pumpAndSettle();
-}
-
-Finder _field(String label) => find.byWidgetPredicate(
-  (widget) => widget is TextField && widget.decoration?.labelText == label,
-);
-
-Future<void> _enter(WidgetTester tester, String label, String text) async {
-  final field = _field(label);
-  await tester.ensureVisible(field);
-  await tester.enterText(field, text);
-  await tester.pump();
-}
-
-Future<void> _selectBackend(WidgetTester tester, String label) async {
-  await _tap(
-    tester,
-    find.descendant(
-      of: find.byKey(_backendKey),
-      matching: find.byType(IconButton),
-    ),
-  );
-  await _tap(tester, find.widgetWithText(MenuItemButton, label));
-}
-
-Future<void> _pumpEditor(WidgetTester tester, AgentProfileDialog editor) async {
-  await tester.pumpWidget(
-    _host(
-      Builder(
-        builder: (context) => TextButton(
-          onPressed: () =>
-              showDialog<void>(context: context, builder: (_) => editor),
-          child: const Text('Open test editor'),
-        ),
-      ),
-    ),
-  );
-  await _tap(tester, find.text('Open test editor'));
-}
-
 void main() {
+  testWidgets('account renames refresh labels without reopening the feed', (
+    tester,
+  ) async {
+    final graph = await _graph(tester, _ProfileTransport());
+    final accounts = VmAccounts();
+    final container = ProviderContainer(
+      overrides: [
+        appGraphProvider.overrideWithValue(graph),
+        accountsRepositoryProvider.overrideWithValue(accounts),
+      ],
+    );
+    addTearDown(container.dispose);
+    final names = container.listen(accountDisplayNamesProvider, (_, _) {});
+    final summaries = container.listen(accountSummariesProvider, (_, _) {});
+    expect(accounts.summaryDemands, hasLength(1));
+    final lease = accounts.summaryDemands.single;
+
+    for (final name in ['Original', 'Renamed']) {
+      accounts.state.publish(
+        _accounts([vmSummary(_connection.identity, name: name)]),
+      );
+      await tester.pump();
+      expect(names.read(), {'local-acp': name});
+      expect(summaries.read().account(_connection.identity)?.name, name);
+      expect(accounts.summaryDemands, hasLength(1));
+      expect(lease.releases, 0);
+    }
+    names.close();
+    // This container isn't attached to a Flutter frame. Riverpod schedules
+    // auto-disposal on a zero-duration timer in the test clock.
+    await tester.pump(Duration.zero);
+    expect(lease.releases, 0);
+    accounts.state.publish(_accounts([]));
+    await tester.pump();
+    expect(summaries.read().accounts, isEmpty);
+    summaries.close();
+    await tester.pump(Duration.zero);
+    await container.pump();
+    expect(lease.releases, 1);
+    expect(accounts.summaryDemands, hasLength(1));
+  });
+
+  test('untyped history never resolves an ambiguous account key by order', () {
+    const native = AccountSummary(
+      identity: NativeAccountIdentity('local-acp'),
+      name: 'Native service',
+      isDefault: false,
+      capabilities: _accountCapabilities,
+    );
+    for (final pair in [
+      [native, _connection],
+      [_connection, native],
+    ]) {
+      final container = ProviderContainer(
+        overrides: [
+          accountSummariesProvider.overrideWithValue(
+            _accounts([...pair, _disabled]),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      expect(container.read(accountDisplayNamesProvider), {
+        'disabled-acp': 'Disabled service',
+      });
+    }
+  });
+
+  test('labels prefer current names and reject historical ID placeholders', () {
+    expect(
+      accountDisplayLabel(
+        accountId: 'internal-key',
+        currentName: 'Renamed',
+        historicalName: 'Original',
+      ),
+      'Renamed',
+    );
+    expect(
+      accountDisplayLabel(
+        accountId: 'internal-key',
+        currentName: ' ',
+        historicalName: 'Original',
+      ),
+      'Original',
+    );
+    for (final value in [null, '', '  ', 'internal-key']) {
+      expect(
+        accountDisplayLabel(accountId: 'internal-key', historicalName: value),
+        isNull,
+      );
+    }
+  });
+
   testWidgets('creates an ACP Profile and edits it using its saved revision', (
     tester,
   ) async {
@@ -175,9 +180,7 @@ void main() {
       ProviderScope(
         overrides: [
           appGraphProvider.overrideWithValue(graph),
-          agentProfileAcpAccountsProvider.overrideWithValue(
-            _accounts([_connection]),
-          ),
+          accountSummariesProvider.overrideWithValue(_accounts([_connection])),
         ],
         child: _host(const AgentsTab(tabIndex: 0)),
       ),
@@ -302,7 +305,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(_modelKey),
-        matching: find.text('native / original-model (unavailable)'),
+        matching: find.text('original-model (unavailable)'),
       ),
       findsOneWidget,
     );
@@ -328,14 +331,9 @@ void main() {
       'Worktree',
     );
     await _tap(tester, find.byKey(_connectionKey));
-    expect(
-      find.text('Disabled service (disabled-acp, disabled)'),
-      findsOneWidget,
-    );
-    await _tap(
-      tester,
-      find.text('Disabled service (disabled-acp, disabled)').last,
-    );
+    expect(find.text('Disabled service (disabled)'), findsOneWidget);
+    expect(find.textContaining('disabled-acp'), findsNothing);
+    await _tap(tester, find.text('Disabled service (disabled)').last);
     await _tap(tester, find.byKey(_saveKey));
     expect(
       saved?.binding,
@@ -346,7 +344,7 @@ void main() {
   });
 
   testWidgets(
-    'missing connection is displayed and the original ID is submitted',
+    'missing connection hides the ID but submits the original binding',
     (tester) async {
       AgentProfileDraft? attempted;
       await _pumpEditor(
@@ -367,7 +365,8 @@ void main() {
           },
         ),
       );
-      expect(find.text('deleted-acp (unavailable)'), findsOneWidget);
+      expect(find.text('Account unavailable'), findsOneWidget);
+      expect(find.textContaining('deleted-acp'), findsNothing);
       await _enter(tester, 'Display name', 'Renamed reviewer');
       await _tap(tester, find.byKey(_saveKey));
       expect(
@@ -379,7 +378,8 @@ void main() {
         find.textContaining('Connection no longer exists'),
         findsOneWidget,
       );
-      expect(find.text('deleted-acp (unavailable)'), findsOneWidget);
+      expect(find.text('Account unavailable'), findsOneWidget);
+      expect(find.textContaining('deleted-acp'), findsNothing);
     },
   );
 
@@ -408,7 +408,7 @@ void main() {
         ProviderScope(
           overrides: [
             appGraphProvider.overrideWithValue(graph),
-            agentProfileAcpAccountsProvider.overrideWithValue(_accounts([])),
+            accountSummariesProvider.overrideWithValue(_accounts([])),
           ],
           child: MaterialApp.router(
             routerConfig: router,
@@ -427,4 +427,93 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+}
+
+AccountsState _accounts(List<AccountSummary> values) => AccountsState(
+  stamp: const ResourceStamp(
+    resourceKey: 'accounts',
+    ownerEpoch: 'test',
+    revision: 1,
+  ),
+  accounts: values,
+);
+
+Future<AppGraph> _graph(
+  WidgetTester tester,
+  _ProfileTransport transport,
+) async {
+  final graph = testAppGraph(
+    transport: transport,
+    clientId: 'settings-acp-profiles',
+    statisticsFeed: const TestStatisticsFeedPort(),
+  );
+  addTearDown(() async {
+    final report = await pumpClientFuture(
+      tester,
+      graph.close(budget: ClientCloseBudget(const Duration(seconds: 5))),
+      'close ACP Profile test graph',
+    );
+    expect(report.complete, isTrue);
+  });
+  await pumpClientFuture(
+    tester,
+    graph.client.bootstrap(),
+    'bootstrap Profiles',
+  );
+  return graph;
+}
+
+const _delegates = [
+  AppLocalizations.delegate,
+  ...GlobalMaterialLocalizations.delegates,
+];
+
+Widget _host(Widget child) => MaterialApp(
+  locale: const Locale('en'),
+  localizationsDelegates: _delegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(body: child),
+);
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Finder _field(String label) => find.byWidgetPredicate(
+  (widget) => widget is TextField && widget.decoration?.labelText == label,
+);
+
+Future<void> _enter(WidgetTester tester, String label, String text) async {
+  final field = _field(label);
+  await tester.ensureVisible(field);
+  await tester.enterText(field, text);
+  await tester.pump();
+}
+
+Future<void> _selectBackend(WidgetTester tester, String label) async {
+  await _tap(
+    tester,
+    find.descendant(
+      of: find.byKey(_backendKey),
+      matching: find.byType(IconButton),
+    ),
+  );
+  await _tap(tester, find.widgetWithText(MenuItemButton, label));
+}
+
+Future<void> _pumpEditor(WidgetTester tester, AgentProfileDialog editor) async {
+  await tester.pumpWidget(
+    _host(
+      Builder(
+        builder: (context) => TextButton(
+          onPressed: () =>
+              showDialog<void>(context: context, builder: (_) => editor),
+          child: const Text('Open test editor'),
+        ),
+      ),
+    ),
+  );
+  await _tap(tester, find.text('Open test editor'));
 }

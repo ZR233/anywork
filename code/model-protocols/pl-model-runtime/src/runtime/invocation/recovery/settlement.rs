@@ -148,6 +148,7 @@ impl Invocation<'_> {
         let logical_id = self.logical_id;
         let retry = self.retry;
         let recorded_at = billing_context.started_at;
+        let account_name = self.runtime.endpoint.name.trim();
         let (
             outcome,
             provider_failure,
@@ -208,7 +209,7 @@ impl Invocation<'_> {
                 inference_id: model_sub_attempt_id(&trace.inference_id, generation),
                 purpose: Some(context.billing_purpose.to_owned()),
                 account_id: self.runtime.account_id.clone(),
-                account_display_name: None,
+                account_display_name: (!account_name.is_empty()).then(|| account_name.to_owned()),
                 model_id: Some(self.runtime.model.spec.metadata.model_id.clone()),
                 model_observation,
                 effort: request

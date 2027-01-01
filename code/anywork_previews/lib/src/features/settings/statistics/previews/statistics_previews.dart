@@ -20,6 +20,26 @@ import 'statistics_preview_fixtures.dart';
 Widget statisticsServiceTiersZhWidePreview() => statisticsServiceTiersPreview();
 
 @Preview(
+  name: '性能统计 · 最近 3,000 条有效样本 · 中文宽屏',
+  group: 'Settings · Statistics',
+  size: Size(1180, 900),
+)
+Widget statisticsPerformanceZhWidePreview() => accountPreviewHost(
+  (_) => _StatisticsScenario(snapshot: statisticsServiceTierSnapshot()),
+  scenarioIdentity: 'statistics-performance-wide',
+);
+
+@Preview(
+  name: '性能统计 · 最近 3,000 条有效样本 · 窄屏',
+  group: 'Settings · Statistics',
+  size: Size(420, 1100),
+)
+Widget statisticsPerformanceZhCompactPreview() => accountPreviewHost(
+  (_) => _StatisticsScenario(snapshot: statisticsServiceTierSnapshot()),
+  scenarioIdentity: 'statistics-performance-compact',
+);
+
+@Preview(
   name: 'Request tiers · Standard / Fast / Ultrafast · Wide',
   group: 'Settings · Statistics',
   size: Size(1320, 1000),
@@ -76,7 +96,10 @@ Widget statisticsUsageDetailsPreview() => accountPreviewHost(
   size: Size(1320, 1000),
 )
 Widget statisticsCostsPreview() => accountPreviewHost(
-  (_) => const _StatisticsScenario(initialSection: StatisticsSection.costs),
+  (_) => const _StatisticsScenario(
+    initialSection: StatisticsSection.costs,
+    initialCostPeriod: CostPeriod.lastWeek,
+  ),
   scenarioIdentity: 'statistics-costs',
 );
 
@@ -210,7 +233,7 @@ class _StatisticsScenario extends StatefulWidget {
     this.initialSection = StatisticsSection.summaries,
     this.snapshot,
     this.initialCostGroup = UsageCostGroupBy.model,
-    this.initialCostPeriod = CostPeriod.lastWeek,
+    this.initialCostPeriod = CostPeriod.today,
   });
 
   final UsageCostGroupBy initialCostGroup;
@@ -253,6 +276,7 @@ class _StatisticsScenarioState extends State<_StatisticsScenario> {
       error: false,
       groupBy: _costGroup,
       period: _costPeriod,
+      accountNames: const {'preview-account': 'ChatGPT · Preview'},
       onGroupByChanged: (value) => setState(() => _costGroup = value),
       onPeriodChanged: (value) => setState(() => _costPeriod = value),
     ),
@@ -352,6 +376,7 @@ class _StatisticsPaginationScenarioState
       error: false,
       groupBy: _costGroup,
       period: _costPeriod,
+      accountNames: const {'preview-account': 'ChatGPT · Preview'},
       onGroupByChanged: (value) => setState(() => _costGroup = value),
       onPeriodChanged: (value) => setState(() => _costPeriod = value),
     ),
@@ -410,7 +435,11 @@ CostLedgerProjection _previewCostProjection(
       health: const StatisticsHealth(),
       groups: [
         (
-          id: byDay ? null : 'model-0',
+          id: byDay
+              ? null
+              : group == UsageCostGroupBy.account
+              ? 'preview-account'
+              : 'model-0',
           utcDay: byDay ? 20756 : null,
           agent: null,
           costs: costs,
@@ -434,7 +463,11 @@ CostLedgerProjection _previewCostProjection(
     groups: [
       for (var i = 0; i < 7; i++)
         (
-          id: byDay ? null : 'model-$i',
+          id: byDay
+              ? null
+              : group == UsageCostGroupBy.account
+              ? 'preview-account-$i'
+              : 'model-$i',
           utcDay: byDay ? 20750 + i : null,
           agent: null,
           costs: i < 5
