@@ -7246,26 +7246,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpContentThoughtLabel => '思考过程';
 
   @override
-  String acpProcessGroupSummary(int count, int toolCount) {
-    return '过程 · $count 项活动 · $toolCount 个工具';
-  }
-
-  @override
-  String acpProcessGroupToolsOnly(int toolCount) {
-    return '执行了 $toolCount 个工具';
-  }
-
-  @override
-  String acpProcessGroupThoughtsOnly(int count) {
-    return '思考了 $count 段';
-  }
-
-  @override
-  String acpProcessGroupActivitiesOnly(int count) {
-    return '过程 · $count 项活动';
-  }
-
-  @override
   String acpProcessGroupRunningToolsMeta(int toolCount) {
     return '$toolCount 个工具';
   }
@@ -7276,50 +7256,10 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String acpProcessGroupPartRead(int count) {
-    return '读取 $count 项';
-  }
-
-  @override
-  String acpProcessGroupPartEdit(int count) {
-    return '编辑 $count 项';
-  }
-
-  @override
-  String acpProcessGroupPartExecute(int count) {
-    return '运行 $count 条命令';
-  }
-
-  @override
-  String acpProcessGroupPartSearch(int count) {
-    return '搜索 $count 次';
-  }
-
-  @override
-  String acpProcessGroupPartRunCode(int count) {
-    return '运行代码 $count 次';
-  }
-
-  @override
-  String acpProcessGroupPartTask(int count) {
-    return '$count 项任务操作';
-  }
-
-  @override
-  String acpProcessGroupPartWait(int count) {
-    return '等待 $count 次';
-  }
-
-  @override
   String get acpToolDiscoverTools => '查找工具';
 
   @override
   String get acpToolManageTasks => '管理任务';
-
-  @override
-  String acpProcessGroupPartOtherTools(int count) {
-    return '$count 个工具';
-  }
 
   @override
   String acpProcessGroupFailedPill(int count) {
@@ -7331,9 +7271,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get acpLiveWaitingResponse => '等待响应';
-
-  @override
-  String get acpLiveStreamingResponse => '正在输出';
 
   @override
   String get acpToolKindRead => '读取';

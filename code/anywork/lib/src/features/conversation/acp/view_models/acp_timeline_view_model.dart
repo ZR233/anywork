@@ -7,6 +7,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../../../../presentation/providers/account_domains.dart';
 import '../../../../presentation/providers/thread_directory_store.dart';
 import '../../timeline/work_group/work_group_presentation.dart';
+import '../state/acp_live_timeline.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
 import 'acp_content_view_model.dart';
@@ -84,7 +85,6 @@ AcpTimelineHeaderViewState acpTimelineHeaderViewModel(
   return AcpTimelineHeaderViewState(
     loading: asyncState.isLoading || state?.openPending == true,
     ready: state?.ready ?? false,
-    running: state?.activity.kind == AcpSessionActivityKind.running,
     disconnected: state?.disconnected ?? false,
     observationEnded: state?.observationEnded ?? false,
     canRecover: owner?.canRecover ?? asyncState.hasError,
@@ -109,7 +109,10 @@ AcpTimelineHistory acpTimelineRowsViewModel(Ref ref, String threadId) {
       return (
         contentTarget: value?.contentTarget,
         content: value?.content ?? const <AcpConversationContentItem>[],
-        running: value?.activity.kind == AcpSessionActivityKind.running,
+        activity: value?.activity ?? acpIdleActivity,
+        interactionPending:
+            (value?.pendingPermissions.isNotEmpty ?? false) ||
+            value?.pendingHostInteraction != null,
         replaying:
             value?.ready == false &&
             value?.observationEnded == false &&
@@ -123,7 +126,8 @@ AcpTimelineHistory acpTimelineRowsViewModel(Ref ref, String threadId) {
     threadId: threadId,
     contentTarget: source.contentTarget,
     content: source.content,
-    running: source.running,
+    activity: source.activity,
+    interactionPending: source.interactionPending,
     replaying: source.replaying,
   );
 }
@@ -136,7 +140,14 @@ List<AcpTimelineRow> mapAcpTimelineRows({
   final history = AcpTimelineHistory._(
     threadId: threadId,
     content: content,
-    running: running,
+    activity: running
+        ? (
+            kind: AcpSessionActivityKind.running,
+            promptRun: null,
+            parkedRun: null,
+            detail: null,
+          )
+        : acpIdleActivity,
   );
   return _projectRows(history, 0, {});
 }
@@ -147,7 +158,8 @@ final class AcpTimelineHistory {
   AcpTimelineHistory._({
     required this.threadId,
     required this.content,
-    required this.running,
+    this.activity = acpIdleActivity,
+    this.interactionPending = false,
     this.contentTarget,
     this.replaying = false,
   }) {
@@ -157,9 +169,29 @@ final class AcpTimelineHistory {
   final String threadId;
   final AcpSessionTargetView? contentTarget;
   final List<AcpConversationContentItem> content;
-  final bool running;
+  final AcpSessionActivityView activity;
+  final bool interactionPending;
   final bool replaying;
   late final List<_RowRange> _rows;
+
+  /// 会话活动决定是否仍在工作；轮次结束、取消与失败都属于已封存。
+  ///
+  /// 停止、取消与待决交互都不伪装生成中：只有真正运行且没有待决面板时才展示实时栏。
+  AcpLivePhase get livePhase => switch (activity.kind) {
+    AcpSessionActivityKind.idle ||
+    AcpSessionActivityKind.completed ||
+    AcpSessionActivityKind.cancelled ||
+    AcpSessionActivityKind.failed ||
+    AcpSessionActivityKind.parked ||
+    AcpSessionActivityKind.stopping => AcpLivePhase.sealed,
+    AcpSessionActivityKind.running when interactionPending =>
+      AcpLivePhase.yielding,
+    AcpSessionActivityKind.running => AcpLivePhase.generating,
+    AcpSessionActivityKind.waitingInteraction => AcpLivePhase.yielding,
+  };
+
+  /// 思考成员只在真正生成时显示为进行中。
+  bool get generating => livePhase == AcpLivePhase.generating;
 }
 
 /// One mounted reading window. The Client owns facts and the widget owns
@@ -372,7 +404,7 @@ List<AcpTimelineRow> _projectRows(
         ? source.parts[position.part]
         : null;
     final active =
-        history.running &&
+        history.generating &&
         position.entry == history.content.length - 1 &&
         source is AcpConversationMessageItem &&
         position.part == source.parts.length - 1 &&
@@ -434,15 +466,8 @@ List<AcpTimelineRow> _projectRows(
         row.items,
         project,
       );
-      // Keep the same reading anchor as a later tool turns the thought into a
-      // group, but do not wrap a genuinely standalone thought in a group.
-      rows.add(switch (items) {
-        [final AcpTimelineThoughtItem thought] => AcpTimelineMessageRow(
-          thought,
-          processId: id,
-        ),
-        _ => AcpTimelineProcessRow(id: id, items: items, hostEchoes: echoes),
-      });
+      // 单段思考也是工作组：增加成员或工具暂时全部结束都不切换外壳。
+      rows.add(AcpTimelineProcessRow(id: id, items: items, hostEchoes: echoes));
     }
   }
   presented

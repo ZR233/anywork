@@ -22,6 +22,7 @@ import '../../timeline/widgets/timeline_expandable_item.dart';
 import '../../timeline/widgets/timeline_prompt_bubble.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
+import '../widgets/acp_assistant_blocks_view.dart';
 import '../widgets/acp_content_block_view.dart';
 import '../widgets/acp_work_group_member_view.dart';
 
@@ -384,45 +385,6 @@ class _AcpConversationContentViewState
     );
   }
 
-  Widget? _buildLiveRunningAnchor(BuildContext context) {
-    if (!widget.header.running || widget.rows.isEmpty) return null;
-    final last = widget.rows.last;
-    final tailAlreadyActive = switch (last) {
-      AcpTimelineProcessRow(:final active) => active,
-      AcpTimelineMessageRow(item: AcpTimelineThoughtItem(:final active)) =>
-        active,
-      AcpTimelineMessageRow(
-        item: AcpTimelineSessionUpdateItem(
-          update: AcpCompactionUpdatePresentation(:final status),
-        ),
-      ) =>
-        status == AcpCompactionStatusKind.inProgress,
-      _ => false,
-    };
-    if (tailAlreadyActive) return null;
-    final l10n = context.l10n;
-    final streamingText =
-        last is AcpTimelineMessageRow &&
-        last.item is AcpTimelineAssistantMessage;
-    return _CenteredReadingConstraint(
-      child: Padding(
-        padding: const EdgeInsets.only(top: 2, bottom: 8),
-        child: TimelineActivityRow(
-          key: const ValueKey('acp-live-running-anchor'),
-          icon: streamingText ? Icons.edit_outlined : Icons.more_horiz_rounded,
-          indicatorStyle: streamingText
-              ? TimelineActivityIndicatorStyle.writing
-              : TimelineActivityIndicatorStyle.restingCat,
-          active: true,
-          label: streamingText
-              ? l10n.acpLiveStreamingResponse
-              : l10n.acpLiveWaitingResponse,
-          expandable: false,
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final welcome = _EmptySessionState(
@@ -434,7 +396,6 @@ class _AcpConversationContentViewState
       context,
       hasRuntimeNotices: runtimeNotices.isNotEmpty,
     );
-    final liveAnchor = _buildLiveRunningAnchor(context);
     final isEmpty = widget.rows.isEmpty;
 
     final topSliver = isEmpty
@@ -483,8 +444,6 @@ class _AcpConversationContentViewState
           child: Center(child: welcome),
         ),
       );
-    } else if (liveAnchor != null) {
-      bottomSliver = SliverToBoxAdapter(child: liveAnchor);
     } else {
       bottomSliver = null;
     }
@@ -823,31 +782,10 @@ class AcpTimelineEntryView extends StatelessWidget {
         imageBuilder: imageBuilder,
         onOpenMarkdownResource: onOpenMarkdownResource,
       ),
-      final AcpTimelineThoughtItem thought => AcpWorkGroupMemberView(
-        item: thought,
-        activityHeader: true,
-        storageScope: storageScope,
-        isSafeLink: isSafeLink,
-        onOpenLink: onOpenLink,
-        imageBuilder: imageBuilder,
-        onOpenMarkdownResource: onOpenMarkdownResource,
-      ),
-      final AcpTimelineToolCallItem tool => () {
-        final fallback = AcpWorkGroupMemberView(
-          item: tool,
-          storageScope: storageScope,
-          isSafeLink: isSafeLink,
-          onOpenLink: onOpenLink,
-          imageBuilder: imageBuilder,
-          onOpenMarkdownResource: onOpenMarkdownResource,
-        );
-        final displayId = tool.fileDisplayId;
-        final builder = fileDisplayBuilder;
-        if (displayId != null && builder != null) {
-          return builder(tool, displayId, fallback);
-        }
-        return fallback;
-      }(),
+      final AcpTimelineToolCallItem tool
+          when tool.fileDisplayId != null && fileDisplayBuilder != null =>
+        fileDisplayBuilder!(tool, tool.fileDisplayId!, _member(tool)),
+      AcpTimelineToolCallItem() || AcpTimelineThoughtItem() => _member(item),
       final AcpTimelineSessionUpdateItem update => _SessionUpdateBlock(
         item: update,
         isSafeLink: isSafeLink,
@@ -858,6 +796,15 @@ class AcpTimelineEntryView extends StatelessWidget {
     };
     return Padding(padding: padding, child: child);
   }
+
+  Widget _member(AcpTimelineItemPresentation member) => AcpWorkGroupMemberView(
+    item: member,
+    storageScope: storageScope,
+    isSafeLink: isSafeLink,
+    onOpenLink: onOpenLink,
+    imageBuilder: imageBuilder,
+    onOpenMarkdownResource: onOpenMarkdownResource,
+  );
 }
 
 String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
@@ -932,7 +879,7 @@ class _UserMessageBubble extends StatelessWidget {
           AcpContentBlockView(
             id: id,
             block: block,
-            isSafeLink: isSafeLink ?? _defaultSafeLink,
+            isSafeLink: isSafeLink,
             onOpenLink: onOpenLink,
             onOpenMarkdownResource: onOpenMarkdownResource,
           ),
@@ -994,22 +941,13 @@ class _AssistantProseBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final body = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 0; i < item.blocks.length; i++) ...[
-          if (i > 0) const SizedBox(height: 10),
-          AcpContentBlockView(
-            id: '${item.id}:$i',
-            block: item.blocks[i],
-            isSafeLink: isSafeLink ?? _defaultSafeLink,
-            onOpenLink: onOpenLink,
-            imageBuilder: imageBuilder,
-            onOpenMarkdownResource: onOpenMarkdownResource,
-          ),
-        ],
-      ],
+    final body = AcpAssistantBlocksView(
+      id: item.id,
+      blocks: item.blocks,
+      isSafeLink: isSafeLink,
+      onOpenLink: onOpenLink,
+      imageBuilder: imageBuilder,
+      onOpenMarkdownResource: onOpenMarkdownResource,
     );
     if (item.completedAt == null) return body;
     final text = _plainCopyText(item.blocks);
@@ -1110,7 +1048,7 @@ class _SessionUpdateBlock extends StatelessWidget {
                       AcpContentBlockView(
                         id: '${item.id}:summary:$i',
                         block: summaryBlocks[i],
-                        isSafeLink: isSafeLink ?? _defaultSafeLink,
+                        isSafeLink: isSafeLink,
                         onOpenLink: onOpenLink,
                         imageBuilder: imageBuilder,
                         onOpenMarkdownResource: onOpenMarkdownResource,
@@ -1135,7 +1073,7 @@ class _SessionUpdateBlock extends StatelessWidget {
                     AcpContentBlockView(
                       id: '${item.id}:summary:$i',
                       block: blocks[i],
-                      isSafeLink: isSafeLink ?? _defaultSafeLink,
+                      isSafeLink: isSafeLink,
                       onOpenLink: onOpenLink,
                       imageBuilder: imageBuilder,
                       onOpenMarkdownResource: onOpenMarkdownResource,
@@ -1144,11 +1082,4 @@ class _SessionUpdateBlock extends StatelessWidget {
         ),
     };
   }
-}
-
-bool _defaultSafeLink(String value) {
-  final uri = Uri.tryParse(value.trim());
-  if (uri == null || uri.host.isEmpty) return false;
-  final scheme = uri.scheme.toLowerCase();
-  return scheme == 'http' || scheme == 'https';
 }

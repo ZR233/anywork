@@ -8,11 +8,14 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_timeline_v
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart'
+    show WorkDisplayLocation;
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_reasoning_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_work_group_shell.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/latest_scroll.dart';
 import 'package:anywork/src/shared/studio_chrome.dart';
 import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -121,6 +124,500 @@ AcpToolEntryChangeView _reportedTool(
 );
 
 void main() {
+  testWidgets('ACP 工具结束到下一步到达的空档不缩小实时行或插入第二行', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(
+        const LatestScrollScope(
+          child: AcpTimelineConnector(threadId: 'thread'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    harness.entry(acpTextEntry(0, '核对样例', kind: AcpEntryKindView.user));
+    harness.emit(
+      AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.running,
+        promptRun: AcpRunIdView(
+          instance: harness.owner.state.target!.instance,
+          sequence: BigInt.one,
+        ),
+        parkedRun: null,
+        detail: null,
+      )),
+    );
+    final active = find.byWidgetPredicate(
+      (w) => w is TimelineActivityRow && w.active,
+    );
+    await pumpClientUntil(tester, () => active.evaluate().isNotEmpty, '等待响应');
+    final waiting = tester.getRect(active);
+    final readingAction = find.byType(ReturnToLatestButton);
+    expect(readingAction, findsOneWidget);
+    expect(
+      tester.getBottomLeft(readingAction).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.byType(AcpLiveActivityBar)).dy),
+      reason: '回到最新属于阅读区，不能隔开实时栏与输入框',
+    );
+    harness.entry(
+      _reportedTool(
+        1,
+        'read',
+        name: 'read',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => harness.owner.state.content.last is AcpConversationToolItem,
+      '工具开始',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final executing = tester.getRect(active);
+    harness.entry(_reportedTool(1, 'read', name: 'read'));
+    await pumpClientUntil(
+      tester,
+      () =>
+          (harness.owner.state.content.last as AcpConversationToolItem)
+              .fields
+              .status ==
+          AcpToolCallStatusView.completed,
+      '工具结束，运行尚未结束',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.getRect(active), executing, reason: '工具间隙必须保留原位顶行');
+    expect(waiting, executing);
+    expect(find.byType(TimelineActivityRow), findsOneWidget);
+    expect(tester.widget<TimelineActivityRow>(active).header, isTrue);
+  });
+
+  testWidgets('边界交接：尾组只入历史一次并保留展开选择', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    harness.entry(acpTextEntry(0, '问题', kind: AcpEntryKindView.user));
+    harness.emit(_running(harness));
+    await pumpClientUntil(
+      tester,
+      () =>
+          find.byKey(const ValueKey('acp-live-waiting')).evaluate().isNotEmpty,
+      '等待实时栏',
+    );
+    harness.entry(
+      _reportedTool(
+        1,
+        'read',
+        name: 'read',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => harness.owner.state.content.length == 2,
+      '尾组进入实时栏',
+    );
+    await tester.pump();
+    final liveHeader = find.descendant(
+      of: find.byType(AcpLiveActivityBar),
+      matching: find.byType(TimelineActivityRow),
+    );
+    expect(liveHeader, findsOneWidget);
+    await tester.tap(liveHeader);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(TimelineToolItemView), findsOneWidget);
+
+    harness.entry(acpTextEntry(2, '可见回答'));
+    await pumpClientUntil(
+      tester,
+      () => harness.owner.state.content.length == 3,
+      '可见回答到达',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      find.descendant(
+        of: find.byType(AcpLiveActivityBar),
+        matching: find.byType(AcpTimelineProcessGroupView),
+      ),
+      findsNothing,
+      reason: '边界之后过程组不再留在实时栏',
+    );
+    expect(find.byType(AcpTimelineProcessGroupView), findsOneWidget);
+    expect(
+      find.byType(TimelineToolItemView),
+      findsOneWidget,
+      reason: '展开选择随稳定组身份保留',
+    );
+    final rows = tester
+        .widget<AcpConversationContentView>(
+          find.byType(AcpConversationContentView),
+        )
+        .rows;
+    expect(rows.whereType<AcpTimelineProcessRow>(), hasLength(1));
+    expect(
+      rows.map((row) => row.id).toSet(),
+      hasLength(rows.length),
+      reason: '同一内容只出现一处',
+    );
+  });
+
+  testWidgets('冷回放的历史过程组显示工作记录', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      entries: [_reportedTool(0, 'replay', name: 'read')],
+    );
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('工作记录'), findsOneWidget, reason: '没有本次展示观察到的起止就不伪造耗时');
+  });
+
+  testWidgets('本次展示观察到的工作段封存后显示工作时长', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    harness.emit(_running(harness));
+    harness.entry(
+      _reportedTool(
+        0,
+        'read',
+        name: 'read',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => find
+          .descendant(
+            of: find.byType(AcpLiveActivityBar),
+            matching: find.byType(AcpTimelineProcessGroupView),
+          )
+          .evaluate()
+          .isNotEmpty,
+      '尾组进入实时栏',
+    );
+    harness.emit(
+      const AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.completed,
+        promptRun: null,
+        parkedRun: null,
+        detail: null,
+      )),
+    );
+    await pumpClientUntil(
+      tester,
+      () =>
+          harness.owner.state.activity.kind == AcpSessionActivityKind.completed,
+      '轮次结束',
+    );
+    await tester.pump();
+    expect(find.byType(AcpLiveActivityBar), findsNothing);
+    expect(find.textContaining('工作了'), findsOneWidget);
+  });
+
+  testWidgets('待决交互让位不吞掉工作组，恢复沿用计时，停泊时可回看原工作', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    final running = _running(harness);
+    final run = running.activity.promptRun;
+    harness.emit(running);
+    harness.entry(_reportedTool(0, 'read', name: 'read'));
+    final group = find.byType(AcpTimelineProcessGroupView);
+    await pumpClientUntil(tester, () => group.evaluate().isNotEmpty, '工作组出现');
+    AcpTimelineProcessGroupView current() => tester.widget(group);
+    final start = current().timing.startedAtMillis;
+    expect(start, isNotNull);
+    expect(current().location, WorkDisplayLocation.live);
+    for (final kind in [
+      AcpSessionActivityKind.waitingInteraction,
+      AcpSessionActivityKind.running,
+      AcpSessionActivityKind.parked,
+    ]) {
+      final parked = kind == AcpSessionActivityKind.parked;
+      harness.emit(
+        AcpActivityUpdatedEventView((
+          kind: kind,
+          promptRun: parked ? null : run,
+          parkedRun: parked ? run : null,
+          detail: null,
+        )),
+      );
+      await pumpClientUntil(
+        tester,
+        () => harness.owner.state.activity.kind == kind,
+        kind.name,
+      );
+      await tester.pump();
+      expect(group, findsOneWidget, reason: kind.name);
+      final live = kind == AcpSessionActivityKind.running;
+      expect(
+        find.byType(AcpLiveActivityBar),
+        live ? findsOneWidget : findsNothing,
+      );
+      expect(
+        current().location,
+        live ? WorkDisplayLocation.live : WorkDisplayLocation.history,
+      );
+      expect(current().timing.startedAtMillis, isNotNull);
+      expect(current().timing.finishedAtMillis, parked ? isNotNull : isNull);
+    }
+  });
+
+  testWidgets('停止封存已收内容，恢复运行后旧组不再激活', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    harness.emit(_running(harness));
+    harness.entry(
+      _reportedTool(
+        0,
+        'read',
+        name: 'read',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => find
+          .descendant(
+            of: find.byType(AcpLiveActivityBar),
+            matching: find.byType(AcpTimelineProcessGroupView),
+          )
+          .evaluate()
+          .isNotEmpty,
+      '尾组进入实时栏',
+    );
+    harness.emit(
+      AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.stopping,
+        promptRun: AcpRunIdView(
+          instance: harness.owner.state.target!.instance,
+          sequence: BigInt.one,
+        ),
+        parkedRun: null,
+        detail: null,
+      )),
+    );
+    await pumpClientUntil(
+      tester,
+      () =>
+          harness.owner.state.activity.kind == AcpSessionActivityKind.stopping,
+      '停止中',
+    );
+    await tester.pump();
+    expect(find.byType(AcpLiveActivityBar), findsNothing);
+    expect(
+      find.byType(AcpTimelineProcessGroupView),
+      findsOneWidget,
+      reason: '停止保留已收可读内容',
+    );
+    expect(find.textContaining('工作了'), findsOneWidget);
+
+    harness.emit(_running(harness));
+    await pumpClientUntil(
+      tester,
+      () => harness.owner.state.activity.kind == AcpSessionActivityKind.running,
+      '恢复运行',
+    );
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.byType(AcpLiveActivityBar),
+        matching: find.byType(AcpTimelineProcessGroupView),
+      ),
+      findsNothing,
+      reason: '已封存的组不因新运行重新激活',
+    );
+    expect(find.byKey(const ValueKey('acp-live-waiting')), findsOneWidget);
+    expect(find.byType(AcpTimelineProcessGroupView), findsOneWidget);
+  });
+
+  testWidgets('工作转流式正文：过程组收尾显示工作时长，正文只出现一次', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    harness.emit(_running(harness));
+    harness.entry(
+      _reportedTool(
+        0,
+        'read',
+        name: 'read',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => find
+          .descendant(
+            of: find.byType(AcpLiveActivityBar),
+            matching: find.byType(AcpTimelineProcessGroupView),
+          )
+          .evaluate()
+          .isNotEmpty,
+      '尾组进入实时栏',
+    );
+    harness.entry(acpTextEntry(1, '流式正文'));
+    await pumpClientUntil(
+      tester,
+      () => harness.owner.state.content.length == 2,
+      '流式正文到达',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('流式正文'), findsOneWidget, reason: '正文只出现一次');
+    expect(find.byType(AcpTimelineProcessGroupView), findsOneWidget);
+    expect(
+      find.textContaining('工作了'),
+      findsOneWidget,
+      reason: '工具到正文的转换必须先给过程组收尾',
+    );
+
+    harness.emit(
+      const AcpActivityUpdatedEventView((
+        kind: AcpSessionActivityKind.completed,
+        promptRun: null,
+        parkedRun: null,
+        detail: null,
+      )),
+    );
+    await pumpClientUntil(
+      tester,
+      () =>
+          harness.owner.state.activity.kind == AcpSessionActivityKind.completed,
+      '轮次结束',
+    );
+    await tester.pump();
+    expect(find.byType(AcpLiveActivityBar), findsNothing);
+    expect(find.text('流式正文'), findsOneWidget);
+    expect(find.textContaining('工作了'), findsOneWidget);
+  });
+
+  testWidgets('首帧已有的尾部工具与无完成时间的历史回答不被新运行拖出历史', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      entries: [
+        _reportedTool(0, 'old', name: 'read'),
+        acpTextEntry(1, '历史回答'),
+      ],
+    );
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    harness.emit(_running(harness));
+    await pumpClientUntil(
+      tester,
+      () =>
+          find.byKey(const ValueKey('acp-live-waiting')).evaluate().isNotEmpty,
+      '等待实时栏',
+    );
+    expect(
+      find.descendant(
+        of: find.byType(AcpLiveActivityBar),
+        matching: find.byType(AcpTimelineProcessGroupView),
+      ),
+      findsNothing,
+      reason: '首帧已有的旧尾部不冒充当前',
+    );
+    expect(find.byType(AcpTimelineProcessGroupView), findsOneWidget);
+    expect(find.text('历史回答'), findsOneWidget);
+    expect(find.text('工作记录'), findsOneWidget, reason: '没有观察到起点就不报耗时');
+  });
+
+  testWidgets('切换会话后旧实时栏不残留，回到原会话仍只有一个实时位置', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await pumpClientFuture(tester, harness.openSecondConversation(), '打开第二个会话');
+    final thread = ValueNotifier('thread');
+    addTearDown(thread.dispose);
+    await tester.pumpWidget(
+      harness.scope(
+        ValueListenableBuilder(
+          valueListenable: thread,
+          builder: (context, threadId, _) =>
+              AcpTimelineConnector(threadId: threadId),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    harness.emit(_running(harness));
+    harness.entry(
+      _reportedTool(
+        0,
+        'read',
+        name: 'read',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => find.byType(AcpLiveActivityBar).evaluate().isNotEmpty,
+      '旧会话实时栏',
+    );
+
+    thread.value = 'second';
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(AcpLiveActivityBar), findsNothing);
+    expect(find.byType(AcpTimelineProcessGroupView), findsNothing);
+
+    thread.value = 'thread';
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(AcpLiveActivityBar), findsOneWidget);
+    expect(find.byType(AcpTimelineProcessGroupView), findsOneWidget);
+  });
+
+  testWidgets('窄窗实时栏只有一个实时位置且不溢出', (tester) async {
+    tester.view.physicalSize = const Size(340, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    harness.emit(_running(harness));
+    harness.entry(
+      _reportedTool(
+        0,
+        'read',
+        name: 'read',
+        status: AcpToolCallStatusView.inProgress,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => find.byType(AcpLiveActivityBar).evaluate().isNotEmpty,
+      '窄窗实时栏',
+    );
+    await tester.pump();
+    expect(find.byType(TimelineActivityRow), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('回放混合工具按真实分类计数，精确标题只改显示', (tester) async {
     final harness = await AcpComponentHarness.create(
       entries: [
@@ -170,10 +667,9 @@ void main() {
       harness.scope(const AcpTimelineConnector(threadId: 'thread')),
     );
     await tester.pumpAndSettle();
-    const summary = '运行 2 条命令 · 运行代码 1 次 · 1 项任务操作 · 等待 2 次 · 3 个工具';
-    expect(find.text(summary), findsOneWidget);
+    expect(find.text('工作记录'), findsOneWidget);
     expect(find.text('1 项失败'), findsOneWidget);
-    await tester.tap(find.text(summary));
+    await tester.tap(find.byType(TimelineActivityRow).first);
     await tester.pumpAndSettle();
     expect(find.byType(TimelineReasoningView), findsNothing);
     expect(find.text('运行代码'), findsNWidgets(3));
@@ -239,24 +735,25 @@ void main() {
           entry.parts.singleOrNull?.kind == AcpEntryKindView.thought;
     }, 'the owner publishes the initial thought entry');
 
-    Future<String> pump(bool running) async {
+    Future<String> pump() async {
       final rows = mapAcpTimelineRows(
         threadId: 'thread',
         content: harness.owner.state.content,
-        running: running,
+        running: true,
       );
       expect(rows, hasLength(1), reason: '这段活动保持同一个时间线位置');
-      final row = rows.single;
+      final row = rows.single as AcpTimelineProcessRow;
       await tester.pumpWidget(
-        _app(
-          SizedBox(
-            width: 248,
-            child: switch (row) {
-              AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(
-                item: item,
+        acpTestApp(
+          Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 248,
+              child: AcpTimelineProcessGroupView(
+                row: row,
+                location: WorkDisplayLocation.live,
               ),
-              AcpTimelineProcessRow() => AcpTimelineProcessGroupView(row: row),
-            },
+            ),
           ),
         ),
       );
@@ -301,16 +798,12 @@ void main() {
       );
     }
 
-    await pump(false);
-    expect(find.byType(TimelineWorkGroupShell), findsNothing);
+    final id = await pump();
     expect(
-      tester
-          .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
-          .header,
-      isFalse,
+      find.byType(TimelineWorkGroupShell),
+      findsOneWidget,
+      reason: '单段思考也是一个可展开工作组',
     );
-    final id = await pump(true);
-    expect(find.byType(TimelineWorkGroupShell), findsNothing);
     final thought = measure();
     final thoughtLabel = tester
         .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
@@ -338,7 +831,7 @@ void main() {
           entry.toolCallId.value == 'program' &&
           entry.fields.status == AcpToolCallStatusView.inProgress;
     }, 'the owner publishes the running program after the thought');
-    expect(await pump(true), id);
+    expect(await pump(), id);
     expect(find.text('运行代码'), findsOneWidget);
     expect(measure(), thought);
 
@@ -365,7 +858,7 @@ void main() {
           wait.toolCallId.value == 'wait' &&
           wait.fields.status == AcpToolCallStatusView.inProgress;
     }, 'the owner publishes the completed program and running wait');
-    expect(await pump(true), id);
+    expect(await pump(), id);
     expect(find.text('等待任务'), findsOneWidget);
     expect(measure(), thought);
     expect(tester.takeException(), isNull);
@@ -383,6 +876,7 @@ void main() {
         acpTestApp(
           AcpTimelineProcessGroupView(
             initiallyExpanded: true,
+            location: WorkDisplayLocation.live,
             row: AcpTimelineProcessRow(id: 'host-code-group', items: [item]),
           ),
         ),
@@ -445,10 +939,13 @@ void main() {
               iconColor: Colors.white,
               collapsedIconColor: Colors.white,
             ),
-            child: _app(
+            child: acpTestApp(
               LiveStatusMotionHost(
                 child: AcpTimelineProcessGroupView(
                   row: sampleAcpProcessRow(status: status),
+                  location: status == AcpToolStatusKind.inProgress
+                      ? WorkDisplayLocation.live
+                      : WorkDisplayLocation.history,
                 ),
               ),
             ),
@@ -722,16 +1219,25 @@ void main() {
       final row = sampleAcpProcessRow(status: status, longContent: true);
       await tester.pumpWidget(
         _app(
-          LiveStatusMotionHost(child: AcpTimelineProcessGroupView(row: row)),
+          LiveStatusMotionHost(
+            child: AcpTimelineProcessGroupView(
+              row: row,
+              location: WorkDisplayLocation.history,
+            ),
+          ),
         ),
       );
       expect(find.byType(TimelineToolItemView), findsNothing);
-      expect(find.text('编辑 1 项'), findsOneWidget);
+      expect(
+        find.text('工作记录'),
+        findsOneWidget,
+        reason: '历史过程组使用 Native 历史标题，不伪造耗时',
+      );
       expect(
         find.text('1 项失败'),
         status == AcpToolStatusKind.failed ? findsOneWidget : findsNothing,
       );
-      expect(find.byIcon(Icons.work_outline), findsOneWidget);
+      expect(find.byIcon(Icons.work_outline), findsNothing);
       expect(find.byIcon(Icons.error_outline), findsNothing);
 
       await tester.tap(find.byType(TimelineActivityRow).first);
@@ -847,8 +1353,13 @@ void main() {
       ],
     );
     await tester.pumpWidget(
-      _app(
-        LiveStatusMotionHost(child: AcpTimelineProcessGroupView(row: execRow)),
+      acpTestApp(
+        LiveStatusMotionHost(
+          child: AcpTimelineProcessGroupView(
+            row: execRow,
+            location: WorkDisplayLocation.live,
+          ),
+        ),
       ),
     );
     expect(find.text('cargo test'), findsOneWidget);
@@ -869,9 +1380,12 @@ void main() {
       ],
     );
     await tester.pumpWidget(
-      _app(
+      acpTestApp(
         LiveStatusMotionHost(
-          child: AcpTimelineProcessGroupView(row: thoughtRunning),
+          child: AcpTimelineProcessGroupView(
+            row: thoughtRunning,
+            location: WorkDisplayLocation.live,
+          ),
         ),
       ),
     );
@@ -900,10 +1414,19 @@ void main() {
       ],
     );
     await tester.pumpWidget(
-      _app(AcpTimelineProcessGroupView(row: thoughtsDone)),
+      _app(
+        AcpTimelineProcessGroupView(
+          row: thoughtsDone,
+          location: WorkDisplayLocation.history,
+        ),
+      ),
     );
-    expect(find.text('思考了 2 段'), findsOneWidget);
-    expect(find.byIcon(Icons.psychology_alt_outlined), findsOneWidget);
+    expect(find.text('工作记录'), findsOneWidget);
+    expect(find.byIcon(Icons.psychology_alt_outlined), findsNothing);
+    await tester.tap(find.byType(TimelineActivityRow).first);
+    await tester.pumpAndSettle();
+    expect(find.text('思考一'), findsOneWidget);
+    expect(find.text('思考二'), findsOneWidget);
   });
 
   testWidgets('失败保留类别图标、可访问状态与原始输出', (tester) async {
@@ -949,14 +1472,16 @@ void main() {
         LiveStatusMotionHost(
           child: ValueListenableBuilder<AcpTimelineProcessRow>(
             valueListenable: source,
-            builder: (context, row, _) =>
-                AcpTimelineProcessGroupView(key: ValueKey(row.id), row: row),
+            builder: (context, row, _) => AcpTimelineProcessGroupView(
+              key: ValueKey(row.id),
+              row: row,
+              location: WorkDisplayLocation.history,
+            ),
           ),
         ),
       ),
     );
-    expect(find.text('更新过程展示'), findsOneWidget);
-    expect(find.text('1 个工具'), findsOneWidget);
+    expect(find.text('工作记录'), findsOneWidget);
     expect(find.text('执行中'), findsNothing);
     expect(find.byType(TimelineToolItemView), findsNothing);
     await tester.tap(find.byType(TimelineActivityRow).first);
@@ -971,7 +1496,7 @@ void main() {
       ],
     );
     await tester.pumpAndSettle();
-    expect(find.text('编辑 1 项'), findsOneWidget);
+    expect(find.text('工作记录'), findsOneWidget);
     expect(find.text('追加思考'), findsOneWidget);
     source.value = sampleAcpProcessRow(id: 'different:process');
     await tester.pumpAndSettle();
@@ -1016,7 +1541,10 @@ void main() {
             AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(
               item: item,
             ),
-            AcpTimelineProcessRow() => AcpTimelineProcessGroupView(row: row),
+            AcpTimelineProcessRow() => AcpTimelineProcessGroupView(
+              row: row,
+              location: WorkDisplayLocation.history,
+            ),
           },
         ),
       ),
@@ -1292,3 +1820,14 @@ Iterable<AcpMessageEntryChangeView> _scrollHistory() sync* {
     );
   }
 }
+
+AcpActivityUpdatedEventView _running(AcpComponentHarness harness) =>
+    AcpActivityUpdatedEventView((
+      kind: AcpSessionActivityKind.running,
+      promptRun: AcpRunIdView(
+        instance: harness.owner.state.target!.instance,
+        sequence: BigInt.one,
+      ),
+      parkedRun: null,
+      detail: null,
+    ));

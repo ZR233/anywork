@@ -13,7 +13,6 @@ typedef WorkGroupReasoningContent = ({
   String summary,
   Widget? body,
   bool active,
-  bool activityHeader,
 });
 
 /// 实时与历史工作组共享的成员分类。

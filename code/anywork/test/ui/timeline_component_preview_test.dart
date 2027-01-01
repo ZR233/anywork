@@ -42,8 +42,12 @@ void main() {
     // Three live indicators keep animating; one more frame lays out the rows.
     await tester.pump();
 
-    expect(find.byType(AcpTimelineEntryView), findsOneWidget);
-    expect(find.byType(AcpTimelineProcessGroupView), findsNWidgets(3));
+    expect(
+      find.byType(AcpTimelineEntryView),
+      findsNothing,
+      reason: '单段思考也是过程组，不再单独成行',
+    );
+    expect(find.byType(AcpTimelineProcessGroupView), findsNWidgets(4));
     final headers = tester
         .widgetList<TimelineActivityRow>(find.byType(TimelineActivityRow))
         .where((row) => row.header && row.active);
@@ -51,7 +55,11 @@ void main() {
       headers.map((row) => row.label),
       unorderedEquals(['我会先检查上传失败的请求，再验证重试流程。', '运行代码', '等待任务']),
     );
-    expect(find.textContaining('运行代码 1 次'), findsOneWidget);
+    expect(
+      find.text('工作记录'),
+      findsOneWidget,
+      reason: '已完成阶段回到历史列表并使用 Native 历史标题',
+    );
     expect(find.text('管理任务'), findsOneWidget, reason: '完成组已展开');
     expect(tester.takeException(), isNull);
   });

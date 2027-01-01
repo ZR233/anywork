@@ -13674,30 +13674,6 @@ abstract class AppLocalizations {
   /// **'Thinking'**
   String get acpContentThoughtLabel;
 
-  /// No description provided for @acpProcessGroupSummary.
-  ///
-  /// In en, this message translates to:
-  /// **'Process · {count, plural, =1{1 activity} other{{count} activities}} · {toolCount, plural, =1{1 tool} other{{toolCount} tools}}'**
-  String acpProcessGroupSummary(int count, int toolCount);
-
-  /// No description provided for @acpProcessGroupToolsOnly.
-  ///
-  /// In en, this message translates to:
-  /// **'{toolCount, plural, =1{Ran 1 tool} other{Ran {toolCount} tools}}'**
-  String acpProcessGroupToolsOnly(int toolCount);
-
-  /// No description provided for @acpProcessGroupThoughtsOnly.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Thought once} other{{count} thoughts}}'**
-  String acpProcessGroupThoughtsOnly(int count);
-
-  /// No description provided for @acpProcessGroupActivitiesOnly.
-  ///
-  /// In en, this message translates to:
-  /// **'Process · {count, plural, =1{1 activity} other{{count} activities}}'**
-  String acpProcessGroupActivitiesOnly(int count);
-
   /// No description provided for @acpProcessGroupRunningToolsMeta.
   ///
   /// In en, this message translates to:
@@ -13710,48 +13686,6 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 activity} other{{count} activities}}'**
   String acpProcessGroupRunningActivitiesMeta(int count);
 
-  /// No description provided for @acpProcessGroupPartRead.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Read 1 item} other{Read {count} items}}'**
-  String acpProcessGroupPartRead(int count);
-
-  /// No description provided for @acpProcessGroupPartEdit.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Edited 1 item} other{Edited {count} items}}'**
-  String acpProcessGroupPartEdit(int count);
-
-  /// No description provided for @acpProcessGroupPartExecute.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Ran 1 command} other{Ran {count} commands}}'**
-  String acpProcessGroupPartExecute(int count);
-
-  /// No description provided for @acpProcessGroupPartSearch.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 search} other{{count} searches}}'**
-  String acpProcessGroupPartSearch(int count);
-
-  /// No description provided for @acpProcessGroupPartRunCode.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Ran code once} other{Ran code {count} times}}'**
-  String acpProcessGroupPartRunCode(int count);
-
-  /// No description provided for @acpProcessGroupPartTask.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 task operation} other{{count} task operations}}'**
-  String acpProcessGroupPartTask(int count);
-
-  /// No description provided for @acpProcessGroupPartWait.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 wait} other{{count} waits}}'**
-  String acpProcessGroupPartWait(int count);
-
   /// No description provided for @acpToolDiscoverTools.
   ///
   /// In en, this message translates to:
@@ -13763,12 +13697,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Manage tasks'**
   String get acpToolManageTasks;
-
-  /// No description provided for @acpProcessGroupPartOtherTools.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 tool} other{{count} tools}}'**
-  String acpProcessGroupPartOtherTools(int count);
 
   /// No description provided for @acpProcessGroupFailedPill.
   ///
@@ -13787,12 +13715,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Waiting for response'**
   String get acpLiveWaitingResponse;
-
-  /// No description provided for @acpLiveStreamingResponse.
-  ///
-  /// In en, this message translates to:
-  /// **'Generating response'**
-  String get acpLiveStreamingResponse;
 
   /// No description provided for @acpToolKindRead.
   ///

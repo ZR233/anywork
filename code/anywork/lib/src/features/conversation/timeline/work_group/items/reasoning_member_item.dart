@@ -27,7 +27,6 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
         summary: reasoning.summary,
         body: reasoning.body,
         running: reasoning.active,
-        activityHeader: reasoning.activityHeader,
         initiallyExpanded: context.initiallyExpanded,
         onExpansionChanged: context.onExpansionChanged,
       );

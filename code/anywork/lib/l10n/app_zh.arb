@@ -3021,41 +3021,6 @@
   "acpComposerBlockerSending": "正在发送…",
   "acpComposerBlockerRunning": "正在生成回复",
   "acpContentThoughtLabel": "思考过程",
-  "acpProcessGroupSummary": "过程 · {count} 项活动 · {toolCount} 个工具",
-  "@acpProcessGroupSummary": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      },
-      "toolCount": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupToolsOnly": "执行了 {toolCount} 个工具",
-  "@acpProcessGroupToolsOnly": {
-    "placeholders": {
-      "toolCount": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupThoughtsOnly": "思考了 {count} 段",
-  "@acpProcessGroupThoughtsOnly": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupActivitiesOnly": "过程 · {count} 项活动",
-  "@acpProcessGroupActivitiesOnly": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "acpProcessGroupRunningToolsMeta": "{toolCount} 个工具",
   "@acpProcessGroupRunningToolsMeta": {
     "placeholders": {
@@ -3072,72 +3037,8 @@
       }
     }
   },
-  "acpProcessGroupPartRead": "读取 {count} 项",
-  "@acpProcessGroupPartRead": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupPartEdit": "编辑 {count} 项",
-  "@acpProcessGroupPartEdit": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupPartExecute": "运行 {count} 条命令",
-  "@acpProcessGroupPartExecute": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupPartSearch": "搜索 {count} 次",
-  "@acpProcessGroupPartSearch": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupPartRunCode": "运行代码 {count} 次",
-  "@acpProcessGroupPartRunCode": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupPartTask": "{count} 项任务操作",
-  "@acpProcessGroupPartTask": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "acpProcessGroupPartWait": "等待 {count} 次",
-  "@acpProcessGroupPartWait": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "acpToolDiscoverTools": "查找工具",
   "acpToolManageTasks": "管理任务",
-  "acpProcessGroupPartOtherTools": "{count} 个工具",
-  "@acpProcessGroupPartOtherTools": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "acpProcessGroupFailedPill": "{count} 项失败",
   "@acpProcessGroupFailedPill": {
     "placeholders": {
@@ -3148,7 +3049,6 @@
   },
   "acpToolRawPayloadToggle": "原始参数与输出",
   "acpLiveWaitingResponse": "等待响应",
-  "acpLiveStreamingResponse": "正在输出",
   "acpToolKindRead": "读取",
   "acpToolKindEdit": "编辑",
   "acpToolKindDelete": "删除",
