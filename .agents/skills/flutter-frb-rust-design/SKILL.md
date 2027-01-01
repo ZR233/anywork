@@ -15,6 +15,7 @@ Native 自有领域与 ACP 等
 也不能为外部协议没有承诺的能力增加回读验证、补偿缓存或成功保证。
 涉及历史、SSH 或外部会话时核对 [ACP 边界](references/data-delivery-and-lifecycle.md#acp-边界)。
 现役接口以[设计索引](../../../design/README.md)所列契约为准。变更时同步文档和调用方，技能不另存 DTO、预算或依赖版本。生成和构建用 flutter-studio-build。
+本地文件路径涉及跨层传递、打开/定位/另存或 Windows 长路径时，遵循 [30 本地文件路径与 Windows 规则](../../../design/30-local-paths.md) 与 `local-file-paths` 技能。
 
 ## 按问题阅读
 

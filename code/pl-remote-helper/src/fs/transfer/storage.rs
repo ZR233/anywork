@@ -341,19 +341,21 @@ impl Directory {
             };
             let source_path = self.path.join(from);
             let target_path = to_dir.path.join(to);
-            let source: Vec<u16> = super::windows_path::extended_path(
+            let source: Vec<u16> = crate::windows_path::extended_length(
                 source_path
                     .to_str()
                     .ok_or_else(|| invalid("non UTF-8 rename source"))?,
-            )?
+            )
+            .map_err(|error| invalid(&error.to_string()))?
             .encode_utf16()
             .chain(Some(0))
             .collect();
-            let target: Vec<u16> = super::windows_path::extended_path(
+            let target: Vec<u16> = crate::windows_path::extended_length(
                 target_path
                     .to_str()
                     .ok_or_else(|| invalid("non UTF-8 rename target"))?,
-            )?
+            )
+            .map_err(|error| invalid(&error.to_string()))?
             .encode_utf16()
             .chain(Some(0))
             .collect();

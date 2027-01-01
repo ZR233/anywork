@@ -36,7 +36,9 @@ pub(crate) fn path_to_file_uri(path: &Path, style: LspPathStyle) -> String {
         path.display()
     );
     let normalized = if cfg!(windows) {
-        PathBuf::from(normalize_windows_verbatim_path(&path.to_string_lossy()))
+        PathBuf::from(
+            pl_remote_helper::windows_path::strip_windows_verbatim_prefix(&path.to_string_lossy()),
+        )
     } else {
         path.to_path_buf()
     };
@@ -93,14 +95,4 @@ pub(crate) fn uri_display_path(
 
 pub(crate) fn normalize_separators(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
-}
-
-fn normalize_windows_verbatim_path(path: &str) -> String {
-    if let Some(path) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{path}")
-    } else if let Some(path) = path.strip_prefix(r"\\?\") {
-        path.to_string()
-    } else {
-        path.to_string()
-    }
 }

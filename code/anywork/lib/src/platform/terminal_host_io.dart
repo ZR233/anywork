@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import 'terminal_launcher.dart';
 
 /// 探测宿主可用的终端入口；只查找声明的入口，探测不到即不可用，
@@ -68,7 +70,7 @@ Future<String?> _findExecutableInPath(String name) async {
   final directories = (Platform.environment['PATH'] ?? '').split(separator);
   for (final directory in directories) {
     if (directory.isEmpty) continue;
-    final candidate = '$directory${Platform.pathSeparator}$name';
+    final candidate = p.join(directory, name);
     if (Platform.isWindows) {
       // WindowsApps execution aliases are reparse points, not ordinary symlinks.
       // Following them with FileStat.stat reports notFound even when Windows

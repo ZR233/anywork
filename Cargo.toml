@@ -117,6 +117,7 @@ gray_matter = "0.3.2"
 base64 = "0.23"
 which = "8"
 dunce = "1"
+typed-path = "0.13"
 dirs = "7"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
 reqwest = { version = "0.13", features = ["json", "stream"] }

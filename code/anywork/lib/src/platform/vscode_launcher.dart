@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'local_file_paths.dart';
 import 'vscode_host.dart';
 
 typedef VsCodeLauncher = Future<void> Function(String url);
@@ -40,7 +41,7 @@ final vsCodeLauncherProvider = Provider<VsCodeLauncher>(
 
 /// CLI folder URI; Dart handles drive letters, UNC paths and percent encoding.
 String buildLocalVsCodeFolderUri(String absolutePath) {
-  return Uri.directory(absolutePath).toString();
+  return localDirectoryUri(absolutePath).toString();
 }
 
 /// 远端文件夹 URI：`vscode-remote://ssh-remote+<别名>/<远端路径>`。

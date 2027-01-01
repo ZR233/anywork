@@ -24,36 +24,7 @@ pub(super) fn strip_host_prefix<'a>(path: &'a Path, base: &Path) -> Option<&'a P
     if !path.is_absolute() || !base.is_absolute() {
         return None;
     }
-    let mut candidate = path.components();
-    for expected in base.components() {
-        let actual = candidate.next()?;
-        #[cfg(windows)]
-        let same = {
-            use std::path::{Component, Prefix};
-            match (expected, actual) {
-                (Component::Prefix(expected), Component::Prefix(actual)) => {
-                    match (expected.kind(), actual.kind()) {
-                        (
-                            Prefix::Disk(a) | Prefix::VerbatimDisk(a),
-                            Prefix::Disk(b) | Prefix::VerbatimDisk(b),
-                        ) => a == b,
-                        (
-                            Prefix::UNC(a, b) | Prefix::VerbatimUNC(a, b),
-                            Prefix::UNC(c, d) | Prefix::VerbatimUNC(c, d),
-                        ) => a == c && b == d,
-                        (a, b) => a == b,
-                    }
-                }
-                (expected, actual) => expected == actual,
-            }
-        };
-        #[cfg(not(windows))]
-        let same = expected == actual;
-        if !same {
-            return None;
-        }
-    }
-    Some(candidate.as_path())
+    pl_remote_helper::windows_path::strip_windows_equivalent_prefix(path, base)
 }
 
 /// Private product metadata. An ID only grants access in the session and Thread that issued it.

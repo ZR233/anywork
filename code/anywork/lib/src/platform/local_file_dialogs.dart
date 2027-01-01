@@ -2,8 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:pasteboard/pasteboard.dart';
-import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
+
+import 'local_file_paths.dart';
 
 const _fileDialogs = MethodChannel('io.github.zr233.anywork/file_dialogs');
 
@@ -23,7 +24,7 @@ Future<String?> pickLocalProjectDirectory() =>
 
 Future<String?> pickLocalSavePath(String filename) async {
   final path = await _fileDialogs.invokeMethod<String>('saveFile', filename);
-  if (path != null && !p.isAbsolute(path)) {
+  if (path != null && !isAbsoluteLocalFilePath(path)) {
     throw StateError('保存位置不是绝对路径');
   }
   return path;
@@ -51,7 +52,7 @@ Future<void> _validateExistingLocalFile(
   required bool Function() isActive,
 }) async {
   if (!isActive()) return;
-  if (!p.isAbsolute(path)) throw StateError('本地文件来源不是绝对路径');
+  if (!isAbsoluteLocalFilePath(path)) throw StateError('本地文件来源不是绝对路径');
   if (!await File(path).exists()) throw StateError('原文件已不存在：$path');
 }
 
@@ -102,9 +103,9 @@ Future<String?> pickLocalExecutablePath() async {
 
 /// Only a verified desktop volume returned by the local runtime may be opened.
 Future<void> openMountedDirectory(String path) async {
-  if (!p.isAbsolute(path) ||
+  if (!isAbsoluteLocalFilePath(path) ||
       !await launchUrl(
-        Uri.directory(path, windows: Platform.isWindows),
+        localDirectoryUri(path),
         mode: LaunchMode.externalApplication,
       )) {
     throw StateError('Failed to open network drive');

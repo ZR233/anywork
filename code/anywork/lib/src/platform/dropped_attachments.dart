@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:anywork_client/models.dart';
+import 'package:path/path.dart' as p;
 
 import 'dropped_file.dart';
 
@@ -39,7 +40,7 @@ Future<void> captureDroppedAttachments(
       if (name.isEmpty || name == '.' || name == '..') {
         throw const FormatException('Dropped file has no valid filename.');
       }
-      final file = File('${directory.path}${Platform.pathSeparator}$name');
+      final file = File(p.join(directory.path, name));
       final sink = file.openWrite();
       try {
         await sink.addStream(openRead());

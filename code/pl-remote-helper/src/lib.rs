@@ -16,6 +16,7 @@ mod remote;
 mod stdio_server;
 mod stream;
 mod target_path;
+pub mod windows_path;
 mod wire;
 /// Exact foreground execution wire version used by bundled-asset verification.
 pub const EXECUTOR_WIRE_VERSION: u32 = wire::VERSION;

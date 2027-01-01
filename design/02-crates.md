@@ -100,7 +100,7 @@ pl-studio-runtime → pl-remote-mount → pl-remote-helper
 | `pl-protocol` | 多个同级 crate 直接同时依赖的最小跨层基础原语：统一错误与供应商失败分类（`PureError`/`Result`/`ProviderFailure*`/`RetryDisposition`/`StateError`）、稳定标签枚举契约（`LabeledEnum`）、跨层身份标识（`SessionId`/`AgentId`/`ThreadId`）、首包观测来源（`FirstOutputSource`）以及 `pl-tool` 与 Studio 同时直接依赖的协作工作区/派发路由原语；单归属 crate 或细分领域协议直接归属对应 owner crate 与领域子模块 |
 | `pl-lsp` | 语言服务器连接、二进制探测与协议通信；通过 `pl-remote-helper` 复用原生进程树所有权与异步管道驱动 |
 | `pl-output` / `pl-patch` / `pl-skill-core` | 终端输出截断算法、补丁（patch）解析规则、技能元数据解析与路径规范化规则 |
-| `pl-remote-helper` | 统一执行机器、受管进程、目标文件（含私有 staging 顺序分片写、检查点与同卷排他发布原语）与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread、凭据、业务授权或可脱离宿主自行运行的业务任务（仅允许目标端文件传输事务元数据） |
+| `pl-remote-helper` | 统一执行机器、受管进程、目标文件（含私有 staging 顺序分片写、检查点与同卷排他发布原语）与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread、凭据、业务授权或可脱离宿主自行运行的业务任务（仅允许目标端文件传输事务元数据）；共享路径安全与 Windows 路径规则（`path_safety`、`windows_path`）供产品层复用 |
 | `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`any-agent`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
 | `pl-studio-update` | 稳定更新清单与来源校验、可信下载、安装缓存锁、长度/摘要/签名流式验证、只读安装包租约和安装器交接；不依赖 Studio runtime、模型、工具、配置或数据库，不持有产品更新状态机，也不决定应用退出 |
 | `pl-studio-statistics` | 基础接口拥有来源无关的统计事实、身份、观察快照与历史分页合同，以及双维费用、用量与性能的纯归约；不编译数据库。`ledger` 特性拥有 `CallsStore`、`StatisticsService`、写入队列、执行归属、同事务的账本/累计、补证、删除和统计订阅。不依赖 Runtime、Session、Storage 或具体旧格式迁移 crate；产品目录查找由组装层注入。 |

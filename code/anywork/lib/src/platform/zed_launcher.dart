@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'local_file_paths.dart';
 import 'zed_host.dart';
 
 sealed class ZedWorkspaceTarget {
@@ -60,7 +61,7 @@ String buildZedWorkspaceArgument(ZedWorkspaceTarget target) {
 }
 
 String _validatedLocalDirectory(String directory) {
-  final uri = Uri.directory(directory);
+  final uri = localDirectoryUri(directory);
   if (directory.trim().isEmpty ||
       _controlCharacters.hasMatch(directory) ||
       uri.scheme != 'file' ||

@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../platform/local_file_dialogs.dart';
+import '../../../../platform/local_file_paths.dart';
 import '../../../../shared/studio_markdown.dart';
 import '../../workspace/conversation_workspace.dart';
 import '../views/markdown_document_body.dart';
@@ -292,46 +293,6 @@ class _FileDocumentViewState extends State<FileDocumentView> {
       ),
     );
   }
-}
-
-/// Decode once without collapsing link/.. before the target OS sees it.
-String? workspaceLinkPath(String value) {
-  if (value.isEmpty || value.length > 8192 || value.startsWith('//')) {
-    return null;
-  }
-  // Strip URI suffixes before decoding so %3F and %23 remain filename data.
-  final suffix = value.indexOf(RegExp(r'[?#]'));
-  var path = suffix < 0 ? value : value.substring(0, suffix);
-  if (path.startsWith('file:///')) {
-    path = path.substring(7);
-  } else if (RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:').hasMatch(path)) {
-    return null;
-  }
-  if (path.isEmpty ||
-      RegExp(r'%(2f|5c|00)', caseSensitive: false).hasMatch(path)) {
-    return null;
-  }
-  try {
-    // decodeComponent accepts ASCII only. Markdown can mix literal Unicode
-    // with escaped UTF-8 and spaces in the same path segment.
-    if (path.contains('%')) {
-      path = path.replaceAllMapped(
-        RegExp(r'[\x00-\x7f]+'),
-        (run) => Uri.decodeComponent(run[0]!),
-      );
-    }
-  } on FormatException {
-    return null;
-  } on ArgumentError {
-    return null;
-  }
-  if (path.startsWith('//') ||
-      path.contains('\\') ||
-      path.contains(':') ||
-      RegExp(r'[\x00-\x1F\x7F]').hasMatch(path)) {
-    return null;
-  }
-  return path;
 }
 
 String _documentFilename(String document) {
