@@ -1670,43 +1670,9 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
     env.finish(result).await
 }
 
-fn blocked_close_reply(
-    call: &str,
-    child_id: &str,
-    evaluation: Option<&serde_json::Value>,
-) -> pl_provider_fixture::Reply {
-    let (payload, probe, assert_failure) = match evaluation {
-        Some(evaluation) => (
-            serde_json::json!({"target": child_id, "evaluation": evaluation}),
-            r#"local old_ok = pcall(tools.close_agent, {target=args.target, skipEvaluation=true})
-assert(not old_ok, "legacy skipEvaluation input must be rejected")"#,
-            r#"assert(not err.output and string.find(err.message, "child HEAD is not contained", 1, true), json.encode(err))"#,
-        ),
-        None => (
-            serde_json::json!({"target": child_id}),
-            "",
-            r#"assert(err.output and err.output.agents[1].executionClosed, json.encode(err))"#,
-        ),
-    };
-    support::tool_reply(
-        "run_code",
-        call,
-        serde_json::json!({"input": format!(
-            r#"--! wake_ms=-1
-local args = json.decode({})
-{probe}
-local ok, err = pcall(tools.close_agent, args)
-assert(not ok, "close unexpectedly succeeded")
-{assert_failure}
-return args.target"#,
-            pl_provider_fixture::lua_string(&payload.to_string()),
-        )}),
-    )
-}
-
 #[tokio::test]
-async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_close() -> Result<()>
-{
+async fn dirty_close_is_refused_then_clean_unmerged_detached_worktree_with_gitlink_closes()
+-> Result<()> {
     let spawned = ReplyStage::new();
     let child_done = ReplyStage::new();
     let report_followup = ReplyStage::new();
@@ -1809,14 +1775,33 @@ async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_
             "outcome": "passed",
             "quality": 4,
             "instructionFollowing": 5,
-            "comment": "The child delivered the expected result."
+            "comment": "The child completed the expected work."
         });
-        std::fs::write(child_path.join("child-delivery.txt"), "deliver exact commit\n")?;
-        git(&child_path, &["add", "child-delivery.txt"])?;
-        git(&child_path, &["commit", "-m", "child delivery"])?;
-        let delivered = git(&child_path, &["rev-parse", "HEAD"])?;
-        // The Project checkout is not the root's assigned delivery checkout.
-        git(&env.repo, &["merge", "--ff-only", &delivered])?;
+        let root_checkout = Path::new(&root.thread.workspace_path);
+        let root_head = git(root_checkout, &["rev-parse", "HEAD"])?;
+        let project_head = git(&env.repo, &["rev-parse", "HEAD"])?;
+        let base = git(&child_path, &["rev-parse", "HEAD"])?;
+        ensure!(git(&child_path, &["branch", "--show-current"])?.is_empty());
+        std::fs::write(
+            child_path.join(".gitmodules"),
+            "[submodule \"dep\"]\n\tpath = dep\n\turl = ./not-fetched\n",
+        )?;
+        git(&child_path, &["add", ".gitmodules"])?;
+        git(
+            &child_path,
+            &["update-index", "--add", "--cacheinfo", &format!("160000,{base},dep")],
+        )?;
+        git(&child_path, &["commit", "-m", "child-only gitlink"])?;
+        let child_head = git(&child_path, &["rev-parse", "HEAD"])?;
+        ensure!(child_head != root_head && child_head != project_head);
+        ensure!(git(&child_path, &["ls-tree", "HEAD", "dep"])? == format!("160000 commit {base}\tdep"));
+        let submodule_dir = child_path.join("dep");
+        std::fs::create_dir_all(&submodule_dir)?;
+        ensure!(std::fs::read_dir(&submodule_dir)?.next().is_none());
+        ensure!(git(&child_path, &["status", "--porcelain"])?.is_empty());
+
+        let untracked = child_path.join("untracked.txt");
+        std::fs::write(&untracked, "preserve this during the first close\n")?;
         let close_step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
             prompt_step(
@@ -1852,14 +1837,14 @@ async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_
                 .any(|issue| issue.id == format!("agent-close:{child_id}")),
             "admission refusal created a close recovery issue"
         );
-        ensure!(child_path.exists());
+        ensure!(std::fs::read_to_string(&untracked)? == "preserve this during the first close\n");
 
-        let root_checkout = Path::new(&root.thread.workspace_path);
-        ensure!(git(root_checkout, &["rev-parse", "HEAD"])? != delivered);
-        git(root_checkout, &["merge", "--ff-only", &delivered])?;
+        std::fs::remove_file(&untracked)?;
+        ensure!(git(&child_path, &["status", "--porcelain"])?.is_empty());
+        ensure!(git(&child_path, &["rev-parse", "HEAD"])? == child_head);
         env.root_provider.extend_script(vec![
             prompt_step(
-                "close-after-delivery",
+                "close-clean-unmerged",
                 close_step + 2,
                 support::tool_reply(
                     "run_code",
@@ -1867,6 +1852,8 @@ async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_
                     serde_json::json!({"input": format!(
                         r#"local closed = tools.close_agent{{target={}, evaluation=json.decode({})}}
 assert(closed.evaluation.write == "created" and closed.evaluation.evaluation.revision == 1)
+assert(#closed.agents == 1 and closed.agents[1].executionClosed
+  and closed.agents[1].worktreeCleanup.kind == "removed", json.encode(closed))
 return closed"#,
                         pl_provider_fixture::lua_string(&child_id),
                         pl_provider_fixture::lua_string(&evaluation.to_string()),
@@ -1878,15 +1865,15 @@ return closed"#,
                 "close-call-2",
                 &child_id,
                 close_step + 3,
-                support::text_reply("force-done", "force-done"),
+                support::text_reply("clean-close-done", "clean-close-done"),
             ),
         ]);
-        support::submit(&env, &root.thread.id, "close-after-delivery").await?;
+        support::submit(&env, &root.thread.id, "close-clean-unmerged").await?;
 
         let closed_thread = env.runtime.sessions().read_thread(&child_id).await?;
         ensure!(
             closed_thread.status == pl_studio_runtime::ThreadStatus::Closed,
-            "expected Closed after exact delivery, got {:?}",
+            "expected Closed without integrating child HEAD, got {:?}",
             closed_thread.status
         );
         let observation = env.runtime.open_agent_directory_observation(Default::default());
@@ -1926,6 +1913,8 @@ return closed"#,
             "Closed must clear live agent-close recovery issue"
         );
         ensure!(!child_path.exists(), "worktree directory must be removed");
+        ensure!(git(root_checkout, &["rev-parse", "HEAD"])? == root_head);
+        ensure!(git(&env.repo, &["rev-parse", "HEAD"])? == project_head);
         ensure!(
             !git(&env.repo, &["worktree", "list", "--porcelain"])?.contains(&child_id),
             "git worktree registration must be removed"
@@ -2041,6 +2030,11 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
             env.root_provider.recorded().len() == 5,
             "expected the two initial requests, follow-up tool cycle, and child report"
         );
+        let root_checkout = Path::new(&root.thread.workspace_path);
+        let root_head = git(root_checkout, &["rev-parse", "HEAD"])?;
+        git(&child_path, &["commit", "--allow-empty", "-m", "unmerged before close recovery"])?;
+        ensure!(git(&child_path, &["rev-parse", "HEAD"])? != root_head);
+        ensure!(git(&child_path, &["status", "--porcelain"])?.is_empty());
         git(&env.repo, &["worktree", "lock", child_path.to_str().context("checkout path")?])?;
         let close_step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
@@ -2093,6 +2087,11 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
                 .any(|issue| issue.id == format!("agent-close:{child_id}"))
         );
         ensure!(!child_path.exists());
+        ensure!(git(root_checkout, &["rev-parse", "HEAD"])? == root_head);
+        ensure!(
+            !git(&env.repo, &["worktree", "list", "--porcelain"])?.contains(&child_id),
+            "cold retry must remove the exact Git registration"
+        );
         ensure!(!public_history(&env.runtime, &child_id).await?.is_empty());
         ensure!(
             env.root_provider.recorded().len() == close_step + 2,
@@ -2106,6 +2105,40 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
     child_done.release();
     report_followup.release();
     env.finish(result).await
+}
+
+fn blocked_close_reply(
+    call: &str,
+    child_id: &str,
+    evaluation: Option<&serde_json::Value>,
+) -> pl_provider_fixture::Reply {
+    let (payload, probe, assert_failure) = match evaluation {
+        Some(evaluation) => (
+            serde_json::json!({"target": child_id, "evaluation": evaluation}),
+            r#"local old_ok = pcall(tools.close_agent, {target=args.target, skipEvaluation=true})
+assert(not old_ok, "legacy skipEvaluation input must be rejected")"#,
+            r#"assert(not err.output and string.find(err.message, "uncommitted or untracked changes", 1, true), json.encode(err))"#,
+        ),
+        None => (
+            serde_json::json!({"target": child_id}),
+            "",
+            r#"assert(err.output and err.output.agents[1].executionClosed, json.encode(err))"#,
+        ),
+    };
+    support::tool_reply(
+        "run_code",
+        call,
+        serde_json::json!({"input": format!(
+            r#"--! wake_ms=-1
+local args = json.decode({})
+{probe}
+local ok, err = pcall(tools.close_agent, args)
+assert(not ok, "close unexpectedly succeeded")
+{assert_failure}
+return args.target"#,
+            pl_provider_fixture::lua_string(&payload.to_string()),
+        )}),
+    )
 }
 
 #[tokio::test]

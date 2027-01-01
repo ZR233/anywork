@@ -414,6 +414,12 @@ fn managed_worktree_lifecycle_ignores_hooks_filters_and_force_removes_submodules
     let worktree = pool.path().join("session");
     fs::create_dir_all(worktree.parent().unwrap()).unwrap();
     git.create_detached("session", &worktree, base).unwrap();
+    let main = Checkout::open(dir.path()).unwrap();
+    assert_eq!(
+        main.removal_registration(&worktree, false, Some(&base.to_string()))
+            .unwrap(),
+        "session"
+    );
 
     write(&worktree, "tracked.txt", "edited\n");
     write(&worktree, "untracked.txt", "new\n");
@@ -432,12 +438,11 @@ fn managed_worktree_lifecycle_ignores_hooks_filters_and_force_removes_submodules
         "new\n"
     );
 
-    // Safe removal still refuses `.gitmodules`, while forced discard accepts it.
-    let main = Checkout::open(dir.path()).unwrap();
-    assert!(
-        main.removal_registration(&worktree, false, Some(&base.to_string()))
-            .is_err()
-    );
+    // Ordinary removal protects edits, not the committed .gitmodules declaration.
+    assert!(matches!(
+        main.removal_registration(&worktree, false, Some(&base.to_string())),
+        Err(pl_git::Error::Invalid("dirty worktree"))
+    ));
     assert_eq!(
         main.removal_registration(&worktree, true, Some(&base.to_string()))
             .unwrap(),

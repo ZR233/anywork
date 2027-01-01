@@ -3,8 +3,8 @@ use super::StudioThreadFactory;
 use crate::Thread;
 use crate::{
     agent::worktree::{
-        ChildRetirementError, ExecutorWorktreeBackend, WorktreeBackend, WorktreeHandle,
-        WorktreeManager, WorktreeRetirementRequest, WorktreeStatus,
+        ChildCleanupSite, ChildRetirementError, ExecutorWorktreeBackend, WorktreeBackend,
+        WorktreeHandle, WorktreeManager, WorktreeRetirementRequest,
     },
     studio::{
         agent_close::state_error,
@@ -109,25 +109,23 @@ impl StudioThreadFactory {
         }
         if record.worktree_cleanup.is_terminal() {
             // A completed request cannot delete a new site at the same path, even with force.
-            let (site, registered) = manager.child_cleanup_site(&handle).await?;
             match &record.worktree_cleanup {
                 AgentWorktreeCleanup::Removed { .. } => {
-                    manager.verify_child_retired(&handle, &common).await?
+                    manager.verify_child_retired(&handle, &common).await?;
+                    self.settle_closed_worktree(&record.agent_id).await?;
                 }
                 AgentWorktreeCleanup::NotPresent {
                     registration_present,
                     ..
-                } => ensure!(
-                    site.is_none() && registered == *registration_present,
-                    "absent child path/registration changed; replacement preserved"
-                ),
+                } => {
+                    let (site, registered) =
+                        manager.child_cleanup_site(&handle, record.force).await?;
+                    ensure!(
+                        site.is_none() && registered == *registration_present,
+                        "absent child path/registration changed; replacement preserved"
+                    );
+                }
                 _ => anyhow::bail!("owned worktree has an invalid terminal result"),
-            }
-            if matches!(
-                record.worktree_cleanup,
-                AgentWorktreeCleanup::Removed { .. }
-            ) {
-                self.settle_closed_worktree(&record.agent_id).await?;
             }
             if record.error.is_some() {
                 record.error = None;
@@ -155,7 +153,8 @@ impl StudioThreadFactory {
             .services
             .worktrees
             .begin_workspace_removal(&record.agent_id, &binding.identity)?;
-        let (site, registration_present) = manager.child_cleanup_site(&handle).await?;
+        let (site, registration_present) =
+            manager.child_cleanup_site(&handle, record.force).await?;
         let Some(site) = site else {
             record.worktree_cleanup = AgentWorktreeCleanup::NotPresent {
                 path: binding.lease.path,
@@ -214,7 +213,7 @@ impl StudioThreadFactory {
                 ChildRetirementError::BeforeRemoval(_) => true,
                 // A known command refusal can be retried only after re-proving the remaining site.
                 ChildRetirementError::Remove(error) if removal_definitely_refused(error) => {
-                    matches!(manager.child_cleanup_site(&handle).await,
+                    matches!(manager.child_cleanup_site(&handle, request.force).await,
                         Ok((Some(current), true)) if current.head == request.expected_head)
                 }
                 ChildRetirementError::Remove(_) | ChildRetirementError::Verify(_) => false,
@@ -262,9 +261,11 @@ impl StudioThreadFactory {
     ) -> Result<()> {
         let manager = self.close_worktree_manager(binding).await?;
         let common = close_repository(&manager, binding).await?;
-        let (site, _) = manager.child_cleanup_site(&child_handle(binding)).await?;
+        let (site, _) = manager
+            .child_cleanup_site(&child_handle(binding), force)
+            .await?;
         let Some(site) = site else {
-            // There is no checkout to deliver or delete. Cleanup rechecks the
+            // There is no checkout to delete. Cleanup rechecks the
             // location and reports any remaining Git registration after execution closes.
             return Ok(());
         };
@@ -280,13 +281,13 @@ impl StudioThreadFactory {
         Ok(())
     }
 
-    /// Same on-disk identity, actual delivery target and ancestry rule for admission and removal.
+    /// Admission and removal share the same checkout and root workspace identity checks.
     async fn checked_child_retirement(
         &self,
         manager: &WorktreeManager,
         binding: &OwnedWorktreeBinding,
         root_id: &str,
-        site: &WorktreeStatus,
+        site: &ChildCleanupSite,
         common: String,
         force: bool,
     ) -> Result<(WorkspaceIdentity, WorktreeRetirementRequest)> {
@@ -335,7 +336,7 @@ impl StudioThreadFactory {
             force,
         };
         manager
-            .validate_child_retirement(&child_handle(binding), &request)
+            .validate_child_retirement(&child_handle(binding), &request, site)
             .await?;
         Ok((delivery, request))
     }

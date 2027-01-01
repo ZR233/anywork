@@ -35,15 +35,22 @@ pub(crate) enum ChildRetirementError {
     Verify(WorktreeError),
 }
 
+pub(crate) struct ChildCleanupSite {
+    pub head: String,
+    pub site_id: String,
+    /// Forced close does not read content status.
+    has_changes: Option<bool>,
+}
+
 /// Durable caller authorization for one exact, stopped child workspace identity.
 /// The product owner must separately prove lease ownership, no active borrowers and writer ACK.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorktreeRetirementRequest {
+pub(crate) struct WorktreeRetirementRequest {
     pub delivery_target: PathBuf,
     pub expected_head: String,
     pub expected_common_dir: String,
     pub expected_site: String,
-    /// Only permits discarding dirty or not-yet-integrated content. Git locks remain binding.
+    /// Only relaxes content protection. Git locks remain binding.
     pub force: bool,
 }
 
@@ -477,14 +484,32 @@ impl WorktreeManager {
     pub(crate) async fn child_cleanup_site(
         &self,
         handle: &WorktreeHandle,
-    ) -> Result<(Option<WorktreeStatus>, bool), WorktreeError> {
+        force: bool,
+    ) -> Result<(Option<ChildCleanupSite>, bool), WorktreeError> {
         let (exists, registered) = self.inspect_identity(handle).await?;
+        if !exists {
+            return Ok((None, registered.is_some()));
+        }
+        let (head, site_id, has_changes) = if force {
+            let (head, site_id) = self.backend.site(&handle.path).await?;
+            if head.is_empty() {
+                return Err(WorktreeError::MissingHead);
+            }
+            (head, site_id, None)
+        } else {
+            let status = self.backend.status(&handle.path).await?;
+            (
+                status.head,
+                status.site_id,
+                Some(!status.changed_files.is_empty()),
+            )
+        };
         Ok((
-            if exists {
-                Some(self.backend.status(&handle.path).await?)
-            } else {
-                None
-            },
+            Some(ChildCleanupSite {
+                head,
+                site_id,
+                has_changes,
+            }),
             registered.is_some(),
         ))
     }
@@ -519,41 +544,46 @@ impl WorktreeManager {
             .await
     }
 
-    async fn validate_child_delivery(
+    pub(crate) async fn retire_child_classified(
         &self,
+        handle: &WorktreeHandle,
         request: &WorktreeRetirementRequest,
-    ) -> Result<(), WorktreeError> {
-        if self.git_common_dir(&self.repo_root).await?.as_ref()
-            != Some(&request.expected_common_dir)
-            || self
-                .git_common_dir(&request.delivery_target)
-                .await?
-                .as_ref()
-                != Some(&request.expected_common_dir)
-        {
-            return Err(WorktreeError::IdentityMismatch(
-                "close repository or actual delivery site changed".into(),
-            ));
-        }
-        if !request.force {
-            let delivered = self.backend.resolve_head(&request.delivery_target).await?;
-            if !self
-                .backend
-                .is_ancestor(&self.repo_root, &request.expected_head, &delivered)
-                .await?
-            {
-                return Err(WorktreeError::InvalidResource("child HEAD is not contained in the actual root delivery HEAD; integrate it or explicitly force close".into()));
-            }
-        }
-        Ok(())
+    ) -> Result<(), ChildRetirementError> {
+        // The persisted grant does not replace a fresh check of the exact checkout.
+        let (site, _) = self
+            .child_cleanup_site(handle, request.force)
+            .await
+            .map_err(ChildRetirementError::BeforeRemoval)?;
+        let site = site.ok_or_else(|| {
+            ChildRetirementError::BeforeRemoval(WorktreeError::IdentityMismatch(
+                "child disappeared before removal; registration preserved".into(),
+            ))
+        })?;
+        self.validate_child_retirement(handle, request, &site)
+            .await
+            .map_err(ChildRetirementError::BeforeRemoval)?;
+        self.backend
+            .remove(
+                &self.repo_root,
+                &handle.path,
+                request.force,
+                Some(&request.expected_head),
+                Some(&request.expected_site),
+            )
+            .await
+            .map_err(ChildRetirementError::Remove)?;
+        self.verify_child_retired(handle, &request.expected_common_dir)
+            .await
+            .map_err(ChildRetirementError::Verify)
     }
 
+    /// Validates a checkout sampled by `child_cleanup_site` in the current phase.
     pub(crate) async fn validate_child_retirement(
         &self,
         handle: &WorktreeHandle,
         request: &WorktreeRetirementRequest,
+        site: &ChildCleanupSite,
     ) -> Result<(), WorktreeError> {
-        self.validate_handle(handle)?;
         if handle
             .path
             .file_name()
@@ -570,60 +600,29 @@ impl WorktreeManager {
                 "retirement requires one stopped child and a distinct delivery target".into(),
             ));
         }
-        let (site, _) = self.child_cleanup_site(handle).await?;
-        let site = site.ok_or_else(|| {
-            WorktreeError::IdentityMismatch(
-                "child disappeared before removal; registration preserved".into(),
-            )
-        })?;
         if site.head != request.expected_head || site.site_id != request.expected_site {
             return Err(WorktreeError::IdentityMismatch(
                 "child HEAD changed after the persisted deletion grant".into(),
             ));
         }
-        if !request.force && !site.changed_files.is_empty() {
+        if !request.force && site.has_changes != Some(false) {
             return Err(WorktreeError::InvalidResource(
                 "child has uncommitted or untracked changes; explicit force is required".into(),
             ));
         }
-        self.validate_child_delivery(request).await
-    }
-
-    pub async fn retire_child(
-        &self,
-        handle: &WorktreeHandle,
-        request: &WorktreeRetirementRequest,
-    ) -> Result<(), WorktreeError> {
-        self.retire_child_classified(handle, request)
-            .await
-            .map_err(|error| match error {
-                ChildRetirementError::BeforeRemoval(error)
-                | ChildRetirementError::Remove(error)
-                | ChildRetirementError::Verify(error) => error,
-            })
-    }
-
-    pub(crate) async fn retire_child_classified(
-        &self,
-        handle: &WorktreeHandle,
-        request: &WorktreeRetirementRequest,
-    ) -> Result<(), ChildRetirementError> {
-        self.validate_child_retirement(handle, request)
-            .await
-            .map_err(ChildRetirementError::BeforeRemoval)?;
-        self.backend
-            .remove(
-                &self.repo_root,
-                &handle.path,
-                request.force,
-                Some(&request.expected_head),
-                Some(&request.expected_site),
-            )
-            .await
-            .map_err(ChildRetirementError::Remove)?;
-        self.verify_child_retired(handle, &request.expected_common_dir)
-            .await
-            .map_err(ChildRetirementError::Verify)
+        if self.git_common_dir(&self.repo_root).await?.as_ref()
+            != Some(&request.expected_common_dir)
+            || self
+                .git_common_dir(&request.delivery_target)
+                .await?
+                .as_ref()
+                != Some(&request.expected_common_dir)
+        {
+            return Err(WorktreeError::IdentityMismatch(
+                "close repository or actual delivery site changed".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) async fn verify_child_retired(
@@ -817,15 +816,6 @@ mod tests {
     }
 
     impl WorktreeBackend for ListedCheckout {
-        fn is_ancestor<'a>(
-            &'a self,
-            _repo_root: &'a Path,
-            _ancestor: &'a str,
-            _descendant: &'a str,
-        ) -> futures::future::BoxFuture<'a, Result<bool, WorktreeError>> {
-            async move { Err(self.unused()) }.boxed()
-        }
-
         fn resolve_repo_root<'a>(
             &'a self,
             _path: &'a Path,

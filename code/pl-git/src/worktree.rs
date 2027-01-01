@@ -1,5 +1,7 @@
 use super::*;
-use git2::{WorktreeAddOptions, WorktreeLockStatus, WorktreePruneOptions};
+use git2::{
+    FileMode, RepositoryOpenFlags, WorktreeAddOptions, WorktreeLockStatus, WorktreePruneOptions,
+};
 
 /// Discovery for read-only recovery. Missing checkouts may still have registrations.
 pub fn registrations(path: &Path) -> Result<Option<(PathBuf, Vec<PathBuf>)>> {
@@ -150,11 +152,6 @@ impl Checkout {
     pub fn common(&self) -> Result<String> {
         text(self.0.commondir())
     }
-    pub fn contains(&self, ancestor: &str, descendant: &str) -> Result<bool> {
-        let a = self.0.find_commit(Oid::from_str(ancestor)?)?.id();
-        let b = self.0.find_commit(Oid::from_str(descendant)?)?.id();
-        Ok(a == b || self.0.graph_descendant_of(b, a)?)
-    }
     pub fn list(&self) -> Result<Vec<Registration>> {
         let mut result = Vec::new();
         for name in self.0.worktrees()?.iter() {
@@ -231,9 +228,11 @@ impl Checkout {
         if self.0.find_worktree(name)?.path() != target
             || wt.path() != target
             || linked.commondir().canonicalize()? != self.0.commondir().canonicalize()?
-            || !matches!(wt.is_locked()?, WorktreeLockStatus::Unlocked)
         {
             return Err(Error::Changed);
+        }
+        if !matches!(wt.is_locked()?, WorktreeLockStatus::Unlocked) {
+            return Err(Error::Invalid("locked worktree"));
         }
         if let Some(expected) = expected_head {
             let head = linked.head()?.peel_to_commit()?;
@@ -242,24 +241,60 @@ impl Checkout {
             }
         }
         if !force {
-            let head = linked.head()?.peel_to_commit()?;
-            let mut gitlink = false;
-            head.tree()?
-                .walk(git2::TreeWalkMode::PreOrder, |_, entry| {
-                    gitlink |= entry.kind() == Some(git2::ObjectType::Commit);
-                    git2::TreeWalkResult::Ok
-                })?;
-            if gitlink || target.join(".gitmodules").try_exists()? {
-                return Err(Error::Unsupported("submodule checkout"));
-            }
-            drop(head);
-            let status = Self(linked).inspect()?;
-            // Normal child close accepts ignored files. Recovery Safe separately
-            // protects them in WorktreeManager before granting removal.
-            if !status.changed_files.is_empty() {
-                return Err(Error::Invalid("dirty worktree"));
-            }
+            check_removal_content(&linked, target)?;
         }
         Ok(name.into())
     }
+}
+
+fn check_removal_content(linked: &Repository, target: &Path) -> Result<()> {
+    // Git protects the linked worktree's own modules store, not the common one.
+    let has_private_modules = match linked.path().join("modules").metadata() {
+        Ok(metadata) => metadata.is_dir(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if has_private_modules || has_populated_submodule(linked, target)? {
+        return Err(Error::Unsupported("submodule checkout"));
+    }
+    // Ignored files are not part of ordinary removal's content protection.
+    let mut options = git2::StatusOptions::new();
+    options.include_untracked(true);
+    if !linked.statuses(Some(&mut options))?.is_empty() {
+        return Err(Error::Invalid("dirty worktree"));
+    }
+    Ok(())
+}
+
+fn has_populated_submodule(linked: &Repository, target: &Path) -> Result<bool> {
+    // Like Git worktree removal, examine only index gitlinks. Opening each exact
+    // .git path recognizes both gitfiles and embedded Git directories, independently
+    // of submodule ignore settings and without searching an uninitialized directory.
+    let flags = RepositoryOpenFlags::NO_SEARCH | RepositoryOpenFlags::NO_DOTGIT;
+    for entry in linked.index()?.iter() {
+        if entry.mode == u32::from(FileMode::Commit) {
+            let gitdir = target.join(index_path(&entry.path)?).join(".git");
+            if optional(Repository::open_ext(
+                &gitdir,
+                flags,
+                std::iter::empty::<&Path>(),
+            ))?
+            .is_some()
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn index_path(bytes: &[u8]) -> Result<&Path> {
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(bytes)
+    };
+    #[cfg(windows)]
+    let path = std::str::from_utf8(bytes).map_err(|_| Error::Unsupported("non-UTF8 Git path"))?;
+    Ok(Path::new(path))
 }

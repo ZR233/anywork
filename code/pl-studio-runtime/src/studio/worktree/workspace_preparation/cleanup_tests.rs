@@ -55,9 +55,6 @@ impl WorktreeBackend for CleanupIo {
         }
         .boxed()
     }
-    fn is_ancestor<'a>(&'a self, _: &'a Path, _: &'a str, _: &'a str) -> GitResult<'a, bool> {
-        async { Ok(true) }.boxed()
-    }
     fn resolve_repo_root<'a>(&'a self, path: &'a Path) -> GitResult<'a, PathBuf> {
         async move { Ok(path.to_owned()) }.boxed()
     }
