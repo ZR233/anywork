@@ -4151,7 +4151,7 @@ abstract class AppLocalizations {
   /// No description provided for @statisticsModel.
   ///
   /// In en, this message translates to:
-  /// **'Account / model'**
+  /// **'Model / Account'**
   String get statisticsModel;
 
   /// No description provided for @statisticsHistoryModelHeader.
@@ -18389,6 +18389,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Records'**
   String get statisticsViewRecords;
+
+  /// No description provided for @statisticsBreakdownEffortTier.
+  ///
+  /// In en, this message translates to:
+  /// **'Effort / tier'**
+  String get statisticsBreakdownEffortTier;
+
+  /// No description provided for @statisticsBreakdownThroughput.
+  ///
+  /// In en, this message translates to:
+  /// **'Throughput'**
+  String get statisticsBreakdownThroughput;
 
   /// No description provided for @timelineConnectionModelIncidentRecovered.
   ///

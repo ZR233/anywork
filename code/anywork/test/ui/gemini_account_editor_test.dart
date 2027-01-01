@@ -533,4 +533,110 @@ void main() {
         .map((widget) => widget.data);
     expect(factValues, ['minimax', 'MiniMax']);
   });
+
+  testWidgets(
+    'OpenAI API form places display name and error before credentials and spans timeout full width',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 1400);
+      addTearDown(tester.view.reset);
+      const openAiTemplate = AccountTemplatePresentation(
+        key: AccountTemplateKey(kind: AccountKind.native, id: 'openai'),
+        name: 'OpenAI API',
+        iconKey: 'openai',
+        description: 'OpenAI API.',
+        content: AccountTemplateContent.native(
+          defaultBilling: AccountBilling.metered,
+          protocolLabel: 'OpenAI',
+          defaultEndpoint: 'https://api.openai.com/v1',
+          supportsModelDiscovery: true,
+          supportsUsageQuery: false,
+        ),
+      );
+      final presentation = NativeAccountEditorPresentation(
+        editorId: 'editor-openai',
+        accountKey: null,
+        templateKey: openAiTemplate.key,
+        templates: const [openAiTemplate],
+        name: const AccountTextPresentation(raw: 'OpenAI'),
+        endpoint: const AccountTextPresentation(
+          raw: 'https://api.openai.com/v1',
+        ),
+        credential: const AccountTextPresentation(raw: ''),
+        responseIdleTimeout: const AccountTextPresentation(raw: '300'),
+        protocolLabel: 'openai',
+        canChangeTemplate: true,
+        hasStoredCredential: false,
+        credentialRequired: true,
+        canSave: false,
+        canAddModel: true,
+        showSetDefaultOnCreate: true,
+        showRemoteCompactionPolicy: false,
+        error: '显示名不可为空',
+        billing: const AccountBillingPresentation(
+          effective: BillingPolicy.metered(AccountTariff.unknown()),
+          allowedOverrides: [
+            AccountBilling.metered,
+            AccountBilling.subscription,
+            AccountBilling.noCharge,
+          ],
+        ),
+      );
+      await tester.pumpWidget(_wrapEditor(presentation: presentation));
+      await tester.pumpAndSettle();
+
+      final nameField = find.byKey(
+        ValueKey(AccountViewKeyValues.editorField('editor-openai', 'name')),
+      );
+      final errorText = find.text('显示名不可为空');
+      final endpointField = find.byKey(
+        ValueKey(AccountViewKeyValues.editorField('editor-openai', 'endpoint')),
+      );
+      final credentialField = find.byKey(
+        ValueKey(
+          AccountViewKeyValues.editorField('editor-openai', 'credential'),
+        ),
+      );
+      final timeoutField = find.byKey(
+        ValueKey(
+          AccountViewKeyValues.editorField(
+            'editor-openai',
+            'responseIdleTimeout',
+          ),
+        ),
+      );
+      final saveButton = find.byKey(const ValueKey('account-save'));
+
+      expect(
+        tester.getTopLeft(nameField).dy,
+        lessThan(tester.getTopLeft(errorText).dy),
+      );
+      expect(
+        tester.getTopLeft(errorText).dy,
+        lessThan(tester.getTopLeft(endpointField).dy),
+      );
+      expect(
+        tester.getTopLeft(endpointField).dy,
+        closeTo(tester.getTopLeft(credentialField).dy, 0.5),
+      );
+      expect(
+        tester.getSize(timeoutField).width,
+        closeTo(
+          tester.getRect(credentialField).right -
+              tester.getRect(endpointField).left,
+          0.5,
+        ),
+      );
+      expect(
+        tester.getTopLeft(timeoutField).dy,
+        lessThan(tester.getTopLeft(saveButton).dy),
+      );
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(NativeAccountEditorView)),
+      );
+      expect(find.text(l10n.accountsBillingColumn), findsOneWidget);
+      expect(find.text(l10n.costCurrentPolicy), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

@@ -480,19 +480,21 @@ class _CostKpiCard extends StatelessWidget {
     final tabular = const [FontFeature.tabularFigures()];
     return Material(
       color: selected
-          ? colors.primaryContainer.withValues(alpha: 0.35)
-          : colors.surfaceContainerHighest.withValues(alpha: 0.4),
+          ? colors.primaryContainer.withValues(alpha: 0.42)
+          : colors.surfaceContainerLow.withValues(alpha: 0.65),
       borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         borderRadius: radius,
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           foregroundDecoration: BoxDecoration(
-            borderRadius: radius,
-            border: Border.all(
-              color: selected ? colors.primary : colors.outlineVariant,
-              width: selected ? 1.5 : 1,
+            border: Border(
+              bottom: BorderSide(
+                color: selected ? colors.primary : Colors.transparent,
+                width: 2.5,
+              ),
             ),
           ),
           child: Column(
@@ -509,7 +511,14 @@ class _CostKpiCard extends StatelessWidget {
                           : l10n.costActual,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: selected
+                            ? colors.onPrimaryContainer
+                            : colors.onSurfaceVariant,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
                     ),
                   ),
                   if (badge != null) ...[
@@ -520,7 +529,9 @@ class _CostKpiCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.end,
-                        style: theme.textTheme.labelSmall,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ],
@@ -548,19 +559,19 @@ class _CostKpiCard extends StatelessWidget {
                         TextSpan(
                           text: costCurrencyLabel(context, amount),
                           style: index == 0
-                              ? theme.textTheme.titleLarge?.copyWith(
+                              ? theme.textTheme.headlineSmall?.copyWith(
                                   fontWeight: FontWeight.w600,
                                   fontFeatures: tabular,
+                                  height: 1.15,
                                 )
                               : theme.textTheme.titleMedium?.copyWith(
+                                  color: colors.onSurfaceVariant,
                                   fontFeatures: tabular,
                                 ),
                         ),
                       ],
                     ],
                   ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                 ),
             ],
           ),
@@ -729,8 +740,6 @@ class _CostCurrencyGroup extends StatelessWidget {
               Flexible(
                 child: Text(
                   costMoneyLabel(context, currency, total),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,
                   style: theme.textTheme.labelMedium?.copyWith(
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -784,6 +793,74 @@ class _CostBarRow extends StatelessWidget {
     final tabular = const [FontFeature.tabularFigures()];
     final coverage = _recordCoverage(entry.totals.coverage);
     final amount = costMoneyLabel(context, currency, entry.amount.knownAmount);
+    final showCoverage = showInlineCoverage && coverage.total > 0;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final identity = Wrap(
+      spacing: 4,
+      runSpacing: 2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (row.indented)
+          Text(
+            '↳',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        if (row.primary)
+          _CostTag(
+            text: l10n.costMainAgentBadge,
+            color: colors.primary,
+            prominent: true,
+          )
+        else if (row.role case final role?)
+          _CostTag(text: role, color: colors.tertiary),
+        Text(row.label, style: theme.textTheme.bodyMedium),
+        if (row.tag case final tag?)
+          Text(
+            tag,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+      ],
+    );
+    final metrics = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 2,
+      children: [
+        if (showCoverage)
+          Text(
+            l10n.costCoverage('${coverage.known}', '${coverage.total}'),
+            textAlign: TextAlign.end,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: colors.onSurfaceVariant,
+              fontFeatures: tabular,
+            ),
+          ),
+        ConstrainedBox(
+          constraints: BoxConstraints(minWidth: 36 * textScale),
+          child: Text(
+            '${costSharePercent(entry.amount.knownAmount, total)}%',
+            textAlign: TextAlign.end,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: colors.onSurfaceVariant,
+              fontFeatures: tabular,
+            ),
+          ),
+        ),
+        Text(
+          amount,
+          textAlign: TextAlign.end,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+            fontFeatures: tabular,
+          ),
+        ),
+      ],
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -791,112 +868,23 @@ class _CostBarRow extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           onTap: onToggle,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             child: Column(
-              spacing: 4,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 6,
               children: [
-                Row(
+                OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  overflowAlignment: OverflowBarAlignment.end,
                   spacing: 8,
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: Row(
-                        spacing: 4,
-                        children: [
-                          if (row.indented)
-                            Text(
-                              '↳',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          if (row.primary)
-                            _CostTag(
-                              text: l10n.costMainAgentBadge,
-                              color: colors.primary,
-                              prominent: true,
-                            )
-                          else if (row.role case final role?)
-                            Flexible(
-                              child: _CostTag(
-                                text: role,
-                                color: colors.tertiary,
-                              ),
-                            ),
-                          Flexible(
-                            flex: 3,
-                            child: Text(
-                              row.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium,
-                            ),
-                          ),
-                          if (row.tag case final tag?)
-                            Flexible(
-                              flex: 2,
-                              child: Text(
-                                tag,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (showInlineCoverage && coverage.total > 0)
-                      Flexible(
-                        flex: 2,
-                        child: Text(
-                          l10n.costCoverage(
-                            '${coverage.known}',
-                            '${coverage.total}',
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.end,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                            fontFeatures: tabular,
-                          ),
-                        ),
-                      ),
-                    Text(
-                      '${costSharePercent(entry.amount.knownAmount, total)}%',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        fontFeatures: tabular,
-                      ),
-                    ),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        minWidth: 56,
-                        maxWidth: 104,
-                      ),
-                      child: Tooltip(
-                        message: amount,
-                        excludeFromSemantics: true,
-                        child: Text(
-                          amount,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.end,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: tabular,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  overflowSpacing: 4,
+                  children: [identity, metrics],
                 ),
                 Container(
                   height: 6,
+                  width: double.infinity,
                   decoration: BoxDecoration(
-                    color: colors.surfaceContainerHighest,
+                    color: colors.surfaceContainerHigh.withValues(alpha: 0.65),
                     borderRadius: BorderRadius.circular(3),
                   ),
                   child: Align(
@@ -921,7 +909,7 @@ class _CostBarRow extends StatelessWidget {
         ),
         if (expanded)
           Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: 2,

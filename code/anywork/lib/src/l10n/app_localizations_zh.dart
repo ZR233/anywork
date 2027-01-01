@@ -2139,7 +2139,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsStatisticsMismatchEmpty => '当前筛选条件下没有模型不一致记录。';
 
   @override
-  String get statisticsModel => '账号 / 模型';
+  String get statisticsModel => '模型 / 账号';
 
   @override
   String get statisticsHistoryModelHeader => '模型';
@@ -9781,6 +9781,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get statisticsViewRecords => '记录';
+
+  @override
+  String get statisticsBreakdownEffortTier => '强度 / 档位';
+
+  @override
+  String get statisticsBreakdownThroughput => '吞吐';
 
   @override
   String get timelineConnectionModelIncidentRecovered => '模型连接已中断并恢复';

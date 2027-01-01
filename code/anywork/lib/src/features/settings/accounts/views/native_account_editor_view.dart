@@ -93,6 +93,7 @@ class NativeAccountEditorView extends StatelessWidget {
                   ?.name ??
               value.templateKey.id
         : '';
+    final colors = Theme.of(context).colorScheme;
     return AccountEditorScaffold(
       title: value.accountKey == null
           ? l10n.settingsAddAccount
@@ -119,26 +120,52 @@ class NativeAccountEditorView extends StatelessWidget {
       ),
       scrollController: scrollController,
       children: [
-        if (!showFixedIdentity) ...[
-          templateSelector ??
-              AccountTemplateSelector(
-                templates: value.templates,
-                selected: value.templateKey,
-                enabled: value.canChangeTemplate && !value.saving,
-                onSelected: onTemplateChanged,
+        AccountSection(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!showFixedIdentity) ...[
+                templateSelector ??
+                    AccountTemplateSelector(
+                      templates: value.templates,
+                      selected: value.templateKey,
+                      enabled: value.canChangeTemplate && !value.saving,
+                      onSelected: onTemplateChanged,
+                    ),
+                const SizedBox(height: 16),
+              ],
+              AccountNativeDisplayNameField(
+                value: value,
+                onChanged: onFieldChanged,
               ),
-          const SizedBox(height: 24),
-        ],
-        if (value.error != null) AccountInlineError(message: value.error!),
+              if (value.error != null) ...[
+                const SizedBox(height: 8),
+                AccountInlineError(message: value.error!),
+              ],
+            ],
+          ),
+        ),
         AccountSection(
           title: usesChatGpt
               ? l10n.accountsChatGptIdentity
-              : l10n.accountsConnectionBillingTitle,
+              : l10n.accountsConnection,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (offersChatGpt) ...[
                 SegmentedButton<AccountAuthenticationMethod>(
+                  style: SegmentedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    backgroundColor: colors.surfaceContainerLow,
+                    selectedBackgroundColor: colors.primaryContainer,
+                    selectedForegroundColor: colors.onPrimaryContainer,
+                    foregroundColor: colors.onSurfaceVariant,
+                    side: BorderSide(
+                      color: colors.outlineVariant.withValues(alpha: 0.55),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  showSelectedIcon: false,
                   segments: [
                     ButtonSegment(
                       value: AccountAuthenticationMethod.apiKey,
@@ -185,51 +212,55 @@ class NativeAccountEditorView extends StatelessWidget {
                 value: value,
                 onChanged: onFieldChanged,
                 hideApiCredentials: usesChatGpt,
-                billingControl: usesChatGpt
-                    ? null
-                    : AccountBillingControl(
-                        value: value.billing,
-                        onChanged: onBillingChanged,
-                        onReset: onResetBilling,
-                        fieldLayout: true,
-                      ),
                 onRemoteCompactionPolicyChanged:
                     onRemoteCompactionPolicyChanged,
               ),
-              if (usesChatGpt) ...[
-                const Divider(height: 28),
-                AccountBillingControl(
-                  value: value.billing,
-                  onChanged: onBillingChanged,
-                  onReset: onResetBilling,
-                  fieldLayout: true,
-                ),
-              ],
-              if (value.showSetDefaultOnCreate) ...[
-                const SizedBox(height: 16),
-                Card.filled(
-                  margin: EdgeInsets.zero,
-                  child: SwitchListTile(
-                    key: const ValueKey('account-set-default-on-create'),
-                    title: Text(l10n.accountsSetDefaultOnCreate),
-                    value: value.setDefaultOnCreate,
-                    onChanged: value.saving
-                        ? null
-                        : onSetDefaultOnCreateChanged,
-                  ),
-                ),
-              ],
-              const Divider(height: 32),
-              AccountEditorFooter(
-                saving: value.saving,
-                canSave: value.canSave,
-                saveLabel: value.accountKey == null
-                    ? l10n.settingsAddAccount
-                    : null,
-                onSave: onSave,
-                onCancel: onCancel,
-              ),
             ],
+          ),
+        ),
+        AccountSection(
+          title: l10n.accountsBillingColumn,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AccountBillingControl(
+                value: value.billing,
+                onChanged: onBillingChanged,
+                onReset: onResetBilling,
+                fieldLayout: true,
+              ),
+              if (value.showSetDefaultOnCreate) ...[
+                const SizedBox(height: 12),
+                Divider(
+                  height: 1,
+                  color: colors.outlineVariant.withValues(alpha: 0.5),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('account-set-default-on-create'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.accountsSetDefaultOnCreate),
+                  value: value.setDefaultOnCreate,
+                  onChanged: value.saving ? null : onSetDefaultOnCreateChanged,
+                ),
+              ],
+              Divider(
+                height: 1,
+                color: colors.outlineVariant.withValues(alpha: 0.5),
+              ),
+              AccountNativeAdvancedSection(value: value),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 24),
+          child: AccountEditorFooter(
+            saving: value.saving,
+            canSave: value.canSave,
+            saveLabel: value.accountKey == null
+                ? l10n.settingsAddAccount
+                : null,
+            onSave: onSave,
+            onCancel: onCancel,
           ),
         ),
         if (value.declaredModels.isNotEmpty)

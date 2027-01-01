@@ -367,64 +367,96 @@ class StatisticsWideHistoryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final visible = columns ?? statisticsHistoryColumns([sample]);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _WideCells(
-          columns: visible,
-          children: [
-            Text(formatStatisticsCompletedAt(context, sample.completedAt)),
-            _ModelIdentity(
-              sample: sample,
-              currentAccountName: currentAccountName,
-            ),
-            Text(formatStatisticsSource(context, sample.source)),
-            Text(formatStatisticsEvidence(context, sample.evidence)),
-            if (visible.unit)
-              Text(
-                formatStatisticsUnit(
-                  context,
-                  sample.unit,
-                  callCount: sample.callCount,
-                ),
-              ),
-            if (visible.effort)
-              Text(formatStatisticsReasoningEffort(context, sample.effort)),
-            if (visible.tier)
-              Text(
-                formatStatisticsRequestedServiceTier(
-                  context,
-                  sample.requestedServiceTier,
-                ),
-              ),
-            if (visible.output)
-              Text(
-                sample.completionTokens == null ? '' : _sampleTokens(sample),
-              ),
-            if (visible.ttft)
-              Text(formatStatisticsSampleMillis(context, sample.ttftMillis)),
-            if (visible.decode)
-              Text(formatStatisticsSampleMillis(context, sample.decodeMillis)),
-            if (visible.response)
-              Text(
-                formatStatisticsSampleMillis(
-                  context,
-                  sample.totalResponseMillis,
-                ),
-              ),
-            if (visible.speed)
-              Text(
-                formatStatisticsSampleSpeed(
-                  context,
-                  sample.tokensPerSecond,
-                  evidence: sample.evidence,
-                ),
-              ),
-          ],
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: statisticsGroupSurface(context.colors),
+        border: Border(
+          bottom: BorderSide(
+            color: context.colors.outlineVariant.withValues(alpha: 0.45),
+            width: 0.7,
+          ),
         ),
-        if (sample.usage case final usage?)
-          _UsageCounterDetails(usage: usage, compact: false),
-      ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _WideCells(
+            columns: visible,
+            showBorder: false,
+            children: [
+              Text(
+                formatStatisticsCompletedAt(context, sample.completedAt),
+                style: const TextStyle(fontFeatures: _historyTabularFigures),
+              ),
+              _ModelIdentity(
+                sample: sample,
+                currentAccountName: currentAccountName,
+              ),
+              Text(formatStatisticsSource(context, sample.source)),
+              Text(formatStatisticsEvidence(context, sample.evidence)),
+              if (visible.unit)
+                Text(
+                  formatStatisticsUnit(
+                    context,
+                    sample.unit,
+                    callCount: sample.callCount,
+                  ),
+                ),
+              if (visible.effort)
+                Text(formatStatisticsReasoningEffort(context, sample.effort)),
+              if (visible.tier)
+                Text(
+                  formatStatisticsRequestedServiceTier(
+                    context,
+                    sample.requestedServiceTier,
+                  ),
+                ),
+              if (visible.output)
+                Text(
+                  sample.completionTokens == null ? '' : _sampleTokens(sample),
+                  style: const TextStyle(fontFeatures: _historyTabularFigures),
+                ),
+              if (visible.ttft)
+                Text(
+                  formatStatisticsSampleMillis(context, sample.ttftMillis),
+                  style: const TextStyle(fontFeatures: _historyTabularFigures),
+                ),
+              if (visible.decode)
+                Text(
+                  formatStatisticsSampleMillis(context, sample.decodeMillis),
+                  style: const TextStyle(fontFeatures: _historyTabularFigures),
+                ),
+              if (visible.response)
+                Text(
+                  formatStatisticsSampleMillis(
+                    context,
+                    sample.totalResponseMillis,
+                  ),
+                  style: TextStyle(
+                    color: context.colors.onSurface,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: _historyTabularFigures,
+                  ),
+                ),
+              if (visible.speed)
+                Text(
+                  formatStatisticsSampleSpeed(
+                    context,
+                    sample.tokensPerSecond,
+                    evidence: sample.evidence,
+                  ),
+                  style: TextStyle(
+                    color: context.colors.onSurface,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: _historyTabularFigures,
+                  ),
+                ),
+            ],
+          ),
+          if (sample.usage case final usage?)
+            _UsageCounterDetails(usage: usage, compact: false),
+        ],
+      ),
     );
   }
 }
@@ -447,19 +479,40 @@ class _UsageCounterDetails extends StatelessWidget {
       (l10n.contextReasoningTokens, usage.reasoningTokens),
       (l10n.statisticsTotalTokens, usage.totalTokens),
     ];
-    if (values.every((entry) => entry.$2 == null)) {
+    final visible = [
+      for (final (label, value) in values)
+        if (value != null)
+          SettingsMetric(
+            label,
+            formatTokenCount(value),
+            labelStyle: context.text.labelSmall?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+            valueStyle: context.text.bodySmall?.copyWith(
+              color: context.colors.onSurfaceVariant,
+              fontFeatures: _historyTabularFigures,
+            ),
+          ),
+    ];
+    if (visible.isEmpty) {
       return const SizedBox.shrink();
     }
+    if (compact) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final columns = constraints.maxWidth < 220 * textScale
+              ? 1
+              : constraints.maxWidth < 310 * textScale
+              ? 2
+              : 3;
+          return SettingsMetricGrid(items: visible, columns: columns);
+        },
+      );
+    }
     return Padding(
-      padding: EdgeInsets.only(left: compact ? 0 : 16, top: 8, bottom: 8),
-      child: Wrap(
-        spacing: 16,
-        runSpacing: 8,
-        children: [
-          for (final (label, value) in values)
-            if (value != null) SettingsMetric(label, formatTokenCount(value)),
-        ],
-      ),
+      padding: const EdgeInsets.only(left: 16, right: 16, top: 2, bottom: 10),
+      child: Wrap(spacing: 16, runSpacing: 8, children: visible),
     );
   }
 }
@@ -468,11 +521,13 @@ class _WideCells extends StatelessWidget {
   const _WideCells({
     required this.columns,
     this.emphasized = false,
+    this.showBorder = true,
     required this.children,
   });
 
   final StatisticsHistoryColumns columns;
   final bool emphasized;
+  final bool showBorder;
   final List<Widget> children;
 
   @override
@@ -498,14 +553,22 @@ class _WideCells extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: emphasized
-            ? context.colors.surfaceContainer
+            ? statisticsSubtleSurface(context.colors)
             : Colors.transparent,
-        border: Border(
-          bottom: BorderSide(color: context.colors.outlineVariant),
-        ),
+        border: showBorder
+            ? Border(
+                bottom: BorderSide(
+                  color: context.colors.outlineVariant.withValues(alpha: 0.45),
+                  width: 0.7,
+                ),
+              )
+            : null,
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: emphasized ? 8 : 10,
+        ),
         child: Row(
           children: [
             for (var index = 0; index < children.length; index++)
@@ -513,9 +576,13 @@ class _WideCells extends StatelessWidget {
                 flex: flexes[index],
                 child: DefaultTextStyle(
                   style: emphasized
-                      ? Theme.of(context).textTheme.labelMedium!
-                            .copyWith(fontWeight: FontWeight.w600)
-                      : Theme.of(context).textTheme.bodySmall!,
+                      ? context.text.labelMedium!.copyWith(
+                          color: context.colors.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        )
+                      : context.text.bodySmall!.copyWith(
+                          color: context.colors.onSurfaceVariant,
+                        ),
                   softWrap: true,
                   textAlign: index >= labels.length
                       ? TextAlign.end
@@ -546,96 +613,240 @@ class StatisticsCompactHistoryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _ModelIdentity(
-            sample: sample,
-            currentAccountName: currentAccountName,
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: statisticsGroupSurface(context.colors),
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final hasPrimary =
+                  sample.tokensPerSecond != null ||
+                  sample.totalResponseMillis != null;
+              final secondaryItems = _secondaryReadings(context);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildHeader(context, constraints, textScale),
+                  if (hasPrimary) ...[
+                    const SizedBox(height: 10),
+                    _buildPrimaryMetrics(context, constraints, textScale),
+                  ],
+                  if (secondaryItems.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    SettingsMetricGrid(
+                      items: secondaryItems,
+                      columns: constraints.maxWidth < 220 * textScale
+                          ? 1
+                          : constraints.maxWidth < 310 * textScale
+                          ? 2
+                          : 3,
+                    ),
+                  ],
+                  if (sample.usage case final usage?) ...[
+                    const SizedBox(height: 8),
+                    _UsageCounterDetails(usage: usage, compact: true),
+                  ],
+                  const SizedBox(height: 8),
+                  _buildMetaFooter(context),
+                ],
+              );
+            },
           ),
-          const SizedBox(height: 4),
-          Text(
-            formatStatisticsCompletedAt(context, sample.completedAt),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: context.text.bodySmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 16,
-            runSpacing: 8,
-            children: [
-              if (sample.effort != null)
-                SettingsMetric(
-                  context.l10n.statisticsReasoningEffort,
-                  formatStatisticsReasoningEffort(context, sample.effort),
-                ),
-              SettingsMetric(
-                context.l10n.statisticsSource,
-                formatStatisticsSource(context, sample.source),
-              ),
-              SettingsMetric(
-                context.l10n.statisticsEvidence,
-                formatStatisticsEvidence(context, sample.evidence),
-              ),
-              if (sample.unit != null)
-                SettingsMetric(
-                  context.l10n.statisticsUnit,
-                  formatStatisticsUnit(
-                    context,
-                    sample.unit,
-                    callCount: sample.callCount,
-                  ),
-                ),
-              if (sample.requestedServiceTier != null)
-                SettingsMetric(
-                  context.l10n.statisticsRequestedServiceTier,
-                  formatStatisticsRequestedServiceTier(
-                    context,
-                    sample.requestedServiceTier,
-                  ),
-                ),
-              if (sample.tokensPerSecond case final speed?)
-                SettingsMetric(
-                  context.l10n.statisticsSpeed,
-                  formatStatisticsSampleSpeed(
-                    context,
-                    speed,
-                    evidence: sample.evidence,
-                  ),
-                ),
-              if (sample.completionTokens != null)
-                SettingsMetric(
-                  context.l10n.statisticsOutputTokens,
-                  _sampleTokens(sample),
-                ),
-              if (sample.usage case final usage?)
-                _UsageCounterDetails(usage: usage, compact: true),
-              if (sample.ttftMillis case final ttft?)
-                SettingsMetric(
-                  'TTFT',
-                  formatStatisticsSampleMillis(context, ttft),
-                ),
-              if (sample.decodeMillis case final decode?)
-                SettingsMetric(
-                  context.l10n.statisticsDecode,
-                  formatStatisticsSampleMillis(context, decode),
-                ),
-              if (sample.totalResponseMillis case final response?)
-                SettingsMetric(
-                  context.l10n.statisticsTotalResponse,
-                  formatStatisticsSampleMillis(context, response),
-                ),
-            ],
-          ),
-          const Divider(height: 24),
-        ],
+        ),
       ),
     );
   }
+
+  Widget _buildHeader(
+    BuildContext context,
+    BoxConstraints constraints,
+    double textScale,
+  ) {
+    final identity = _ModelIdentity(
+      sample: sample,
+      currentAccountName: currentAccountName,
+      compact: true,
+    );
+    final timestamp = Text(
+      formatStatisticsCompletedAt(context, sample.completedAt),
+      textAlign: TextAlign.end,
+      style: context.text.bodySmall?.copyWith(
+        color: context.colors.onSurfaceVariant,
+        fontFeatures: _historyTabularFigures,
+      ),
+    );
+    if (constraints.maxWidth < 280 * textScale) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 4,
+        children: [identity, timestamp],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: identity),
+        const SizedBox(width: 12),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.42),
+          child: timestamp,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPrimaryMetrics(
+    BuildContext context,
+    BoxConstraints constraints,
+    double textScale,
+  ) {
+    final labelStyle = context.text.bodySmall?.copyWith(
+      color: context.colors.onSurfaceVariant,
+    );
+    final valueStyle = context.text.titleLarge?.copyWith(
+      color: context.colors.onSurface,
+      fontWeight: FontWeight.w600,
+      height: 1.15,
+      fontFeatures: _historyTabularFigures,
+    );
+    final unitStyle = context.text.labelMedium?.copyWith(
+      color: context.colors.onSurfaceVariant,
+      fontWeight: FontWeight.w400,
+      fontFeatures: _historyTabularFigures,
+    );
+    final speed = sample.tokensPerSecond == null
+        ? null
+        : SettingsMetric(
+            context.l10n.statisticsSpeed,
+            formatStatisticsSampleSpeed(
+              context,
+              sample.tokensPerSecond,
+              evidence: sample.evidence,
+            ),
+            labelStyle: labelStyle,
+            valueWidget: _historyPartsText(
+              formatStatisticsThroughputParts(
+                context,
+                sample.tokensPerSecond,
+                estimated: sample.evidence == StatisticsEvidence.estimated,
+              ),
+              valueStyle,
+              unitStyle,
+            ),
+          );
+    final response = sample.totalResponseMillis == null
+        ? null
+        : SettingsMetric(
+            context.l10n.statisticsTotalResponse,
+            formatStatisticsSampleMillis(context, sample.totalResponseMillis),
+            labelStyle: labelStyle,
+            valueWidget: _historyPartsText(
+              formatStatisticsMillisParts(
+                sample.totalResponseMillis!.toDouble(),
+              ),
+              valueStyle,
+              unitStyle,
+            ),
+          );
+    return SettingsMetricGrid(
+      items: [speed, response],
+      columns: constraints.maxWidth < 260 * textScale ? 1 : 2,
+      spacing: 12,
+      runSpacing: 8,
+    );
+  }
+
+  List<SettingsMetric> _secondaryReadings(BuildContext context) {
+    final labelStyle = context.text.labelSmall?.copyWith(
+      color: context.colors.onSurfaceVariant,
+    );
+    final valueStyle = context.text.bodySmall?.copyWith(
+      color: context.colors.onSurface,
+      fontWeight: FontWeight.w500,
+      fontFeatures: _historyTabularFigures,
+    );
+    final mutedStyle = context.text.bodySmall?.copyWith(
+      color: context.colors.onSurfaceVariant,
+      fontFeatures: _historyTabularFigures,
+    );
+    return [
+      if (sample.ttftMillis case final ttft?)
+        SettingsMetric(
+          'TTFT',
+          formatStatisticsSampleMillis(context, ttft),
+          labelStyle: labelStyle,
+          valueStyle: valueStyle,
+        ),
+      if (sample.decodeMillis case final decode?)
+        SettingsMetric(
+          context.l10n.statisticsDecode,
+          formatStatisticsSampleMillis(context, decode),
+          labelStyle: labelStyle,
+          valueStyle: mutedStyle,
+        ),
+      if (sample.completionTokens != null)
+        SettingsMetric(
+          context.l10n.statisticsOutputTokens,
+          _sampleTokens(sample),
+          labelStyle: labelStyle,
+          valueStyle: mutedStyle,
+        ),
+    ];
+  }
+
+  Widget _buildMetaFooter(BuildContext context) {
+    final style = context.text.bodySmall?.copyWith(
+      color: context.colors.onSurfaceVariant,
+    );
+    final originItems = [
+      formatStatisticsSource(context, sample.source),
+      formatStatisticsEvidence(context, sample.evidence),
+      if (sample.unit != null)
+        formatStatisticsUnit(context, sample.unit, callCount: sample.callCount),
+    ].where((item) => item.isNotEmpty).toList();
+    final profileItems = [
+      if (sample.effort != null)
+        formatStatisticsReasoningEffort(context, sample.effort),
+      if (sample.requestedServiceTier != null)
+        formatStatisticsRequestedServiceTier(
+          context,
+          sample.requestedServiceTier,
+        ),
+    ].where((item) => item.isNotEmpty).toList();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: statisticsSubtleSurface(context.colors),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 2,
+          children: [
+            _buildMetaLine(originItems, style),
+            if (profileItems.isNotEmpty) _buildMetaLine(profileItems, style),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetaLine(List<String> items, TextStyle? style) => Wrap(
+    spacing: 4,
+    runSpacing: 2,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      for (var i = 0; i < items.length; i++) ...[
+        if (i > 0) Text('·', style: style),
+        Text(items[i], style: style),
+      ],
+    ],
+  );
 }
 
 /// 历史行模型身份：第一行为请求（配置）模型，缺失时回退发送模型或历史模型；
@@ -644,10 +855,15 @@ class StatisticsCompactHistoryCard extends StatelessWidget {
 /// 因此「未报告发送模型、但响应模型与配置模型不同」同样可见；仅保留真实的不匹配与
 /// 上游未报告状态，legacyUnknown 不额外伪装成已采集状态。
 class _ModelIdentity extends StatelessWidget {
-  const _ModelIdentity({required this.sample, this.currentAccountName});
+  const _ModelIdentity({
+    required this.sample,
+    this.currentAccountName,
+    this.compact = false,
+  });
 
   final StatisticsSample sample;
   final String? currentAccountName;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -684,27 +900,32 @@ class _ModelIdentity extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (displayModel case final model?)
+          Text(
+            model,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: (compact ? context.text.titleSmall : context.text.bodySmall)
+                ?.copyWith(
+                  color: context.colors.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
         if (accountDisplayLabel(
               accountId: sample.accountId,
               currentName: currentAccountName,
               historicalName: sample.accountDisplayName,
             )
             case final account?)
-          Text(
-            account,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: context.text.labelSmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-          ),
-        if (displayModel case final model?)
-          Text(
-            model,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: context.text.bodySmall?.copyWith(
-              fontWeight: FontWeight.w600,
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              account,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.labelSmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
             ),
           ),
         if (hasMapping)
@@ -823,3 +1044,23 @@ String _sampleTokens(StatisticsSample sample) {
 
 String? _knownIdentity(String? value) =>
     value == null || value.trim().isEmpty ? null : value.trim();
+
+const _historyTabularFigures = [FontFeature.tabularFigures()];
+
+Widget _historyPartsText(
+  StatisticsMetricParts parts,
+  TextStyle? valueStyle,
+  TextStyle? unitStyle,
+) {
+  if (parts.unit.isEmpty) {
+    return Text(parts.value, style: valueStyle);
+  }
+  return Text.rich(
+    TextSpan(
+      children: [
+        TextSpan(text: parts.value, style: valueStyle),
+        TextSpan(text: parts.unit, style: unitStyle),
+      ],
+    ),
+  );
+}

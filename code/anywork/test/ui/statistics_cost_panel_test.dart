@@ -43,14 +43,24 @@ CostLedgerProjection _projection(List<CostLedgerGroup> groups) => (
   groups: groups,
 );
 
-Widget _host(Widget panel, {Locale locale = const Locale('en')}) => MaterialApp(
+Widget _host(
+  Widget panel, {
+  Locale locale = const Locale('en'),
+  double textScale = 1.0,
+}) => MaterialApp(
   locale: locale,
   supportedLocales: AppLocalizations.supportedLocales,
   localizationsDelegates: [
     AppLocalizations.delegate,
     ...GlobalMaterialLocalizations.delegates,
   ],
-  home: Scaffold(body: SingleChildScrollView(child: panel)),
+  home: Builder(
+    builder: (context) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(textScale)),
+      child: Scaffold(body: SingleChildScrollView(child: panel)),
+    ),
+  ),
 );
 
 CostStatisticsPanel _panel(
@@ -721,6 +731,111 @@ void main() {
     await tester.tap(find.text(l10n.costTelemetryTitle));
     await tester.pumpAndSettle();
     expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('费用页不使用外层Card.outlined并保持分组和覆盖开关同行', (tester) async {
+    final data = _projection([
+      (
+        id: 'm1',
+        utcDay: null,
+        agent: null,
+        costs: CostSummary(standard: _priced('1.20'), actual: _priced('0.50')),
+      ),
+    ]);
+    await tester.pumpWidget(_host(_panel(data)));
+    await tester.pumpAndSettle();
+    final panel = find.byType(CostStatisticsPanel);
+    expect(
+      find.descendant(of: panel, matching: find.byType(Card)),
+      findsNothing,
+    );
+    final groupRow = find.byKey(const ValueKey('statistics-cost-group'));
+    final toggle = find.descendant(of: panel, matching: find.byType(Switch));
+    expect(
+      tester.getCenter(toggle).dy,
+      closeTo(tester.getCenter(groupRow).dy, 24),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('长币种金额在中间宽度和大字号下不截断且保留未计价项', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(540, 1000);
+    addTearDown(tester.view.reset);
+    final data = _projection([
+      (
+        id: 'very-long-model-name-for-currency-wrapping-check',
+        utcDay: null,
+        agent: null,
+        costs: CostSummary(
+          standard: _priced('98765432.10', currency: 'CHF'),
+          actual: _priced('123456.78', currency: 'CHF'),
+        ),
+      ),
+      (
+        id: 'unpriced-model',
+        utcDay: null,
+        agent: null,
+        costs: const CostSummary(standard: _unknown, actual: _unknown),
+      ),
+    ]);
+    await tester.pumpWidget(_host(_panel(data), textScale: 1.5));
+    await tester.pumpAndSettle();
+    final panelContext = tester.element(find.byType(CostStatisticsPanel));
+    expect(MediaQuery.textScalerOf(panelContext).scale(14), closeTo(21, 0.01));
+    final amountFinder = find.textContaining('98,765,432.10');
+    expect(amountFinder, findsOneWidget);
+    final amountText = tester.widget<Text>(amountFinder);
+    expect(amountText.maxLines, isNull);
+    expect(amountText.overflow, isNot(TextOverflow.ellipsis));
+    expect(find.textContaining('Unpriced ·'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('420px中文下标准费用与计价覆盖同行且5个分组同排', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.reset);
+    final data = _projection([
+      (
+        id: 'm1',
+        utcDay: null,
+        agent: null,
+        costs: CostSummary(standard: _priced('1.20'), actual: _priced('0.50')),
+      ),
+    ]);
+    await tester.pumpWidget(_host(_panel(data), locale: const Locale('zh')));
+    await tester.pumpAndSettle();
+    final panel = find.byType(CostStatisticsPanel);
+    final l10n = AppLocalizations.of(tester.element(panel));
+    final standardInToolbar = find.descendant(
+      of: find.byType(CostStatisticsPanel),
+      matching: find.text(l10n.costStandard),
+    );
+    final toggle = find.descendant(of: panel, matching: find.byType(Switch));
+    expect(
+      tester.getCenter(standardInToolbar.last).dy,
+      closeTo(tester.getCenter(toggle).dy, 24),
+    );
+    final chipCenters = [
+      for (final group in [
+        UsageCostGroupBy.model,
+        UsageCostGroupBy.account,
+        UsageCostGroupBy.purpose,
+        UsageCostGroupBy.agent,
+        UsageCostGroupBy.utcDay,
+      ])
+        tester
+            .getCenter(
+              find.byKey(ValueKey('statistics-cost-group-${group.name}')),
+            )
+            .dy,
+    ];
+    for (final dy in chipCenters.skip(1)) {
+      expect(dy, closeTo(chipCenters.first, 2));
+    }
+    expect(chipCenters.first, greaterThan(tester.getCenter(toggle).dy));
     expect(tester.takeException(), isNull);
   });
 }

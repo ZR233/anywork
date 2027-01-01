@@ -7,7 +7,12 @@ export 'account_billing_control.dart';
 export 'account_menu_button.dart';
 
 Color accountGroupSurface(BuildContext context) =>
-    Theme.of(context).colorScheme.surfaceContainerLowest;
+    Theme.of(context).colorScheme.brightness == Brightness.light
+    ? Color.alphaBlend(
+        Colors.white.withValues(alpha: 0.68),
+        Theme.of(context).colorScheme.surfaceContainerLowest,
+      )
+    : Theme.of(context).colorScheme.surfaceContainerHigh;
 
 ButtonStyle accountActionButtonStyle(BuildContext context) => ButtonStyle(
   minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
@@ -91,51 +96,61 @@ class AccountActionLayout extends StatelessWidget {
 /// Account-domain section, not a replacement design system.
 class AccountSection extends StatelessWidget {
   const AccountSection({
-    required this.title,
+    this.title,
     required this.child,
     this.actions = const [],
     super.key,
   });
-  final String title;
+  final String? title;
   final Widget child;
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 24),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          runSpacing: 8,
-          children: [
-            Text(
-              title,
-              style: Theme.of(context).textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
+  Widget build(BuildContext context) {
+    final heading = title?.trim();
+    final hasHeading = heading != null && heading.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (hasHeading || actions.isNotEmpty) ...[
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                if (hasHeading)
+                  Text(
+                    heading,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                if (actions.isNotEmpty)
+                  Wrap(spacing: 8, runSpacing: 8, children: actions),
+              ],
             ),
-            if (actions.isNotEmpty)
-              Wrap(spacing: 8, runSpacing: 8, children: actions),
+            const SizedBox(height: 8),
           ],
-        ),
-        const SizedBox(height: 12),
-        Card(
-          margin: EdgeInsets.zero,
-          color: accountGroupSurface(context),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: DefaultTextStyle.merge(
-              style: Theme.of(context).textTheme.bodyMedium!,
-              child: child,
+          Material(
+            color: accountGroupSurface(context),
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: DefaultTextStyle.merge(
+                style: Theme.of(context).textTheme.bodyMedium!,
+                child: child,
+              ),
             ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 /// A selectable value owns only its text-scroll storage. The local PageStorage

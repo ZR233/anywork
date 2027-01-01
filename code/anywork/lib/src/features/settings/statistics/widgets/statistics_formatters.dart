@@ -1,26 +1,83 @@
+import 'package:anywork_client/models.dart' show formatTokenThroughputValue;
 import 'package:anywork_client/statistics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/account_display_label.dart';
 
+/// Structured value and unit pair so statistics typography never guesses units
+/// by splitting arbitrary localized strings.
+typedef StatisticsMetricParts = ({String value, String unit});
+
+/// Lifted grouping surface over the page canvas, compatible with light and
+/// dark Material 3 schemes without adding extra borders.
+Color statisticsGroupSurface(ColorScheme scheme) =>
+    scheme.brightness == Brightness.light
+    ? Color.alphaBlend(
+        Colors.white.withValues(alpha: 0.68),
+        scheme.surfaceContainerLowest,
+      )
+    : scheme.surfaceContainerHigh;
+
+/// Subtle inset surface for child breakdown rows and compact metadata footers.
+Color statisticsSubtleSurface(ColorScheme scheme) =>
+    scheme.brightness == Brightness.light
+    ? Color.alphaBlend(
+        scheme.surfaceContainerLow.withValues(alpha: 0.58),
+        statisticsGroupSurface(scheme),
+      )
+    : scheme.surfaceContainer;
+
+StatisticsMetricParts formatStatisticsMillisParts(double millis) {
+  if (millis < 1_000) return (value: '${millis.round()}', unit: ' ms');
+  return (value: (millis / 1_000).toStringAsFixed(1), unit: ' s');
+}
+
 String formatStatisticsMillis(double millis) {
-  if (millis < 1_000) return '${millis.round()} ms';
-  return '${(millis / 1_000).toStringAsFixed(1)} s';
+  final parts = formatStatisticsMillisParts(millis);
+  return '${parts.value}${parts.unit}';
+}
+
+StatisticsMetricParts formatStatisticsThroughputParts(
+  BuildContext context,
+  double? tokensPerSecond, {
+  bool estimated = false,
+}) {
+  final raw = formatTokenThroughputValue(tokensPerSecond);
+  if (raw == null) {
+    return (value: context.l10n.statusThroughputUnavailable, unit: '');
+  }
+  final formatted = context.l10n.statusThroughputValue(raw);
+  final marker = estimated ? '≈ ' : '';
+  final index = formatted.indexOf(raw);
+  if (index < 0) return (value: '$marker$formatted', unit: '');
+  final prefix = formatted.substring(0, index);
+  final suffix = formatted.substring(index + raw.length);
+  return (value: '$marker$prefix$raw', unit: suffix);
 }
 
 /// 平均首字只在真正测得首字的样本上求平均，并同时给出独立样本数。
 String formatStatisticsAverageTtft(
   BuildContext context,
   double? averageMillis,
-  int sampleCount,
-) {
+  int sampleCount, {
+  int? totalSampleCount,
+}) {
   if (averageMillis == null || sampleCount == 0) {
     return '';
+  }
+  if (totalSampleCount != null &&
+      !hasPartialStatisticsTtftCoverage(sampleCount, totalSampleCount)) {
+    return formatStatisticsMillis(averageMillis);
   }
   return '${formatStatisticsMillis(averageMillis)} · '
       '${context.l10n.statisticsTtftSampleCount(sampleCount)}';
 }
+
+bool hasPartialStatisticsTtftCoverage(
+  int ttftSampleCount,
+  int totalSampleCount,
+) => totalSampleCount <= 0 || ttftSampleCount < totalSampleCount;
 
 String formatStatisticsSampleMillis(BuildContext context, int? millis) {
   return millis == null ? '' : formatStatisticsMillis(millis.toDouble());

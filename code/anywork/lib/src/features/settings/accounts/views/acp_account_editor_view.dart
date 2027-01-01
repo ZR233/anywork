@@ -74,278 +74,315 @@ class AcpAccountEditorView extends StatelessWidget {
       ),
       scrollController: scrollController,
       children: [
-        if (templateSelector != null) ...[
-          templateSelector!,
-          const SizedBox(height: 24),
-        ],
-        AccountEditorGrid(
-          fields: [
-            DropdownButtonFormField<AcpAccountSource>(
-              key: ValueKey(
-                'acp-source:${value.editorId}:${value.source.name}',
-              ),
-              initialValue: value.source,
-              isExpanded: true,
-              decoration: InputDecoration(labelText: l10n.acpAccountSource),
-              items: [
-                DropdownMenuItem(
-                  value: AcpAccountSource.local,
-                  child: Text(l10n.acpSourceLocal),
-                ),
-                DropdownMenuItem(
-                  value: AcpAccountSource.command,
-                  child: Text(l10n.acpSourceCommand),
-                ),
-                DropdownMenuItem(
-                  value: AcpAccountSource.managed,
-                  child: Text(l10n.acpSourceManaged),
-                ),
+        AccountSection(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (templateSelector != null) ...[
+                templateSelector!,
+                const SizedBox(height: 16),
               ],
-              onChanged: editable && onSourceChanged != null
-                  ? (source) {
-                      if (source != null) onSourceChanged!(source);
-                    }
-                  : null,
-            ),
-            AccountRawTextField(
-              key: ValueKey(
-                AccountViewKeyValues.editorField(value.editorId, 'name'),
-              ),
-              value: value.name,
-              label: l10n.settingsDisplayName,
-              enabled: editable,
-              onChanged: onNameChanged,
-            ),
-          ],
-        ),
-        if (onBillingChanged case final edit?) ...[
-          const SizedBox(height: 16),
-          AccountBillingControl(
-            value: value.billing,
-            onChanged: edit,
-            onReset: () => edit(null),
-            fieldLayout: true,
-          ),
-        ],
-        if (!managed) ...[
-          const SizedBox(height: 16),
-          AccountRawTextField(
-            key: ValueKey(
-              AccountViewKeyValues.editorField(value.editorId, 'command'),
-            ),
-            value: AccountTextPresentation(raw: value.command),
-            label: l10n.acpCommandLabel,
-            enabled: editable,
-            onChanged: (raw) => onCommandChanged?.call(raw),
-          ),
-        ],
-        if (local) ...[
-          const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (context, constraints) => Row(
-              children: [
-                if (detecting) ...[
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 12),
-                ],
-                if (status != null)
-                  Flexible(
-                    child: Tooltip(
-                      message: status,
-                      child: Text(
-                        status,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
+              AccountEditorGrid(
+                fields: [
+                  DropdownButtonFormField<AcpAccountSource>(
+                    key: ValueKey(
+                      'acp-source:${value.editorId}:${value.source.name}',
+                    ),
+                    initialValue: value.source,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: l10n.acpAccountSource,
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: AcpAccountSource.local,
+                        child: Text(l10n.acpSourceLocal),
                       ),
-                    ),
-                  ),
-                if (value.detectedVersion case final version?
-                    when value.detectionPhase == AcpDetectionPhase.available &&
-                        version.trim().isNotEmpty) ...[
-                  const SizedBox(width: 12),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: constraints.maxWidth / 3,
-                    ),
-                    child: Text(
-                      version,
-                      maxLines: 1,
-                      softWrap: false,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-                const SizedBox(width: 8),
-                IconButton.outlined(
-                  tooltip: l10n.acpDetectionRefresh,
-                  onPressed: detecting ? null : onRefreshDetection,
-                  style: IconButton.styleFrom(
-                    side: BorderSide(
-                      color: Theme.of(context).colorScheme.outlineVariant,
-                    ),
-                  ),
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-          ),
-          if (value.detectionError != null &&
-              value.detectionPhase != AcpDetectionPhase.failed)
-            AccountInlineError(message: value.detectionError!),
-        ],
-        if (!managed) ...[
-          const SizedBox(height: 16),
-          Text(
-            l10n.acpArgsLabel,
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
-          for (var i = 0; i < value.args.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: AccountRawTextField(
-                      key: ValueKey(
-                        AccountViewKeyValues.editorField(
-                          value.editorId,
-                          'arg:$i',
-                        ),
+                      DropdownMenuItem(
+                        value: AcpAccountSource.command,
+                        child: Text(l10n.acpSourceCommand),
                       ),
-                      value: AccountTextPresentation(raw: value.args[i]),
-                      label: '${l10n.acpArgumentLabel} ${i + 1}',
-                      enabled: editable,
-                      onChanged: (raw) {
-                        final args = [...value.args];
-                        args[i] = raw;
-                        onArgsChanged?.call(args);
-                      },
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: l10n.acpRemoveEntry,
-                    onPressed: editable
-                        ? () =>
-                              onArgsChanged?.call([...value.args]..removeAt(i))
+                      DropdownMenuItem(
+                        value: AcpAccountSource.managed,
+                        child: Text(l10n.acpSourceManaged),
+                      ),
+                    ],
+                    onChanged: editable && onSourceChanged != null
+                        ? (source) {
+                            if (source != null) onSourceChanged!(source);
+                          }
                         : null,
-                    icon: const Icon(Icons.remove_circle_outline),
+                  ),
+                  AccountRawTextField(
+                    key: ValueKey(
+                      AccountViewKeyValues.editorField(value.editorId, 'name'),
+                    ),
+                    value: value.name,
+                    label: l10n.settingsDisplayName,
+                    enabled: editable,
+                    onChanged: onNameChanged,
                   ),
                 ],
               ),
-            ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: editable
-                  ? () => onArgsChanged?.call([...value.args, ''])
-                  : null,
-              icon: const Icon(Icons.add),
-              label: Text(l10n.acpAddArgument),
-            ),
+              if (value.error != null) ...[
+                const SizedBox(height: 8),
+                AccountInlineError(message: value.error!),
+              ],
+            ],
           ),
-        ],
-        const SizedBox(height: 16),
-        ExpansionTile(
-          key: PageStorageKey('acp-env:${value.editorId}'),
-          tilePadding: EdgeInsets.zero,
-          title: Text(l10n.acpEnvironmentLabel),
-          children: [
-            for (var i = 0; i < value.environment.length; i++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: AccountRawTextField(
-                        key: ValueKey(
-                          AccountViewKeyValues.editorField(
-                            value.editorId,
-                            'env-key:$i',
-                          ),
-                        ),
-                        value: AccountTextPresentation(
-                          raw: value.environment[i].key,
-                        ),
-                        label: l10n.acpEnvironmentKey,
-                        enabled: editable,
-                        onChanged: (raw) {
-                          final entries = [...value.environment];
-                          entries[i] = entries[i].copyWith(key: raw);
-                          onEnvironmentChanged?.call(entries);
-                        },
+        ),
+        if (!managed || local)
+          AccountSection(
+            title: l10n.accountsConnection,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!managed)
+                  AccountRawTextField(
+                    key: ValueKey(
+                      AccountViewKeyValues.editorField(
+                        value.editorId,
+                        'command',
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: AccountRawTextField(
-                        key: ValueKey(
-                          AccountViewKeyValues.editorField(
-                            value.editorId,
-                            'env-value:$i',
+                    value: AccountTextPresentation(raw: value.command),
+                    label: l10n.acpCommandLabel,
+                    enabled: editable,
+                    onChanged: (raw) => onCommandChanged?.call(raw),
+                  ),
+                if (local) ...[
+                  const SizedBox(height: 8),
+                  LayoutBuilder(
+                    builder: (context, constraints) => Row(
+                      children: [
+                        if (detecting) ...[
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
                           ),
+                          const SizedBox(width: 12),
+                        ],
+                        if (status != null)
+                          Flexible(
+                            child: Tooltip(
+                              message: status,
+                              child: Text(
+                                status,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        if (value.detectedVersion case final version?
+                            when value.detectionPhase ==
+                                    AcpDetectionPhase.available &&
+                                version.trim().isNotEmpty) ...[
+                          const SizedBox(width: 12),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: constraints.maxWidth / 3,
+                            ),
+                            child: Text(
+                              version,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 8),
+                        IconButton.outlined(
+                          tooltip: l10n.acpDetectionRefresh,
+                          onPressed: detecting ? null : onRefreshDetection,
+                          style: IconButton.styleFrom(
+                            side: BorderSide(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .outlineVariant,
+                            ),
+                          ),
+                          icon: const Icon(Icons.refresh),
                         ),
-                        value: AccountTextPresentation(
-                          raw: value.environment[i].value,
-                        ),
-                        label: l10n.acpEnvironmentValue,
-                        enabled: editable,
-                        obscure: true,
-                        onChanged: (raw) {
-                          final entries = [...value.environment];
-                          entries[i] = entries[i].copyWith(value: raw);
-                          onEnvironmentChanged?.call(entries);
-                        },
+                      ],
+                    ),
+                  ),
+                  if (value.detectionError != null &&
+                      value.detectionPhase != AcpDetectionPhase.failed)
+                    AccountInlineError(message: value.detectionError!),
+                ],
+                if (!managed) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    l10n.acpArgsLabel,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  for (var i = 0; i < value.args.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: AccountRawTextField(
+                              key: ValueKey(
+                                AccountViewKeyValues.editorField(
+                                  value.editorId,
+                                  'arg:$i',
+                                ),
+                              ),
+                              value: AccountTextPresentation(
+                                raw: value.args[i],
+                              ),
+                              label: '${l10n.acpArgumentLabel} ${i + 1}',
+                              enabled: editable,
+                              onChanged: (raw) {
+                                final args = [...value.args];
+                                args[i] = raw;
+                                onArgsChanged?.call(args);
+                              },
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: l10n.acpRemoveEntry,
+                            onPressed: editable
+                                ? () => onArgsChanged?.call(
+                                    [...value.args]..removeAt(i),
+                                  )
+                                : null,
+                            icon: const Icon(Icons.remove_circle_outline),
+                          ),
+                        ],
                       ),
                     ),
-                    IconButton(
-                      tooltip: l10n.acpRemoveEntry,
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
                       onPressed: editable
-                          ? () => onEnvironmentChanged?.call(
-                              [...value.environment]..removeAt(i),
-                            )
+                          ? () => onArgsChanged?.call([...value.args, ''])
                           : null,
-                      icon: const Icon(Icons.remove_circle_outline),
+                      icon: const Icon(Icons.add),
+                      label: Text(l10n.acpAddArgument),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                ExpansionTile(
+                  key: PageStorageKey('acp-env:${value.editorId}'),
+                  tilePadding: EdgeInsets.zero,
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  title: Text(l10n.acpEnvironmentLabel),
+                  children: [
+                    for (var i = 0; i < value.environment.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: AccountRawTextField(
+                                key: ValueKey(
+                                  AccountViewKeyValues.editorField(
+                                    value.editorId,
+                                    'env-key:$i',
+                                  ),
+                                ),
+                                value: AccountTextPresentation(
+                                  raw: value.environment[i].key,
+                                ),
+                                label: l10n.acpEnvironmentKey,
+                                enabled: editable,
+                                onChanged: (raw) {
+                                  final entries = [...value.environment];
+                                  entries[i] = entries[i].copyWith(key: raw);
+                                  onEnvironmentChanged?.call(entries);
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: AccountRawTextField(
+                                key: ValueKey(
+                                  AccountViewKeyValues.editorField(
+                                    value.editorId,
+                                    'env-value:$i',
+                                  ),
+                                ),
+                                value: AccountTextPresentation(
+                                  raw: value.environment[i].value,
+                                ),
+                                label: l10n.acpEnvironmentValue,
+                                enabled: editable,
+                                obscure: true,
+                                onChanged: (raw) {
+                                  final entries = [...value.environment];
+                                  entries[i] = entries[i].copyWith(value: raw);
+                                  onEnvironmentChanged?.call(entries);
+                                },
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: l10n.acpRemoveEntry,
+                              onPressed: editable
+                                  ? () => onEnvironmentChanged?.call(
+                                      [...value.environment]..removeAt(i),
+                                    )
+                                  : null,
+                              icon: const Icon(Icons.remove_circle_outline),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: editable
+                            ? () => onEnvironmentChanged?.call([
+                                ...value.environment,
+                                const AcpEnvironmentEntry(key: '', value: ''),
+                              ])
+                            : null,
+                        icon: const Icon(Icons.add),
+                        label: Text(l10n.acpAddEnvironment),
+                      ),
                     ),
                   ],
                 ),
-              ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: editable
-                    ? () => onEnvironmentChanged?.call([
-                        ...value.environment,
-                        const AcpEnvironmentEntry(key: '', value: ''),
-                      ])
-                    : null,
-                icon: const Icon(Icons.add),
-                label: Text(l10n.acpAddEnvironment),
-              ),
+              ],
             ),
-          ],
-        ),
-        if (value.accountKey != null)
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(l10n.acpAccountEnabled),
-            value: value.enabled,
-            onChanged: editable ? onEnabledChanged : null,
           ),
-        if (value.error != null) AccountInlineError(message: value.error!),
-        if (managed || value.accountKey != null) ...[
-          const SizedBox(height: 16),
-          AcpAccountPanel(
-            value: value.preparation,
-            onAction: onAction,
-            onLoginMethodChanged: onLoginMethodChanged,
+        if (onBillingChanged != null || value.accountKey != null || managed)
+          AccountSection(
+            title: l10n.accountsBillingColumn,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (onBillingChanged case final edit?)
+                  AccountBillingControl(
+                    value: value.billing,
+                    onChanged: edit,
+                    onReset: () => edit(null),
+                    fieldLayout: true,
+                  ),
+                if (value.accountKey != null)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(l10n.acpAccountEnabled),
+                    value: value.enabled,
+                    onChanged: editable ? onEnabledChanged : null,
+                  ),
+                if (managed || value.accountKey != null) ...[
+                  const SizedBox(height: 16),
+                  AcpAccountPanel(
+                    value: value.preparation,
+                    onAction: onAction,
+                    onLoginMethodChanged: onLoginMethodChanged,
+                  ),
+                ],
+              ],
+            ),
           ),
-        ],
-        const SizedBox(height: 24),
+        const SizedBox(height: 8),
         AccountEditorFooter(
           saving: value.saving,
           canSave: value.canSave,

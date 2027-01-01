@@ -1412,15 +1412,19 @@ Widget accountEditorScaffoldPreview() => accountPreviewHost(
     scrollKey: const ValueKey('preview-account-editor-scroll'),
     children: [
       AccountSection(
-        title: '连接与计费',
+        title: '连接',
         child: AccountNativeConnectionFields(
           value: AccountPreviewFixtures.editor,
           onChanged: (field, raw) => record('${field.name}: $raw'),
-          billingControl: AccountBillingControl(
-            value: AccountPreviewFixtures.billing,
-            onChanged: (billing) => record('billing: ${billing.kind.name}'),
-            onReset: () => record('restore automatic'),
-          ),
+        ),
+      ),
+      AccountSection(
+        title: '计费',
+        child: AccountBillingControl(
+          value: AccountPreviewFixtures.billing,
+          onChanged: (billing) => record('billing: ${billing.kind.name}'),
+          onReset: () => record('restore automatic'),
+          fieldLayout: true,
         ),
       ),
       AccountEditorFooter(

@@ -6,6 +6,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../settings_common.dart';
 import '../state/statistics_view_state.dart';
+import '../widgets/statistics_formatters.dart';
 import '../widgets/statistics_history_widgets.dart';
 import '../widgets/statistics_status_widgets.dart';
 import '../widgets/statistics_summary_widgets.dart';
@@ -59,25 +60,39 @@ class StatisticsHeaderView extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 8,
-        children: [
-          SettingsHeader(
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final title = SettingsHeader(
             title: context.l10n.settingsStatisticsTitle,
             subtitle: '',
-          ),
-          _buildRefreshAction(context),
-        ],
+          );
+          final refresh = _buildRefreshAction(context);
+          if (constraints.maxWidth < 260 * textScale) {
+            return Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [title, refresh],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: title),
+              const SizedBox(width: 12),
+              refresh,
+            ],
+          );
+        },
       ),
       if (showPerformanceStatus &&
           visible &&
           status.hasSnapshot &&
           status.showsMaterialStatus)
         Padding(
-          padding: const EdgeInsets.only(top: 10),
+          padding: const EdgeInsets.only(top: 8),
           child: StatisticsStatusLine(status: status),
         ),
       if (showPerformanceStatus && visible)
@@ -90,13 +105,19 @@ class StatisticsHeaderView extends StatelessWidget {
 
   Widget _buildRefreshAction(BuildContext context) => FilledButton.tonalIcon(
     key: StudioDriverKeys.statisticsRefresh,
+    style: FilledButton.styleFrom(
+      backgroundColor: statisticsGroupSurface(context.colors),
+      foregroundColor: context.colors.onSurface,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      visualDensity: VisualDensity.compact,
+    ),
     onPressed: visible && !refreshing ? onRefresh : null,
     icon: refreshing
         ? const SizedBox.square(
-            dimension: 16,
+            dimension: 15,
             child: CircularProgressIndicator(strokeWidth: 2),
           )
-        : const Icon(Icons.refresh, size: 18),
+        : const Icon(Icons.refresh, size: 17),
     label: Text(
       refreshing
           ? context.l10n.statisticsRefreshing
@@ -136,7 +157,7 @@ class StatisticsToolbarView extends StatelessWidget {
     children: [
       LayoutBuilder(builder: _buildSectionSwitch),
       if (section == StatisticsSection.history) ...[
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         StatisticsHistoryHeader(
           // DropdownMenu retains its display text when only the label changes.
           // Recreate those fields on language changes, not on resize or selection.
@@ -159,6 +180,7 @@ class StatisticsToolbarView extends StatelessWidget {
   );
 
   Widget _buildSectionSwitch(BuildContext context, BoxConstraints constraints) {
+    final colors = context.colors;
     final labels = {
       StatisticsSection.costs: context.l10n.statisticsTabCosts,
       StatisticsSection.summaries: context.l10n.statisticsTabPerformance,
@@ -168,14 +190,25 @@ class StatisticsToolbarView extends StatelessWidget {
     final segmentWidth = 7 * MediaQuery.textScalerOf(context).scale(14) + 20;
     if (constraints.maxWidth < labels.length * segmentWidth) {
       return Wrap(
-        spacing: 6,
+        spacing: 8,
         runSpacing: 4,
         children: [
           for (final entry in labels.entries)
             ChoiceChip(
               label: Text(entry.value),
+              labelStyle: context.text.labelLarge?.copyWith(
+                color: entry.key == section
+                    ? colors.onPrimary
+                    : colors.onSurfaceVariant,
+                fontWeight: entry.key == section
+                    ? FontWeight.w500
+                    : FontWeight.w400,
+              ),
               labelPadding: const EdgeInsets.symmetric(horizontal: 2),
               showCheckmark: false,
+              side: BorderSide.none,
+              backgroundColor: colors.surfaceContainerLow,
+              selectedColor: colors.primary,
               selected: entry.key == section,
               onSelected: (selected) {
                 if (selected) onSectionChanged(entry.key);
@@ -187,8 +220,31 @@ class StatisticsToolbarView extends StatelessWidget {
     return Align(
       alignment: Alignment.centerLeft,
       child: SegmentedButton<StatisticsSection>(
-        style: SegmentedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+        style: ButtonStyle(
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 14),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? colors.primary
+                : colors.surfaceContainerLow,
+          ),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? colors.onPrimary
+                : colors.onSurfaceVariant,
+          ),
+          textStyle: WidgetStateProperty.resolveWith(
+            (states) => context.text.labelLarge?.copyWith(
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w500
+                  : FontWeight.w400,
+            ),
+          ),
+          side: WidgetStatePropertyAll(
+            BorderSide(color: colors.outlineVariant.withValues(alpha: 0.55)),
+          ),
+          visualDensity: VisualDensity.compact,
         ),
         showSelectedIcon: false,
         segments: [
@@ -214,55 +270,77 @@ class StatisticsPaginationView extends StatelessWidget {
   final ValueChanged<int> onPageChanged;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    alignment: WrapAlignment.spaceBetween,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 16,
-    runSpacing: 8,
-    children: [
-      Text(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      const tabular = [FontFeature.tabularFigures()];
+      final rangeText = Text(
         context.l10n.statisticsItemRange(
           pagination.firstItem,
           pagination.lastItem,
           pagination.itemCount,
         ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: context.text.bodySmall?.copyWith(
           color: context.colors.onSurfaceVariant,
+          fontFeatures: tabular,
         ),
-      ),
-      Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
+      );
+      final controls = Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
             key: StudioDriverKeys.statisticsPreviousPage,
             tooltip: context.l10n.statisticsPreviousPage,
+            visualDensity: VisualDensity.compact,
             onPressed: pagination.pageIndex > 0
                 ? () => onPageChanged(pagination.pageIndex - 1)
                 : null,
-            icon: const Icon(Icons.chevron_left),
+            icon: const Icon(Icons.chevron_left, size: 20),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
               context.l10n.statisticsPageNumber(
                 pagination.itemCount == 0 ? 0 : pagination.pageIndex + 1,
                 pagination.itemCount == 0 ? 0 : pagination.pageCount,
               ),
               key: StudioDriverKeys.statisticsPageNumber,
-              style: context.text.labelLarge,
+              style: context.text.labelMedium?.copyWith(
+                color: context.colors.onSurface,
+                fontFeatures: tabular,
+              ),
             ),
           ),
           IconButton(
             key: StudioDriverKeys.statisticsNextPage,
             tooltip: context.l10n.statisticsNextPage,
+            visualDensity: VisualDensity.compact,
             onPressed: pagination.pageIndex + 1 < pagination.pageCount
                 ? () => onPageChanged(pagination.pageIndex + 1)
                 : null,
-            icon: const Icon(Icons.chevron_right),
+            icon: const Icon(Icons.chevron_right, size: 20),
           ),
         ],
-      ),
-    ],
+      );
+      final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      if (constraints.maxWidth < 280 * textScale) {
+        return Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 4,
+          children: [rangeText, controls],
+        );
+      }
+      return Row(
+        children: [
+          Expanded(child: rangeText),
+          const SizedBox(width: 12),
+          controls,
+        ],
+      );
+    },
   );
 }
 

@@ -2240,7 +2240,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'No model mismatches match these filters.';
 
   @override
-  String get statisticsModel => 'Account / model';
+  String get statisticsModel => 'Model / Account';
 
   @override
   String get statisticsHistoryModelHeader => 'Model';
@@ -10280,6 +10280,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get statisticsViewRecords => 'Records';
+
+  @override
+  String get statisticsBreakdownEffortTier => 'Effort / tier';
+
+  @override
+  String get statisticsBreakdownThroughput => 'Throughput';
 
   @override
   String get timelineConnectionModelIncidentRecovered =>
