@@ -196,7 +196,9 @@ void main() {
             language,
             SingleChildScrollView(
               child: WebSearchSettingsCard(
+                accountName: 'Research account',
                 settings: const WebSearchSettingsView(
+                  accountId: 'account-internal-id',
                   availability: 'accountUnsupported',
                 ),
                 onSave: (changes) {
@@ -214,6 +216,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        expect(find.text('Research account'), findsOneWidget);
+        expect(find.textContaining('account-internal-id'), findsNothing);
         final domains = find.byKey(const ValueKey('web_search_domains'));
         final save = find.byKey(const ValueKey('web_search_save'));
         final l10n = AppLocalizations.of(tester.element(save));

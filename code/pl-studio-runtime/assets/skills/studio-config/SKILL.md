@@ -12,6 +12,11 @@ the requested feature; do not copy another client's JSON configuration into anyw
 This main document is an index: load the selected support file through the skill
 reader, not a guessed installation path.
 
+Native `name` and ACP `display_name` must be unique together, including disabled
+accounts. Compare trimmed, case-sensitive names. For example, if `OpenAI` and
+`OpenAI2` exist, use `OpenAI3` for a third account. Keep the stable ID unchanged
+when renaming; check the account list and the model selector after saving.
+
 For account choices, billing, catalog overrides, sign-in, ACP lifecycle or
 concurrent edits, see [account setup](references/account-setup.md). Use the
 table below to locate the exact format for the affected scope.

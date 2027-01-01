@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:anywork_client/accounts.dart'
+    show AcpAccountIdentity, NativeAccountIdentity;
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart' show CostSummary;
 import 'package:anywork_client/statistics.dart'
@@ -10,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../l10n/studio_l10n.dart';
 import '../../../platform/external_url_launcher.dart';
 import '../../../presentation/providers/agent_statistics_providers.dart';
+import '../../../presentation/providers/account_domains.dart';
 import '../../../presentation/providers/client_provider.dart';
 import '../../../presentation/providers/mcp_store.dart';
 import '../../../shared/resource_labels.dart';
@@ -138,13 +141,24 @@ class _NativeDetails extends ConsumerWidget {
     final activity = ref.watch(
       threadSessionStoreProvider(threadId).select((state) => state.activity),
     );
+    final accountSummaries = ref.watch(accountSummariesProvider);
     return _AgentInfoQuery(
       threadId: threadId,
       request: (client, threadId, metadata),
       overview: overview,
       read: () => client.readThreadAgentInfo(threadId),
       costDetails: _AgentCostDetails(threadId: threadId, native: true),
-      present: (snapshot) => nativeAgentInfoViewData(snapshot, context.l10n),
+      present: (snapshot) {
+        final accountId = snapshot.modelRoute?.accountId;
+        final accountName = accountId == null
+            ? null
+            : accountSummaries.account(NativeAccountIdentity(accountId))?.name;
+        return nativeAgentInfoViewData(
+          snapshot,
+          context.l10n,
+          currentAccountName: accountName,
+        );
+      },
       backgroundTasks: nativeAgentBackgroundTasks(activity),
     );
   }
@@ -194,6 +208,7 @@ class _AcpDetails extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final threadId = target.threadId;
     final client = ref.watch(anyworkClientProvider);
+    final accountSummaries = ref.watch(accountSummariesProvider);
     return _AgentInfoQuery(
       threadId: threadId,
       request: (client, target, metadata),
@@ -206,7 +221,13 @@ class _AcpDetails extends ConsumerWidget {
         interrupt: client.acpSessions.interrupt,
       ),
       costDetails: _AgentCostDetails(threadId: threadId),
-      present: (snapshot) => acpAgentInfoViewData(snapshot, context.l10n),
+      present: (snapshot) => acpAgentInfoViewData(
+        snapshot,
+        context.l10n,
+        currentAccountName: accountSummaries
+            .account(AcpAccountIdentity(snapshot.accountId))
+            ?.name,
+      ),
     );
   }
 }

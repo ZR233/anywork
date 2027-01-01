@@ -60,6 +60,44 @@ const _hostState =
     '[Studio Host State]\n\n## Workflow state\n\n- Mode is `review`.';
 
 void main() {
+  test('Agent Info resolves account names without exposing account IDs', () {
+    final l10n = lookupAppLocalizations(const Locale('en'));
+    expect(
+      nativeAgentInfoViewData(
+        _native(),
+        l10n,
+        currentAccountName: 'Renamed account',
+      ).account,
+      'Renamed account',
+    );
+    expect(nativeAgentInfoViewData(_native(), l10n).account, isNull);
+    expect(acpAgentInfoViewData(_acp(), l10n).account, 'ACP fixture');
+    expect(
+      acpAgentInfoViewData(
+        _acp(),
+        l10n,
+        currentAccountName: 'Renamed ACP account',
+      ).account,
+      'Renamed ACP account',
+    );
+    expect(
+      nativeAgentInfoViewData(
+        _native(accountId: 'shared-id'),
+        l10n,
+        currentAccountName: 'Native name',
+      ).account,
+      'Native name',
+    );
+    expect(
+      acpAgentInfoViewData(
+        _acp(accountId: 'shared-id'),
+        l10n,
+        currentAccountName: 'ACP name',
+      ).account,
+      'ACP name',
+    );
+  });
+
   test('live process projection separates purpose from original command', () {
     const command = 'printf "订单校验\\n"\nchromium --version';
     final tasks = nativeAgentBackgroundTasks(
@@ -1536,8 +1574,11 @@ void _expectHighlights(
   );
 }
 
-ThreadModelRouteView _route(int revision) => ThreadModelRouteView(
-  accountId: 'native-account',
+ThreadModelRouteView _route(
+  int revision, {
+  String accountId = 'native-account',
+}) => ThreadModelRouteView(
+  accountId: accountId,
   modelId: 'route-model',
   effort: 'medium',
   revision: revision,
@@ -1546,6 +1587,7 @@ ThreadModelRouteView _route(int revision) => ThreadModelRouteView(
 
 NativeAgentInfoSnapshot _native({
   String? threadId,
+  String accountId = 'native-account',
   String name = 'Native fixture',
   bool child = false,
   List<String>? paths,
@@ -1560,7 +1602,7 @@ NativeAgentInfoSnapshot _native({
     source: 'builtin',
     displayName: name,
   ),
-  modelRoute: _route(1),
+  modelRoute: _route(1, accountId: accountId),
   latestRuntimeModel: const AgentRuntimeModelSummary(
     modelId: 'actual-model',
     contextWindow: 16000,
@@ -1626,6 +1668,7 @@ final _options = List.generate(
 );
 
 AcpAgentInfoSnapshot _acp({
+  String accountId = 'acp-account',
   bool cold = false,
   String? connectionStatus,
   AcpSessionActivityView activity = acpIdleActivity,
@@ -1640,7 +1683,7 @@ AcpAgentInfoSnapshot _acp({
   threadId: cold ? 'cold-thread' : 'thread',
   role: 'root',
   isChild: false,
-  accountId: 'acp-account',
+  accountId: accountId,
   accountDisplayName: 'ACP fixture',
   connectionStatus: connectionStatus ?? (cold ? 'cold' : 'ready'),
   activity: lastStopReason == null

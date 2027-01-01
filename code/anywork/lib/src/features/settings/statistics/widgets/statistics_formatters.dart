@@ -2,6 +2,7 @@ import 'package:anywork_client/statistics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/account_display_label.dart';
 
 String formatStatisticsMillis(double millis) {
   if (millis < 1_000) return '${millis.round()} ms';
@@ -15,16 +16,14 @@ String formatStatisticsAverageTtft(
   int sampleCount,
 ) {
   if (averageMillis == null || sampleCount == 0) {
-    return context.l10n.statisticsMetricNotCollected;
+    return '';
   }
   return '${formatStatisticsMillis(averageMillis)} · '
       '${context.l10n.statisticsTtftSampleCount(sampleCount)}';
 }
 
 String formatStatisticsSampleMillis(BuildContext context, int? millis) {
-  return millis == null
-      ? context.l10n.statisticsMetricNotCollected
-      : formatStatisticsMillis(millis.toDouble());
+  return millis == null ? '' : formatStatisticsMillis(millis.toDouble());
 }
 
 /// Speed with its evidence marker; an estimated rate reads as `≈`.
@@ -34,7 +33,7 @@ String formatStatisticsSampleSpeed(
   StatisticsEvidence evidence = StatisticsEvidence.unknown,
 }) {
   return tokensPerSecond == null
-      ? context.l10n.statisticsMetricNotCollected
+      ? ''
       : context.tokenThroughputLabel(
           tokensPerSecond,
           estimated: evidence == StatisticsEvidence.estimated,
@@ -71,7 +70,7 @@ String formatStatisticsUnit(
   int? callCount,
 }) {
   return switch (unit) {
-    null => context.l10n.usageUnknown,
+    null => '',
     ObservationUnit.apiAttempt => context.l10n.statisticsUnitApiAttempt,
     ObservationUnit.acpPrompt =>
       callCount == null
@@ -84,10 +83,6 @@ String formatStatisticsUnit(
           ? context.l10n.statisticsUnitAcpGeneration
           : context.l10n.statisticsUnitAcpGenerationCalls(callCount),
   };
-}
-
-String statisticsIdentityLabel(BuildContext context, String value) {
-  return value.isEmpty ? context.l10n.statisticsMetricNotCollected : value;
 }
 
 String formatStatisticsReasoningEffort(BuildContext context, String? effort) {
@@ -111,47 +106,50 @@ String formatStatisticsRequestedServiceTier(
 
 String describeStatisticsModelIdentity(
   BuildContext context,
-  StatisticsSample sample,
-) {
+  StatisticsSample sample, {
+  String? currentAccountName,
+}) {
   final status = switch (sample.modelMatchState) {
     StatisticsModelMatchState.matched => context.l10n.statisticsModelMatched,
     StatisticsModelMatchState.mismatched =>
       context.l10n.statisticsModelMismatched,
     StatisticsModelMatchState.unreported =>
       context.l10n.statisticsModelUnreported,
-    StatisticsModelMatchState.legacyUnknown when sample.reportedModel == null =>
-      context.l10n.statisticsModelLegacyUnknown,
     StatisticsModelMatchState.legacyUnknown => null,
   };
-  final accountName = statisticsIdentityLabel(
-    context,
-    sample.accountDisplayName,
+  final account = accountDisplayLabel(
+    accountId: sample.accountId,
+    currentName: currentAccountName,
+    historicalName: sample.accountDisplayName,
   );
-  final instanceId = statisticsIdentityLabel(context, sample.accountId);
-  final account = sample.accountDisplayName == sample.accountId
-      ? accountName
-      : '$accountName · $instanceId';
-  final unavailable = context.l10n.statisticsModelUnavailable;
-  return [
-    account,
-    '${context.l10n.statisticsConfiguredModel}: ${sample.modelId == null ? unavailable : statisticsIdentityLabel(context, sample.modelId!)}',
-    '${context.l10n.statisticsSentModel}: ${sample.sentModel == null ? unavailable : statisticsIdentityLabel(context, sample.sentModel!)}',
-    '${context.l10n.statisticsReportedModel}: ${sample.reportedModel == null ? unavailable : statisticsIdentityLabel(context, sample.reportedModel!)}',
+  final lines = <String>[
+    ?account,
+    if (sample.modelId?.trim() case final model? when model.isNotEmpty)
+      '${context.l10n.statisticsConfiguredModel}: $model',
+    if (sample.sentModel?.trim() case final sent? when sent.isNotEmpty)
+      '${context.l10n.statisticsSentModel}: $sent',
+    if (sample.reportedModel?.trim() case final reported?
+        when reported.isNotEmpty)
+      '${context.l10n.statisticsReportedModel}: $reported',
     ?status,
-  ].join('\n');
+  ];
+  return lines.join('\n');
 }
 
 String formatStatisticsPerformanceIdentity(
   BuildContext context,
   String accountDisplayName,
   String accountId,
-  String modelId,
-) {
-  return [
-    statisticsIdentityLabel(context, accountDisplayName),
-    statisticsIdentityLabel(context, accountId),
-    statisticsIdentityLabel(context, modelId),
-  ].join(' · ');
+  String modelId, {
+  String? currentAccountName,
+}) {
+  final account = accountDisplayLabel(
+    accountId: accountId,
+    currentName: currentAccountName,
+    historicalName: accountDisplayName,
+  );
+  final visibleAccount = account ?? context.l10n.accountUnavailable;
+  return [visibleAccount, modelId].join(' · ');
 }
 
 String formatStatisticsCompletedAt(BuildContext context, DateTime value) {

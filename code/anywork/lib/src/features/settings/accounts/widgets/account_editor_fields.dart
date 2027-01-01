@@ -255,11 +255,6 @@ class AccountNativeConnectionFields extends StatelessWidget {
           children: [
             AccountFacts(
               facts: [
-                if (value.accountKey != null)
-                  AccountDisplayFact(
-                    label: l10n.settingsAccountId,
-                    value: value.accountKey!.id,
-                  ),
                 AccountDisplayFact(
                   label: l10n.settingsAccountTemplate,
                   value: value.templateKey.id,

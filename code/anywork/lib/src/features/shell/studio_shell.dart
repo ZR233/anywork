@@ -8,6 +8,7 @@ import '../../presentation/providers/session_costs_store.dart';
 
 import 'dart:async';
 
+import 'package:anywork_client/accounts.dart' show AccountSummary;
 import 'package:anywork_client/studio_client.dart'
     show AnyworkClient, DomainSyncPhase, DomainSyncStatus, PlanRuntimeView;
 import 'package:material_ui/material_ui.dart';

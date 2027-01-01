@@ -79,6 +79,23 @@ final class NativeAccountDraft {
         apiEndpoint: template.baseUrl,
       );
 
+  NativeAccountDraft withName(String value) => NativeAccountDraft(
+    name: value,
+    endpoint: endpoint,
+    credential: credential,
+    protocol: protocol,
+    templateId: templateId,
+    rows: rows,
+    billing: billing,
+    authentication: authentication,
+    loginId: loginId,
+    apiEndpoint: apiEndpoint,
+    mustEnterApiKey: mustEnterApiKey,
+    remoteCompactionPolicy: remoteCompactionPolicy,
+    hasResponsesModels: hasResponsesModels,
+    responseIdleTimeout: responseIdleTimeout,
+  );
+
   NativeAccountDraft field(NativeAccountField field, String raw) =>
       NativeAccountDraft(
         name: field == NativeAccountField.name ? raw : name,

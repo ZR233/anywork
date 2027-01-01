@@ -1018,9 +1018,6 @@
   "statisticsModelMismatched": "Mismatch",
   "statisticsModelMismatchBadge": "Model mismatch",
   "statisticsModelUnreported": "Not reported",
-  "statisticsModelLegacyUnknown": "Not collected",
-  "statisticsMetricNotCollected": "Not collected",
-  "statisticsModelUnavailable": "Unavailable",
   "statisticsReasoningEffort": "Reasoning effort",
   "statisticsReasoningEffortUnspecified": "Unspecified / not recorded",
   "statisticsSpeed": "Output TPS (incl. first content)",
@@ -1583,7 +1580,9 @@
   "settingsAccountCustomModelsTitle": "Manual models",
   "settingsAccountOnlineModelsTitle": "Online models",
   "settingsNewAccount": "New account",
-  "settingsAccountId": "Account ID",
+  "accountNameDuplicate": "This account name is already in use",
+  "accountUnavailable": "Account unavailable",
+  "statisticsSampleWindow": "Latest 3,000 valid samples",
   "settingsAccountTemplate": "Account template",
   "settingsCustomAccount": "Custom account",
   "settingsDefaultModel": "Default model",
@@ -2054,25 +2053,15 @@
   "agentBackendLabel": "Backend",
   "settingsAgentProfileAcpAccountField": "ACP connection",
   "settingsAgentProfileOpenAcpAccounts": "Open ACP account settings",
-  "settingsAgentProfileAcpAccountDisabled": "{name} ({id}, disabled)",
+  "settingsAgentProfileAcpAccountDisabled": "{name} (disabled)",
   "@settingsAgentProfileAcpAccountDisabled": {
     "placeholders": {
       "name": {
         "type": "String"
-      },
-      "id": {
-        "type": "String"
       }
     }
   },
-  "settingsAgentProfileAcpAccountUnverified": "{id} (not verified against account settings)",
-  "@settingsAgentProfileAcpAccountUnverified": {
-    "placeholders": {
-      "id": {
-        "type": "String"
-      }
-    }
-  },
+  "settingsAgentProfileAcpAccountUnverified": "Not verified against account settings",
   "settingsAgentProfileEffortDefault": "Use model default",
   "settingsAgentProfileWorkspaceModeField": "Workspace mode",
   "settingsAgentWorkspaceModeUnrestricted": "Unrestricted",

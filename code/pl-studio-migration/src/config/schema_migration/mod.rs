@@ -16,6 +16,7 @@ use pl_studio_config::{
     credential::CredentialStore, ports::AgentDefinitionCatalog, store::ConfigPaths,
 };
 
+mod account_names;
 mod resources;
 
 pub fn resume_for_startup(
@@ -49,7 +50,8 @@ pub fn prepare_for_startup(
     write: ResourceWriter<'_>,
     agents: &dyn AgentDefinitionCatalog,
 ) -> anyhow::Result<StudioConfig> {
-    resources::prepare(paths, credentials, original, write, agents)
+    let config = resources::prepare(paths, credentials, original, write, agents)?;
+    account_names::prepare(paths, config, write, agents)
 }
 
 use pl_studio_config::store::{

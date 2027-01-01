@@ -92,10 +92,24 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(refresh).dy, lessThan(partiallyCollapsedTop));
+    // A wrapped card's geometric centre can land between its metrics.
+    // Drag visible content and verify that the records actually scroll.
+    final cards = find.byType(StatisticsCompactHistoryCard);
+    final visibleText = find
+        .descendant(of: cards, matching: find.byType(Text))
+        .hitTestable();
+    expect(visibleText, findsWidgets);
+    final card = find.ancestor(of: visibleText.first, matching: cards);
+    final sample = tester.widget<StatisticsCompactHistoryCard>(card).sample;
     expect(
-      find.byType(StatisticsCompactHistoryCard).hitTestable(),
-      findsWidgets,
+      find.descendant(of: card, matching: find.text(sample.accountDisplayName)),
+      findsOneWidget,
     );
+    final inner = tester.state<NestedScrollViewState>(viewport).innerController;
+    final before = inner.offset;
+    await tester.drag(visibleText.first, const Offset(0, -180));
+    await tester.pumpAndSettle();
+    expect(inner.offset, greaterThan(before));
     final next = find.byKey(StudioDriverKeys.statisticsNextPage);
     await _revealAndTap(tester, next);
     expect(

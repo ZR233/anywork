@@ -32,6 +32,7 @@ impl ConfigRuntime {
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
         let current = self.read()?;
+        crate::account_names::validate_acp_name(definition, &current.config, &current.acp)?;
         let published = self.acp.save(definition, expected_document_revision)?;
         self.publish_acp_snapshot(current, published)
     }

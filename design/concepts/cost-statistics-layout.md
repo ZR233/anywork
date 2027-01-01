@@ -43,7 +43,7 @@
 
 | 页签 | 核心内容 | 时间与筛选范围 | 分页归属 |
 | --- | --- | --- | --- |
-| **费用**（默认） | 周期切换（`最近 7 天 / 最近 30 天 / 全部`）+ 双维 KPI 卡 + 5 分组（`模型 / 账号 / 用途 / 智能体 / 按日`）+ `计价覆盖` 开关与 `账本诊断` 抽屉 | 统一作用于本页全部费用统计 | 费用分组范围统计与分页 |
+| **费用**（默认） | 周期切换（`今天（默认） / 最近 7 天 / 最近 30 天 / 全部`）+ 双维 KPI 卡 + 5 分组（`模型 / 账号 / 用途 / 智能体 / 按日`）+ `计价覆盖` 开关与 `账本诊断` 抽屉 | 统一作用于本页全部费用统计 | 费用分组范围统计与分页 |
 | **性能** | 顶部 4 项精简指标（已统计模型、累计样本、总输出词元、平均吞吐）+ 模型性能汇总表（可展开推理强度/服务档位子行） | 全局汇总快照 | 性能表独立底部分页 |
 | **调用记录** | 模型 / 推理强度 / 服务档位 / 来源 / 仅看不一致筛选 + 单次调用明细表（含 `↳` 模型不匹配高亮） | 样本流水筛选 | 调用记录独立底部分页 |
 
@@ -111,7 +111,7 @@ flowchart LR
 
 1. 扩展 `code/anywork/lib/src/features/settings/statistics/state/statistics_view_state.dart`：`enum StatisticsSection { costs, summaries, history }`，默认进入 `StatisticsSection.costs`。
 2. 调整 `code/anywork/lib/src/features/settings/statistics/view_models/statistics_view_model.dart` 与 `statistics_connector.dart`：
-   - 新增 `CostPeriod.last30Days`（7 天 / 30 天 / 全部）。
+   - 费用使用 `CostPeriod.today` 为默认值，另可选 7 天 / 30 天 / 全部。
    - `costs` 页签仅在可见时按需请求 `costLedgerProvider`，切换周期/分组保留旧快照并用顶边叠层细条表达刷新中；同时解析账号显示名与智能体标题供条形图渲染。
    - 保留从 `summaries`（性能）行一键跳 `history`（调用记录）并带入 `filterKey` 的联动。
 3. 重构 `code/anywork/lib/src/features/settings/statistics/views/statistics_view.dart`、`cost_statistics_panel.dart` 与 `statistics_summary_widgets.dart`：

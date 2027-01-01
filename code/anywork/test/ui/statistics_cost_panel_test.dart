@@ -6,6 +6,7 @@ import 'package:anywork/src/features/settings/statistics/view_models/statistics_
 import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/presentation/providers/cost_ledger_provider.dart';
+import 'package:anywork/src/presentation/providers/account_domains.dart';
 import 'package:anywork/src/shared/billing/cost_overview.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/models.dart';
@@ -93,6 +94,7 @@ ProviderContainer _ledgerContainer(
     retry: (_, _) => null,
     overrides: [
       statisticsRepositoryProvider.overrideWithValue(repository),
+      accountDisplayNamesProvider.overrideWithValue(const {}),
       costLedgerProvider.overrideWith((ref, query) => read(query)),
     ],
   );
@@ -119,7 +121,10 @@ Future<void> _showConnector(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  // The connector can keep a loading shimmer alive while a query is pending;
+  // advance the fixture without waiting for every animation to settle.
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 void main() {
@@ -219,13 +224,18 @@ void main() {
       expect(queries.single, (
         sessionId: null,
         groupBy: UsageCostGroupBy.model,
-        startUtc: _epochSeconds(now) - 604800,
-        endUtc: _epochSeconds(now),
+        startUtc: _epochSeconds(DateTime(2026, 3, 7)),
+        endUtc: _epochSeconds(DateTime(2026, 3, 8)),
       ));
       final today = _periodLabel('Today');
-      if (trigger != 'period change') {
+      if (trigger == 'period change') {
+        await tester.tap(_periodLabel('Last 7 days'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+      } else {
         await tester.tap(today);
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
         expect(queries.last.startUtc, _epochSeconds(DateTime(2026, 3, 7)));
         expect(queries.last.endUtc, _epochSeconds(DateTime(2026, 3, 8)));
       }
@@ -253,7 +263,8 @@ void main() {
           expect(find.byKey(_periodKey), findsNothing);
           await show();
       }
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       final expectedQuery = (
         sessionId: null,
         groupBy: UsageCostGroupBy.model,
@@ -288,6 +299,9 @@ void main() {
       return _projection([]);
     });
     await _showConnector(tester, container, now: () => now);
+    await tester.tap(_periodLabel('Last 7 days'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     final previousAmount = find.text(r'$11.00', findRichText: true);
     final failed = find.text('Unable to read cost ledger');
@@ -298,7 +312,8 @@ void main() {
     expect(failed, findsNothing);
 
     todayRequest.completeError(StateError('Today query failed'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(
       tester
           .widget<SegmentedButton<CostPeriod>>(find.byKey(_periodKey))
@@ -444,6 +459,24 @@ void main() {
         ),
       );
       expect(find.text('Friendly Account'), findsOneWidget);
+      expect(find.text('account-id'), findsNothing);
+      await tester.pumpWidget(
+        _host(
+          CostStatisticsPanel(
+            projection: accountProjection,
+            loading: false,
+            error: false,
+            groupBy: UsageCostGroupBy.account,
+            period: CostPeriod.allTime,
+            onGroupByChanged: (_) {},
+            onPeriodChanged: (_) {},
+          ),
+        ),
+      );
+      final unavailable = AppLocalizations.of(
+        tester.element(find.byType(CostStatisticsPanel)),
+      ).accountUnavailable;
+      expect(find.text(unavailable), findsOneWidget);
       expect(find.text('account-id'), findsNothing);
       StudioAgentView agent(
         String session,

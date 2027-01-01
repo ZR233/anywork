@@ -116,6 +116,7 @@ class StatisticsToolbarView extends StatelessWidget {
     required this.onServiceTierChanged,
     required this.onObservationFiltersChanged,
     required this.onMismatchesOnlyChanged,
+    this.accountNames = const {},
     super.key,
   });
 
@@ -127,6 +128,7 @@ class StatisticsToolbarView extends StatelessWidget {
   final ValueChanged<String?>? onServiceTierChanged;
   final ValueChanged<StatisticsObservationFilters>? onObservationFiltersChanged;
   final ValueChanged<bool> onMismatchesOnlyChanged;
+  final Map<String, String> accountNames;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -150,6 +152,7 @@ class StatisticsToolbarView extends StatelessWidget {
           onObservationFiltersChanged: onObservationFiltersChanged,
           mismatchesOnly: filters.mismatchesOnly,
           onMismatchesOnlyChanged: onMismatchesOnlyChanged,
+          accountNames: accountNames,
         ),
       ],
     ],
@@ -278,6 +281,7 @@ class StatisticsBodyView extends StatefulWidget {
     required this.mismatchesOnly,
     this.costStatistics,
     this.onOpenHistoryForModel,
+    this.accountNames = const {},
     super.key,
   });
 
@@ -289,6 +293,7 @@ class StatisticsBodyView extends StatefulWidget {
   final bool mismatchesOnly;
   final Widget? costStatistics;
   final ValueChanged<String>? onOpenHistoryForModel;
+  final Map<String, String> accountNames;
 
   @override
   State<StatisticsBodyView> createState() => _StatisticsBodyViewState();
@@ -299,6 +304,7 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
   ScrollController? _inheritedScroll;
   final _rows = <String, _RenderedRow>{};
   StatisticsSummariesProjection? _renderedSummaries;
+  Map<String, String>? _renderedAccountNames;
   bool? _renderedCompact;
   Widget? _metrics;
   Widget? _summarySection;
@@ -340,27 +346,13 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
     super.dispose();
   }
 
-  Widget _row(StatisticsSample sample, bool compact) {
-    final cached = _rows[sample.callKey];
-    if (cached != null &&
-        identical(cached.sample, sample) &&
-        cached.compact == compact) {
-      return cached.widget;
-    }
-    final key = StudioDriverKeys.statisticsHistoryCall(sample.callKey);
-    final widget = compact
-        ? StatisticsCompactHistoryCard(key: key, sample: sample)
-        : StatisticsWideHistoryRow(key: key, sample: sample);
-    _rows[sample.callKey] = _RenderedRow(sample, compact, widget);
-    return widget;
-  }
-
   @override
   Widget build(BuildContext context) {
     final isCosts = widget.section == StatisticsSection.costs;
     final isHistory = widget.section == StatisticsSection.history;
     final history = widget.history;
     final pageHistory = history.page;
+    final columns = statisticsHistoryColumns(pageHistory);
     // Rows outside the current page are dropped, so the cache stays bounded.
     if (_rows.length > pageHistory.length) {
       final live = {for (final sample in pageHistory) sample.callKey};
@@ -373,8 +365,10 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
             constraints.maxWidth < (isHistory ? 1100 : 900) * textScale;
         if (widget.section == StatisticsSection.summaries) {
           if (!identical(_renderedSummaries, widget.summaries) ||
+              !identical(_renderedAccountNames, widget.accountNames) ||
               _renderedCompact != compact) {
             _renderedSummaries = widget.summaries;
+            _renderedAccountNames = widget.accountNames;
             _renderedCompact = compact;
             _metrics = StatisticsPerformanceMetrics(
               summaries: widget.summaries.total,
@@ -383,6 +377,7 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
               compact: compact,
               summaries: widget.summaries.page,
               showEmptyState: widget.summaries.showEmptyState,
+              accountNames: widget.accountNames,
               onOpenHistoryForModel: widget.onOpenHistoryForModel,
             );
           }
@@ -408,8 +403,20 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
             if (widget.section == StatisticsSection.summaries)
               SliverToBoxAdapter(
                 child: _summarySection ?? const SizedBox.shrink(),
-              )
-            else if (isHistory && history.filtered.isEmpty) ...[
+              ),
+            if (isHistory)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    context.l10n.statisticsSampleWindow,
+                    style: context.text.bodySmall?.copyWith(
+                      color: context.colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            if (isHistory && history.filtered.isEmpty) ...[
               if (history.showEmptyState)
                 SliverFillRemaining(
                   hasScrollBody: false,
@@ -425,11 +432,13 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
                 ),
             ] else if (isHistory) ...[
               if (!compact)
-                const SliverToBoxAdapter(child: StatisticsWideHistoryHeader()),
+                SliverToBoxAdapter(
+                  child: StatisticsWideHistoryHeader(columns: columns),
+                ),
               SliverList.builder(
                 itemCount: pageHistory.length,
                 itemBuilder: (context, index) =>
-                    _row(pageHistory[index], compact),
+                    _row(pageHistory[index], compact, columns),
               ),
             ],
             if (!widget.status.hasSnapshot && widget.status.isRefreshing)
@@ -443,13 +452,58 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
       },
     );
   }
+
+  Widget _row(
+    StatisticsSample sample,
+    bool compact,
+    StatisticsHistoryColumns columns,
+  ) {
+    final cached = _rows[sample.callKey];
+    final currentAccountName = widget.accountNames[sample.accountId];
+    if (cached != null &&
+        identical(cached.sample, sample) &&
+        cached.currentAccountName == currentAccountName &&
+        cached.compact == compact &&
+        (compact || cached.columns == columns)) {
+      return cached.widget;
+    }
+    final key = StudioDriverKeys.statisticsHistoryCall(sample.callKey);
+    final rowWidget = compact
+        ? StatisticsCompactHistoryCard(
+            key: key,
+            sample: sample,
+            currentAccountName: currentAccountName,
+          )
+        : StatisticsWideHistoryRow(
+            key: key,
+            sample: sample,
+            currentAccountName: currentAccountName,
+            columns: columns,
+          );
+    _rows[sample.callKey] = _RenderedRow(
+      sample,
+      compact,
+      currentAccountName,
+      columns,
+      rowWidget,
+    );
+    return rowWidget;
+  }
 }
 
 final class _RenderedRow {
-  const _RenderedRow(this.sample, this.compact, this.widget);
+  const _RenderedRow(
+    this.sample,
+    this.compact,
+    this.currentAccountName,
+    this.columns,
+    this.widget,
+  );
 
   final StatisticsSample sample;
   final bool compact;
+  final String? currentAccountName;
+  final StatisticsHistoryColumns columns;
   final Widget widget;
 }
 

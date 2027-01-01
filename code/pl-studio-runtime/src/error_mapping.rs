@@ -300,6 +300,9 @@ fn startup_error(startup: &crate::StudioStartupError, error: &anyhow::Error) -> 
 
 fn config_runtime_error(error: &ConfigRuntimeError) -> StudioError {
     match error {
+        ConfigRuntimeError::DuplicateAccountName => {
+            StudioError::invalid_argument(error.to_string())
+        }
         ConfigRuntimeError::RequiredConfiguration { source } => StudioError::invalid_argument("required config.toml could not be read")
             .with_details(serde_json::json!({"ioKind": format!("{:?}", source.kind()), "rawOsError": source.raw_os_error()})),
         ConfigRuntimeError::AcpDefinition(error) => {

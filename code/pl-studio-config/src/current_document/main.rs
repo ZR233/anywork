@@ -125,6 +125,40 @@ pub fn serialize_persisted_config(config: &StudioConfig) -> pl_protocol::Result<
         })
 }
 
+/// Same-schema maintenance: change only names whose original value still matches the snapshot.
+/// Parsing errors are deliberately redacted: this file can contain sensitive configuration.
+pub fn render_account_name_edits(
+    source: &str,
+    previous: &StudioConfig,
+    next: &StudioConfig,
+) -> Result<String> {
+    let mut edited = source
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| anyhow::anyhow!("invalid main document during account name migration"))?;
+    for (id, account) in &next.models.accounts {
+        let old = previous
+            .models
+            .accounts
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("account changed during name migration"))?;
+        if old.name == account.name {
+            continue;
+        }
+        let item = edited
+            .get_mut("models")
+            .and_then(|models| models.get_mut("accounts"))
+            .and_then(|accounts| accounts.get_mut(id.as_str()))
+            .and_then(|account| account.get_mut("name"))
+            .ok_or_else(|| anyhow::anyhow!("account name field changed during migration"))?;
+        ensure!(
+            item.as_str() == Some(old.name.as_str()),
+            "account name changed during migration; existing file preserved"
+        );
+        crate::account_names::replace_name_value(item, &account.name);
+    }
+    Ok(edited.to_string())
+}
+
 fn clear_inline_credentials(config: &mut StudioConfig) {
     for account in config.models.accounts.values_mut() {
         account.bearer_token = None;

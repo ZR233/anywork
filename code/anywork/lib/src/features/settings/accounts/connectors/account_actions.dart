@@ -88,7 +88,9 @@ Future<void> deleteAccount(
   }
 
   if (!targetCurrent()) return;
-  final name = accounts.accountName(key);
+  final name =
+      accounts.accountName(key) ??
+      AppLocalizations.of(context).accountUnavailable;
   final needsReplacement = accounts.needsReplacement(key);
   AccountDisplayKey? replacement;
   if (needsReplacement) {

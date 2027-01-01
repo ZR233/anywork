@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/studio_l10n.dart';
 import '../../../presentation/providers/agent_statistics_providers.dart';
+import '../../../presentation/providers/account_domains.dart';
+import '../../../shared/account_display_label.dart';
 import '../../../shared/billing/cost_overview.dart';
 import '../../../shared/statistics_coverage_labels.dart';
 
@@ -260,22 +262,29 @@ class _AgentStatisticsHistoryDialogState
   }
 }
 
-class _HistoryDiagnosticRow extends StatelessWidget {
+class _HistoryDiagnosticRow extends ConsumerWidget {
   const _HistoryDiagnosticRow({required this.record});
 
   final AgentStatisticsRecord record;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final colors = context.colors;
     final text = context.text;
+    final accountNames = ref.watch(accountDisplayNamesProvider);
     final obs = record.observation;
     final completedAt = DateTime.fromMillisecondsSinceEpoch(
       obs.completedAt * 1000,
       isUtc: true,
     ).toLocal().toIso8601String().replaceFirst('T', ' ').split('.').first;
-    final accountModel = [?obs.accountId, ?obs.configuredModel].join(' / ');
+    final accountName = obs.accountId == null
+        ? null
+        : accountDisplayLabel(
+            accountId: obs.accountId!,
+            currentName: accountNames[obs.accountId],
+          );
+    final accountModel = [?accountName, ?obs.configuredModel].join(' / ');
     String optToken(int? value) => value?.toString() ?? '—';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),

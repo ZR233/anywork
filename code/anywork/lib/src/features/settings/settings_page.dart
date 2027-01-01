@@ -1,3 +1,4 @@
+import 'package:anywork_client/accounts.dart' show NativeAccountIdentity;
 import 'package:anywork_client/studio_client.dart'
     show
         DeepSeekWebFetchEnabledCommand,
@@ -6,6 +7,7 @@ import 'package:anywork_client/studio_client.dart'
 
 import '../../domain/models/studio_models.dart'
     show StudioProject, McpScope, SshMcpScope;
+import '../../presentation/providers/account_domains.dart';
 import '../../presentation/providers/project_store.dart';
 import '../../presentation/providers/selection_store.dart';
 import '../shell/studio_shell.dart' show showAddProjectDialog;
@@ -245,10 +247,21 @@ class _GeneralSettingsTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final view = ref.watch(settingsGeneralViewProvider);
     final commands = ref.read(anyworkClientProvider).settingsCommands;
+    final webId = view.webSearch.accountId;
+    final deepSeekId = view.deepSeekWebSearch.accountId;
+    final accounts = webId != null || deepSeekId != null
+        ? ref.watch(accountSummariesProvider)
+        : null;
     return GeneralTab(
       settings: view.settings,
       webSearch: view.webSearch,
       deepSeekWebSearch: view.deepSeekWebSearch,
+      webSearchAccountName: webId == null
+          ? null
+          : accounts?.account(NativeAccountIdentity(webId))?.name,
+      deepSeekAccountName: deepSeekId == null
+          ? null
+          : accounts?.account(NativeAccountIdentity(deepSeekId))?.name,
       onCommand: (command) async {
         await commands.applySettingsField(command);
       },
@@ -613,9 +626,24 @@ class _SettingsNavDivider extends StatelessWidget {
 }
 
 const _settingsNavGroups = [
-  [0, 4, 1, 2],
-  [3, 5, 6, 7],
-  [8, 9, 10, 11],
+  [
+    SettingsSection.accounts,
+    SettingsSection.agents,
+    SettingsSection.instructions,
+    SettingsSection.workModes,
+  ],
+  [
+    SettingsSection.skills,
+    SettingsSection.mcp,
+    SettingsSection.lsp,
+    SettingsSection.ssh,
+  ],
+  [
+    SettingsSection.general,
+    SettingsSection.statistics,
+    SettingsSection.security,
+    SettingsSection.bots,
+  ],
 ];
 
 String _settingsGroupLabel(BuildContext context, int group) => switch (group) {
@@ -805,7 +833,7 @@ class _SettingsNavState extends State<_SettingsNav> {
             style: context.text.labelSmall,
           ),
         ),
-        for (final index in _settingsNavGroups[group]) _buildMenuItem(index),
+        for (final tab in _settingsNavGroups[group]) _buildMenuItem(tab.index),
       ],
   ];
 
@@ -953,8 +981,8 @@ class _SettingsNavState extends State<_SettingsNav> {
           else
             for (var group = 0; group < _settingsNavGroups.length; group++) ...[
               _SettingsNavGroupLabel(_settingsGroupLabel(context, group)),
-              for (final index in _settingsNavGroups[group])
-                _buildSidebarItem(index),
+              for (final tab in _settingsNavGroups[group])
+                _buildSidebarItem(tab.index),
             ],
         ],
       ),

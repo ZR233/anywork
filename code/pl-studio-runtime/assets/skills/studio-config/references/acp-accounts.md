@@ -47,8 +47,10 @@ to refresh its options after the provider changes its catalog.
 
 Only first-level files in this user directory are read. The required `id` equals
 the filename stem and uses ASCII letters, digits, `-`, `_` or `.`, excluding empty,
-`.` and `..`. `display_name` defaults to the ID, `enabled` to true, and args/env
-to empty. A name is at most 200 bytes and contains no control characters.
+`.` and `..`. Give `display_name` a name distinct from all Native and ACP
+accounts (e.g. `"Local agy2"` if `"Local agy"` is taken). An omitted name uses
+`Antigravity` for the managed template or `ACP` for a command, not the file ID. `enabled` defaults to true
+and args/env to empty. A name is at most 200 bytes and contains no control characters.
 
 Choose either a PATH program name/absolute `command` plus independent `args`, or
 `template = "antigravity"` with no command/args. Both may use an explicit `[env]`

@@ -364,7 +364,9 @@ class _SessionCostGroupsState extends ConsumerState<_SessionCostGroups> {
     _stamp = stamp;
 
     final ledger = ref.watch(costLedgerProvider(query));
-    final accounts = ref.watch(accountsStateProvider).accounts;
+    final accountsById = widget.groupBy == UsageCostGroupBy.account
+        ? ref.watch(accountSummariesByIdProvider)
+        : const <String, AccountSummary>{};
     final projection = ledger.value;
     if (ledger.hasError) {
       return Text(
@@ -406,15 +408,15 @@ class _SessionCostGroupsState extends ConsumerState<_SessionCostGroups> {
             costs: group.costs,
           );
         case UsageCostGroupBy.account:
-          final account = accounts
-              .where((account) => account.identity.accountId == group.id)
-              .firstOrNull;
+          final account = group.id == null ? null : accountsById[group.id!];
           final policy = account?.billingPolicy;
           return CostBreakdownRow(
             id: group.id ?? l10n.costUnattributed,
             label: group.id == null
                 ? l10n.costUnattributed
-                : account?.name ?? group.id!,
+                : account?.name.trim().isNotEmpty == true
+                ? account!.name.trim()
+                : l10n.accountUnavailable,
             costs: group.costs,
             details: policy == null
                 ? null

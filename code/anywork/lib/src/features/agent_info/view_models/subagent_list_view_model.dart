@@ -10,6 +10,7 @@ import '../../../presentation/providers/observe_client.dart';
 import '../../../presentation/providers/project_store.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
 import '../models/subagent_list_data.dart';
+import '../../../shared/account_display_label.dart';
 
 part 'subagent_list_view_model.g.dart';
 
@@ -83,6 +84,11 @@ class SubagentListViewModel extends _$SubagentListViewModel {
       current: directory.sync.isReady,
       interactions: _existingInteractions(root?.threadId ?? threadId),
       models: ref.watch(modelDirectoryStateProvider),
+      nativeAccountNames: {
+        for (final account in ref.watch(accountSummariesProvider).accounts)
+          if (account.identity is NativeAccountIdentity)
+            account.identity.accountId: account.name,
+      },
       // This observes only the published directory row, not the ACP connection.
       directoryRow: (id) => ref.watch(
         threadMetadataStoreProvider(id).select(
@@ -119,6 +125,7 @@ SubagentListData subagentListData({
   bool current = true,
   List<ChildInteractionSummary> interactions = const [],
   ModelDirectoryState? models,
+  Map<String, String> nativeAccountNames = const {},
   SessionDirectoryRow? Function(String threadId)? directoryRow,
 }) {
   final host = agents.where((a) => a.threadId == threadId).firstOrNull;
@@ -160,7 +167,12 @@ SubagentListData subagentListData({
         modelIdentity: route == null
             ? null
             : (
-                account: route.accountId,
+                account:
+                    accountDisplayLabel(
+                      accountId: route.accountId,
+                      currentName: nativeAccountNames[route.accountId],
+                    ) ??
+                    '',
                 model: route.modelId,
                 effort: route.effort,
               ),

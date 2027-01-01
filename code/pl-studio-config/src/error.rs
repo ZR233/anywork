@@ -9,6 +9,8 @@ use crate::acp_resource::AcpDefinitionError;
 /// Settings owner 的稳定失败类别。
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigRuntimeError {
+    #[error("Account display name is already in use")]
+    DuplicateAccountName,
     #[error("required config.toml could not be read")]
     RequiredConfiguration {
         #[source]
@@ -60,7 +62,9 @@ impl From<ConfigRuntimeError> for PureError {
             ConfigRuntimeError::NativeModelRejected(error) => {
                 PureError::ConfigError(error.message.clone())
             }
-            ConfigRuntimeError::ProfileConflict(_) | ConfigRuntimeError::MaintenanceRequired(_) => {
+            ConfigRuntimeError::DuplicateAccountName
+            | ConfigRuntimeError::ProfileConflict(_)
+            | ConfigRuntimeError::MaintenanceRequired(_) => {
                 PureError::ConfigError(error.to_string())
             }
             ConfigRuntimeError::Core(error) => error,

@@ -2169,15 +2169,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statisticsModelUnreported => '未报告';
 
   @override
-  String get statisticsModelLegacyUnknown => '未采集';
-
-  @override
-  String get statisticsMetricNotCollected => '未采集';
-
-  @override
-  String get statisticsModelUnavailable => '无';
-
-  @override
   String get statisticsReasoningEffort => '思考强度';
 
   @override
@@ -3090,7 +3081,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsNewAccount => '新建账号';
 
   @override
-  String get settingsAccountId => '账号 ID';
+  String get accountNameDuplicate => '此账号名称已被使用';
+
+  @override
+  String get accountUnavailable => '账号不可用';
+
+  @override
+  String get statisticsSampleWindow => '最近 3,000 条有效样本';
 
   @override
   String get settingsAccountTemplate => '账号模板';
@@ -3935,14 +3932,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsAgentProfileOpenAcpAccounts => '打开 ACP 账号设置';
 
   @override
-  String settingsAgentProfileAcpAccountDisabled(String name, String id) {
-    return '$name（$id，已禁用）';
+  String settingsAgentProfileAcpAccountDisabled(String name) {
+    return '$name（已禁用）';
   }
 
   @override
-  String settingsAgentProfileAcpAccountUnverified(String id) {
-    return '$id（尚未与账号设置核对）';
-  }
+  String get settingsAgentProfileAcpAccountUnverified => '尚未与账号设置核对';
 
   @override
   String get settingsAgentProfileEffortDefault => '使用模型默认值';

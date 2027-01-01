@@ -8,6 +8,7 @@ import '../../../../domain/models/cost_ledger.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/billing/cost_format.dart';
 import '../../../../shared/billing/cost_overview.dart';
+import '../../../../shared/account_display_label.dart';
 import 'cost_statistics_daily_chart.dart';
 
 enum CostPeriod { today, lastWeek, last30Days, allTime }
@@ -83,7 +84,13 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
         ),
       );
     } else if (groupBy == UsageCostGroupBy.account) {
-      label = widget.accountNames[group.id] ?? label;
+      label = group.id == null
+          ? context.l10n.costUnattributed
+          : accountDisplayLabel(
+                  accountId: group.id!,
+                  currentName: widget.accountNames[group.id],
+                ) ??
+                context.l10n.accountUnavailable;
     } else if (groupBy == UsageCostGroupBy.agent && agent != null) {
       label = agent.task.isEmpty ? agent.agentId : agent.task;
     }
