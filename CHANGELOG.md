@@ -22,6 +22,29 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.126.0](https://github.com/ZR233/anywork/compare/v6.125.0...v6.126.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **model:** ModelContextRecovery::new 与 consume 改用 ModelRecoveryRetryState 携带完整重试额度状态；仓内调用方已同步迁移。
+
+### Features
+
+* **studio:** 加高账号卡片并直达完整详情 ([#1047](https://github.com/ZR233/anywork/issues/1047)) ([455de8f](https://github.com/ZR233/anywork/commit/455de8fd6d8a36b03de82d3f2713680c10eb18d8))
+
+
+### Bug Fixes
+
+* **model:** 修复连接轮换、等待超时、异常推理回放与跨模型压缩恢复 ([#1051](https://github.com/ZR233/anywork/issues/1051)) ([add34f1](https://github.com/ZR233/anywork/commit/add34f1f32f406cd411c66bc429a9b716055d32f))
+* **studio:** 修复 Windows 时间线打开和定位长路径文件失败 ([#1049](https://github.com/ZR233/anywork/issues/1049)) ([e908855](https://github.com/ZR233/anywork/commit/e9088550aa79766cad2308e2768afd1390f50c8c))
+* **studio:** 统一 ACP 与 Native 实时栏，消除工具间隙的时间线跳动 ([#1048](https://github.com/ZR233/anywork/issues/1048)) ([324b10e](https://github.com/ZR233/anywork/commit/324b10eeec5f7e39f8cc3cbb23200f33386e2df1))
+
+
+### Refactoring
+
+* **studio:** 统一本地路径契约与 Windows 路径处理 ([#1052](https://github.com/ZR233/anywork/issues/1052)) ([5cfe424](https://github.com/ZR233/anywork/commit/5cfe4249ad4550e4ae793ad8696b7611c9598b2e))
+
 ## [6.125.0](https://github.com/ZR233/anywork/compare/v6.124.0...v6.125.0) (2026-12-31)
 
 
