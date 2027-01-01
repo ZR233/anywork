@@ -194,44 +194,117 @@ async fn request_observer_reports_quota_and_success_without_non_quota_or_unsent_
 }
 
 #[tokio::test]
-async fn siwc_http_does_not_replay_an_ambiguous_post() {
-    for (status, body, expected_status) in [
-        ("503 Service Unavailable", "", 503),
-        (
-            "503 Service Unavailable",
-            r#"{"error":{"code":"server_error"}}"#,
-            503,
-        ),
-        ("408 Request Timeout", "", 408),
-        (
-            "499 Client Closed Request",
-            r#"{"error":{"code":"request_timeout"}}"#,
-            499,
-        ),
-        ("504 Gateway Timeout", "", 504),
-    ] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (_temp, runtime) = wire_fixture(true, &listener);
-        let mut report = super::InvocationReport::default();
-        let failure = no_second_post(
-            &listener,
-            runtime.complete_with_report(prompt(), ModelInvocationContext::default(), &mut report),
-            status,
-            Some("application/json"),
-            body,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(failure.settlements.len(), 1);
-        assert_eq!(
-            failure.source.provider_failure_ref().unwrap().http_status,
-            Some(expected_status)
-        );
-        assert_eq!(
-            report.stop,
-            Some(crate::runtime::ModelRecoveryStopReason::SideEffects)
-        );
+async fn official_http_does_not_replay_an_ambiguous_post() {
+    for subscription in [true, false] {
+        for (status, body, expected_status) in [
+            ("503 Service Unavailable", "", 503),
+            (
+                "503 Service Unavailable",
+                r#"{"error":{"code":"server_error"}}"#,
+                503,
+            ),
+            ("502 Bad Gateway", "", 502),
+            ("408 Request Timeout", "", 408),
+            (
+                "499 Client Closed Request",
+                r#"{"error":{"code":"request_timeout"}}"#,
+                499,
+            ),
+            ("504 Gateway Timeout", "", 504),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_temp, mut runtime) = wire_fixture(subscription, &listener);
+            runtime.model.spec.binding.default_connection_mode =
+                crate::protocol::ConnectionMode::Http;
+            if !subscription {
+                runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+            }
+            let mut report = super::InvocationReport::default();
+            let failure = no_second_post(
+                &listener,
+                runtime.complete_with_report(
+                    prompt(),
+                    ModelInvocationContext::default(),
+                    &mut report,
+                ),
+                status,
+                Some("application/json"),
+                body,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(failure.settlements.len(), 1);
+            assert_eq!(
+                failure.source.provider_failure_ref().unwrap().http_status,
+                Some(expected_status)
+            );
+            assert_eq!(
+                report.stop,
+                Some(crate::runtime::ModelRecoveryStopReason::SideEffects)
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn compatible_gateway_http_keeps_retrying_a_retryable_server_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, mut runtime) = wire_fixture(false, &listener);
+    runtime.endpoint.base_url = "https://gateway.fixture.invalid/v1".into();
+    runtime.model.spec.binding.default_connection_mode = crate::protocol::ConnectionMode::Http;
+    runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+    let (result, first_request, second_request) = tokio::time::timeout(
+        Duration::from_secs(5),
+        async {
+            let (result, (first_request, second_request)) = tokio::join!(
+                runtime.complete(prompt(), ModelInvocationContext::default()),
+                async {
+                    let first = reply(
+                        &listener,
+                        "503 Service Unavailable",
+                        Some("application/json"),
+                        r#"{"error":{"code":"server_error","message":"retryable gateway failure"}}"#,
+                    )
+                    .await;
+                    let second = record(&listener, false).await;
+                    (first, second)
+                }
+            );
+            (result, first_request, second_request)
+        },
+    )
+    .await
+    .expect("compatible gateway retry did not finish");
+    assert_eq!(result.unwrap().content.as_deref(), Some("fixture output"));
+    assert!(first_request.starts_with("POST /v1/responses HTTP/1.1\r\n"));
+    assert!(second_request.starts_with("POST /v1/responses HTTP/1.1\r\n"));
+}
+
+#[tokio::test]
+async fn official_api_key_does_not_use_subscription_only_refusal_codes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, mut runtime) = wire_fixture(false, &listener);
+    runtime.model.spec.binding.default_connection_mode = crate::protocol::ConnectionMode::Http;
+    runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+    let mut report = super::InvocationReport::default();
+    let failure = no_second_post(
+        &listener,
+        runtime.complete_with_report(prompt(), ModelInvocationContext::default(), &mut report),
+        "503 Service Unavailable",
+        Some("application/json"),
+        r#"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.settlements.len(), 1);
+    assert_eq!(
+        failure.source.provider_failure_ref().unwrap().http_status,
+        Some(503)
+    );
+    assert_eq!(
+        report.stop,
+        Some(crate::runtime::ModelRecoveryStopReason::SideEffects)
+    );
 }
 
 #[tokio::test]
@@ -268,7 +341,7 @@ async fn siwc_http_retries_both_explicit_subscription_service_refusals() {
 }
 
 #[tokio::test]
-async fn siwc_http_only_a_first_frame_context_rejection_opens_the_compaction_path() {
+async fn official_http_only_a_first_frame_context_rejection_opens_the_compaction_path() {
     use crate::completion::CompletionTraceContext;
     use crate::runtime::ModelRecoveryStopReason::{ContextCompactionRequired, SideEffects};
     use pl_model_types::model::ModelStreamSender;
@@ -287,72 +360,83 @@ async fn siwc_http_only_a_first_frame_context_rejection_opens_the_compaction_pat
     let interrupted = with_output.clone();
     with_output.push(rejection.clone());
 
-    for (case, events, expected_stop) in [
-        (
-            "first frame",
-            vec![rejection.clone()],
-            ContextCompactionRequired,
-        ),
-        (
-            "after acceptance",
-            vec![created, rejection.clone()],
-            SideEffects,
-        ),
-        (
-            "after ignored frame",
-            vec![json!({"type":"fixture.ignored"}), rejection],
-            SideEffects,
-        ),
-        ("failure frame with usage", vec![with_usage], SideEffects),
-        ("after output", with_output, SideEffects),
-        ("interrupted after output", interrupted, SideEffects),
-    ] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (_temp, runtime) = wire_fixture(true, &listener);
-        let context = ModelInvocationContext::default()
-            .with_trace_metadata(CompletionTraceContext {
-                session_id: "siwc-http-thread".into(),
-                turn_id: "siwc-http-turn".into(),
-                inference_id: "siwc-http-attempt".into(),
-            })
-            .with_stream(Some(
-                ModelStreamSender::detached(128 * 1024).with_member_observer(
-                    AcceptMembers,
-                    None,
-                    None,
-                ),
-            ));
-        let body: String = events
-            .into_iter()
-            .map(|event| format!("data: {event}\n\n"))
-            .collect();
-        let mut report = super::InvocationReport::default();
-        let failure = no_second_post(
-            &listener,
-            runtime.complete_with_report(prompt(), context, &mut report),
-            "200 OK",
-            Some("text/event-stream"),
-            &body,
-        )
-        .await
-        .unwrap_err();
+    for subscription in [true, false] {
+        for (case, events, expected_stop) in [
+            (
+                "first frame",
+                vec![rejection.clone()],
+                ContextCompactionRequired,
+            ),
+            (
+                "after acceptance",
+                vec![created.clone(), rejection.clone()],
+                SideEffects,
+            ),
+            (
+                "after ignored frame",
+                vec![json!({"type":"fixture.ignored"}), rejection.clone()],
+                SideEffects,
+            ),
+            (
+                "failure frame with usage",
+                vec![with_usage.clone()],
+                SideEffects,
+            ),
+            ("after output", with_output.clone(), SideEffects),
+            ("interrupted after output", interrupted.clone(), SideEffects),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_temp, mut runtime) = wire_fixture(subscription, &listener);
+            runtime.model.spec.binding.default_connection_mode =
+                crate::protocol::ConnectionMode::Http;
+            if !subscription {
+                runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+            }
+            let context = ModelInvocationContext::default()
+                .with_trace_metadata(CompletionTraceContext {
+                    session_id: "siwc-http-thread".into(),
+                    turn_id: "siwc-http-turn".into(),
+                    inference_id: "siwc-http-attempt".into(),
+                })
+                .with_stream(Some(
+                    ModelStreamSender::detached(128 * 1024).with_member_observer(
+                        AcceptMembers,
+                        None,
+                        None,
+                    ),
+                ));
+            let body: String = events
+                .into_iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect();
+            let mut report = super::InvocationReport::default();
+            let failure = no_second_post(
+                &listener,
+                runtime.complete_with_report(prompt(), context, &mut report),
+                "200 OK",
+                Some("text/event-stream"),
+                &body,
+            )
+            .await
+            .unwrap_err();
 
-        assert_eq!(report.stop, Some(expected_stop), "{case}");
-        assert_eq!(
-            report.recovery.is_some(),
-            expected_stop == ContextCompactionRequired,
-            "{case}"
-        );
-        assert_eq!(failure.settlements.len(), 1, "{case}");
-        if case != "interrupted after output" {
+            assert_eq!(report.stop, Some(expected_stop), "{case}");
             assert_eq!(
-                failure.source.provider_failure_ref().unwrap().kind,
-                ProviderFailureKind::ContextLimit,
+                report.recovery.is_some(),
+                expected_stop == ContextCompactionRequired,
                 "{case}"
             );
-        }
-        if case == "failure frame with usage" {
-            assert_eq!(failure.accounting.usage.total_tokens, Some(9));
+            assert_eq!(failure.settlements.len(), 1, "{case}");
+            if case != "interrupted after output" {
+                assert_eq!(
+                    failure.source.provider_failure_ref().unwrap().kind,
+                    ProviderFailureKind::ContextLimit,
+                    "{case}"
+                );
+            }
+            if case == "failure frame with usage" {
+                assert_eq!(failure.accounting.usage.total_tokens, Some(9));
+            }
         }
     }
 }

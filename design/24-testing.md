@@ -168,7 +168,8 @@ cargo bench --locked -p pl-studio-runtime --features benchmarks --bench statisti
 - **ACP 安装与真实登录**：受控安装与真实官方授权验收边界详见 [28](./28-acp.md#2810-登录验收)；真实登录需在独立数据目录中依次完成授权登录与重启重检，不得复用未声明的个人凭据。
 - **ChatGPT 真实登录**：通过显式启用的 `chatgpt_real_login` 在隔离主目录先后执行官方浏览器授权登录与重启后的连接状态、模型目录重检并核对退出与撤销结果，导出截图前对个人隐私信息进行脱敏，并独立确认真实退出与进程回收状态。
 - **长会话切换**。真实验收仅使用合成输入。授权后用 `live_model_switch` 的 `luna_flash_luna` 和 `flash_luna_flash` 检查工具等待期间切换。订阅还须启用 `ANYWORK_LIVE_SIWC=1`。单独授权 `ANYWORK_LIVE_LONG_SWITCH=1` 后才能运行 `long_history::checkpoint_to_smaller_window`，按在线阈值生成一次长历史，使用原生检查点并缩小目标测试窗口验证分段摘要。分别限制两端的实际请求次数。抓包可能包含不透明凭据关联数据和正文，只在隔离目录核对字段、条目、大小和用量，禁止上传原件。
-- **ChatGPT 订阅传输**：`pl-studio-runtime` 的 `live_siwc_transport` 仅在获授权消耗订阅额度后，以 `live-tests`、`--ignored --test-threads=1`、`ANYWORK_LIVE_SIWC=1`、明确的 `ANYWORK_LIVE_LUNA_ACCOUNT_ID` 和 `ANYWORK_LIVE_LUNA_MODEL_ID=gpt-6-luna` 运行。只使用选定账号和临时模型会话，不改日常连接偏好。用合成对话和无副作用工具核对实际模型、请求模式、发送量、续接及回退次数；建连失败与流读取超时为受控触发，不能算作官方服务故障。不得记录凭据、请求正文或回答。
+- **ChatGPT 订阅传输**：`pl-studio-runtime` 的 `live_siwc_transport` 仅在获授权消耗订阅额度后，以 `live-tests`、`--ignored --test-threads=1 --skip openai_api::`、`ANYWORK_LIVE_SIWC=1`、明确的 `ANYWORK_LIVE_LUNA_ACCOUNT_ID` 和 `ANYWORK_LIVE_LUNA_MODEL_ID=gpt-6-luna` 运行。只使用选定账号和临时模型会话，不改日常连接偏好。用合成对话和无副作用工具核对实际模型、请求模式、发送量、续接及回退次数；建连失败与流读取超时为受控触发，不能算作官方服务故障。不得记录凭据、请求正文或回答。
+- **官方 API Key 传输**：与订阅分开授权和运行，同一测试目标用 `--ignored --test-threads=1 openai_api::`。仅在明确启用 `ANYWORK_LIVE_OPENAI_API=1` 后，使用环境中的 `OPENAI_API_KEY` 和固定的 `https://api.openai.com/v1`，不读取自定义网关地址，不把密钥写入配置。用 `gpt-6-luna`、`low` 和有界请求预算核对 WS 首发、增量、工具结果和 HTTP 完整历史，沿用上述脱敏限制。断流与重放等异常用本地回环验证，不用付费请求制造故障。
 
 ## 24.7 流式输出的现实规模基准
 

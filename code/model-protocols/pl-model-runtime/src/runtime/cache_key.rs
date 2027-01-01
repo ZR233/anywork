@@ -177,12 +177,10 @@ impl SessionAffinity {
             .unwrap_or_else(|| {
                 scope.digest(&runtime.account_id, &runtime.endpoint, &runtime.model)
             });
-        let unique_request_id = runtime.endpoint.base_url.trim_end_matches('/')
-            == pl_model_wire::protocol::chatgpt::RESOURCE;
         Self {
             names,
             value,
-            unique_request_id,
+            unique_request_id: runtime.endpoint.is_openai_resource(),
         }
     }
 

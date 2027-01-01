@@ -18,7 +18,7 @@ pub fn endpoint(base_url: Option<String>) -> ProtocolEndpoint {
         responses_instruction_role: crate::adapter::ADAPTER.responses_instruction_role,
         authorization: None,
         name: "OpenAI".into(),
-        base_url: base_url.unwrap_or_else(|| "https://api.openai.com/v1".into()),
+        base_url: base_url.unwrap_or_else(|| chatgpt::RESOURCE.into()),
         bearer_token: None,
         api_key_header: ApiKeyHeaderScheme::AuthorizationBearer,
         http_headers: None,

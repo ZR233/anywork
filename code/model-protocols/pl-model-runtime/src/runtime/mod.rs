@@ -70,3 +70,11 @@ pub use billing::{
     LegacyModelReceipt, LegacySubAttemptReceiptV1, SETTLEMENT_VERSION, decode_legacy_model_receipt,
     decode_legacy_sub_attempt_receipt,
 };
+
+impl ModelRuntime {
+    /// Subscription-only admission must still check the bound registration.
+    fn is_official_responses(&self) -> bool {
+        self.model.spec.binding.api() == crate::protocol::WireApi::Responses
+            && self.endpoint.is_openai_resource()
+    }
+}

@@ -1,4 +1,5 @@
-//! Opt-in real SIWC transport checks. Run serially with `--ignored --test-threads=1`.
+//! Opt-in transport checks. Run with `--ignored --test-threads=1` and either
+//! `--skip openai_api::` (subscription) or `openai_api::` (official API key).
 //! Only synthetic inputs and one local, side-effect-free function are exposed to the model.
 //! The subscriber collects counts and byte sizes, never headers, request bodies or answers.
 
@@ -17,10 +18,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use pl_model::{
     completion::{
-        CompletionRequest, CompletionResponse, Message, MessageContent, MessageRole, ToolCallKind,
-        ToolCallerMode, ToolResultRecord, ToolSpec, stream::event::ModelStreamEvent,
+        CompletionRequest, CompletionResponse, Message, MessageContent, MessageRole,
+        ReasoningConfig, ReasoningSummary, ToolCall, ToolCallKind, ToolCallerMode,
+        ToolResultRecord, ToolSpec, stream::event::ModelStreamEvent,
     },
-    config::{AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig, ResolvedModelRoute},
+    config::{
+        AccountConfig, AccountId, AccountTemplateId, AgentModelConfig, AgentRoleId,
+        ModelRouteConfig, ReasoningEffort, ResolvedModelRoute,
+    },
     protocol::ConnectionMode,
     runtime::{
         ModelInvocationContext, ModelRuntime, ModelSession, PromptCacheScope, RunBudget, from_route,
@@ -65,31 +70,14 @@ async fn text_continuation_and_history_replacement() -> Result<()> {
 async fn tool_output_continues_on_the_same_socket() -> Result<()> {
     let live = Live::start(ConnectionMode::WebSocket, 2).await?;
     let mut request = prompt("Call read_sample once. Then reply with only the string returned.");
-    request.tools = vec![ToolSpec::Function {
-        name: "read_sample".into(),
-        description: "Return a fixed sample string.".into(),
-        input_schema: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
-        allowed_callers: vec![ToolCallerMode::Direct],
-        output_schema: None,
-    }];
+    request.tools = vec![sample_tool()];
     let first = live.complete(&mut request, "full", false).await?;
     ensure!(first.tool_calls.len() == 1, "expected one function call");
     let call = &first.tool_calls[0];
     ensure!(call.name == "read_sample", "unexpected function");
-    request.input.push(
-        Message {
-            role: MessageRole::Tool,
-            tool_result: Some(ToolResultRecord {
-                item_id: call.id.clone(),
-                call_id: call.call_id.clone(),
-                name: call.name.clone(),
-                kind: ToolCallKind::Function,
-                data: None,
-            }),
-            ..user("LIME49")
-        }
-        .into(),
-    );
+    request
+        .input
+        .push(sample_tool_result(call, "LIME49").into());
     live.answer(&mut request, "incremental", "LIME49").await?;
     live.close().await
 }
@@ -132,16 +120,16 @@ async fn stop_after_output_then_resume_from_committed_history() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "interrupts one real subscription stream immediately after submission"]
-async fn sent_request_times_out_without_replay() -> Result<()> {
-    let live = Live::start(ConnectionMode::WebSocket, 3).await?;
+#[ignore = "interrupts a real subscription stream and its single replay"]
+async fn sent_request_times_out_after_replay_budget() -> Result<()> {
+    let live = Live::start(ConnectionMode::WebSocket, 4).await?;
     let mut request = prompt("Remember marker APPLE79. Reply only OK.");
     live.answer(&mut request, "full", "OK").await?;
 
-    // Reuse the authenticated socket. Only the stream reader on this call gets
-    // a short deadline, so a timeout cannot masquerade as failed authentication.
+    // Leave time for the local pump to submit the frame. The short deadline
+    // also bounds sending, so prove both failures were in the response stream.
     let mut route = live.route.clone();
-    route.response_idle_timeout = Some(Duration::from_millis(1));
+    route.response_idle_timeout = Some(Duration::from_millis(25));
     let impatient = from_route(&route)?.with_run_budget(live.budget.clone());
     let mut interrupted = request.clone();
     interrupted.input.push(user("Reply only READY.").into());
@@ -150,19 +138,38 @@ async fn sent_request_times_out_without_replay() -> Result<()> {
         .await
         .err()
         .context("expected stream interruption")?;
+    let failure = failed
+        .source
+        .provider_failure_ref()
+        .context("expected provider timeout")?;
     ensure!(
         !failed.is_cancelled()
-            && failed.source.provider_failure_ref().is_some_and(|f| {
-                f.kind == ProviderFailureKind::Transport
-                    && f.context.stage == ProviderFailureStage::Stream
-                    && f.message.contains("idle timeout")
-            }),
-        "expected a post-send stream deadline"
+            && failure.kind == ProviderFailureKind::Transport
+            && failure.context.stage == ProviderFailureStage::Stream
+            && failure
+                .sources()
+                .any(|source| source.is::<tokio::time::error::Elapsed>()),
+        "expected a post-send stream deadline, got {:?} {:?}, settlements={}",
+        failure.kind,
+        failure.context.stage,
+        failed.settlements.len()
     );
-    live.frames.check("incremental")?;
+    live.frames.check_retry()?;
+    let [initial, replay] = failed.settlements.as_slice() else {
+        anyhow::bail!("expected the initial send and one full-context replay");
+    };
+    let initial = pl_model::runtime::model_saved_sub_attempt_receipt(initial)?;
+    let replay = pl_model::runtime::model_saved_sub_attempt_receipt(replay)?;
     ensure!(
-        failed.settlements.len() == 1,
-        "unexpected interrupted attempt count"
+        initial.logical_request_id == replay.logical_request_id
+            && (initial.generation, replay.generation) == (0, 1)
+            && [initial, replay].iter().all(|receipt| {
+                receipt.provider_failure.as_ref().is_some_and(|f| {
+                    f.kind == ProviderFailureKind::Transport
+                        && f.context.stage == ProviderFailureStage::Stream
+                })
+            }),
+        "expected two ordered stream failures for one request"
     );
     request
         .input
@@ -243,6 +250,48 @@ async fn native_compaction_uses_only_the_incremental_trigger() -> Result<()> {
     live.close().await
 }
 
+mod openai_api {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires explicit OpenAI API Key authorization and paid API calls"]
+    async fn websocket_continues_tool_output_and_text() -> Result<()> {
+        let live = Live::start_openai_api(ConnectionMode::WebSocket, 3)?;
+        let mut request = with_low_effort(prompt(
+            "Remember the synthetic marker ORBIT64. Call read_sample once, then reply with only the returned value.",
+        ));
+        request.tools = vec![sample_tool()];
+        let first = live.complete(&mut request, "full", false).await?;
+        ensure!(first.tool_calls.len() == 1, "expected one function call");
+        let call = &first.tool_calls[0];
+        ensure!(call.name == "read_sample", "unexpected function");
+        request
+            .input
+            .push(sample_tool_result(call, "SAGE28").into());
+        live.answer(&mut request, "incremental", "SAGE28").await?;
+        request
+            .input
+            .push(user("Reply only with the remembered marker.").into());
+        live.answer(&mut request, "incremental", "ORBIT64").await?;
+
+        live.close().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit OpenAI API Key authorization and paid API calls"]
+    async fn http_sends_complete_history() -> Result<()> {
+        let http_live = Live::start_openai_api(ConnectionMode::Http, 2)?;
+        let mut http = with_low_effort(prompt(
+            "Remember the synthetic marker CLOUD41. Reply only OK.",
+        ));
+        http_live.answer(&mut http, "http_full", "OK").await?;
+        http.input
+            .push(user("Reply only with the remembered marker.").into());
+        http_live.answer(&mut http, "http_full", "CLOUD41").await?;
+        http_live.close().await
+    }
+}
+
 struct Live {
     route: ResolvedModelRoute,
     budget: RunBudget,
@@ -286,6 +335,60 @@ impl Live {
                 .ok()
                 .context("select HTTP")?;
         }
+        Self::bind(id, account, mode, limit, None)
+    }
+
+    fn start_openai_api(mode: ConnectionMode, limit: u32) -> Result<Self> {
+        ensure!(
+            std::env::var("ANYWORK_LIVE_OPENAI_API").as_deref() == Ok("1"),
+            "OpenAI API live observation not authorized"
+        );
+        ensure!(
+            std::env::var_os("OPENAI_API_KEY").is_some(),
+            "OPENAI_API_KEY is required"
+        );
+        let catalog =
+            pl_model::config::builtin_account_catalog().context("load official account catalog")?;
+        let official_template_id =
+            AccountTemplateId::new("openai").context("invalid official template id")?;
+        let template = catalog
+            .templates
+            .into_iter()
+            .find(|template| template.id == official_template_id)
+            .context("missing official OpenAI account template")?;
+        let mut account = template.account;
+        account.bearer_token = None;
+        account.bearer_token_env = Some("OPENAI_API_KEY".into());
+        if mode == ConnectionMode::Http {
+            account
+                .set_model_connection_mode(MODEL, mode)
+                .ok()
+                .context("select official HTTP transport")?;
+        }
+        let id = AccountId::new("live-openai-api")?;
+        let live = Self::bind(id, account, mode, limit, Some(ReasoningEffort::new("low")))?;
+        ensure!(
+            live.route.endpoint.base_url == "https://api.openai.com/v1"
+                && live.route.endpoint.chatgpt_subscription().is_none(),
+            "resolved route is not the official OpenAI API endpoint"
+        );
+        ensure!(
+            live.route
+                .effort
+                .as_ref()
+                .is_some_and(|effort| effort.as_str() == "low"),
+            "expected low reasoning effort"
+        );
+        Ok(live)
+    }
+
+    fn bind(
+        id: AccountId,
+        account: AccountConfig,
+        mode: ConnectionMode,
+        limit: u32,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<Self> {
         let config = AgentModelConfig {
             accounts: [(id.clone(), account)].into(),
             routes: Default::default(),
@@ -296,11 +399,11 @@ impl Live {
                 &ModelRouteConfig {
                     account_id: id,
                     model_id: MODEL.into(),
-                    effort: None,
+                    effort,
                 },
             )
             .ok()
-            .context("resolve eligible subscription model")?;
+            .context("resolve live model")?;
         ensure!(
             route.model.spec.binding.default_connection_mode == mode,
             "wrong effective transport"
@@ -308,7 +411,7 @@ impl Live {
         let budget = RunBudget::new(NonZeroU32::new(limit), None);
         let runtime = from_route(&route)
             .ok()
-            .context("bind subscription runtime")?
+            .context("bind live runtime")?
             .with_run_budget(budget.clone());
         let frames = Frames::default();
         let trace =
@@ -335,6 +438,16 @@ impl Live {
         mode: &str,
         fallback: bool,
     ) -> Result<CompletionResponse> {
+        if self.route.endpoint.chatgpt_subscription().is_none() {
+            ensure!(
+                request
+                    .reasoning
+                    .as_ref()
+                    .and_then(|reasoning| reasoning.effort.as_deref())
+                    == Some("low"),
+                "API CompletionRequest must explicitly set reasoning.effort=low"
+            );
+        }
         let response = tokio::time::timeout(
             Duration::from_secs(90),
             self.runtime.complete(request.clone(), self.context()),
@@ -426,6 +539,38 @@ fn prompt(text: &str) -> CompletionRequest {
         .build()
 }
 
+fn sample_tool() -> ToolSpec {
+    ToolSpec::Function {
+        name: "read_sample".into(),
+        description: "Return a fixed sample string.".into(),
+        input_schema: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
+        allowed_callers: vec![ToolCallerMode::Direct],
+        output_schema: None,
+    }
+}
+
+fn sample_tool_result(call: &ToolCall, text: &str) -> Message {
+    Message {
+        role: MessageRole::Tool,
+        tool_result: Some(ToolResultRecord {
+            item_id: call.id.clone(),
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            kind: ToolCallKind::Function,
+            data: None,
+        }),
+        ..user(text)
+    }
+}
+
+fn with_low_effort(mut request: CompletionRequest) -> CompletionRequest {
+    request.reasoning = Some(ReasoningConfig {
+        effort: Some("low".into()),
+        summary: Some(ReasoningSummary::Enabled),
+    });
+    request
+}
+
 fn user(text: &str) -> Message {
     Message {
         role: MessageRole::User,
@@ -459,7 +604,7 @@ impl Frames {
         );
         let frame = &frames[0];
         eprintln!(
-            "transport={} bytes={} ws_items={}/{}",
+            "transport={} bytes={} items={}/{}",
             frame.mode, frame.bytes, frame.items, frame.context_items
         );
         ensure!(
@@ -471,12 +616,43 @@ impl Frames {
                 frame.items == 1 && frame.items < frame.context_items,
                 "history was retransmitted"
             );
-        } else if expected == "full" {
+        } else if expected == "full" || expected == "http_full" {
             ensure!(
                 frame.items > 0 && frame.items == frame.context_items,
                 "missing history"
             );
         }
+        Ok(())
+    }
+
+    fn check_retry(&self) -> Result<()> {
+        let frames = std::mem::take(&mut *self.0.lock().unwrap());
+        let [initial, replay] = frames.as_slice() else {
+            anyhow::bail!("expected initial send and one replay, saw {}", frames.len());
+        };
+        eprintln!(
+            "timeout: initial={} {}/{}, replay={} {}/{}",
+            initial.mode,
+            initial.items,
+            initial.context_items,
+            replay.mode,
+            replay.items,
+            replay.context_items
+        );
+        ensure!(
+            initial.mode == "incremental"
+                && initial.bytes > 0
+                && initial.items == 1
+                && initial.items < initial.context_items,
+            "initial retry attempt did not send only the incremental item"
+        );
+        ensure!(
+            replay.mode == "full"
+                && replay.bytes > 0
+                && replay.context_items == initial.context_items
+                && replay.items == replay.context_items,
+            "retry did not send the complete current input"
+        );
         Ok(())
     }
 }

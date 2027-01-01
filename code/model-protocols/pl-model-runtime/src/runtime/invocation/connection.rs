@@ -136,7 +136,7 @@ impl Connection<'_> {
                 self.trace,
                 crate::stream::StreamErrorBinding {
                     entry: ProviderErrorEntry::Sse,
-                    initial_rejection: self.dispatch.subscription_rejection.clone(),
+                    initial_rejection: self.dispatch.initial_rejection.clone(),
                     api: self.api,
                     endpoint: endpoint.clone(),
                     policy: self.runtime.error_policy,
@@ -196,14 +196,22 @@ impl Connection<'_> {
         self.runtime.admit_request()?;
         self.prepared.validate_admission(&self.runtime.endpoint)?;
         self.dispatch.submission.submitting()?;
-        if self.runtime.endpoint.chatgpt_subscription().is_some() {
+        if self.runtime.is_official_responses() {
+            let input_items = self
+                .prepared
+                .body
+                .get("input")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
             tracing::debug!(
                 request_mode = "http_full",
+                input_items,
+                wire_input_items = input_items,
                 request_bytes = request
                     .body()
                     .and_then(reqwest::Body::as_bytes)
                     .map_or(0, |body| body.len()),
-                "ChatGPT Responses HTTP request prepared"
+                "Responses HTTP request prepared"
             );
         }
         #[cfg(test)]
@@ -269,11 +277,10 @@ impl Connection<'_> {
             responses_websocket::stream_responses(responses_websocket::StreamResponsesInput {
                 api_base: self.runtime.resolve_base_url(),
                 upgrade_client: &self.runtime.http_client,
-                proxy: self.runtime.subscription_proxy.as_deref(),
+                proxy: self.runtime.websocket_proxy.as_deref(),
                 #[cfg(test)]
-                fixture_origin: self.runtime.subscription_upgrade_fixture_origin.as_ref(),
+                fixture_origin: self.runtime.websocket_fixture_origin.as_ref(),
                 token,
-                provider_headers: endpoint.http_headers.as_ref(),
                 model_headers: self.model_headers,
                 affinity: self.affinity,
                 connection_key: self.runtime.connection_fingerprint(),

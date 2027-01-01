@@ -454,6 +454,11 @@ impl std::fmt::Debug for ProtocolEndpoint {
 }
 
 impl ProtocolEndpoint {
+    /// Identifies the official API resource, not the account's authentication mode.
+    pub fn is_openai_resource(&self) -> bool {
+        self.base_url.trim_end_matches('/') == chatgpt::RESOURCE
+    }
+
     pub fn chatgpt_subscription(&self) -> Option<&chatgpt::ChatGptSubscription> {
         self.service_capabilities.chatgpt_subscription.as_ref()
     }

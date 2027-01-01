@@ -231,7 +231,7 @@ pub(super) struct AttemptDispatch {
     pub(super) submission: Arc<AttemptSubmission>,
     // The decoder can prove a pure first-frame refusal; recovery still checks
     // whether the provider rejected this specific operation before generation.
-    pub(super) subscription_rejection: Option<Arc<AtomicBool>>,
+    pub(super) initial_rejection: Option<Arc<AtomicBool>>,
 }
 
 pub(super) struct AttemptSubmission {
@@ -242,17 +242,17 @@ pub(super) struct AttemptSubmission {
 }
 
 impl AttemptDispatch {
-    fn new(
+    pub(super) fn new(
         stream: Option<&pl_model_types::model::ModelStreamSender>,
         generation: u32,
         budget: Option<&super::RunBudget>,
-        subscription: bool,
+        official_responses: bool,
     ) -> Self {
         Self {
             oversized: Vec::new(),
             reasoning_included: AtomicBool::new(false),
             http: OnceLock::new(),
-            subscription_rejection: subscription.then(|| Arc::new(AtomicBool::new(false))),
+            initial_rejection: official_responses.then(|| Arc::new(AtomicBool::new(false))),
             submission: Arc::new(AttemptSubmission {
                 budget: budget.cloned(),
                 stage: AtomicU8::new(DispatchStage::Unsent as u8),

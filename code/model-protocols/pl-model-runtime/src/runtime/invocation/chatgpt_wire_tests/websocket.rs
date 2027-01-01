@@ -311,28 +311,30 @@ async fn siwc_ws_continues_after_bound_reasoning_with_output_status() {
 }
 
 #[tokio::test]
-async fn siwc_ws_does_not_send_an_empty_continuation_for_equal_input() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (_temp, runtime) = ws_fixture(&listener);
-    let session = ModelSession::default();
-    let client = async {
-        for _ in 0..2 {
-            runtime
-                .complete(prompt(), scoped(&session, "unchanged"))
-                .await
-                .unwrap();
-        }
-        assert_eq!(session.orchestration_snapshot().continuation_attempts, 0);
-        session.close().await.unwrap();
-    };
-    let server = async {
-        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
-        for id in ["first", "second"] {
-            assert_full(&receive(&mut socket).await);
-            send(&mut socket, empty_completion(id)).await;
-        }
-    };
-    bounded(client, server).await;
+async fn official_ws_does_not_send_an_empty_continuation_for_equal_input() {
+    for subscription in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, runtime) = ws_fixture_for(&listener, subscription);
+        let session = ModelSession::default();
+        let client = async {
+            for _ in 0..2 {
+                runtime
+                    .complete(prompt(), scoped(&session, "unchanged"))
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(session.orchestration_snapshot().continuation_attempts, 0);
+            session.close().await.unwrap();
+        };
+        let server = async {
+            let mut socket = upgrade_official(&listener, subscription).await;
+            for id in ["first", "second"] {
+                assert_full(&receive(&mut socket).await);
+                send(&mut socket, empty_completion(id)).await;
+            }
+        };
+        bounded(client, server).await;
+    }
 }
 
 #[tokio::test]
@@ -703,10 +705,10 @@ async fn siwc_ws_cannot_bypass_https_proxy_when_connect_is_rejected() {
     let (_temp, mut runtime) = ws_fixture(&origin);
     // Keep the production HTTPS upgrade destination. Only the fallback POST
     // has a substituted loopback origin; the proxy never forwards either.
-    runtime.subscription_upgrade_fixture_origin = None;
+    runtime.websocket_fixture_origin = None;
     let route = format!("http://{}", proxy.local_addr().unwrap());
     let matcher = hyper_util::client::proxy::matcher::Matcher::builder().all(route.clone());
-    runtime.subscription_proxy = Some(std::sync::Arc::new(matcher.build_strict().unwrap()));
+    runtime.websocket_proxy = Some(std::sync::Arc::new(matcher.build_strict().unwrap()));
     runtime.http_client = mock_client(Some(&route));
     let session = ModelSession::default();
 
@@ -745,14 +747,25 @@ async fn siwc_ws_cannot_bypass_https_proxy_when_connect_is_rejected() {
 }
 
 fn ws_fixture(listener: &TcpListener) -> (tempfile::TempDir, ModelRuntime) {
-    let (temp, mut runtime) = wire_fixture(true, listener);
+    ws_fixture_for(listener, true)
+}
+
+fn ws_fixture_for(listener: &TcpListener, subscription: bool) -> (tempfile::TempDir, ModelRuntime) {
+    let (temp, mut runtime) = wire_fixture(subscription, listener);
+    if !subscription {
+        runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+        runtime.endpoint.http_headers =
+            Some([("x-account-fixture".into(), "account-value".into())].into());
+        runtime.model.spec.binding.request.headers =
+            [("x-model-fixture".into(), "model-value".into())].into();
+    }
     runtime
         .model
         .spec
         .binding
         .set_transport(transport_profile());
-    runtime.subscription_upgrade_fixture_origin = runtime.http_fixture_origin.clone();
-    runtime.subscription_proxy = Some(std::sync::Arc::new(
+    runtime.websocket_fixture_origin = runtime.http_fixture_origin.clone();
+    runtime.websocket_proxy = Some(std::sync::Arc::new(
         hyper_util::client::proxy::matcher::Matcher::builder()
             .build_strict()
             .unwrap(),
@@ -785,6 +798,40 @@ fn follow_up() -> CompletionRequest {
     // previous fixture response has no output items to add to the prefix.
     request.input.push(request.input[0].clone());
     request
+}
+
+async fn upgrade_official(
+    listener: &TcpListener,
+    subscription: bool,
+) -> WebSocketStream<TcpStream> {
+    if subscription {
+        return upgrade(listener, "synthetic-access").await.0;
+    }
+    let (stream, _) = listener.accept().await.unwrap();
+    codex_socket::accept_hdr_async(stream, |request: &Request, response: Response| {
+        let headers = request.headers();
+        assert_eq!(request.uri().path(), "/v1/responses");
+        assert_eq!(headers["host"], "api.openai.com");
+        assert_eq!(
+            headers["authorization"].to_str().unwrap(),
+            "Bearer api-key-fixture"
+        );
+        assert_eq!(headers["x-account-fixture"], "account-value");
+        assert_eq!(headers["x-model-fixture"], "model-value");
+        assert_eq!(
+            headers["openai-beta"],
+            crate::protocol::RESPONSES_WEBSOCKET_DIALECT
+        );
+        assert!(
+            headers["sec-websocket-extensions"]
+                .to_str()
+                .unwrap()
+                .contains("permessage-deflate")
+        );
+        Ok(response)
+    })
+    .await
+    .unwrap()
 }
 
 async fn upgrade(

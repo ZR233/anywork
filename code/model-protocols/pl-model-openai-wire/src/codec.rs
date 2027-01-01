@@ -315,6 +315,13 @@ impl OpenAiWireCodec {
             }
             body.reject_reserved_instruction_channel()?;
             body.validate_prompt_cache_key(input.prompt_cache_key)?;
+            // SIWC also validates the fixed overlay before parameter mappings.
+            if subscription.is_none()
+                && input.endpoint.is_openai_resource()
+                && let OpenAiRequestBody::Responses(map) = &body
+            {
+                crate::openai::validate_responses_transport(map)?;
+            }
             if input.is_compaction {
                 body.prepare_compaction(subscription.is_some());
             }

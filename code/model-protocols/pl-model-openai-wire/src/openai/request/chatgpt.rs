@@ -37,12 +37,14 @@ pub(super) fn validate_model_overrides(
     request: &CompletionRequest,
     original: &Map<String, Value>,
 ) -> Result<()> {
-    let mut fixed = original.clone();
-    pl_model_wire::completion::request_support::merge_base_body(
-        &mut fixed,
-        &model.binding.request.body,
-    );
-    validate_body(&fixed, original)?;
+    if !model.binding.request.body.is_empty() {
+        let mut fixed = original.clone();
+        pl_model_wire::completion::request_support::merge_base_body(
+            &mut fixed,
+            &model.binding.request.body,
+        );
+        validate_body(&fixed, original)?;
+    }
     for parameter in model.parameters.iter() {
         if parameter.name != "effort" {
             continue;
@@ -183,11 +185,7 @@ pub(super) fn validate_body(
             return Err(invalid(field));
         }
     }
-    for (field, expected) in [("store", false), ("stream", true)] {
-        if body.get(field).and_then(Value::as_bool) != Some(expected) {
-            return Err(invalid(field));
-        }
-    }
+    super::validate_responses_transport(body)?;
     let input = body
         .get("input")
         .and_then(Value::as_array)
