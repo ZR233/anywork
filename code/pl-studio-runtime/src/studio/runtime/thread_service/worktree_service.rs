@@ -358,6 +358,12 @@ impl StudioRuntime {
             self.lifecycle
                 .recovery
                 .apply_execution_workspace_check(&thread, None);
+            // A scan while the checkout was missing may have cached a failed
+            // tool catalog for this same path. Supersede it even if that scan
+            // is still running. Only the catalog owner can clear its issue.
+            self.session_commands
+                .thread_factory
+                .retry_tool_refresh(owner_thread_id);
         }
     }
 

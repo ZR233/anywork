@@ -1318,7 +1318,7 @@ mod worktree_relocation {
         .context("Recovery did not publish a completed scan")?
     }
 
-    /// 缺失的工作树被重建后，它的两类 Recovery 条目都清空，并且结果直接发布给观察者。
+    /// 重建工作树后，工作树、执行校验和工具目录的恢复结果都发布给观察者。
     #[tokio::test]
     async fn recreate_settles_the_recovery_entries_of_a_missing_worktree() -> Result<()> {
         let fixture = SessionWorktree::new().await?;
@@ -1355,7 +1355,32 @@ mod worktree_relocation {
             runtime.recovery_issues()
         );
 
+        // 固定目录缺失时后台刷新失败的顺序，避免测试依赖首次工具安装时机。
         let observation = runtime.open_recovery_state_observation(Default::default());
+        runtime
+            .session_commands
+            .thread_factory
+            .retry_tool_refresh(&id);
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                let state = observation
+                    .next()
+                    .await?
+                    .context("recovery observation closed")?
+                    .value
+                    .state;
+                if state.value().is_some_and(|issues| {
+                    issues.iter().any(|issue| {
+                        issue.thread_id.as_deref() == Some(&id)
+                            && issue.category == crate::StudioRecoveryIssueCategory::ToolCatalog
+                    })
+                }) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await
+        .context("missing worktree did not invalidate tool discovery")??;
         let before = runtime.read_recovery_state().state.revision();
         let rebuilt = runtime.recreate_thread_worktree(id.clone(), None).await?;
         assert_eq!(
