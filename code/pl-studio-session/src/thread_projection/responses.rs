@@ -770,22 +770,25 @@ pub(super) fn recovery_notices(
     let mut last_decision = None;
     let mut notices = Vec::new();
     for (index, failed) in observation.failed.iter().enumerate() {
+        let ordinal = index + 1;
         let decision = failed
             .recovery
             .as_ref()
             .and_then(|payload| pl_model::runtime::model_recovery_decision(payload).ok());
         let retry = decision.as_ref().map_or_else(
-            || u32::try_from(index + 1).unwrap_or(u32::MAX),
+            || u32::try_from(ordinal).unwrap_or(u32::MAX),
             |decision| decision.retry,
         );
-        let latest = retry == status.retry && index + 1 == observation.failed.len();
+        // The stream counts the whole invocation; a transport can restart its decision count.
+        // Only the newest append carries the current phase, regardless of its local retry number.
+        let latest = ordinal == observation.failed.len();
         let phase = if latest {
             status.phase
         } else {
             ModelRecoveryPhase::Retrying
         };
         notices.push((
-            super::order::response_id(attempt_id, &format!("recovery:retry:{retry}")),
+            super::order::response_id(attempt_id, &format!("recovery:retry:{ordinal}")),
             failed.message.to_string(),
             notice(decision.as_ref(), retry, phase),
         ));
@@ -793,6 +796,7 @@ pub(super) fn recovery_notices(
             last_decision = decision;
         }
     }
+    let decision = last_decision.as_ref();
     let message = match status.phase {
         ModelRecoveryPhase::Repairing
         | ModelRecoveryPhase::Waiting
@@ -800,22 +804,24 @@ pub(super) fn recovery_notices(
         ModelRecoveryPhase::Recovered => Some("模型请求已恢复，继续执行。".to_owned()),
         ModelRecoveryPhase::Exhausted => Some(format!(
             "模型请求已用尽 {} 次重试，本轮已停止。",
-            exhausted_budget.map_or(status.max_retries, |(_, limit)| limit)
+            exhausted_budget.map_or_else(
+                || decision.map_or(status.max_retries, |decision| decision.max_retries),
+                |(_, limit)| limit,
+            )
         )),
         ModelRecoveryPhase::Failed => Some("模型请求恢复未完成，本轮已停止。".to_owned()),
         ModelRecoveryPhase::Cancelled => Some("模型请求恢复已取消，本轮已停止。".to_owned()),
     };
     if let Some(message) = message {
-        // The retry row's count identifies the original decision. Only the
-        // independent result uses the receipt's final count.
+        // A retry row keeps the decision count. The independent result prefers the receipt.
         let retry = match (status.phase, exhausted_budget) {
             (ModelRecoveryPhase::Exhausted, Some((count, _))) => count,
-            _ => status.retry,
+            _ => decision.map_or(status.retry, |decision| decision.retry),
         };
         notices.push((
             super::order::response_id(attempt_id, "recovery:result"),
             message,
-            notice(last_decision.as_ref(), retry, status.phase),
+            notice(decision, retry, status.phase),
         ));
     }
     notices
@@ -1157,46 +1163,6 @@ mod recovery_tests {
         RetryDisposition,
     };
 
-    fn reject_upload(
-        progress: &ModelStreamSender,
-        retry: u32,
-        message: &str,
-    ) -> anyhow::Result<()> {
-        let mut failure = ProviderFailure::new(
-            ProviderFailureKind::ServiceBusy,
-            message,
-            RetryDisposition::Retryable {
-                retry_after_ms: Some(1200),
-            },
-        )
-        .at_stage(ProviderFailureStage::Attachment);
-        failure.code = Some("server_error".into());
-        failure.error_type = Some("upload_error".into());
-        failure.http_status = Some(503);
-        failure.context.request_id = Some(format!("upload-{retry}"));
-        let decision = ModelRecoveryDecision {
-            failure_kind: failure.kind,
-            recovery: ProviderRecovery::None,
-            retry,
-            max_retries: 5,
-            effective_wait_millis: 1200,
-            provider_failure: Some(failure),
-        };
-        let payload = OpaquePayload::new(
-            "pl.model.recovery-decision",
-            1,
-            serde_json::to_string(&decision)?,
-        )?;
-        progress.stage_preparation_recovery(
-            5,
-            retry,
-            message.into(),
-            Some(payload),
-            ModelRecoveryPhase::Waiting,
-        )?;
-        Ok(())
-    }
-
     #[test]
     fn attachment_recovery_after_first_inference_preserves_the_original_diagnosis()
     -> anyhow::Result<()> {
@@ -1235,6 +1201,8 @@ mod recovery_tests {
         assert_eq!(progress.latest().observation().generation, 0);
         let waiting = recovery_notices("a", progress.latest().observation(), None);
         assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0].0, "model:1:a:recovery:retry:1");
+        assert_eq!(waiting[1].0, "model:1:a:recovery:retry:2");
         assert_eq!(waiting[0].1, "first upload failed");
         assert_eq!(waiting[1].1, "second upload failed");
         assert_eq!(waiting[0].2.phase, ModelRecoveryPhase::Retrying);
@@ -1256,49 +1224,6 @@ mod recovery_tests {
         assert_eq!(failure.request_id.as_deref(), Some("upload-2"));
         assert_eq!(cancelled[1].2.failure.as_ref(), Some(failure));
         Ok(())
-    }
-
-    fn cancelled_error_with_receipt(
-        retry_count: Option<u32>,
-        max_retries: Option<u32>,
-        partial_progress: Option<any_agent::model::ModelProgress>,
-        provider_failure: Option<ProviderFailure>,
-        recovery_error: Option<String>,
-    ) -> anyhow::Result<any_agent::model::ModelError> {
-        let receipt = pl_model::runtime::ModelFailureReceipt {
-            legacy_accounting: None,
-            settlements: Vec::new(),
-            recovery_stop: Some(pl_model::runtime::ModelRecoveryStopReason::Cancelled),
-            recovery_error,
-            retry_count,
-            max_retries,
-            timing: None,
-            provider_failure,
-            message: "cancelled".into(),
-            binding: pl_model::runtime::ModelCallBinding {
-                account_id: "acct".into(),
-                model_id: "fixture-model".into(),
-                protocol: pl_model::protocol::ProtocolId::from_static("openai"),
-                wire_api: pl_model::protocol::WireApi::Responses,
-                isolation: "test".into(),
-                purpose: "turn".into(),
-                context_window: None,
-                max_context_window: None,
-                auto_compact_limit: None,
-            },
-            accounting: Default::default(),
-            model_observation: None,
-            presentation_items: Vec::new(),
-            partial_progress,
-        };
-        let payload = OpaquePayload::new("pl.model.failure", 8, serde_json::to_string(&receipt)?)?;
-        Ok(any_agent::model::ModelError {
-            context_recovery: None,
-            kind: any_agent::model::ModelFailureKind::Cancelled,
-            details: Some(Box::new(payload)),
-            usage: Default::default(),
-            source: None,
-        })
     }
 
     #[test]
@@ -1343,44 +1268,12 @@ mod recovery_tests {
 
     #[test]
     fn exhausted_notices_use_final_receipt_budget_without_rekeying_retry() -> anyhow::Result<()> {
-        use any_agent::model::ModelFailureKind;
-        use any_agent::thread::journal::AttemptUpdate;
-        use pl_model::runtime::{ModelRecoveryStopReason, model_failure_receipt};
-
-        // After a transport switch the last decision's retry number can differ from the
-        // exhausted transport's final count. In both cases the decision used the ceiling 5.
+        // A single failed observation has ordinal 1 even if its decision counted to 3.
         for decision_retry in [1, 3] {
             let progress = ModelStreamSender::detached(4096);
             reject_upload(&progress, decision_retry, "first request failed")?;
             progress.finish_recovery(ModelRecoveryPhase::Exhausted);
-            let mut error = cancelled_error_with_receipt(
-                Some(1),
-                Some(1),
-                Some(progress.latest()),
-                None,
-                None,
-            )?;
-            let mut receipt = model_failure_receipt(&error)?.expect("test receipt");
-            receipt.recovery_stop = Some(ModelRecoveryStopReason::BudgetExhausted);
-            receipt.message = "stream timeout".into();
-            error.kind = ModelFailureKind::Unavailable;
-            error.details = Some(Box::new(OpaquePayload::new(
-                "pl.model.failure",
-                8,
-                serde_json::to_string(&receipt)?,
-            )?));
-            let attempt = AttemptUpdate {
-                request_metadata: None,
-                usage_binding: None,
-                tool_projection: None,
-                turn_id: "turn-1".into(),
-                attempt_id: "att-1".into(),
-                retry_of: None,
-                input_revision: 0,
-                tools: Default::default(),
-                outcome: AttemptOutcome::Failed(error.into()),
-                input_estimate: None,
-            };
+            let attempt = exhausted_attempt(&progress, "stream timeout")?;
             let items = project_attempt(
                 &ThreadSnapshot::default(),
                 AttemptStamp {
@@ -1393,12 +1286,12 @@ mod recovery_tests {
                 },
                 &BTreeSet::new(),
             )?;
-            let retry_id = format!("model:5:att-1:recovery:retry:{decision_retry}");
+            let retry_id = "model:5:att-1:recovery:retry:1";
             let result_id = "model:5:att-1:recovery:result";
             let decision_limit = if decision_retry == 1 { 1 } else { 5 };
             for (id, count, limit, message) in [
                 (
-                    retry_id.as_str(),
+                    retry_id,
                     decision_retry,
                     decision_limit,
                     "first request failed",
@@ -1432,5 +1325,345 @@ mod recovery_tests {
                 .all(|(_, _, notice)| notice.phase == ModelRecoveryPhase::Exhausted)
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn transport_switch_keeps_same_numbered_recovery_rows_in_cold_history()
+    -> anyhow::Result<()> {
+        use crate::history::{
+            HistoryEventKind, HistoryLimits, HistoryStore, decode_event_envelope,
+        };
+        use crate::timeline::{TimelineDataLayer, TimelinePatch};
+
+        // The minimal collision and the sequence from the affected session.
+        for ws_decisions in [1, 6] {
+            let progress = ModelStreamSender::detached(4096);
+            for retry in 1..=ws_decisions {
+                stage_transport_failure(&progress, retry, retry, retry == ws_decisions)?;
+                progress.start_recovery_send();
+            }
+            let prefix = recovery_notices("att-1", progress.latest().observation(), None);
+            stage_transport_failure(&progress, ws_decisions + 1, 1, false)?;
+            let waiting = recovery_notices("att-1", progress.latest().observation(), None);
+            progress.start_recovery_send();
+            progress.finish_recovery(ModelRecoveryPhase::Exhausted);
+            let exhausted = recovery_notices("att-1", progress.latest().observation(), None);
+
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("history.sqlite");
+            let limits = HistoryLimits::default();
+            let store = HistoryStore::open(&path, "thread-1", limits).await?;
+            let prepared = project_transport_failure(&progress, ws_decisions, store.database_id())?;
+            let events = &prepared.history.history_events;
+            // On the unfixed projection, this atomic write fails with duplicate event_id.
+            let seqs = store.accept_batch(events).await?;
+            assert_eq!(store.accept_batch(events).await?, seqs);
+            store.close().await?;
+            let reader =
+                HistoryStore::open_reader(&path, "thread-1", HistoryLimits::default()).await?;
+            let records = reader
+                .committed_events_after(0, *seqs.last().unwrap(), events.len())
+                .await?;
+            let rows = records
+                .iter()
+                .filter(|record| record.kind == HistoryEventKind::TextCompleted)
+                .map(|record| {
+                    let notice = decode_event_envelope(record)?
+                        .meta
+                        .model_recovery
+                        .expect("typed recovery");
+                    Ok((record, notice))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let http_index = ws_decisions as usize;
+            assert_eq!(rows.len(), http_index + 2);
+            assert_eq!(waiting.len(), http_index + 1);
+            assert_eq!(waiting[..http_index], prefix);
+
+            for (index, (record, notice)) in rows[..=http_index].iter().enumerate() {
+                let ordinal = index + 1;
+                let id = format!("model:5:att-1:recovery:retry:{ordinal}");
+                assert_eq!(record.event_id, id);
+                assert_eq!(record.entity_id.as_deref(), Some(id.as_str()));
+                assert_eq!(waiting[index].0, id);
+                assert_eq!(exhausted[index].0, id);
+                let budget_and_phase = if index == http_index {
+                    (1, 1, ModelRecoveryPhase::Exhausted)
+                } else {
+                    (ordinal as u32, 5, ModelRecoveryPhase::Retrying)
+                };
+                assert_eq!(
+                    (notice.retry_count, notice.max_retries, notice.phase),
+                    budget_and_phase
+                );
+            }
+            let ws = rows[0].1.failure.as_ref().expect("WS diagnosis");
+            assert_eq!(ws.message, "WS handshake timeout");
+            let (http_record, http) = &rows[http_index];
+            let waiting_http = &waiting[http_index].2;
+            assert_eq!(waiting_http.phase, ModelRecoveryPhase::Waiting);
+            assert_eq!(waiting_http.retry_count, 1);
+            assert_eq!(http.failure, waiting_http.failure);
+            let failure = http.failure.as_ref().expect("HTTP diagnosis");
+            assert_eq!(failure.message, "HTTP connect timeout");
+            assert_eq!(failure.stage, Some(ProviderFailureStage::Request));
+            let (result_record, result) = &rows[http_index + 1];
+            assert_eq!(result_record.event_id, "model:5:att-1:recovery:result");
+            assert_eq!(result.phase, ModelRecoveryPhase::Exhausted);
+            assert_eq!((result.retry_count, result.max_retries), (1, 1));
+            assert_eq!(result.failure, http.failure);
+            assert_eq!(exhausted[http_index + 1].2.retry_count, 1);
+
+            let TimelinePatch::Reset { items, .. } = TimelineDataLayer::new()
+                .load_initial_page(&reader, 64)
+                .await?
+            else {
+                panic!("expected cold timeline Reset");
+            };
+            assert_eq!(
+                items.iter().any(|item| item.seq() == rows[0].0.seq),
+                ws_decisions != 1
+            );
+            assert!(items.iter().any(|item| item.seq() == http_record.seq));
+            assert!(items.iter().any(|item| item.seq() == result_record.seq));
+            reader.close().await;
+        }
+        Ok(())
+    }
+
+    fn stage_transport_failure(
+        progress: &ModelStreamSender,
+        total: u32,
+        retry: u32,
+        switch: bool,
+    ) -> anyhow::Result<()> {
+        use any_agent::model::ModelRecoveryMeta;
+
+        let http = retry < total;
+        let (transport, message, stage) = if http {
+            (
+                "http",
+                "HTTP connect timeout",
+                ProviderFailureStage::Request,
+            )
+        } else {
+            (
+                "ws",
+                "WS handshake timeout",
+                ProviderFailureStage::Handshake,
+            )
+        };
+        let mut failure = ProviderFailure::new(
+            ProviderFailureKind::Transport,
+            message,
+            RetryDisposition::Retryable {
+                retry_after_ms: None,
+            },
+        )
+        .at_stage(stage);
+        failure.context.request_id = Some(format!("{transport}-{retry}"));
+        let decision = ModelRecoveryDecision {
+            failure_kind: failure.kind,
+            recovery: if switch {
+                ProviderRecovery::HttpFallback
+            } else {
+                ProviderRecovery::None
+            },
+            retry,
+            max_retries: 5,
+            effective_wait_millis: 0,
+            provider_failure: Some(failure),
+        };
+        let payload = OpaquePayload::new(
+            "pl.model.recovery-decision",
+            1,
+            serde_json::to_string(&decision)?,
+        )?;
+        let phase = if switch {
+            ModelRecoveryPhase::Repairing
+        } else {
+            ModelRecoveryPhase::Waiting
+        };
+        progress.stage_recovery_with_meta(
+            if switch || http { 11 } else { 5 },
+            total,
+            message.into(),
+            Some(payload),
+            phase,
+            ModelRecoveryMeta {
+                transport: Some(transport.into()),
+                fallback_transport: switch.then(|| "http".into()),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    }
+
+    fn project_transport_failure(
+        progress: &ModelStreamSender,
+        ws_decisions: u32,
+        database_id: &str,
+    ) -> anyhow::Result<std::sync::Arc<crate::thread_projection::PreparedEffect>> {
+        use ModelConnectionEventKind::{Disconnected, Reconnected};
+        use any_agent::model::{ModelConnectionEvent, ModelConnectionEventKind};
+        use any_agent::thread::{ThreadEffectBatch, current::RuntimeEpoch};
+        let disconnected = ModelConnectionEvent {
+            turn_id: "turn-1".into(),
+            attempt_id: "att-1".into(),
+            generation: 0,
+            incident_id: 1,
+            kind: Disconnected,
+            transport: "ws".into(),
+            fallback_transport: None,
+            retry: 1,
+            max_retries: 5,
+            recoverable: true,
+            reason_kind: None,
+            reason: None,
+            duration_ms: None,
+        };
+        // Only the minimal case has an earlier reconnect, which proves nothing about HTTP.
+        let second = if ws_decisions == 1 {
+            ModelConnectionEvent {
+                kind: Reconnected,
+                ..disconnected.clone()
+            }
+        } else {
+            ModelConnectionEvent {
+                generation: ws_decisions + 1,
+                fallback_transport: Some("http".into()),
+                max_retries: 1,
+                recoverable: false,
+                ..disconnected.clone()
+            }
+        };
+        let effect = ThreadEffectBatch {
+            thread_id: "thread-1".into(),
+            sequence: 1,
+            committed_at: 2,
+            attempt: Some(exhausted_attempt(progress, "HTTP connect timeout")?),
+            model_connection_events: [disconnected, second].into(),
+            ..Default::default()
+        };
+        let thread = crate::Thread::placeholder("thread-1");
+        let mut projection = crate::thread_projection::LiveProjection::new();
+        projection.bind_execution(RuntimeEpoch::new(), database_id.to_owned())?;
+        Ok(projection.prepare_committed((&thread).into(), &effect, &ThreadSnapshot::default())?)
+    }
+
+    fn exhausted_attempt(
+        progress: &ModelStreamSender,
+        message: &str,
+    ) -> anyhow::Result<any_agent::thread::journal::AttemptUpdate> {
+        use any_agent::model::ModelFailureKind;
+        use any_agent::thread::journal::AttemptUpdate;
+        use pl_model::runtime::{ModelRecoveryStopReason, model_failure_receipt};
+
+        let mut error =
+            cancelled_error_with_receipt(Some(1), Some(1), Some(progress.latest()), None, None)?;
+        let mut receipt = model_failure_receipt(&error)?.expect("test receipt");
+        receipt.recovery_stop = Some(ModelRecoveryStopReason::BudgetExhausted);
+        receipt.message = message.into();
+        error.kind = ModelFailureKind::Unavailable;
+        error.details = Some(Box::new(OpaquePayload::new(
+            "pl.model.failure",
+            8,
+            serde_json::to_string(&receipt)?,
+        )?));
+        Ok(AttemptUpdate {
+            request_metadata: None,
+            usage_binding: None,
+            tool_projection: None,
+            turn_id: "turn-1".into(),
+            attempt_id: "att-1".into(),
+            retry_of: None,
+            input_revision: 0,
+            tools: Default::default(),
+            outcome: AttemptOutcome::Failed(error.into()),
+            input_estimate: None,
+        })
+    }
+
+    fn reject_upload(
+        progress: &ModelStreamSender,
+        retry: u32,
+        message: &str,
+    ) -> anyhow::Result<()> {
+        let mut failure = ProviderFailure::new(
+            ProviderFailureKind::ServiceBusy,
+            message,
+            RetryDisposition::Retryable {
+                retry_after_ms: Some(1200),
+            },
+        )
+        .at_stage(ProviderFailureStage::Attachment);
+        failure.code = Some("server_error".into());
+        failure.error_type = Some("upload_error".into());
+        failure.http_status = Some(503);
+        failure.context.request_id = Some(format!("upload-{retry}"));
+        let decision = ModelRecoveryDecision {
+            failure_kind: failure.kind,
+            recovery: ProviderRecovery::None,
+            retry,
+            max_retries: 5,
+            effective_wait_millis: 1200,
+            provider_failure: Some(failure),
+        };
+        let payload = OpaquePayload::new(
+            "pl.model.recovery-decision",
+            1,
+            serde_json::to_string(&decision)?,
+        )?;
+        progress.stage_preparation_recovery(
+            5,
+            retry,
+            message.into(),
+            Some(payload),
+            ModelRecoveryPhase::Waiting,
+        )?;
+        Ok(())
+    }
+
+    fn cancelled_error_with_receipt(
+        retry_count: Option<u32>,
+        max_retries: Option<u32>,
+        partial_progress: Option<any_agent::model::ModelProgress>,
+        provider_failure: Option<ProviderFailure>,
+        recovery_error: Option<String>,
+    ) -> anyhow::Result<any_agent::model::ModelError> {
+        let receipt = pl_model::runtime::ModelFailureReceipt {
+            legacy_accounting: None,
+            settlements: Vec::new(),
+            recovery_stop: Some(pl_model::runtime::ModelRecoveryStopReason::Cancelled),
+            recovery_error,
+            retry_count,
+            max_retries,
+            timing: None,
+            provider_failure,
+            message: "cancelled".into(),
+            binding: pl_model::runtime::ModelCallBinding {
+                account_id: "acct".into(),
+                model_id: "fixture-model".into(),
+                protocol: pl_model::protocol::ProtocolId::from_static("openai"),
+                wire_api: pl_model::protocol::WireApi::Responses,
+                isolation: "test".into(),
+                purpose: "turn".into(),
+                context_window: None,
+                max_context_window: None,
+                auto_compact_limit: None,
+            },
+            accounting: Default::default(),
+            model_observation: None,
+            presentation_items: Vec::new(),
+            partial_progress,
+        };
+        let payload = OpaquePayload::new("pl.model.failure", 8, serde_json::to_string(&receipt)?)?;
+        Ok(any_agent::model::ModelError {
+            context_recovery: None,
+            kind: any_agent::model::ModelFailureKind::Cancelled,
+            details: Some(Box::new(payload)),
+            usage: Default::default(),
+            source: None,
+        })
     }
 }

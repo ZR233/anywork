@@ -3604,6 +3604,7 @@ async fn timeline_delivers_connection_boundaries_as_separate_ordered_facts() -> 
 async fn exhausted_retry_covered_by_exact_reconnect_is_hidden_live_and_in_old_history() -> Result<()>
 {
     use super::timeline_layer::covers_model_recovery;
+    use any_agent::model::ModelRecoveryPhase::{Exhausted, Recovered};
     use pl_protocol::ProviderFailureKind::{ServiceBusy, Transport};
 
     let temp = tempfile::tempdir()?;
@@ -3613,23 +3614,27 @@ async fn exhausted_retry_covered_by_exact_reconnect_is_hidden_live_and_in_old_hi
     let reader = store.reader();
     let mut live = super::TimelineDataLayer::new();
 
-    // These are already-written legacy rows, not manufactured by the current response projection.
+    let exhausted = |attempt, suffix, retry, kind| {
+        recovery_notice(attempt, suffix, retry, kind, Exhausted, &resources)
+    };
+    // Mix already-written legacy rows with a newer row whose ordinal and local count differ.
     let events = [
         model_recovery_connection("disconnected", "att-1", 1, "ws", false)?,
         model_recovery_connection("reconnected", "att-1", 1, "ws", true)?,
-        legacy_exhausted_notice("att-1", "retry:1", 1, Transport, &resources)?,
-        legacy_exhausted_notice("att-1", "retry:2", 2, Transport, &resources)?,
-        legacy_exhausted_notice("att-1", "retry:3", 3, ServiceBusy, &resources)?,
-        legacy_exhausted_notice("att-1", "result", 1, Transport, &resources)?,
+        exhausted("att-1", "retry:1", 1, Transport)?,
+        exhausted("att-1", "retry:2", 2, Transport)?,
+        exhausted("att-1", "retry:3", 3, ServiceBusy)?,
+        recovery_notice("att-1", "retry:4", 1, Transport, Recovered, &resources)?,
+        exhausted("att-1", "result", 1, Transport)?,
         model_recovery_connection("other-disconnected", "att-2", 1, "ws", false)?,
-        legacy_exhausted_notice("att-2", "retry:1", 1, Transport, &resources)?,
+        exhausted("att-2", "retry:1", 1, Transport)?,
         // Both transports report retry 1 under the same run/turn/attempt. The
         // WS reconnect did not resolve the later HTTP failure (incident 2).
         model_recovery_connection("ws-disconnected", "att-3", 1, "ws", false)?,
         model_recovery_connection("ws-reconnected", "att-3", 1, "ws", true)?,
         model_recovery_connection("http-disconnected", "att-3", 2, "http", false)?,
-        legacy_exhausted_notice("att-3", "retry:1", 1, Transport, &resources)?,
-        legacy_exhausted_notice("att-3", "result", 1, Transport, &resources)?,
+        exhausted("att-3", "retry:1", 1, Transport)?,
+        exhausted("att-3", "result", 1, Transport)?,
         recovery_failure_card(&resources)?,
     ];
     let seqs = store.accept_batch(&events).await?;
@@ -3744,11 +3749,12 @@ fn model_recovery_connection(
     Ok(event)
 }
 
-fn legacy_exhausted_notice(
+fn recovery_notice(
     attempt: &str,
     suffix: &str,
     retry: u32,
     kind: pl_protocol::ProviderFailureKind,
+    phase: any_agent::model::ModelRecoveryPhase,
     resources: &FileResourceStore,
 ) -> Result<HistoryEvent> {
     let id = format!("model:{}:{attempt}:recovery:{suffix}", attempt.len());
@@ -3756,7 +3762,11 @@ fn legacy_exhausted_notice(
         &id,
         HistoryEventKind::TextCompleted,
         Some(ThreadTextChannel::Commentary),
-        "模型请求已用尽 5 次重试，本轮已停止。",
+        if phase == any_agent::model::ModelRecoveryPhase::Recovered {
+            "HTTP 已恢复"
+        } else {
+            "模型请求已用尽 5 次重试，本轮已停止。"
+        },
         "turn-1",
         resources,
     )?;
@@ -3767,7 +3777,7 @@ fn legacy_exhausted_notice(
         retry_count: retry,
         max_retries: 5,
         effective_wait_millis: None,
-        phase: any_agent::model::ModelRecoveryPhase::Exhausted,
+        phase,
         failure: None,
     });
     prepare_event(&mut event, resources, envelope)?;

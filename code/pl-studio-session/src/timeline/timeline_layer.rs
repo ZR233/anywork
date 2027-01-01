@@ -250,14 +250,19 @@ pub(super) async fn covers_model_recovery(
     }
     // Model recovery text has a canonical response identity even when the
     // original text row has no attempt_id column. Don't guess from its neighbors.
-    let Some((attempt, row)) = recovery_identity(entity, notice.retry_count) else {
+    let Some((attempt, row)) = recovery_identity(entity) else {
         return Ok(false);
     };
+    // A stage-local count that differs from the failure position may refer to an earlier
+    // reconnect. The existing reconnect lookup cannot prove coverage for this row.
+    if matches!(row, RecoveryRow::Retry(ordinal) if ordinal != notice.retry_count) {
+        return Ok(false);
+    }
     // An exhausted retry describes the original connection failure, while the
     // result describes the request's later stop, even if it shares the retry number.
     match (notice.phase, row) {
         (ModelRecoveryPhase::Recovered | ModelRecoveryPhase::Retrying, _)
-        | (ModelRecoveryPhase::Exhausted, RecoveryRow::Retry) => {}
+        | (ModelRecoveryPhase::Exhausted, RecoveryRow::Retry(_)) => {}
         _ => return Ok(false),
     }
     if record.attempt_id.as_deref().is_some_and(|id| id != attempt) {
