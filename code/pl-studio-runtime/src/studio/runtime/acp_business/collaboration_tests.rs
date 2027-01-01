@@ -2230,10 +2230,12 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
             WorkspaceEndpoint::Local, lease.path.clone(),
         )?).await?;
         runtime.workspaces.worktrees.record_durable(lease).await?;
-        std::fs::write(parent_path.join("delivery.txt"), "deliver parent commit\n")?;
-        git(&parent_path, &["add", "delivery.txt"])?;
-        git(&parent_path, &["commit", "-m", "delivery"])?;
-        let delivery = git(&parent_path, &["rev-parse", "HEAD"])?;
+        let root_head = git(root, &["rev-parse", "HEAD"])?;
+        git(&parent_path, &["switch", "-c", "unmerged-acp-parent"])?;
+        git(&parent_path, &["commit", "--allow-empty", "-m", "ACP parent-only commit"])?;
+        let parent_head = git(&parent_path, &["rev-parse", "HEAD"])?;
+        assert_ne!(parent_head, root_head);
+        assert!(git(&parent_path, &["status", "--porcelain"])?.is_empty());
 
         let close = |id| {
             root_host.close(
@@ -2241,11 +2243,15 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
                 pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
             )
         };
-        let error = close("refuse-entire-subtree").await.expect_err("parent HEAD is not delivered");
-        assert!(error.to_string().contains("child HEAD is not contained"), "{error:#}");
+        let untracked = child_path.join("untracked.txt");
+        std::fs::write(&untracked, "grandchild work to preserve\n")?;
+        let error = close("refuse-entire-subtree").await.expect_err("grandchild is dirty");
+        assert!(error.to_string().contains("uncommitted or untracked changes"), "{error:#}");
         assert!(runtime.store.agent_close(parent_id).await?.is_none());
         assert!(runtime.store.agent_close(child_id).await?.is_none());
         assert!(child_path.is_dir() && parent_path.is_dir());
+        assert_eq!(std::fs::read_to_string(&untracked)?, "grandchild work to preserve\n");
+        std::fs::remove_file(&untracked)?;
 
         // The resident ACP member can still accept work after batch refusal.
         let parent_target = crate::AcpSessionTarget {
@@ -2257,7 +2263,6 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
         let content = || vec![crate::acp_schema::ContentBlock::Text(
             crate::acp_schema::TextContent::new("continue work after close refusal"),
         )];
-        git(root, &["merge", "--ff-only", &delivery])?;
         std::fs::write(fixture.home.path().join("mode"), "prompt-hold")?;
         runtime.acp().prompt_session(parent_target.clone(), content()).await?;
         let error = close("refuse-active-member").await.expect_err("ACP run is still active");
@@ -2277,7 +2282,10 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
             arrived = entered => arrived?,
         }
         let intent = runtime.store.agent_close(child_id).await?.context("durable close intent")?;
-        assert!(intent.execution_closed && intent.git.context("exact remove grant")?.phase == pl_studio_storage::agent_close::RemovalPhase::CheckoutRequested);
+        let grant = intent.git.context("exact remove grant")?;
+        assert!(intent.execution_closed && grant.phase == pl_studio_storage::agent_close::RemovalPhase::CheckoutRequested);
+        let root_identity = runtime.store.workspace_identity(&intent.root_id).await?.context("frozen root workspace")?;
+        assert_eq!(grant.delivery, root_identity);
         std::fs::write(child_path.join("late-edit.txt"), "not authorized for deletion\n")?;
         release.send(()).expect("resume removal recheck");
         let interrupted = racing_close.await?;
@@ -2294,6 +2302,16 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
         assert!(retried.agents.iter().all(|agent| agent.execution_closed
             && matches!(agent.worktree_cleanup, pl_tool::collaboration::control::AgentWorktreeCleanup::Removed { .. })));
         assert!(!child_path.exists() && !parent_path.exists());
+        let registrations = git(root, &["worktree", "list", "--porcelain"])?;
+        for id in [child_id, parent_id] {
+            let record = runtime.store.agent_close(id).await?.context("completed close record")?;
+            let grant = record.git.context("completed Git grant")?;
+            assert_eq!(grant.phase, pl_studio_storage::agent_close::RemovalPhase::Complete);
+            assert_eq!(grant.delivery, root_identity);
+            assert!(!registrations.contains(id));
+        }
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, root_head);
+        assert_eq!(git(root, &["rev-parse", "refs/heads/unmerged-acp-parent"])?, parent_head);
         Ok(())
     })
     .catch_unwind()
@@ -2499,7 +2517,28 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
         assert!(next.result.is_ok());
         assert_eq!(run.sequence, next.run.sequence);
 
-        // Both content protections would fail, neither is an execution/ownership blocker.
+        // Path names alone exceed the 128 KiB full status limit, without deep paths.
+        let suffix = "x".repeat(96);
+        for index in 0..1500 {
+            std::fs::write(path.join(format!("bulk-{index:04}-{suffix}")), b"untracked\n")?;
+        }
+
+        // Force skips content enumeration, not the Git lock. A definite refusal
+        // must still let us re-prove the checkout without reading full status.
+        let checkout = path.to_str().context("fixture checkout path")?;
+        git(root, &["worktree", "lock", checkout])?;
+        let locked = force("force-while-git-locked").await??;
+        assert!(locked.error.as_ref().is_some_and(|error| error.message.contains("locked worktree")), "{locked:?}");
+        assert!(locked.agents[0].execution_closed);
+        assert!(dirty.is_file());
+        assert!(path.join(format!("bulk-1499-{suffix}")).is_file());
+        let blocked = runtime.store.agent_close(child_id).await?.context("close blocked by Git lock")?;
+        assert_eq!(
+            blocked.git.context("retryable locked Git grant")?.phase,
+            pl_studio_storage::agent_close::RemovalPhase::Preflight
+        );
+        git(root, &["worktree", "unlock", checkout])?;
+
         let closed = force("force-after-borrower-exited").await??;
         assert!(closed.error.is_none(), "{closed:?}");
         assert!(closed.agents[0].execution_closed);

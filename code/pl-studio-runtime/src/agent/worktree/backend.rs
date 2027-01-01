@@ -38,14 +38,6 @@ pub struct WorktreeStatus {
 }
 
 pub trait WorktreeBackend: fmt::Debug + Send + Sync {
-    /// Proves commit delivery without rewriting or deleting any reference.
-    fn is_ancestor<'a>(
-        &'a self,
-        repo_root: &'a Path,
-        ancestor: &'a str,
-        descendant: &'a str,
-    ) -> BoxFuture<'a, Result<bool, WorktreeError>>;
-
     fn resolve_repo_root<'a>(
         &'a self,
         path: &'a Path,
@@ -244,30 +236,6 @@ impl ExecutorWorktreeBackend {
 }
 
 impl WorktreeBackend for ExecutorWorktreeBackend {
-    fn is_ancestor<'a>(
-        &'a self,
-        repo_root: &'a Path,
-        ancestor: &'a str,
-        descendant: &'a str,
-    ) -> BoxFuture<'a, Result<bool, WorktreeError>> {
-        async move {
-            match self
-                .request(
-                    repo_root,
-                    Action::Contains {
-                        ancestor: ancestor.into(),
-                        descendant: descendant.into(),
-                    },
-                )
-                .await?
-            {
-                Response::Contains(value) => Ok(value),
-                _ => Err(WorktreeError::OutcomeUnknown),
-            }
-        }
-        .boxed()
-    }
-
     fn worktree_backlink<'a>(
         &'a self,
         path: &'a Path,

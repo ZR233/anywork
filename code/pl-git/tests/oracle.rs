@@ -50,6 +50,42 @@ fn native_git_can_repair_relative_links_and_read_embedded_registration() {
 }
 
 #[test]
+fn ordinary_removal_accepts_an_uninitialized_gitlink_like_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut repo = Checkout::init(root, Some("main")).unwrap();
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["config", "user.email", "test@example.org"]);
+    let base = repo.commit("base", true).unwrap();
+    fs::write(
+        root.join(".gitmodules"),
+        "[submodule \"lib\"]\n\tpath = deps/lib\n\turl = ./lib\n",
+    )
+    .unwrap();
+    git(root, &["add", ".gitmodules"]);
+    git(
+        root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{base},deps/lib"),
+        ],
+    );
+    git(root, &["commit", "-qm", "declare submodule"]);
+    let child = root.join("child");
+    repo.create_detached("child", &child, repo.head_id().unwrap().unwrap())
+        .unwrap();
+    assert!(git(&child, &["ls-files", "--stage", "deps/lib"]).starts_with("160000 "));
+    assert!(git(&child, &["status", "--porcelain"]).is_empty());
+    assert!(!child.join("deps/lib/.git").exists());
+
+    let registration = repo.removal_registration(&child, false, None);
+    git(root, &["worktree", "remove", child.to_str().unwrap()]);
+    assert_eq!(registration.unwrap(), "child");
+}
+
+#[test]
 fn abort_after_conflict_matches_native_index_files_and_state() {
     let run = |native: bool| {
         let dir = tempfile::tempdir().unwrap();

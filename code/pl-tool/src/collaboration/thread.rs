@@ -253,7 +253,7 @@ pub enum WorkspaceRelease {
     Cleanup,
 }
 
-/// Explicit final child close. Force only permits discarding dirty or unmerged child content;
+/// Explicit final child close. Force only permits discarding local worktree content;
 /// identity, locks, borrowers, process exit and durable storage acknowledgements remain required.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AgentCloseOptions {
@@ -331,7 +331,7 @@ struct Target {
 struct CloseInput {
     /// Child agent ID from the spawn receipt.
     target: String,
-    /// Allow worktree cleanup even when its changes are dirty or unmerged.
+    /// Allow discarding local changes and checked-out submodules. Requires explicit authorization.
     #[serde(default)]
     force: bool,
     /// Final evaluation for the target's latest terminal report.
@@ -412,7 +412,7 @@ impl AgentControlKind {
                 .expect("static interrupt result schema"),
             Self::Close => pl_agent_tool::ToolDefinition::json(
                 "close_agent",
-                const { pl_agent_tool::checked_tool_description("Close a child agent after its work is settled.\n\nClosing without evaluation is the default. Provide evaluation only when the target has a real evaluation capability and an accepted terminal report. The evaluation receipt is retained if later cleanup fails. Closing waits for execution and saved results, then removes owned worktrees. History and evaluation records remain available. Finish follow-up work before closing.") },
+                const { pl_agent_tool::checked_tool_description("Close a child agent and remove its owned worktree, even if its commits have not been merged.\n\nMerge or preserve the work first. Closing waits for execution and saved results but does not check commit ancestry. An unmerged detached commit may lose its last reference, and files hidden from Git status may be deleted. History and evaluation records remain available.\n\nClosing without evaluation is the default. Provide evaluation only when the target has a real evaluation capability and an accepted terminal report. The evaluation receipt is retained if later cleanup fails.") },
                 pl_agent_tool::typed::input_schema_for::<CloseInput>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentCloseOutcome>())

@@ -80,11 +80,13 @@ pub(super) fn directory(
     label: &str,
     root: &str,
 ) -> Progress<Vec<DirectoryIdentity>> {
-    let rows: Vec<AgentRow> = flow.read(label, "list_agents", json!({}))?;
+    identities(flow.read(label, "list_agents", json!({}))?, root)
+}
+
+pub(super) fn identities(rows: Vec<AgentRow>, root: &str) -> Progress<Vec<DirectoryIdentity>> {
     require(
-        rows.iter().filter(|row| row.parent_id.is_none()).count() == 1
-            && rows.iter().any(|row| row.id == root && row.live_root()),
-        "dirty admission directory belongs to a different caller root",
+        directory_root(&rows)? == root,
+        "admission directory belongs to a different caller root",
     )?;
     let mut identities: Vec<_> = rows
         .into_iter()

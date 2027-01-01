@@ -1017,11 +1017,6 @@ async fn embedded_git_workflow(executor: Executor) {
         expected_head: Some(id.clone()),
         expected_site: Some(site.clone()),
     };
-    std::fs::create_dir(pool.join("child/nested")).unwrap();
-    std::fs::create_dir(pool.join("child/nested/.git")).unwrap();
-    assert!(run(remove()).await.unwrap().is_err());
-    assert!(pool.join("child/file").exists());
-    std::fs::remove_dir_all(pool.join("child/nested")).unwrap();
     run(remove()).await.unwrap().unwrap();
     assert!(!pool.join("child").exists());
     assert!(
@@ -1061,7 +1056,7 @@ async fn linux_helper_process_runs_git_workflow_with_empty_path() {
 
 #[tokio::test]
 async fn forced_worktree_remove_cleans_nested_git_readonly_unborn_head_and_empty_pool_slot() {
-    use pl_remote_helper::git::{Action, Response};
+    use pl_remote_helper::git::{Action, Failure, Response};
     let executor = Executor::local().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
@@ -1147,31 +1142,39 @@ async fn forced_worktree_remove_cleans_nested_git_readonly_unborn_head_and_empty
     };
     assert_eq!(head, base);
 
-    // Safe (force: false) still rejects nested `.git`.
-    assert!(
+    let remove = |force| {
         run(Action::Remove {
             target: target.clone(),
-            force: false,
+            force,
             expected_head: Some(head.clone()),
             expected_site: Some(site_id.clone()),
         })
-        .await
-        .unwrap()
-        .is_err()
+    };
+    assert!(matches!(
+        remove(false).await.unwrap(),
+        Err(Failure::Invalid(reason)) if reason == "dirty worktree"
+    ));
+
+    let admin = pl_git::Checkout::open(&leaf).unwrap().admin().unwrap();
+    let lock = std::path::Path::new(&admin).join("locked");
+    std::fs::write(&lock, "keep this worktree\n").unwrap();
+    assert!(matches!(
+        remove(true).await.unwrap(),
+        Err(Failure::Invalid(reason)) if reason == "locked worktree"
+    ));
+    assert_eq!(
+        std::fs::read_to_string(leaf.join("tracked.txt")).unwrap(),
+        "dirty\n"
     );
-    assert!(leaf.exists());
+    assert!(matches!(
+        run(Action::List).await.unwrap().unwrap(),
+        Response::List(list) if list.len() == 1 && list[0].path == target && list[0].locked
+    ));
+    std::fs::remove_file(lock).unwrap();
 
     // Forced removal clears read-only permissions, removes nested `.git`, prunes registration,
     // and removes the empty `<pool>/<thread-slot>` parent directory without removing `<pool>`.
-    run(Action::Remove {
-        target: target.clone(),
-        force: true,
-        expected_head: Some(head),
-        expected_site: Some(site_id),
-    })
-    .await
-    .unwrap()
-    .unwrap();
+    remove(true).await.unwrap().unwrap();
     assert!(!leaf.exists());
     assert!(!slot.exists(), "empty pool slot should be pruned");
     assert!(pool.exists(), "pool root itself must remain");

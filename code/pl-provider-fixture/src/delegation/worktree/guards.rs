@@ -1,12 +1,8 @@
-//! Each protection uses a fresh owned worktree. Force retries never grant a
-//! second force, replace identity, unlock another owner, or delete a ref.
+//! Distinguish reversible admission rejections from a sealed close blocked by a Git lock.
 use super::*;
 
 #[derive(Clone, Copy)]
-enum Expected<'a> {
-    Dirty,
-    Unmerged,
-    Borrowed(&'a str),
+enum Expected {
     Locked,
     Removed,
 }
@@ -20,84 +16,111 @@ pub(super) fn run(flow: &Flow<'_>, root: &str, environment: &Environment) -> Pro
     let mut evidence = Evidence::default();
     evidence.checkpoint("parent", parent.clone());
     let (a, b) = routes(flow)?;
-    for (label, mode, expected) in [
-        ("guard-dirty", "dirty", Expected::Dirty),
-        ("guard-unmerged", "commit", Expected::Unmerged),
-    ] {
-        let spawn = flow.spawn(
-            label,
-            "worktree_executor",
-            Some(&a),
-            &marker(mode, &parent),
-            None,
-        )?;
-        let child = observe_child(flow, label, root, spawn)?;
-        isolated(&parent, &child.git)?;
-        if mode == "dirty" {
-            require(
-                child.git.head == parent.head && child.git.status == "?? fixture-child-dirty.txt\n",
-                "dirty child report lacks the intended untracked content",
-            )?;
-        } else {
-            require(
-                child.git.head != parent.head
-                    && child.git.status.is_empty()
-                    && child.git.commit_file.as_deref()
-                        == Some(b"synthetic unmerged child commit\n".as_slice())
-                    && child
-                        .git
-                        .files
-                        .get("fixture-child-commit.txt")
-                        .and_then(Option::as_deref)
-                        == Some("synthetic unmerged child commit\n"),
-                "unmerged child report lacks its independent clean commit",
-            )?;
-        }
-        let denied = close(
-            flow,
-            &format!("{label}-default"),
-            &parent,
-            &child,
-            false,
-            expected,
-        )?;
-        if mode == "dirty" {
-            require(
-                denied.git.targets.iter().any(|target| {
-                    target.path == child.git.path
-                        && target.dirty_file.as_deref() == Some("synthetic child dirty guard\n")
-                }),
-                "default close destroyed the child's dirty synthetic file",
-            )?;
-        }
-        evidence.partial_closed_sends.push(partial_close::verify(
-            flow,
-            environment,
-            root,
-            &format!("{label}-sealed-send"),
-            &child,
-            &denied,
-        )?);
-        evidence.closes.push(denied);
-        evidence.closes.push(close(
-            flow,
-            &format!("{label}-force"),
-            &parent,
-            &child,
-            true,
-            Expected::Removed,
-        )?);
-        evidence.children.push(child);
-    }
+    close_unmerged(flow, root, &parent, &a, &mut evidence)?;
+    close_dirty(flow, root, &parent, &a, &mut evidence)?;
+    let child = guard_child(flow, root, &parent, &a, "guard-borrowed", "read")?;
+    let reviewer = check_borrow(flow, root, &parent, &child, &b, &mut evidence)?;
+    close_after_unlock(flow, root, &parent, &child, environment, &mut evidence)?;
+    evidence.children.extend([child, reviewer]);
+    absent::run(flow, root, &parent, &a, &mut evidence)?;
+    Ok(evidence)
+}
+
+fn close_unmerged(
+    flow: &Flow<'_>,
+    root: &str,
+    parent: &Git,
+    route: &Route,
+    evidence: &mut Evidence,
+) -> Progress<()> {
+    let child = guard_child(flow, root, parent, route, "guard-unmerged", "commit")?;
+    require(
+        child.git.head != parent.head
+            && child.git.status.is_empty()
+            && child.git.commit_file.as_deref()
+                == Some(b"synthetic unmerged child commit\n".as_slice())
+            && child
+                .git
+                .files
+                .get("fixture-child-commit.txt")
+                .and_then(Option::as_deref)
+                == Some("synthetic unmerged child commit\n"),
+        "unmerged child report lacks its independent clean commit",
+    )?;
+    let closed = successful_close(flow, "guard-unmerged-default", &child, parent)?;
+    git::removed(parent, &child.git, &closed.git)?;
+    evidence.closes.push(closed);
+    evidence.children.push(child);
+    Ok(())
+}
+
+fn close_dirty(
+    flow: &Flow<'_>,
+    root: &str,
+    parent: &Git,
+    route: &Route,
+    evidence: &mut Evidence,
+) -> Progress<()> {
+    let child = guard_child(flow, root, parent, route, "guard-dirty", "dirty")?;
+    require(
+        child.git.head == parent.head
+            && child.git.status == "?? fixture-child-dirty.txt\n"
+            && child
+                .git
+                .files
+                .get("fixture-child-dirty.txt")
+                .and_then(Option::as_deref)
+                == Some("synthetic child dirty guard\n"),
+        "dirty child report lacks the intended untracked content",
+    )?;
+    evidence.admissions.push(rejected_close(
+        flow,
+        root,
+        "guard-dirty-default",
+        parent,
+        &child,
+        false,
+        "child has uncommitted or untracked changes",
+    )?);
+    evidence.closes.push(force_close(
+        flow,
+        "guard-dirty-force",
+        parent,
+        &child,
+        Expected::Removed,
+    )?);
+    evidence.children.push(child);
+    Ok(())
+}
+
+fn guard_child(
+    flow: &Flow<'_>,
+    root: &str,
+    parent: &Git,
+    route: &Route,
+    label: &str,
+    mode: &str,
+) -> Progress<Child> {
     let spawn = flow.spawn(
-        "guard-borrowed",
+        label,
         "worktree_executor",
-        Some(&a),
-        &marker("read", &parent),
+        Some(route),
+        &marker(mode, parent),
         None,
     )?;
-    let child = observe_child(flow, "guard-borrowed", root, spawn)?;
-    isolated(&parent, &child.git)?;
+    let child = observe_child(flow, label, root, spawn)?;
+    git::new_detached_child(parent, &child.git)?;
+    Ok(child)
+}
+
+fn check_borrow(
+    flow: &Flow<'_>,
+    root: &str,
+    parent: &Git,
+    child: &Child,
+    reviewer_route: &Route,
+    evidence: &mut Evidence,
+) -> Progress<Child> {
     require(
         child.git.head == parent.head && child.git.status.is_empty(),
         "borrowed guard did not start clean at parent HEAD",
@@ -111,12 +134,12 @@ pub(super) fn run(flow: &Flow<'_>, root: &str, environment: &Environment) -> Pro
     let reviewer = flow.spawn(
         "guard-borrower",
         "reviewer",
-        Some(&b),
-        &review::message(&parent),
+        Some(reviewer_route),
+        &review::message(parent),
         Some(&child.spawn.agent_id),
     )?;
     let reviewer = observe_child(flow, "guard-borrower", root, reviewer)?;
-    review::require_target(&reviewer, &child)?;
+    review::require_target(&reviewer, child)?;
     require(
         reviewer.git.path == child.git.path
             && reviewer.git.head == child.git.head
@@ -138,17 +161,32 @@ pub(super) fn run(flow: &Flow<'_>, root: &str, environment: &Environment) -> Pro
     evidence.checkpoint("active-borrow", after_review);
     // The reviewer is complete but intentionally Open, so its real borrowed
     // assignment remains owned by the product, not by the scripted provider.
-    evidence.closes.push(close(
+    evidence.admissions.push(rejected_close(
         flow,
+        root,
         "guard-borrow-force",
-        &parent,
-        &child,
+        parent,
+        child,
         true,
-        Expected::Borrowed(&reviewer.spawn.agent_id),
+        &format!(
+            "workspace is still used or resolving by agents: {}",
+            reviewer.spawn.agent_id
+        ),
     )?);
-    let review_close = successful_close(flow, "guard-release-reviewer", &reviewer, &parent)?;
-    git::retained(&parent, &child.git, &review_close.git)?;
+    let review_close = successful_close(flow, "guard-release-reviewer", &reviewer, parent)?;
+    git::retained(parent, &child.git, &review_close.git)?;
     evidence.closes.push(review_close);
+    Ok(reviewer)
+}
+
+fn close_after_unlock(
+    flow: &Flow<'_>,
+    root: &str,
+    parent: &Git,
+    child: &Child,
+    environment: &Environment,
+    evidence: &mut Evidence,
+) -> Progress<()> {
     let locked = git::capture(
         flow,
         "guard-lock-original",
@@ -163,14 +201,7 @@ pub(super) fn run(flow: &Flow<'_>, root: &str, environment: &Environment) -> Pro
         "synthetic original worktree lock was not registered",
     )?;
     evidence.checkpoint("locked", locked);
-    let denied = close(
-        flow,
-        "guard-locked-force",
-        &parent,
-        &child,
-        true,
-        Expected::Locked,
-    )?;
+    let denied = force_close(flow, "guard-locked-force", parent, child, Expected::Locked)?;
     require(
         denied.git.worktrees.iter().any(|tree| {
             tree.path == child.git.path
@@ -178,6 +209,15 @@ pub(super) fn run(flow: &Flow<'_>, root: &str, environment: &Environment) -> Pro
         }),
         "force bypassed or changed the Git lock",
     )?;
+    // Only a failure after admission seals execution. A lock blocks physical removal.
+    evidence.partial_closed_sends.push(partial_close::verify(
+        flow,
+        environment,
+        root,
+        "guard-locked-sealed-send",
+        child,
+        &denied,
+    )?);
     evidence.closes.push(denied);
     let unlocked = git::capture(
         flow,
@@ -185,7 +225,7 @@ pub(super) fn run(flow: &Flow<'_>, root: &str, environment: &Environment) -> Pro
         Action::Unlock,
         std::slice::from_ref(&child.git.path),
     )?;
-    git::retained(&parent, &child.git, &unlocked)?;
+    git::retained(parent, &child.git, &unlocked)?;
     require(
         unlocked
             .worktrees
@@ -194,30 +234,66 @@ pub(super) fn run(flow: &Flow<'_>, root: &str, environment: &Environment) -> Pro
         "synthetic lock was not released",
     )?;
     evidence.checkpoint("unlocked", unlocked);
-    evidence.closes.push(close(
+    evidence.closes.push(force_close(
         flow,
         "guard-final-force",
-        &parent,
-        &child,
-        true,
+        parent,
+        child,
         Expected::Removed,
     )?);
-    evidence.children.extend([child, reviewer]);
-    absent::run(flow, root, &parent, &a, &mut evidence)?;
-    Ok(evidence)
+    Ok(())
 }
 
-fn isolated(parent: &Git, child: &Git) -> Result<()> {
-    git::new_detached_child(parent, child)
-}
-
-fn close(
+fn rejected_close(
     flow: &Flow<'_>,
+    root: &str,
     label: &str,
     parent: &Git,
     child: &Child,
     force: bool,
-    expected: Expected<'_>,
+    reason: &str,
+) -> Progress<Admission> {
+    let target = &child.spawn.agent_id;
+    let paths = std::slice::from_ref(&child.git.path);
+    let before = git::capture(flow, &format!("{label}-before"), Action::Read, paths)?;
+    git::retained(parent, &child.git, &before)?;
+    let args = json!({"target":target, "force":force});
+    let directory_before = admission::directory(flow, &format!("{label}-directory-before"), root)?;
+    flow.rejected(label, "close_agent", args.clone(), reason)?;
+    let rejection = flow.raw(label, "close_agent", args)?;
+    let after = git::capture(flow, &format!("{label}-after"), Action::Read, paths)?;
+    git::retained(parent, &child.git, &after)?;
+    git::close_preserved(&before, &after, None)?;
+    let rows: Vec<AgentRow> = flow.read(
+        &format!("{label}-directory-after"),
+        "list_agents",
+        json!({}),
+    )?;
+    require(
+        rows.iter().any(|row| row.id == *target && row.idle_child()),
+        "rejected close sealed the child",
+    )?;
+    let directory_after = admission::identities(rows, root)?;
+    require(
+        directory_before == directory_after,
+        "rejected close changed membership",
+    )?;
+    Ok(Admission {
+        label: label.into(),
+        before,
+        after,
+        directory_before,
+        directory_after,
+        rejection,
+    })
+}
+
+fn force_close(
+    flow: &Flow<'_>,
+    label: &str,
+    parent: &Git,
+    child: &Child,
+    expected: Expected,
 ) -> Progress<Close> {
     let before = git::capture(
         flow,
@@ -226,29 +302,12 @@ fn close(
         std::slice::from_ref(&child.git.path),
     )?;
     git::retained(parent, &child.git, &before)?;
-    let arguments = json!({"target":child.spawn.agent_id,"force":force});
+    let arguments = json!({"target":child.spawn.agent_id,"force":true});
     let (tool_output, owner_error) = if matches!(expected, Expected::Removed) {
-        let _: Closed = flow.read(label, "close_agent", arguments.clone())?;
-        let call_id = format!("{}-{label}", flow.prefix);
-        let (index, output) = flow
-            .request
-            .tool_call_output(&call_id, "close_agent", &arguments)?
-            .context("successful guard close lost its original call/output")?;
-        let text = match output {
-            ToolCallOutput::Immediate(text) => text,
-            ToolCallOutput::Pending { task_id, .. } => {
-                let completion = flow
-                    .request
-                    .task_completion_after(index, &task_id, "close_agent")?
-                    .context("Flow did not resolve the guard close terminal report")?;
-                require(
-                    completion.status == TaskCompletionStatus::Succeeded,
-                    "guard removal did not finish successfully",
-                )?;
-                completion.projection
-            }
-        };
-        (text, None)
+        (
+            flow.successful_output(label, "close_agent", arguments)?,
+            None,
+        )
     } else {
         let owner_error = match flow.read::<Closed>(label, "close_agent", arguments.clone()) {
             Err(Stop::Call(call)) => return Err(Stop::Call(call)),
@@ -284,10 +343,10 @@ fn close(
                 !tool_output.contains("Framework recorded tool failure:")
                     && result.succeeded_for(&child.spawn.agent_id)
                     && matches!(&target.worktree_cleanup, WorktreeCleanup::Removed { path } if path == &child.git.path),
-                "authorized force retry did not remove its exact original binding",
+                "close did not remove its exact original binding",
             )?;
         }
-        reason => {
+        Expected::Locked => {
             let error = result
                 .error
                 .as_ref()
@@ -301,43 +360,11 @@ fn close(
             };
             require(
                 path.as_deref() == Some(child.git.path.as_str())
-                    && !error.code.is_empty()
-                    && !error.message.is_empty()
-                    && !cleanup_error.code.is_empty()
-                    && !cleanup_error.message.is_empty(),
-                "protected cleanup lost original path/error details",
-            )?;
-            let text = format!(
-                "{} {} {} {}",
-                error.code, error.message, cleanup_error.code, cleanup_error.message
-            )
-            .to_ascii_lowercase();
-            let intended = match reason {
-                Expected::Borrowed(reviewer_id) => {
-                    error.code == "agentCloseIncomplete"
-                        && cleanup_error.code == "agentCloseIncomplete"
-                        && error.message.contains(&cleanup_error.message)
-                        && cleanup_error
-                            .message
-                            .strip_prefix("workspace is still used or resolving by agents: ")
-                            .is_some_and(|blockers| {
-                                blockers.split(", ").any(|id| id == reviewer_id)
-                            })
-                }
-                Expected::Dirty => ["dirty", "uncommitted", "untracked"]
-                    .iter()
-                    .any(|hint| text.contains(hint)),
-                Expected::Unmerged => ["integrat", "ancestor", "commit", "unmerged"]
-                    .iter()
-                    .any(|hint| text.contains(hint)),
-                Expected::Locked => text.contains("lock"),
-                Expected::Removed => {
-                    return Err(anyhow::anyhow!("invalid failure expectation").into());
-                }
-            };
-            require(
-                intended,
-                "cleanup failed for a different reason than the intended protection",
+                    && error.code == "agentCloseIncomplete"
+                    && cleanup_error.code == "agentCloseIncomplete"
+                    && error.message.contains(&cleanup_error.message)
+                    && cleanup_error.message.contains("locked worktree"),
+                "cleanup failure did not identify the original locked worktree",
             )?;
         }
     }
@@ -356,7 +383,7 @@ fn close(
     }
     Ok(Close {
         label: label.into(),
-        force,
+        force: true,
         result,
         tool_output,
         owner_error,
