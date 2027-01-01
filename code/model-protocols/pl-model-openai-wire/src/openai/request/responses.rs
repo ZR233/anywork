@@ -32,6 +32,32 @@ type ResponsesTypedInputItem =
     wire::ResponsesItem<Vec<ResponsesContent>, ResponsesToolOutput, ResponsesTool, ToolCallCaller>;
 
 const DATA_UNAVAILABLE: &str = "tool_data_unavailable";
+const MAX_REPLAY_REASONING_ITEMS: usize = 64;
+const MAX_REPLAY_REASONING_BYTES: usize = 512 * 1024;
+
+/// Filters pathological encrypted-reasoning chains from one assistant response.
+/// Ordinary responses keep their complete replay; an oversized response keeps its
+/// visible message and tool calls while dropping opaque reasoning that cannot be
+/// replayed safely within bounded request frames.
+pub fn replay_output_items(output: &[Value]) -> impl Iterator<Item = &Value> {
+    let retain_reasoning = {
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        for item in output {
+            if item.get("type").and_then(Value::as_str) != Some("reasoning") {
+                continue;
+            }
+            count = count.saturating_add(1);
+            bytes = bytes.saturating_add(
+                serde_json::to_vec(item).map_or(usize::MAX, |encoded| encoded.len()),
+            );
+        }
+        count <= MAX_REPLAY_REASONING_ITEMS && bytes <= MAX_REPLAY_REASONING_BYTES
+    };
+    output.iter().filter(move |item| {
+        retain_reasoning || item.get("type").and_then(Value::as_str) != Some("reasoning")
+    })
+}
 
 fn hosted_result_schema<'a>(
     name: &str,
@@ -211,8 +237,8 @@ impl ResponsesRequestBody {
                 let span = replay_spans
                     .next()
                     .ok_or_else(|| protocol_error("replay span disappeared"))?;
-                for value in span.output.iter().cloned() {
-                    input.push(ResponsesInputItem::replay(value, chatgpt)?);
+                for value in replay_output_items(&span.output) {
+                    input.push(ResponsesInputItem::replay(value.clone(), chatgpt)?);
                 }
                 replay_end = span.start + span.semantic.len();
                 continue;
@@ -591,4 +617,44 @@ fn responses_content_for_message(
         }
     }
     Ok(response_content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reasoning(index: usize, bytes: usize) -> Value {
+        json!({
+            "type": "reasoning",
+            "id": format!("rs-{index}"),
+            "summary": [],
+            "encrypted_content": "x".repeat(bytes),
+        })
+    }
+
+    #[test]
+    fn replay_keeps_bounded_reasoning_and_drops_oversized_chains() {
+        let mut ordinary = vec![reasoning(0, 8)];
+        ordinary.push(json!({"type": "message", "role": "assistant", "content": []}));
+        assert_eq!(replay_output_items(&ordinary).count(), 2);
+
+        let mut excessive = (0..=MAX_REPLAY_REASONING_ITEMS)
+            .map(|index| reasoning(index, 8))
+            .collect::<Vec<_>>();
+        excessive.push(json!({"type": "custom_tool_call", "call_id": "call-1"}));
+        let kept = replay_output_items(&excessive).collect::<Vec<_>>();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["type"], "custom_tool_call");
+
+        let mut oversized = vec![
+            reasoning(0, MAX_REPLAY_REASONING_BYTES / 2),
+            reasoning(1, MAX_REPLAY_REASONING_BYTES / 2),
+            json!({"type": "message", "role": "assistant", "content": []}),
+        ];
+        oversized.push(reasoning(2, 1));
+        let kept = replay_output_items(&oversized).collect::<Vec<_>>();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["type"], "message");
+    }
 }

@@ -1276,3 +1276,40 @@ async fn siwc_multi_step_history_pairs_calls_with_results_and_replays_bound_encr
         }
     }
 }
+
+#[tokio::test]
+async fn siwc_oversized_reasoning_chain_keeps_visible_history_without_replaying_opaque_items() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    let isolation =
+        crate::runtime::binding_cache_namespace(runtime.account_id(), runtime.endpoint());
+    let mut request = multi_step_request(Some(isolation), "call-lookup");
+    let span = &mut request.replay_spans[0];
+    let call = span
+        .output
+        .iter()
+        .find(|item| item["type"] == "function_call")
+        .cloned()
+        .unwrap();
+    span.output = (0..=64)
+        .map(|index| {
+            serde_json::json!({
+                "type": "reasoning",
+                "id": format!("rs-{index}"),
+                "summary": [],
+                "encrypted_content": "opaque",
+            })
+        })
+        .collect();
+    span.output.push(call);
+    let body = captured_completion_body(&runtime, &listener, request).await;
+    let input = body["input"].as_array().unwrap();
+    assert!(input.iter().all(|item| item["type"] != "reasoning"));
+    assert_eq!(
+        input
+            .iter()
+            .filter(|item| item["type"] == "function_call")
+            .count(),
+        1
+    );
+}

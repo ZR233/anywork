@@ -781,11 +781,10 @@ impl WebSocketEventState {
             .map(|response_id| ResponsesContinuation {
                 request: std::mem::take(&mut self.full_request),
                 response_id,
-                items: response_items
-                    .into_iter()
+                items: pl_model_openai_wire::openai::replay_output_items(&response_items)
                     .map(|item| {
                         pl_model_openai_wire::openai::project_responses_history_item(
-                            item,
+                            item.clone(),
                             self.is_subscription,
                         )
                     })

@@ -565,7 +565,6 @@ fn rebuild_checkpoint_context(
     if prefix.is_empty() {
         return Err(checkpoint_recovery_required());
     }
-    records.extend(prefix.iter().copied().cloned());
 
     // Compaction keeps some originals (recent complete tool batches, user/agent messages).
     // Accept those only as an unchanged, ordered overlap, never as a second copy. If a
@@ -586,19 +585,21 @@ fn rebuild_checkpoint_context(
     let mut live = active.records.iter().filter(|record| {
         is_conversation_record(record) && !ThreadModel::is_native_checkpoint(record)
     });
-    for retained in overlap {
-        if live.next() != Some(retained) {
+    for retained in &overlap {
+        if live.next() != Some(*retained) {
             return Err(checkpoint_recovery_required());
         }
     }
-    records.extend(live.cloned());
-    records.extend(
+    let mut suffix: Vec<_> = live.cloned().collect();
+    suffix.extend(
         active
             .records
             .iter()
             .filter(|record| matches!(record.source, ContextSource::RuntimeFact { .. }))
             .cloned(),
     );
+    records = restore_prefix_records(records, &prefix, &suffix)?;
+    records.extend(suffix);
     let rebuilt = ContextSnapshot {
         revision: active.revision,
         records: records.into(),
@@ -607,6 +608,48 @@ fn rebuild_checkpoint_context(
         .validate_complete()
         .map_err(|_| checkpoint_recovery_required())?;
     Ok(rebuilt)
+}
+
+fn restore_prefix_records(
+    mut records: Vec<ContextRecord>,
+    prefix: &[&ContextRecord],
+    suffix: &[ContextRecord],
+) -> Result<Vec<ContextRecord>, ModelError> {
+    let mut used: std::collections::BTreeSet<String> = records
+        .iter()
+        .chain(suffix)
+        .map(|record| record.id.clone())
+        .collect();
+    let mut restored = 0usize;
+    for record in prefix {
+        let mut record = (*record).clone();
+        if !used.insert(record.id.clone()) {
+            // Compacted history can reuse a per-call receipt identity because the earlier
+            // record was no longer in the active snapshot. Keep the live identity and give
+            // the retained copy a fresh local identity when the record is not bound to its
+            // provider attempt or checkpoint identity.
+            if !matches!(
+                &record.source,
+                ContextSource::User
+                    | ContextSource::AgentMessage { .. }
+                    | ContextSource::ToolResult { .. }
+            ) {
+                return Err(checkpoint_recovery_required());
+            }
+            loop {
+                restored = restored
+                    .checked_add(1)
+                    .ok_or_else(checkpoint_recovery_required)?;
+                let candidate = format!("{}:restored:{restored}", record.id);
+                if used.insert(candidate.clone()) {
+                    record.id = candidate;
+                    break;
+                }
+            }
+        }
+        records.push(record);
+    }
+    Ok(records)
 }
 
 fn checkpoint_record(record: &ContextRecord) -> Result<Option<NativeCheckpoint>, ModelError> {
@@ -800,5 +843,82 @@ mod tests {
             assert!(rebuild_checkpoint_context(&active, &unrelated, &after).is_err());
             assert_eq!(active.records[0], checkpoint);
         }
+    }
+
+    #[test]
+    fn retained_history_rekeys_reused_receipt_ids_and_keeps_live_identity() {
+        let message = |id: &str, text: &str| turn_input(id, text);
+        let checkpoint = ContextRecord {
+            id: "compaction:current".into(),
+            source: ContextSource::Runtime {
+                source_id: "model.compaction".into(),
+            },
+            content: vec![ContextContent::Opaque {
+                payload: OpaquePayload::new(FORMAT, 1, r#"{"encrypted_content":"current"}"#)
+                    .unwrap(),
+            }],
+            ..turn_input("unused", "")
+        };
+        let assistant = |id: &str, call_id: &str| ContextRecord {
+            id: id.into(),
+            turn_id: None,
+            source: ContextSource::Assistant,
+            content: Vec::new(),
+            tool_calls: vec![pl_model_types::model::ModelToolCall {
+                call_id: call_id.into(),
+                tool_id: "run_code".into(),
+                arguments: OpaquePayload::text("{}"),
+                presentation_contract: None,
+                rejection: None,
+            }],
+            tool_data: Default::default(),
+        };
+        let result = |id: &str, call_id: &str, text: &str| ContextRecord {
+            id: id.into(),
+            turn_id: None,
+            source: ContextSource::ToolResult {
+                call_id: call_id.into(),
+                tool_id: "run_code".into(),
+            },
+            content: vec![ContextContent::Text { text: text.into() }],
+            tool_calls: Vec::new(),
+            tool_data: Default::default(),
+        };
+        let before = ContextSnapshot {
+            revision: 10,
+            records: vec![
+                message("old-user", "Old request"),
+                assistant("old-assistant", "old-call"),
+                result("task-receipt:0", "old-call", "old receipt"),
+                message("retained", "Retained request"),
+            ]
+            .into(),
+        };
+        let after = ContextSnapshot {
+            revision: 11,
+            records: vec![checkpoint.clone(), message("retained", "Retained request")].into(),
+        };
+        let active = ContextSnapshot {
+            revision: 12,
+            records: vec![
+                checkpoint,
+                message("retained", "Retained request"),
+                assistant("live-assistant", "live-call"),
+                result("task-receipt:0", "live-call", "live receipt"),
+                message("new-user", "New request"),
+            ]
+            .into(),
+        };
+        let rebuilt = rebuild_checkpoint_context(&active, &before, &after).unwrap();
+        rebuilt.validate_complete().unwrap();
+        let live = rebuilt.records.get_by_id("task-receipt:0").unwrap();
+        assert_eq!(live, &result("task-receipt:0", "live-call", "live receipt"));
+        let old = rebuilt
+            .records
+            .iter()
+            .find(|record| record.content == result("unused", "unused", "old receipt").content)
+            .unwrap();
+        assert_eq!(old.id, "task-receipt:0:restored:1");
+        assert!(active.records.get_by_id("task-receipt:0").is_some());
     }
 }
