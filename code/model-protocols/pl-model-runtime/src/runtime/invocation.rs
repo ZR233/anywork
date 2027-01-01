@@ -225,6 +225,8 @@ enum DispatchStage {
 // The opening future can be dropped by cancellation. Keep the last actual transport boundary
 // outside that future so cancellation and opening errors retain the same evidence.
 pub(super) struct AttemptDispatch {
+    pub(super) oversized: Vec<super::responses_websocket::ReplayIdentity>,
+    pub(super) reasoning_included: AtomicBool,
     http: OnceLock<http_failure::HttpAttempt>,
     pub(super) submission: Arc<AttemptSubmission>,
     // The decoder can prove a pure first-frame refusal; recovery still checks
@@ -247,6 +249,8 @@ impl AttemptDispatch {
         subscription: bool,
     ) -> Self {
         Self {
+            oversized: Vec::new(),
+            reasoning_included: AtomicBool::new(false),
             http: OnceLock::new(),
             subscription_rejection: subscription.then(|| Arc::new(AtomicBool::new(false))),
             submission: Arc::new(AttemptSubmission {

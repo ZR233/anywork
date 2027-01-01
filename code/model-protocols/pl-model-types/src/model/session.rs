@@ -2652,6 +2652,9 @@ impl fmt::Debug for DynModelSession {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUsageOrigin {
+    /// Exact successful assistant record. Later tool deliveries were not part of this response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_record_id: Option<String>,
     pub binding: crate::model::ModelUsageBinding,
     pub input_revision: u64,
     pub context_revision: u64,

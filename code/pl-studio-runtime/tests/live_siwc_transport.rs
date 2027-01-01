@@ -186,7 +186,7 @@ async fn explicit_http_keeps_the_full_history() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "injects one pre-connect failure; all generations use the selected ChatGPT subscription"]
-async fn pre_connect_failure_sticks_to_http_only_for_this_session() -> Result<()> {
+async fn pre_connect_failure_uses_http_during_session_cooldown() -> Result<()> {
     let mut live = Live::start(ConnectionMode::WebSocket, 4).await?;
     // The first check admits preparation; the next guards the WS dial. Nothing has
     // been sent. Inject only there, leaving the real HTTPS fallback untouched.
@@ -217,6 +217,29 @@ async fn pre_connect_failure_sticks_to_http_only_for_this_session() -> Result<()
         .input
         .push(user("Repeat the marker, nothing else.").into());
     live.answer(&mut request, "full", "FIG67").await?;
+    live.close().await
+}
+
+#[tokio::test]
+#[ignore = "uses the selected ChatGPT subscription for a turn and native compaction"]
+async fn native_compaction_uses_only_the_incremental_trigger() -> Result<()> {
+    let live = Live::start(ConnectionMode::WebSocket, 2).await?;
+    let mut request = prompt("Remember the synthetic project title Lilac. Reply only OK.");
+    live.answer(&mut request, "full", "OK").await?;
+    let checkpoint = live
+        .runtime
+        .compaction()
+        .context("expected native compaction")?
+        .checkpoint(request, live.context())
+        .await
+        .map_err(|failure| {
+            anyhow::anyhow!(
+                "native checkpoint failed after {} submissions",
+                failure.settlements.len()
+            )
+        })?;
+    live.frames.check("incremental")?;
+    ensure!(checkpoint.item.is_compaction(), "missing native checkpoint");
     live.close().await
 }
 

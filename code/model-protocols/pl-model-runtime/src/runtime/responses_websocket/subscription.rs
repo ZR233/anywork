@@ -1,21 +1,17 @@
+use codex_socket::tungstenite::handshake::client::generate_key;
+use hyper_rustls::HttpsConnectorBuilder;
+use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::client::proxy::matcher::Matcher;
+use hyper_util::rt::TokioIo;
 use pl_model_wire::protocol::chatgpt::{RESOURCE, validate_websocket_request};
-use pl_model_wire::provider_error::{
-    ErrorObservedAt, ErrorPolicyBinding, ObservedRetry, ProviderErrorContext, request_id,
-    transport_failure,
-};
-use pl_model_wire::transport::{RequestDiagnostics, read_response_error, response_failure};
-use pl_protocol::{ProviderFailureStage, ProviderRecovery, PureError, Result};
-use reqwest::header::{
-    CONNECTION, HOST, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_EXTENSIONS, SEC_WEBSOCKET_KEY,
-    SEC_WEBSOCKET_PROTOCOL, SEC_WEBSOCKET_VERSION, UPGRADE,
-};
-use reqwest::{Client, Request, StatusCode, Version};
-use tokio::time::{Instant, timeout_at};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
-use tokio_tungstenite::tungstenite::protocol::Role;
+use pl_model_wire::provider_error::{ErrorPolicyBinding, transport_failure};
+use pl_model_wire::transport::RequestDiagnostics;
+use pl_protocol::{ProviderFailureStage, PureError, Result};
+use reqwest::header::{CONNECTION, HOST, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
+use reqwest::{Client, Request, Version};
+use tower_service::Service;
 
-use super::error::{classify_upgrade_rejection, handshake_timeout_error, protocol_failure};
+use super::error::{handshake_error, handshake_timeout_error};
 use crate::protocol::ProtocolEndpoint;
 use crate::runtime::session::ResponsesWebSocketConnection;
 use crate::runtime::transport_policy::RESPONSES_WEBSOCKET_CONNECT_TIMEOUT;
@@ -41,155 +37,78 @@ pub(super) fn handshake_request(
     Ok(request)
 }
 
+/// Route using the HTTPS destination before the WebSocket upgrade. The
+/// subscription headers are only sent over the inner, verified connection.
 pub(super) async fn connect(
-    client: &Client,
+    proxy: &Matcher,
     request: Request,
     error_policy: ErrorPolicyBinding<'_>,
     diagnostics: &RequestDiagnostics,
 ) -> Result<ResponsesWebSocketConnection> {
-    let accept = derive_accept_key(request.headers()[SEC_WEBSOCKET_KEY].as_bytes());
-    let deadline = Instant::now() + RESPONSES_WEBSOCKET_CONNECT_TIMEOUT;
-    let response = timeout_at(deadline, client.execute(request))
-        .await
-        .map_err(handshake_timeout_error)?
-        .map_err(upgrade_error)?;
-    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-        return Err(rejected_upgrade(response, error_policy, diagnostics, deadline).await);
-    }
-
-    if !valid_upgrade(&response, &accept) {
-        // Do not proceed on an invalid upgrade; a fresh HTTPS inference
-        // request through the same proxy policy is safe (no frame was sent).
-        let mut failure = protocol_failure(
-            ProviderFailureStage::Handshake,
-            "invalid ChatGPT Responses WebSocket upgrade",
-        );
-        failure.context.recovery = ProviderRecovery::HttpFallback;
-        failure.http_status = Some(response.status().as_u16());
-        failure.context.request_id =
-            request_id(response.headers()).and_then(|value| diagnostics.safe_identifier(value));
-        return Err(failure.into());
-    }
-    let upgraded = timeout_at(deadline, response.upgrade())
-        .await
-        .map_err(handshake_timeout_error)?
-        .map_err(upgrade_error)?;
-    let socket = WebSocketStream::from_raw_socket(upgraded, Role::Client, None).await;
-    Ok(ResponsesWebSocketConnection::new(socket))
-}
-
-async fn rejected_upgrade(
-    response: reqwest::Response,
-    error_policy: ErrorPolicyBinding<'_>,
-    diagnostics: &RequestDiagnostics,
-    deadline: Instant,
-) -> PureError {
-    let observed_at = ErrorObservedAt::now();
-    let status = response.status();
-    let server_request_id = request_id(response.headers()).map(str::to_owned);
-    let retry = ObservedRetry::from_headers(response.headers(), observed_at);
-    let result = timeout_at(
-        deadline,
-        read_response_error(
-            response,
-            Some(error_policy),
-            ProviderFailureStage::Handshake,
-            Some(diagnostics),
-            observed_at,
-        ),
-    )
-    .await;
-    let mut failure = match result {
-        Ok(result) => classify_upgrade_rejection(result.failure, retry),
-        Err(source) => {
-            // A stalled denial must not become a connection error eligible
-            // for downgrade. Retain the received status and safe headers.
-            let redact = |text: &str| diagnostics.redact_text(text);
-            let context = ProviderErrorContext {
-                stage: ProviderFailureStage::Handshake,
-                request_id: server_request_id.as_deref(),
-                http_status: Some(status.as_u16()),
-                observed_at,
-                header_retry: retry,
-                redact: &redact,
-            };
-            return response_failure(Some(error_policy), &[], &context)
-                .with_source(source)
-                .into();
-        }
-    };
-    if status.is_success() && failure.kind == pl_protocol::ProviderFailureKind::Protocol {
-        failure.message =
-            format!("ChatGPT Responses WebSocket upgrade was not accepted (HTTP {status})");
-        failure.context.recovery = ProviderRecovery::HttpFallback;
-    }
-    failure.into()
-}
-
-fn valid_upgrade(response: &reqwest::Response, accept: &str) -> bool {
-    let headers = response.headers();
-    let unique = |name| {
-        let mut values = headers.get_all(name).iter();
-        let value = values.next()?.to_str().ok()?;
-        values.next().is_none().then_some(value)
-    };
-    response.version() == Version::HTTP_11
-        && headers.get_all(CONNECTION).iter().any(|value| {
-            value.to_str().is_ok_and(|value| {
-                value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-            })
-        })
-        && unique(UPGRADE).is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-        && unique(SEC_WEBSOCKET_ACCEPT) == Some(accept)
-        && !headers.contains_key(SEC_WEBSOCKET_PROTOCOL)
-        && !headers.contains_key(SEC_WEBSOCKET_EXTENSIONS)
-}
-
-fn upgrade_error(source: reqwest::Error) -> PureError {
-    let failure = if source.is_builder() || source.is_redirect() {
-        protocol_failure(
-            ProviderFailureStage::Handshake,
-            "invalid ChatGPT Responses WebSocket handshake request",
-        )
-    } else {
-        transport_failure(
-            ProviderFailureStage::Handshake,
-            "ChatGPT Responses WebSocket handshake failed",
-        )
-    };
-    failure.with_source(source.without_url()).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio_tungstenite::tungstenite::http::Response;
-
-    #[test]
-    fn upgrade_requires_one_matching_accept_and_no_unsolicited_negotiation() {
-        let key = generate_key();
-        let accept = derive_accept_key(key.as_bytes());
-        let handshake = || {
-            Response::builder()
-                .status(StatusCode::SWITCHING_PROTOCOLS)
-                .version(Version::HTTP_11)
-                .header(CONNECTION, "keep-alive, UpGrAdE")
-                .header(UPGRADE, "WebSocket")
-                .header(SEC_WEBSOCKET_ACCEPT, &accept)
+    use tracing::instrument::WithSubscriber;
+    let open = async {
+        let uri: responses_frames::http::Uri = request
+            .url()
+            .as_str()
+            .parse()
+            .map_err(|_| PureError::ConfigError("invalid subscription URI".into()))?;
+        let connector = || {
+            HttpsConnectorBuilder::new()
+                .with_provider_and_platform_verifier(rustls::crypto::aws_lc_rs::default_provider())
+                .map(|builder| builder.https_or_http().enable_http1())
+                .map_err(|_| {
+                    PureError::ConfigError("cannot load platform certificate verifier".into())
+                })
         };
-        assert!(valid_upgrade(
-            &handshake().body("").unwrap().into(),
-            &accept
-        ));
-        for (header, value) in [
-            (SEC_WEBSOCKET_EXTENSIONS, "permessage-deflate"),
-            (SEC_WEBSOCKET_PROTOCOL, "responses"),
-            (SEC_WEBSOCKET_ACCEPT, accept.as_str()),
-        ] {
-            let response = handshake().header(header, value).body("").unwrap().into();
-            assert!(!valid_upgrade(&response, &accept));
-        }
-    }
+        let mut handshake = responses_frames::handshake::client::Request::new(());
+        *handshake.uri_mut() = "wss://api.openai.com/v1/responses"
+            .parse()
+            .expect("fixed subscription URI");
+        *handshake.headers_mut() = request.headers().clone();
+        let config = Some(super::dialer::websocket_config());
+        let result = match proxy.intercept(&uri) {
+            Some(route) => {
+                let mut tunnel = Tunnel::new(route.uri().clone(), connector()?.build());
+                if let Some(auth) = route.basic_auth() {
+                    tunnel = tunnel.with_auth(auth.clone());
+                }
+                let stream = connector()?
+                    .wrap_connector(tunnel)
+                    .call(uri)
+                    .await
+                    .map_err(|_| {
+                        transport_failure(
+                            ProviderFailureStage::Handshake,
+                            "WebSocket proxy connection failed",
+                        )
+                    })?;
+                codex_socket::client_async_with_config(handshake, TokioIo::new(stream), config)
+                    .await
+                    .map(|(stream, response)| {
+                        ResponsesWebSocketConnection::new(stream).with_headers(response.headers())
+                    })
+            }
+            None => {
+                let stream = connector()?.build().call(uri).await.map_err(|_| {
+                    transport_failure(
+                        ProviderFailureStage::Handshake,
+                        "WebSocket connection failed",
+                    )
+                })?;
+                codex_socket::client_async_with_config(handshake, TokioIo::new(stream), config)
+                    .await
+                    .map(|(stream, response)| {
+                        ResponsesWebSocketConnection::new(stream).with_headers(response.headers())
+                    })
+            }
+        };
+        result.map_err(|error| handshake_error(error, error_policy, diagnostics))
+    };
+    // The underlying library can trace the serialized handshake.
+    tokio::time::timeout(
+        RESPONSES_WEBSOCKET_CONNECT_TIMEOUT,
+        Box::pin(open.with_subscriber(tracing::Dispatch::none())),
+    )
+    .await
+    .map_err(handshake_timeout_error)?
 }

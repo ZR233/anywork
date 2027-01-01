@@ -40,23 +40,36 @@ const MAX_REPLAY_REASONING_BYTES: usize = 512 * 1024;
 /// visible message and tool calls while dropping opaque reasoning that cannot be
 /// replayed safely within bounded request frames.
 pub fn replay_output_items(output: &[Value]) -> impl Iterator<Item = &Value> {
-    let retain_reasoning = {
-        let mut count = 0usize;
-        let mut bytes = 0usize;
-        for item in output {
-            if item.get("type").and_then(Value::as_str) != Some("reasoning") {
-                continue;
-            }
-            count = count.saturating_add(1);
-            bytes = bytes.saturating_add(
-                serde_json::to_vec(item).map_or(usize::MAX, |encoded| encoded.len()),
-            );
+    let omit = oversized_reasoning(output);
+    output
+        .iter()
+        .filter(move |item| !omit || !encrypted_reasoning(item))
+}
+
+/// A replay guard, independent of the model context window. Plain reasoning
+/// (including provider-specific text) never consumes the encrypted replay budget.
+pub fn oversized_reasoning(output: &[Value]) -> bool {
+    let mut bytes = 0usize;
+    for (index, item) in output
+        .iter()
+        .filter(|item| encrypted_reasoning(item))
+        .enumerate()
+    {
+        bytes = bytes
+            .saturating_add(codex_utils_string::serialized_json_bytes(item).unwrap_or(usize::MAX));
+        if index >= MAX_REPLAY_REASONING_ITEMS || bytes > MAX_REPLAY_REASONING_BYTES {
+            return true;
         }
-        count <= MAX_REPLAY_REASONING_ITEMS && bytes <= MAX_REPLAY_REASONING_BYTES
-    };
-    output.iter().filter(move |item| {
-        retain_reasoning || item.get("type").and_then(Value::as_str) != Some("reasoning")
-    })
+    }
+    false
+}
+
+fn encrypted_reasoning(item: &Value) -> bool {
+    item.get("type").and_then(Value::as_str) == Some("reasoning")
+        && item
+            .get("encrypted_content")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty())
 }
 
 fn hosted_result_schema<'a>(
@@ -660,6 +673,16 @@ mod tests {
         ordinary.push(json!({"type": "message", "role": "assistant", "content": []}));
         assert_eq!(replay_output_items(&ordinary).count(), 2);
 
+        let exact = reasoning(
+            0,
+            MAX_REPLAY_REASONING_BYTES - reasoning(0, 0).to_string().len(),
+        );
+        assert!(!oversized_reasoning(&[exact]));
+        assert!(!oversized_reasoning(&vec![reasoning(0, 1); 64]));
+        assert!(!oversized_reasoning(&vec![
+            json!({"type":"reasoning","content":"plain"});
+            674
+        ]));
         let mut excessive = (0..=MAX_REPLAY_REASONING_ITEMS)
             .map(|index| reasoning(index, 8))
             .collect::<Vec<_>>();

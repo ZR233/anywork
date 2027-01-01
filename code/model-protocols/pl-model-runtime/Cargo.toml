@@ -8,6 +8,7 @@ license.workspace = true
 live-examples = ["dep:clap", "tokio/signal"]
 
 [dependencies]
+codex-utils-string = { workspace = true }
 clap = { workspace = true, optional = true }
 pl-model-wire = { workspace = true }
 pl-model-openai-wire = { workspace = true }
@@ -25,11 +26,18 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-tokio-tungstenite = { workspace = true }
+codex-socket = { workspace = true }
+bytes = { workspace = true }
+hyper-util = { workspace = true, features = ["client-proxy", "client-proxy-system", "client-legacy", "http1"] }
+rustls.workspace = true
+hyper-rustls = { workspace = true }
+tower-service = { workspace = true }
+responses-frames = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
 
 [dev-dependencies]
+codex-utils-json-equality = { workspace = true }
 pl-model-openai = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 pl-model-auth = { workspace = true }

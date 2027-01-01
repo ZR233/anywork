@@ -5164,7 +5164,7 @@
   "accountResponseIdleTimeout": "Response idle timeout (seconds)",
   "accountResponseIdleTimeoutUnit": "s",
   "accountResponseIdleTimeoutRange": "Enter a whole number from 15 to 3600 seconds.",
-  "accountResponseIdleTimeoutHelper": "Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.",
+  "accountResponseIdleTimeoutHelper": "HTTP waits 120s for initial progress. WebSocket and subsequent updates allow 300s. A custom value applies to both.",
   "acpModelPriceInput": "In",
   "acpModelPriceOutput": "Out",
   "acpModelPricePlanner": "Planner",

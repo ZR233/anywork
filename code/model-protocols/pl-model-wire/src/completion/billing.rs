@@ -24,6 +24,9 @@ pub struct InferenceTokenUsage {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InferenceOrchestrationMetrics {
+    /// The server already charged the historical reasoning in this usage baseline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning_included: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_schema_estimated_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

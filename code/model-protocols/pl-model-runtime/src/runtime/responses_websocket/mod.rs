@@ -10,15 +10,15 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+use codex_socket::tungstenite::Message;
+use codex_socket::tungstenite::client::IntoClientRequest;
+use codex_socket::tungstenite::http::header::AUTHORIZATION;
+use codex_socket::tungstenite::http::{HeaderName, HeaderValue};
 use futures::StreamExt;
 use pl_protocol::{PureError, Result};
 use serde_json::{Map, Value};
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
-use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 
 use crate::completion::{AssistantReplay, CompletionTraceContext};
 use crate::protocol::{RESPONSES_WEBSOCKET_DIALECT, WireApi};
@@ -54,7 +54,8 @@ enum ResponsesStreamState {
 
 pub(super) struct StreamResponsesInput<'a> {
     pub api_base: String,
-    pub upgrade_client: Option<&'a reqwest::Client>,
+    pub upgrade_client: &'a reqwest::Client,
+    pub proxy: Option<&'a hyper_util::client::proxy::matcher::Matcher>,
     #[cfg(test)]
     pub fixture_origin: Option<&'a reqwest::Url>,
     pub token: Option<String>,
@@ -138,9 +139,11 @@ pub(super) async fn stream_responses(
     // Own invalidation before the first await that can publish/send a request.
     let mut state = WebSocketEventState {
         guard: model_session.lock_responses_websocket().await,
+        received_text: false,
         state: ResponsesStreamState::Open,
         used_continuation: false,
         full_request: body,
+        oversized: dispatch.oversized.clone(),
         model_session: model_session.clone(),
         replay: ReplayCollector::default(),
         diagnostics: diagnostics.clone(),
@@ -181,18 +184,25 @@ pub(super) async fn stream_responses(
         });
     }
 
-    let body = &state.full_request;
-    let (mut wire_body, used_continuation, fallback_reason) =
-        match incremental_request(&state.guard, body) {
-            Ok(incremental) => (incremental, true, None),
-            Err(reason) => (body.clone(), false, Some(reason)),
+    dispatch.reasoning_included.store(
+        active_connection(&mut state.guard)?
+            .socket
+            .reasoning_included,
+        Ordering::Relaxed,
+    );
+    let (mut suffix, fallback_reason) =
+        match incremental_request(&state.guard, &state.full_request, &mut state.oversized) {
+            Ok(incremental) => (Some(incremental), None),
+            Err(reason) => (None, Some(reason)),
         };
+    let used_continuation = suffix.is_some();
+    // The full body is already owned by the pending continuation. Serialize
+    // it in place rather than duplicating an entire history on reconnect.
+    let wire_body = suffix.as_mut().unwrap_or(&mut state.full_request);
     if used_continuation && !is_subscription {
         model_session.record_continuation_attempt();
     }
     state.used_continuation = used_continuation;
-    let input = body.get("input");
-    let input_items = input.and_then(Value::as_array).map_or(0, Vec::len);
     let wire_input_items = wire_body
         .get("input")
         .and_then(Value::as_array)
@@ -210,32 +220,42 @@ pub(super) async fn stream_responses(
     } else {
         "full"
     };
-    let sent_model = sent_model_from_wire_body(&wire_body)?;
+    let sent_model = sent_model_from_wire_body(wire_body)?;
     if sent_model != expected_sent_model {
         return Err(PureError::LlmError(format!(
             "Responses WebSocket request protocol error: final wire model changed from {expected_sent_model:?} to {sent_model:?}"
         )));
     }
-    let request_text = response_create_text(&mut wire_body)?;
-    super::wire_capture::capture_responses_websocket(request_mode, &wire_body, trace.as_ref())
+    let request_text = response_create_text(wire_body)?;
+    if active_connection(&mut state.guard)?
+        .socket
+        .max_message_bytes
+        .is_some_and(|limit| request_text.len() > limit)
+    {
+        return Err(message_too_large());
+    }
+    super::wire_capture::capture_responses_websocket(request_mode, wire_body, trace.as_ref())
         .await?;
+    let input = state.full_request.get("input");
+    let input_items = input.and_then(Value::as_array).map_or(0, Vec::len);
     tracing::debug!(
         request_mode,
         fallback_reason = fallback_reason.map_or("none", IncrementalRequestFallbackReason::as_str),
         input_items,
         wire_input_items,
         context_bytes = input
-            .and_then(|input| serde_json::to_vec(input).ok())
-            .map_or(0, |input| input.len()),
+            .and_then(|input| codex_utils_string::serialized_json_bytes(input).ok())
+            .unwrap_or(0),
         request_bytes = request_text.len(),
         previous_prefix_items,
         first_differing_index,
         "Responses WebSocket request prepared"
     );
-    let progress = crate::stream::progress::ProgressTimeout::start(response_idle_timeout);
+    let idle = response_idle_timeout.unwrap_or(RESPONSES_WEBSOCKET_SEND_TIMEOUT);
     if let Err(error) = send_request(
         &mut state.guard,
-        &request_text,
+        request_text,
+        idle,
         cancellation,
         dispatch,
         admission,
@@ -251,6 +271,7 @@ pub(super) async fn stream_responses(
         }
         return Err(error);
     }
+    let progress = crate::stream::progress::ProgressTimeout::start(Some(idle));
     if used_continuation && is_subscription {
         model_session.record_continuation_attempt();
     }
@@ -320,16 +341,16 @@ pub(super) async fn stream_responses(
 
 fn handshake_request<'a>(input: &StreamResponsesInput<'a>) -> Result<HandshakeRequest<'a>> {
     if input.endpoint.chatgpt_subscription().is_some() {
-        let client = input.upgrade_client.ok_or_else(|| {
+        let proxy = input.proxy.ok_or_else(|| {
             PureError::ConfigError("missing ChatGPT WebSocket upgrade client".into())
         })?;
         let request = subscription::handshake_request(
-            client,
+            input.upgrade_client,
             input.endpoint,
             input.token.as_deref(),
             input.model_headers,
         )?;
-        Ok(HandshakeRequest::Subscription(client, request))
+        Ok(HandshakeRequest::Subscription(proxy, request))
     } else {
         let (url, request) = standard_handshake_request(
             &input.api_base,
@@ -348,7 +369,7 @@ fn standard_handshake_request(
     model_headers: &HashMap<String, String>,
 ) -> Result<(
     reqwest::Url,
-    tokio_tungstenite::tungstenite::handshake::client::Request,
+    codex_socket::tungstenite::handshake::client::Request,
 )> {
     let url = responses_websocket_url(api_base)?;
     let mut request = url
@@ -396,7 +417,7 @@ fn responses_websocket_url(api_base: &str) -> Result<reqwest::Url> {
 }
 
 fn insert_headers(
-    target: &mut tokio_tungstenite::tungstenite::http::HeaderMap,
+    target: &mut codex_socket::tungstenite::http::HeaderMap,
     headers: &HashMap<String, String>,
 ) -> Result<()> {
     for (name, value) in headers {
@@ -413,9 +434,12 @@ fn insert_headers(
 enum HandshakeRequest<'a> {
     Standard(
         reqwest::Url,
-        tokio_tungstenite::tungstenite::handshake::client::Request,
+        codex_socket::tungstenite::handshake::client::Request,
     ),
-    Subscription(&'a reqwest::Client, reqwest::Request),
+    Subscription(
+        &'a hyper_util::client::proxy::matcher::Matcher,
+        reqwest::Request,
+    ),
 }
 
 impl HandshakeRequest<'_> {
@@ -455,7 +479,7 @@ async fn connect(
     diagnostics: &RequestDiagnostics,
 ) -> Result<ResponsesWebSocketConnection> {
     match request {
-        HandshakeRequest::Subscription(client, request) => {
+        HandshakeRequest::Subscription(proxy, request) => {
             #[cfg(test)]
             let request = {
                 let mut request = request;
@@ -466,24 +490,101 @@ async fn connect(
                 }
                 request
             };
-            subscription::connect(client, request, error_policy, diagnostics).await
+            subscription::connect(proxy, request, error_policy, diagnostics).await
         }
         HandshakeRequest::Standard(url, request) => {
-            let (connection, _) = timeout(
+            let (connection, response) = timeout(
                 RESPONSES_WEBSOCKET_CONNECT_TIMEOUT,
                 dialer::connect(request, &url),
             )
             .await
             .map_err(handshake_timeout_error)?
             .map_err(|error| handshake_error(error, error_policy, diagnostics))?;
-            Ok(ResponsesWebSocketConnection::new(connection))
+            Ok(ResponsesWebSocketConnection::new(connection).with_headers(response.headers()))
         }
     }
+}
+
+// A replay with omitted ciphertext must never alias a different response
+// that happens to have identical visible text. Only in-memory identities
+// survive normalization; encrypted data is not retained a second time.
+#[derive(Clone)]
+pub(super) struct ReplayIdentity {
+    digest: [u8; 32],
+    pub(super) referenced: bool,
+}
+
+pub(super) fn replay_identities(
+    request: &crate::completion::CompletionRequest,
+) -> Vec<ReplayIdentity> {
+    request
+        .replay_spans
+        .iter()
+        .filter_map(|span| replay_identity(&span.output, false))
+        .collect()
+}
+
+fn replay_identity(output: &[Value], referenced: bool) -> Option<ReplayIdentity> {
+    use sha2::{Digest, Sha256};
+    if !pl_model_openai_wire::openai::oversized_reasoning(output) {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    for (index, item) in output.iter().enumerate() {
+        if let Some(text) = item.get("encrypted_content").and_then(Value::as_str) {
+            digest.update(index.to_le_bytes());
+            digest.update(text.len().to_le_bytes());
+            digest.update(text.as_bytes());
+        }
+    }
+    Some(ReplayIdentity {
+        digest: digest.finalize().into(),
+        referenced,
+    })
+}
+
+/// Estimate on the same normalized prefix as the sender, without connecting,
+/// consuming a continuation or changing the retry/cooldown state.
+pub(super) async fn preview_replay(
+    runtime: &super::ModelRuntime,
+    session: &super::ModelSession,
+    request: &crate::completion::CompletionRequest,
+    scope: super::PromptCacheScope,
+    identities: &mut [ReplayIdentity],
+) {
+    if session.uses_responses_http_fallback(runtime.connection_fingerprint()) {
+        return;
+    }
+    let guard = session.lock_responses_websocket().await;
+    if !guard
+        .active
+        .as_ref()
+        .is_some_and(|a| a.key.0 == runtime.connection_fingerprint() && a.socket.can_reuse())
+    {
+        return;
+    }
+    let context =
+        super::ModelInvocationContext::new(session.clone()).with_prompt_cache_scope(scope);
+    let Ok(key) = runtime.prompt_cache_key(&context) else {
+        return;
+    };
+    let Ok((prepared, _)) =
+        runtime.prepare_request_body(request.clone(), key.as_deref(), &context.purpose)
+    else {
+        return;
+    };
+    let mut body = prepared.request.body;
+    normalize_websocket_request_body(
+        &mut body,
+        runtime.endpoint().chatgpt_subscription().is_some(),
+    );
+    let _ = incremental_request(&guard, &body, identities);
 }
 
 fn incremental_request(
     session: &ResponsesWebSocketSession,
     current: &Map<String, Value>,
+    oversized: &mut [ReplayIdentity],
 ) -> std::result::Result<Map<String, Value>, IncrementalRequestFallbackReason> {
     let active = session
         .active
@@ -493,6 +594,15 @@ fn incremental_request(
         .continuation
         .as_ref()
         .ok_or(IncrementalRequestFallbackReason::MissingPreviousRequest)?;
+    if continuation.oversized.len() > oversized.len()
+        || continuation
+            .oversized
+            .iter()
+            .zip(oversized.iter())
+            .any(|(a, b)| a.digest != b.digest)
+    {
+        return Err(IncrementalRequestFallbackReason::RequestPropertiesChanged);
+    }
     let previous = &continuation.request;
     let response_id = &continuation.response_id;
     let mut incremental = request_properties(current);
@@ -532,6 +642,7 @@ fn incremental_request(
         "previous_response_id".to_string(),
         Value::String(response_id.to_string()),
     );
+    oversized[..continuation.oversized.len()].clone_from_slice(&continuation.oversized);
     Ok(incremental)
 }
 
@@ -592,12 +703,24 @@ fn response_create_text(body: &mut Map<String, Value>) -> Result<String> {
         "type".to_string(),
         Value::String("response.create".to_string()),
     );
+    pl_model_openai_wire::order_routing_fields(body);
     serde_json::to_string(body).map_err(|error| PureError::ConfigError(error.to_string()))
+}
+
+fn message_too_large() -> PureError {
+    let mut failure = transport_failure(
+        ProviderFailureStage::Stream,
+        "Responses WebSocket message too large",
+    );
+    failure.context.recovery = ProviderRecovery::HttpFallback;
+    failure.code = Some("websocket_message_too_large".into());
+    failure.into()
 }
 
 async fn send_request(
     session: &mut OwnedMutexGuard<ResponsesWebSocketSession>,
-    request_text: &str,
+    request_text: String,
+    idle: std::time::Duration,
     cancellation: tokio_util::sync::CancellationToken,
     dispatch: &AttemptDispatch,
     admission: Option<super::ModelRequestAdmission>,
@@ -619,9 +742,9 @@ async fn send_request(
         None
     };
     timeout(
-        RESPONSES_WEBSOCKET_SEND_TIMEOUT,
+        idle,
         connection.send(
-            Message::Text(request_text.to_string().into()),
+            Message::Text(request_text.into()),
             cancellation,
             admission,
             submission,
@@ -631,7 +754,7 @@ async fn send_request(
     .map_err(|source| {
         transport_failure(
             ProviderFailureStage::Request,
-            "Responses WebSocket send timed out after 15 seconds",
+            "Responses WebSocket send timed out",
         )
         .with_source(source)
     })?
@@ -639,9 +762,11 @@ async fn send_request(
 
 struct WebSocketEventState {
     guard: OwnedMutexGuard<ResponsesWebSocketSession>,
+    received_text: bool,
     state: ResponsesStreamState,
     used_continuation: bool,
     full_request: Map<String, Value>,
+    oversized: Vec<ReplayIdentity>,
     model_session: ModelSession,
     replay: ReplayCollector,
     diagnostics: Arc<RequestDiagnostics>,
@@ -663,6 +788,7 @@ impl WebSocketEventState {
             };
             match message {
                 Message::Text(text) => {
+                    self.received_text = true;
                     let value: Value = match serde_json::from_str(text.as_str()) {
                         Ok(value) => value,
                         Err(source) => {
@@ -694,7 +820,15 @@ impl WebSocketEventState {
                     return Err(self.fail(error));
                 }
                 Message::Close(frame) => {
-                    let error = close_error(frame);
+                    let error = if !self.received_text
+                        && frame
+                            .as_ref()
+                            .is_some_and(|frame| u16::from(frame.code) == 1009)
+                    {
+                        message_too_large()
+                    } else {
+                        close_error(frame)
+                    };
                     return Err(self.fail(error));
                 }
             }
@@ -776,9 +910,13 @@ impl WebSocketEventState {
             || response
                 .and_then(|response| response.get("output"))
                 .is_some_and(Value::is_array);
+        if let Some(identity) = replay_identity(&response_items, true) {
+            self.oversized.push(identity);
+        }
         active_connection(&mut self.guard)?.continuation = response_id
             .filter(|_| complete_output)
             .map(|response_id| ResponsesContinuation {
+                oversized: std::mem::take(&mut self.oversized),
                 request: std::mem::take(&mut self.full_request),
                 response_id,
                 items: pl_model_openai_wire::openai::replay_output_items(&response_items)

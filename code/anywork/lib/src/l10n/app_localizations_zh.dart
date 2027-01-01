@@ -9944,7 +9944,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountResponseIdleTimeoutHelper =>
-      '留空使用默认值：首个响应 120 秒，后续进展间隔 300 秒；填写后同时覆盖两段。';
+      'HTTP 首次响应默认等待 120 秒，WebSocket 和后续进展默认等待 300 秒。填写后统一使用设定值。';
 
   @override
   String get acpModelPriceInput => '输入';

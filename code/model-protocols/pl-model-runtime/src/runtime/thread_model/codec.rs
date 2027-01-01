@@ -372,6 +372,7 @@ pub(super) fn request(
     request: &ModelRequest,
     runtime: &super::ModelRuntime,
     mut cache: Option<&mut FrameCache>,
+    bounds: &mut super::estimate::Bounds,
 ) -> Result<CompletionRequest, ModelError> {
     let mut previous = cache.as_deref_mut().map(std::mem::take).unwrap_or_default();
     request
@@ -515,6 +516,12 @@ pub(super) fn request(
             }
         } else {
             batch.close(&mut encoded.input);
+            if matches!(
+                record.source,
+                ContextSource::User | ContextSource::AgentMessage { .. }
+            ) {
+                bounds.last_user = encoded.input.len();
+            }
         }
         if record.source == ContextSource::Assistant {
             // Failed or cancelled attempts normally live outside committed history.
@@ -583,6 +590,15 @@ pub(super) fn request(
                     return Err(invalid("assistant record differs from its source attempt"));
                 }
                 batch.append(&mut encoded, runtime, &target, &frame, &bindings)?;
+                if frame.receipt.binding.same_replay_origin(&target) {
+                    bounds.outputs.insert(
+                        record.id.clone(),
+                        (
+                            encoded.input.len(),
+                            frame.receipt.response.orchestration.reasoning_included,
+                        ),
+                    );
+                }
                 if let Some(cache) = cache.as_deref_mut() {
                     cache.retain(&record.id, payload, frame);
                 }

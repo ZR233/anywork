@@ -1254,43 +1254,72 @@ async fn siwc_turn_with_checkpoint_but_no_retained_pair_stops_before_request() -
 #[tokio::test]
 async fn switched_model_preserves_the_path_on_failure_then_reuses_the_accepted_summary()
 -> Result<()> {
+    switched_model_restores_history(true).await
+}
+
+#[tokio::test]
+async fn short_restored_history_goes_directly_to_the_new_model_without_summarization() -> Result<()>
+{
+    switched_model_restores_history(false).await
+}
+
+async fn switched_model_restores_history(over_limit: bool) -> Result<()> {
     use crate::history::{HistoryLimits, HistoryStore};
     use crate::studio::storage::coordinator::new_storage_coordinator;
     use any_agent::context::{ContextRecord, ContextSource, OpaquePayload};
     use pl_studio_session::conversation_store::ConversationRegistry;
 
     let summary = policy(&load_builtin_catalog()).requirement;
-    let target = FixtureServer::start(vec![
-        Step::prompt(
-            Protocol::ResponsesHttp,
-            &summary,
-            0,
-            Reply::HttpError {
-                status: 400,
-                code: "invalid_request_error".into(),
-                message: "summary rejected".into(),
-            },
-        ),
-        Step::prompt(
-            Protocol::ResponsesHttp,
-            summary,
-            1,
-            Reply::Sse(responses_text("portable-summary", "summary", "target")),
-        ),
+    let offset = if over_limit { 4 } else { 0 };
+    let mut steps = if over_limit {
+        vec![
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                &summary,
+                0,
+                Reply::Sse(responses_text("intermediate", "partial", "target")),
+            ),
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                &summary,
+                1,
+                Reply::HttpError {
+                    status: 400,
+                    code: "invalid_request_error".into(),
+                    message: "summary rejected".into(),
+                },
+            ),
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                &summary,
+                2,
+                Reply::Sse(responses_text("intermediate", "partial-retry", "target")),
+            ),
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                summary,
+                3,
+                Reply::Sse(responses_text("portable-summary", "summary", "target")),
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+    steps.extend([
         Step::prompt(
             Protocol::ResponsesHttp,
             "continue",
-            2,
+            offset,
             Reply::Sse(responses_text("continued", "turn", "target")),
         ),
         Step::prompt(
             Protocol::ResponsesHttp,
             "next",
-            3,
+            offset + 1,
             Reply::Sse(responses_text("continued again", "next-turn", "target")),
         ),
-    ])
-    .await?;
+    ]);
+    let target = FixtureServer::start(steps).await?;
     let mut config = crate::StudioConfig::default_config()?;
     let account = AccountId::new("target")?;
     let mut definition = CatalogModel::compatible("target");
@@ -1298,7 +1327,8 @@ async fn switched_model_preserves_the_path_on_failure_then_reuses_the_accepted_s
         .spec
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    definition.spec.metadata.context_window = Some(128_000);
+    definition.spec.metadata.context_window = Some(48_000);
+    definition.spec.metadata.auto_compact_token_limit = Some(32_000);
     config.models.accounts.insert(
         account.clone(),
         AccountConfig::from_explicit_models(
@@ -1360,6 +1390,13 @@ async fn switched_model_preserves_the_path_on_failure_then_reuses_the_accepted_s
     for (index, text) in ["first-fact", "second-fact"].into_iter().enumerate() {
         let active = thread.snapshot().context;
         let mut records = active.records.to_vec();
+        if over_limit {
+            let mut padding = message(&format!("large-old-input-{index}"));
+            padding.content = vec![ContextContent::Text {
+                text: " old".repeat(28_000).into(),
+            }];
+            records.push(padding);
+        }
         records.push(message(text));
         thread
             .replace_context(ReplaceContext {
@@ -1414,18 +1451,20 @@ async fn switched_model_preserves_the_path_on_failure_then_reuses_the_accepted_s
         )))
         .await?;
     let exercise = async {
-        let original = thread.snapshot();
-        let rejected = thread.run_turn(turn("declined", "not delivered")).await;
-        assert!(matches!(
-            rejected,
-            Err(any_agent::thread::ThreadError::Model(_))
-        ));
-        let preserved = thread.snapshot();
-        assert_eq!(
-            preserved.extensions[CHECKPOINT_SOURCE],
-            original.extensions[CHECKPOINT_SOURCE]
-        );
-        assert!(contains_checkpoint(&preserved.context));
+        if over_limit {
+            let original = thread.snapshot();
+            let rejected = thread.run_turn(turn("declined", "not delivered")).await;
+            assert!(matches!(
+                rejected,
+                Err(any_agent::thread::ThreadError::Model(_))
+            ));
+            let preserved = thread.snapshot();
+            assert_eq!(
+                preserved.extensions[CHECKPOINT_SOURCE],
+                original.extensions[CHECKPOINT_SOURCE]
+            );
+            assert!(contains_checkpoint(&preserved.context));
+        }
         thread.run_turn(turn("switch", "continue")).await?;
         let snapshot = thread.snapshot();
         assert!(!contains_checkpoint(&snapshot.context));
@@ -1441,14 +1480,24 @@ async fn switched_model_preserves_the_path_on_failure_then_reuses_the_accepted_s
     store.close().await?;
     exercise?;
     let sent = target.finish().await?;
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), offset + 2);
     for (index, request) in sent.iter().enumerate() {
         let wire = request.body.to_string();
         assert!(!wire.contains("private-") && !wire.contains("rejected-branch"));
-        for fact in ["first-fact", "second-fact"] {
-            assert_eq!(wire.matches(fact).count(), usize::from(index < 2));
+        assert_eq!(
+            wire.contains("intermediate"),
+            index < offset && index % 2 == 1
+        );
+        for (position, fact) in ["first-fact", "second-fact"].iter().enumerate() {
+            assert_eq!(
+                wire.matches(fact).count(),
+                usize::from(!over_limit || (index < offset && index % 2 == position))
+            );
         }
-        assert_eq!(wire.contains("portable-summary"), index >= 2);
+        assert_eq!(
+            wire.contains("portable-summary"),
+            over_limit && index >= offset
+        );
     }
     Ok(())
 }

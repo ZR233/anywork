@@ -132,6 +132,15 @@ impl CompactionHook {
 }
 
 impl ContextPreparationHook for CompactionHook {
+    fn recovery_input_bytes(
+        &self,
+        request: &crate::model::ModelRequest,
+    ) -> Result<usize, crate::thread::ThreadError> {
+        self.model
+            .recovery_input_bytes(request)
+            .map_err(|error| crate::thread::ThreadError::Model(std::sync::Arc::new(error)))
+    }
+
     async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
         self.prepare(request)
             .await

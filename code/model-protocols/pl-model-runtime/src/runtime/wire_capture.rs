@@ -60,7 +60,7 @@ struct WireCapture<'a> {
     turn_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     inference_id: Option<&'a str>,
-    wire_body: &'a Value,
+    wire_body: &'a Map<String, Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,8 +140,7 @@ pub(super) async fn capture_http(
     prepared: &PreparedHttpRequest,
     trace: Option<&CompletionTraceContext>,
 ) -> Result<Option<HttpCaptureContext>> {
-    let wire_body = Value::Object(prepared.body.clone());
-    capture(prepared.capture_protocol, "full", &wire_body, trace).await
+    capture(prepared.capture_protocol, "full", &prepared.body, trace).await
 }
 
 pub(super) async fn capture_responses_websocket(
@@ -149,20 +148,15 @@ pub(super) async fn capture_responses_websocket(
     wire_body: &Map<String, Value>,
     trace: Option<&CompletionTraceContext>,
 ) -> Result<()> {
-    capture(
-        "responsesWebSocket",
-        request_mode,
-        &Value::Object(wire_body.clone()),
-        trace,
-    )
-    .await
-    .map(|_| ())
+    capture("responsesWebSocket", request_mode, wire_body, trace)
+        .await
+        .map(|_| ())
 }
 
 async fn capture(
     protocol: &'static str,
     request_mode: &str,
-    wire_body: &Value,
+    wire_body: &Map<String, Value>,
     trace: Option<&CompletionTraceContext>,
 ) -> Result<Option<HttpCaptureContext>> {
     let Some(directory) = std::env::var_os(CAPTURE_DIRECTORY_ENV).map(PathBuf::from) else {

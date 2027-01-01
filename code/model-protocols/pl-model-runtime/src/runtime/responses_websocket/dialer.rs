@@ -1,184 +1,40 @@
-use std::collections::VecDeque;
-use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
-use std::time::Duration;
-
-use futures::StreamExt;
-use futures::stream::FuturesUnordered;
+//! Delegate DNS, dual-stack racing and socket setup to the HTTP connector.
+//! The WebSocket client remains responsible for TLS and the upgrade.
+use codex_socket::tungstenite::{
+    Error as WebSocketError,
+    handshake::client::{Request, Response},
+};
+use codex_socket::{MaybeTlsStream, WebSocketStream, client_async_tls_with_config};
+use hyper_util::client::legacy::connect::HttpConnector;
+use std::{io, time::Duration};
 use tokio::net::TcpStream;
-use tokio::time::{Instant, sleep_until};
-use tokio_tungstenite::tungstenite::Error as WebSocketError;
-use tokio_tungstenite::tungstenite::handshake::client::{Request, Response};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, client_async_tls_with_config};
-
-const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
+use tower_service::Service;
 
 pub(super) async fn connect(
     request: Request,
     url: &reqwest::Url,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), WebSocketError> {
-    let addresses = resolve_addresses(url).await.map_err(WebSocketError::Io)?;
-    let stream = connect_happy_eyeballs(addresses, TcpStream::connect)
-        .await
-        .map_err(WebSocketError::Io)?;
-    if let Ok(remote_address) = stream.peer_addr() {
-        tracing::trace!(
-            address_family = address_family(remote_address),
-            %remote_address,
-            "Responses WebSocket TCP connection selected"
-        );
-    }
-    client_async_tls_with_config(request, stream, None, None).await
-}
-
-async fn resolve_addresses(url: &reqwest::Url) -> io::Result<Vec<SocketAddr>> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "WebSocket URL has no host"))?;
-    let port = url.port_or_known_default().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "WebSocket URL has no known port",
-        )
-    })?;
-    tokio::net::lookup_host((host, port))
-        .await
-        .map(|addresses| addresses.collect())
-}
-
-async fn connect_happy_eyeballs<T, F, Fut>(
-    addresses: Vec<SocketAddr>,
-    mut connect: F,
-) -> io::Result<T>
-where
-    F: FnMut(SocketAddr) -> Fut,
-    Fut: Future<Output = io::Result<T>>,
-{
-    let mut addresses = addresses.into_iter();
-    let Some(first_address) = addresses.next() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "WebSocket host did not resolve to any addresses",
-        ));
-    };
-
-    let first_is_ipv4 = first_address.is_ipv4();
-    let mut preferred = VecDeque::new();
-    let mut alternate = VecDeque::new();
-    for address in addresses {
-        if address.is_ipv4() == first_is_ipv4 {
-            preferred.push_back(address);
+    let mut destination = url.clone();
+    destination
+        .set_scheme(if url.scheme() == "wss" {
+            "https"
         } else {
-            alternate.push_back(address);
-        }
-    }
-
-    let mut addresses = VecDeque::new();
-    while !preferred.is_empty() || !alternate.is_empty() {
-        if let Some(address) = alternate.pop_front() {
-            addresses.push_back(address);
-        }
-        if let Some(address) = preferred.pop_front() {
-            addresses.push_back(address);
-        }
-    }
-
-    let mut attempts = FuturesUnordered::new();
-    tracing::trace!(
-        address_family = address_family(first_address),
-        remote_address = %first_address,
-        "attempting Responses WebSocket TCP connection"
-    );
-    attempts.push(connect_address(first_address, connect(first_address)));
-    let mut next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
-    let mut last_error = None;
-
-    loop {
-        if addresses.is_empty() {
-            match attempts.next().await {
-                Some((_, Ok(stream))) => return Ok(stream),
-                Some((address, Err(error))) => {
-                    tracing::trace!(
-                        address_family = address_family(address),
-                        remote_address = %address,
-                        error_kind = ?error.kind(),
-                        "Responses WebSocket TCP connection failed"
-                    );
-                    if attempts.is_empty() {
-                        return Err(error);
-                    }
-                    last_error = Some(error);
-                }
-                None => {
-                    return Err(last_error.unwrap_or_else(|| {
-                        io::Error::other("WebSocket connection attempts ended without an error")
-                    }));
-                }
-            }
-            continue;
-        }
-
-        tokio::select! {
-            result = attempts.next() => {
-                match result {
-                    Some((_, Ok(stream))) => return Ok(stream),
-                    Some((address, Err(error))) => {
-                        tracing::trace!(
-                            address_family = address_family(address),
-                            remote_address = %address,
-                            error_kind = ?error.kind(),
-                            "Responses WebSocket TCP connection failed"
-                        );
-                        last_error = Some(error);
-                        let address = take_next_address(&mut addresses)?;
-                        tracing::trace!(
-                            address_family = address_family(address),
-                            remote_address = %address,
-                            "attempting Responses WebSocket TCP connection"
-                        );
-                        attempts.push(connect_address(address, connect(address)));
-                        next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
-                    }
-                    None => {
-                        let address = take_next_address(&mut addresses)?;
-                        tracing::trace!(
-                            address_family = address_family(address),
-                            remote_address = %address,
-                            "attempting Responses WebSocket TCP connection"
-                        );
-                        attempts.push(connect_address(address, connect(address)));
-                        next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
-                    }
-                }
-            }
-            _ = sleep_until(next_attempt_at) => {
-                let address = take_next_address(&mut addresses)?;
-                tracing::trace!(
-                    address_family = address_family(address),
-                    remote_address = %address,
-                    "attempting alternate Responses WebSocket TCP connection"
-                );
-                attempts.push(connect_address(address, connect(address)));
-                next_attempt_at = Instant::now() + HAPPY_EYEBALLS_DELAY;
-            }
-        }
-    }
+            "http"
+        })
+        .map_err(|()| WebSocketError::Io(io::Error::other("invalid websocket scheme")))?;
+    let mut connector = HttpConnector::new();
+    connector.enforce_http(false);
+    connector.set_happy_eyeballs_timeout(Some(Duration::from_millis(250)));
+    let stream = connector
+        .call(destination.as_str().parse()?)
+        .await
+        .map_err(|error| WebSocketError::Io(io::Error::other(error)))?
+        .into_inner();
+    client_async_tls_with_config(request, stream, Some(websocket_config()), None).await
 }
 
-async fn connect_address<T, Fut>(address: SocketAddr, connect: Fut) -> (SocketAddr, io::Result<T>)
-where
-    Fut: Future<Output = io::Result<T>>,
-{
-    (address, connect.await)
-}
-
-fn take_next_address(addresses: &mut VecDeque<SocketAddr>) -> io::Result<SocketAddr> {
-    addresses
-        .pop_front()
-        .ok_or_else(|| io::Error::other("WebSocket address queue unexpectedly empty"))
-}
-
-fn address_family(address: SocketAddr) -> &'static str {
-    if address.is_ipv4() { "ipv4" } else { "ipv6" }
+pub(super) fn websocket_config() -> responses_frames::protocol::WebSocketConfig {
+    let mut config = responses_frames::protocol::WebSocketConfig::default();
+    config.extensions.permessage_deflate = Some(Default::default());
+    config
 }

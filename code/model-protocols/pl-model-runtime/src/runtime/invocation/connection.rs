@@ -17,7 +17,10 @@ impl ModelRuntime {
     ) -> ConnectionMode {
         let transport = &self.model.spec.binding.transport();
         let connection_key = self.connection_fingerprint();
-        if matches!(purpose, InvocationPurpose::Completion)
+        // API-key native compaction adds a request-specific beta header.
+        // Subscription triggers are ordinary input items on the same socket.
+        if (matches!(purpose, InvocationPurpose::Completion)
+            || self.endpoint.chatgpt_subscription().is_some())
             && transport.protocol == WireApi::Responses
             && transport.default_connection_mode == ConnectionMode::WebSocket
             && !session.uses_responses_http_fallback(connection_key)
@@ -265,7 +268,8 @@ impl Connection<'_> {
         let opened =
             responses_websocket::stream_responses(responses_websocket::StreamResponsesInput {
                 api_base: self.runtime.resolve_base_url(),
-                upgrade_client: self.runtime.subscription_upgrade_client.as_ref(),
+                upgrade_client: &self.runtime.http_client,
+                proxy: self.runtime.subscription_proxy.as_deref(),
                 #[cfg(test)]
                 fixture_origin: self.runtime.subscription_upgrade_fixture_origin.as_ref(),
                 token,

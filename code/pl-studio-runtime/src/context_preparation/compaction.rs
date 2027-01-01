@@ -103,6 +103,15 @@ impl std::fmt::Debug for StudioCompaction {
 }
 
 impl ContextPreparationHook for StudioCompaction {
+    fn recovery_input_bytes(
+        &self,
+        request: &any_agent::model::ModelRequest,
+    ) -> Result<usize, any_agent::thread::ThreadError> {
+        self.model
+            .recovery_input_bytes(request)
+            .map_err(|error| any_agent::thread::ThreadError::Model(std::sync::Arc::new(error)))
+    }
+
     fn consumed_input_extensions(
         &self,
         turn_id: &str,
@@ -328,9 +337,26 @@ impl StudioCompaction {
         } else {
             None
         };
-        let keep = if recovery.is_some() {
-            // The normal estimator cannot encode a foreign checkpoint.
-            false
+        let mut restored = None;
+        let keep = if let Some(history) = &recovery {
+            let mut preview = request.preview_with_facts(&facts).map_err(receipt_error)?;
+            preview.context = ThreadModel::restore_history(&preview.context, history)
+                .map_err(preserve_with_advice)?;
+            preview.committed_private_context = None;
+            if self
+                .model
+                .compaction_decision(&preview, None, request.force_compaction)
+                .await?
+                == ThreadCompactionDecision::Keep
+            {
+                restored = Some(ThreadModel::restore_history(
+                    &request.committed_context,
+                    history,
+                )?);
+                true
+            } else {
+                false
+            }
         } else if request.compaction_applied
             || request
                 .committed_context
@@ -355,13 +381,25 @@ impl StudioCompaction {
             // restores these facts from the owner's staged extensions at commit.
             inputs.include_keys(&frozen, super::facts::PROGRESS_EXTENSIONS);
             // Only a non-compacting commit needs the repaired records as an owned candidate.
-            let replacement = (repaired_instructions || repaired_document).then(|| {
-                any_agent::thread::ReplaceContext {
+            let mut mutations = instruction_repair.mutations;
+            if restored.is_some()
+                && let Some(entry) = source
+            {
+                mutations.push(ExtensionMutation::Delete {
+                    id: CHECKPOINT_SOURCE.into(),
+                    expected_revision: entry.revision,
+                });
+            }
+            let replacement = (restored.is_some() || repaired_instructions || repaired_document)
+                .then(|| any_agent::thread::ReplaceContext {
                     expected_revision: request.committed_context.revision,
                     reason: any_agent::thread::ContextReplacementReason::Rebuild,
-                    records: request.committed_context.records.to_vec(),
-                }
-            });
+                    records: restored
+                        .as_ref()
+                        .unwrap_or(&request.committed_context)
+                        .records
+                        .to_vec(),
+                });
             return Ok(ContextPreparation::Prepared {
                 excluded_tool_ids,
                 inputs,
@@ -369,7 +407,7 @@ impl StudioCompaction {
                 rejected_mutations: Vec::new(),
                 replacement,
                 facts,
-                mutations: instruction_repair.mutations,
+                mutations,
             });
         }
         let (inference_id, members) = request

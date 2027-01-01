@@ -10462,7 +10462,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get accountResponseIdleTimeoutHelper =>
-      'Leave empty for defaults: 120s for the first response and 300s between subsequent updates; a set value overrides both.';
+      'HTTP waits 120s for initial progress. WebSocket and subsequent updates allow 300s. A custom value applies to both.';
 
   @override
   String get acpModelPriceInput => 'In';

@@ -821,6 +821,7 @@ impl ThreadSnapshot {
             self.last_attempt_usage = Some(usage.clone());
             self.last_attempt_usage_origin =
                 facts.usage_binding.clone().map(|binding| ModelUsageOrigin {
+                    output_record_id: Some(format!("{}:output", attempt.attempt_id)),
                     binding,
                     input_revision: attempt.input_revision,
                     context_revision: self.context.revision,

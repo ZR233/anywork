@@ -6,6 +6,9 @@ use super::{
 };
 use crate::completion::CompletionRequest;
 use crate::runtime::{CacheScopeId, ModelSession, PromptCacheScope, RunBudget};
+use codex_socket::WebSocketStream;
+use codex_socket::tungstenite::Message;
+use codex_socket::tungstenite::handshake::server::{Request, Response};
 use futures::{SinkExt, StreamExt};
 use pl_model_wire::protocol::chatgpt::{
     ChatGptAvailability, ChatGptSubscription, transport_profile,
@@ -17,9 +20,6 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -83,7 +83,7 @@ async fn siwc_ws_renews_between_requests_without_interrupting_the_active_stream(
     let session = ModelSession::default();
     let context = scoped(&session, "same-scope");
     let (mut old, count, affinity, trace) = prime_connection(&listener, &runtime, &context).await;
-    advance_connection_age(55 * 60 - 2).await;
+    advance_connection_age(60 * 60 - 2).await;
     let client = async {
         let mut request = follow_up();
         for _ in 0..3 {
@@ -126,7 +126,7 @@ async fn siwc_ws_renews_between_requests_without_interrupting_the_active_stream(
 
 #[tokio::test]
 async fn siwc_ws_idle_hour_close_starts_a_fresh_connection_without_replaying() {
-    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    use codex_socket::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, runtime) = ws_fixture(&listener);
@@ -705,7 +705,8 @@ async fn siwc_ws_cannot_bypass_https_proxy_when_connect_is_rejected() {
     // has a substituted loopback origin; the proxy never forwards either.
     runtime.subscription_upgrade_fixture_origin = None;
     let route = format!("http://{}", proxy.local_addr().unwrap());
-    runtime.subscription_upgrade_client = Some(mock_client(Some(&route)));
+    let matcher = hyper_util::client::proxy::matcher::Matcher::builder().all(route.clone());
+    runtime.subscription_proxy = Some(std::sync::Arc::new(matcher.build_strict().unwrap()));
     runtime.http_client = mock_client(Some(&route));
     let session = ModelSession::default();
 
@@ -751,7 +752,11 @@ fn ws_fixture(listener: &TcpListener) -> (tempfile::TempDir, ModelRuntime) {
         .binding
         .set_transport(transport_profile());
     runtime.subscription_upgrade_fixture_origin = runtime.http_fixture_origin.clone();
-    runtime.subscription_upgrade_client = Some(mock_client(None));
+    runtime.subscription_proxy = Some(std::sync::Arc::new(
+        hyper_util::client::proxy::matcher::Matcher::builder()
+            .build_strict()
+            .unwrap(),
+    ));
     runtime.http_client = mock_client(None);
     (temp, runtime)
 }
@@ -788,39 +793,43 @@ async fn upgrade(
 ) -> (WebSocketStream<TcpStream>, String, uuid::Uuid) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut affinity = None;
-    let socket =
-        tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response: Response| {
-            let headers = request.headers();
-            assert_eq!(request.uri().path(), "/v1/responses");
-            assert_eq!(request.uri().query(), None);
-            assert_eq!(headers["host"], "api.openai.com");
-            assert!(
-                headers["authorization"]
-                    .to_str()
-                    .ok()
-                    .is_some_and(|value| value.strip_prefix("Bearer ") == Some(token))
-            );
-            for forbidden in [
-                "openai-beta",
-                "user-agent",
-                "originator",
-                "content-type",
-                "sec-websocket-protocol",
-                "sec-websocket-extensions",
-            ] {
-                assert!(!headers.contains_key(forbidden), "unexpected {forbidden}");
-            }
-            let scope = headers["session-id"].to_str().unwrap().to_owned();
-            let request_id = headers["x-client-request-id"]
+    let socket = codex_socket::accept_hdr_async(stream, |request: &Request, response: Response| {
+        let headers = request.headers();
+        assert_eq!(request.uri().path(), "/v1/responses");
+        assert_eq!(request.uri().query(), None);
+        assert_eq!(headers["host"], "api.openai.com");
+        assert!(
+            headers["authorization"]
+                .to_str()
+                .ok()
+                .is_some_and(|value| value.strip_prefix("Bearer ") == Some(token))
+        );
+        for forbidden in [
+            "openai-beta",
+            "user-agent",
+            "originator",
+            "content-type",
+            "sec-websocket-protocol",
+        ] {
+            assert!(!headers.contains_key(forbidden), "unexpected {forbidden}");
+        }
+        assert!(
+            headers["sec-websocket-extensions"]
                 .to_str()
                 .unwrap()
-                .parse()
-                .unwrap();
-            affinity = Some((scope, request_id));
-            Ok(response)
-        })
-        .await
-        .unwrap();
+                .contains("permessage-deflate")
+        );
+        let scope = headers["session-id"].to_str().unwrap().to_owned();
+        let request_id = headers["x-client-request-id"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        affinity = Some((scope, request_id));
+        Ok(response)
+    })
+    .await
+    .unwrap();
     let (scope, request_id) = affinity.unwrap();
     (socket, scope, request_id)
 }
@@ -900,4 +909,76 @@ async fn read_handshake(listener: &TcpListener) -> (BufReader<TcpStream>, String
         assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
     }
     (reader, headers)
+}
+
+#[tokio::test]
+async fn oversized_reasoning_is_referenced_on_its_connection_but_never_uploaded() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let session = ModelSession::default();
+    let client = async {
+        let context = scoped(&session, "exact");
+        let mut request = prompt();
+        let first = runtime
+            .complete(request.clone(), context.clone())
+            .await
+            .unwrap();
+        let isolation =
+            crate::runtime::binding_cache_namespace(runtime.account_id(), runtime.endpoint());
+        request
+            .append_response_from(&first, Some(&isolation))
+            .unwrap();
+        request.input.push(request.input[0].clone());
+        let mut markers = crate::runtime::responses_websocket::replay_identities(&request);
+        assert_eq!(markers.len(), 1);
+        crate::runtime::responses_websocket::preview_replay(
+            &runtime,
+            &session,
+            &request,
+            context.prompt_cache_scope.clone().unwrap(),
+            &mut markers,
+        )
+        .await;
+        assert!(markers[0].referenced);
+        let receipt = runtime
+            .complete(request.clone(), context.clone())
+            .await
+            .unwrap();
+        assert_eq!(receipt.orchestration.continuation_used, 1);
+        request.input.push(request.input[0].clone());
+        request.replay_spans[0].output[0]["id"] = json!("different");
+        request.replay_spans[0].output[0]["encrypted_content"] = json!("changed");
+        let mut markers = crate::runtime::responses_websocket::replay_identities(&request);
+        crate::runtime::responses_websocket::preview_replay(
+            &runtime,
+            &session,
+            &request,
+            context.prompt_cache_scope.clone().unwrap(),
+            &mut markers,
+        )
+        .await;
+        assert!(!markers[0].referenced);
+        let receipt = runtime.complete(request, context).await.unwrap();
+        assert_eq!(receipt.orchestration.continuation_used, 0);
+        session.close().await.unwrap();
+    };
+    let server = async {
+        let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+        assert_full(&receive(&mut socket).await);
+        let mut frame = empty_completion("large");
+        let mut output:Vec<_>=(0..674).map(|i|json!({"id":format!("rs-{i}"),"type":"reasoning","summary":[],"encrypted_content":"q".repeat(4100)})).collect();
+        output.push(json!({"type":"message","role":"assistant","id":"msg","status":"completed","content":[{"type":"output_text","text":"visible","annotations":[]}]}));
+        frame["response"]["output"] = Value::Array(output);
+        send(&mut socket, frame).await;
+        let suffix = receive(&mut socket).await;
+        assert_eq!(suffix["previous_response_id"], "large");
+        assert_eq!(input_len(&suffix), 1);
+        send(&mut socket, empty_completion("next")).await;
+        let full = receive(&mut socket).await;
+        assert!(full.get("previous_response_id").is_none());
+        assert!(!full["input"].to_string().contains("encrypted_content"));
+        assert!(full["input"].to_string().contains("visible"));
+        send(&mut socket, empty_completion("done")).await;
+    };
+    bounded(Box::pin(client), Box::pin(server)).await;
 }

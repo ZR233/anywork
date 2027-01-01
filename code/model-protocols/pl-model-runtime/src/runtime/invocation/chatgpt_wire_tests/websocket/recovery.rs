@@ -1,5 +1,5 @@
 use super::*;
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+use codex_socket::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
 #[tokio::test]
 async fn siwc_ws_plain_generation_replays_close_1000_and_partial_disconnect_once() {
@@ -73,19 +73,21 @@ async fn siwc_ws_repeated_ambiguous_disconnect_stops_after_one_replay() {
 }
 
 #[tokio::test]
-async fn siwc_ws_first_frame_connection_limit_uses_shared_budget_without_http_fallback() {
+async fn siwc_ws_first_frame_connection_limit_exhausts_websocket_before_http() {
     for succeeds in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_temp, runtime) = ws_fixture(&listener);
         let session = ModelSession::default();
         let client = async {
             let result = runtime.complete(prompt(), scoped(&session, "limit")).await;
-            if succeeds {
-                assert_eq!(result.unwrap().settlements.len(), 3);
-            } else {
-                assert_eq!(result.unwrap_err().settlements.len(), 6);
-            }
-            assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+            assert_eq!(
+                result.unwrap().settlements.len(),
+                if succeeds { 3 } else { 7 }
+            );
+            assert_eq!(
+                session.uses_responses_http_fallback(runtime.connection_fingerprint()),
+                !succeeds
+            );
             session.close().await.unwrap();
         };
         let server = async {
@@ -99,6 +101,10 @@ async fn siwc_ws_first_frame_connection_limit_uses_shared_budget_without_http_fa
                     connection_limit()
                 };
                 send(&mut socket, frame).await;
+            }
+            if !succeeds {
+                let post = super::super::record(&listener, false).await;
+                super::super::assert_subscription_wire(&post).unwrap();
             }
         };
         assert_no_extra_connection(&listener, client, server).await;
@@ -588,4 +594,109 @@ fn recovery_context(
 
 fn context_limit() -> Value {
     json!({"type":"error","error":{"code":"context_length_exceeded","message":"too large"}})
+}
+
+#[tokio::test]
+async fn oversized_frame_falls_back_only_before_output_and_retries_ws_after_cooldown() {
+    for late in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, runtime) = ws_fixture(&listener);
+        let session = ModelSession::default();
+        let client = async {
+            let result = runtime
+                .complete(prompt(), scoped(&session, "oversize"))
+                .await;
+            if late {
+                assert_eq!(result.unwrap_err().settlements.len(), 1);
+                assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+            } else {
+                let response = result.unwrap();
+                assert_eq!(response.orchestration.http_fallbacks, 1);
+                assert!(session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+                advance_connection_age(301).await;
+                assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+                let result = runtime
+                    .complete(prompt(), scoped(&session, "oversize"))
+                    .await
+                    .unwrap();
+                assert_eq!(result.orchestration.http_fallbacks, 0);
+            }
+            session.close().await.unwrap();
+        };
+        let server = async {
+            let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+            let mut body = receive(&mut socket).await;
+            if late {
+                partial_generation(&mut socket).await;
+            }
+            socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::Size,
+                    reason: "fixture".into(),
+                })))
+                .await
+                .unwrap();
+            if !late {
+                let post = super::super::record(&listener, false).await;
+                super::super::assert_subscription_wire(&post).unwrap();
+                let http = post.split_once("\r\n\r\n").unwrap().1;
+                body.as_object_mut().unwrap().remove("type");
+                if body["tools"] == json!([]) {
+                    body.as_object_mut().unwrap().remove("tools");
+                }
+                body["stream"] = json!(true);
+                let raw = serde_json::value::to_raw_value(&body).unwrap();
+                let full = serde_json::from_str::<&serde_json::value::RawValue>(http).unwrap();
+                assert!(codex_utils_json_equality::equivalent(&raw, full));
+                let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
+                assert_full(&receive(&mut socket).await);
+                send(&mut socket, empty_completion("after-cooldown")).await;
+            }
+        };
+        // Includes a 301s virtual clock advance.
+        tokio::time::timeout(Duration::from_secs(310), async {
+            tokio::join!(Box::pin(client), Box::pin(server));
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn negotiated_maximum_rejects_before_submission_and_http_keeps_the_only_budget_slot() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = ws_fixture(&listener);
+    let runtime = runtime.with_run_budget(RunBudget::new(NonZeroU32::new(1), None));
+    let session = ModelSession::default();
+    let client = async {
+        let result = runtime
+            .complete(prompt(), scoped(&session, "tiny"))
+            .await
+            .unwrap();
+        assert_eq!(result.orchestration.http_fallbacks, 1);
+        session.close().await.unwrap();
+    };
+    let server = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = codex_socket::accept_hdr_async_with_config(
+            stream,
+            |_: &Request, mut response: Response| {
+                response
+                    .headers_mut()
+                    .insert("x-codex-websocket-max-message-bytes", "1".parse().unwrap());
+                Ok(response)
+            },
+            Some({
+                let mut config = responses_frames::protocol::WebSocketConfig::default();
+                config.extensions.permessage_deflate = Some(Default::default());
+                config
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+        let post = super::super::record(&listener, false).await;
+        super::super::assert_subscription_wire(&post).unwrap();
+    };
+    bounded(Box::pin(client), Box::pin(server)).await;
 }

@@ -3,7 +3,7 @@ use super::{AdapterError, ThreadModel, failure, receipt};
 use crate::{
     completion::ModelContextItem,
     model::InferenceAccounting,
-    runtime::{ModelInvocationContext, ModelSession, TextSummaryRequest},
+    runtime::{ModelInvocationContext, TextSummaryRequest},
 };
 use pl_model_types::{
     context::{
@@ -12,6 +12,8 @@ use pl_model_types::{
     },
     model::{ModelError, ModelFailureKind, ModelRequest},
 };
+
+mod segments;
 
 const FORMAT: &str = "pl.model.compaction";
 pub(super) const NATIVE_CHECKPOINT_VERSION: u32 = 5;
@@ -81,46 +83,6 @@ impl ThreadModel {
         record.content.iter().any(|content| matches!(content, ContextContent::Opaque { payload } if payload.format() == FORMAT))
     }
 
-    /// Estimates a frozen model-owned encoding without opening or advancing a physical session.
-    /// `previous` is accepted only when its origin matches the final prefix, tool plan and route.
-    /// Native history retains measured input/output as a lower bound. Unmeasurable additions
-    /// contribute no guessed tokens, so this is only evidence to trigger reduction.
-    /// # Errors
-    /// Rejects invalid history, unsupported declarations and unavailable retained media.
-    pub async fn estimate_input(
-        &self,
-        request: &ModelRequest,
-        previous: Option<&pl_model_types::model::PreviousContextUsage>,
-    ) -> Result<Option<pl_model_types::model::TokenEstimate>, ModelError> {
-        let encoded = self.encode_request(request, None)?.completion;
-        let observed = (|| {
-            // Host exclusions have already produced the final plan. Validate against that plan,
-            // rather than the complete registry that existed before context preparation.
-            let previous = previous.filter(|previous| {
-                previous.matches_input(request)
-                    && previous.origin.binding.route_identity.as_deref()
-                        == Some(self.route_identity().as_str())
-            })?;
-            previous
-                .usage
-                .input_tokens?
-                .checked_add(previous.usage.output_tokens.unwrap_or(0))
-        })();
-        use pl_model_types::model::{EstimateAccuracy, TokenEstimate};
-        Ok(
-            match crate::completion::estimate_text_input_tokens(&encoded) {
-                Some(text) => Some(TokenEstimate {
-                    tokens: text.max(observed.unwrap_or(0)),
-                    accuracy: EstimateAccuracy::Approximate,
-                }),
-                None => observed.map(|tokens| TokenEstimate {
-                    tokens,
-                    accuracy: EstimateAccuracy::LowerBound,
-                }),
-            },
-        )
-    }
-
     /// Makes the automatic/forced decision against the same frozen execution policy.
     pub async fn compaction_decision(
         &self,
@@ -144,18 +106,17 @@ impl ThreadModel {
         )
     }
 
-    /// Reduces frozen history using an independent physical model session.
+    /// Reduces frozen history, borrowing a matching connection for native compaction.
     ///
     /// # Errors
     /// Returns invalid context or model failures with observed usage. The caller's history and
-    /// continuation remain untouched, including when reduction or session cleanup fails.
+    /// retained snapshots remain unchanged when a segment fails.
     pub async fn compact(
         &self,
         request: ModelRequest,
         options: ThreadCompactionOptions,
     ) -> Result<ThreadCompaction, ModelError> {
-        let encoded = self.encode_request(&request, None)?.completion;
-        self.compact_encoded(request, options, encoded).await
+        self.reduce(request.clone(), options, request.context).await
     }
 
     /// Replaces an incompatible native checkpoint with a new text summary.
@@ -173,7 +134,25 @@ impl ThreadModel {
         options: ThreadCompactionOptions,
         history: &[(ContextSnapshot, ContextSnapshot)],
     ) -> Result<ThreadCompaction, ModelError> {
-        let mut rebuilt = request.context.clone();
+        let restored = Self::restore_history(&request.context, history)?;
+        self.reduce(
+            request,
+            ThreadCompactionOptions {
+                strategy: ThreadCompactionStrategy::TextSummary,
+                ..options
+            },
+            restored,
+        )
+        .await
+    }
+
+    /// Verify the committed checkpoint chain and recover the live revision's
+    /// conversation. Protocol-specific private data is projected by the target.
+    pub fn restore_history(
+        context: &ContextSnapshot,
+        history: &[(ContextSnapshot, ContextSnapshot)],
+    ) -> Result<ContextSnapshot, ModelError> {
+        let mut rebuilt = context.clone();
         for (before, after) in history {
             rebuilt = rebuild_checkpoint_context(&rebuilt, before, after)?;
         }
@@ -185,25 +164,7 @@ impl ThreadModel {
         {
             return Err(checkpoint_recovery_required());
         }
-        let mut request = request;
-        // Only the summary's input uses the restored history. The current revision and
-        // current user/tool records still own the replacement returned to the host.
-        let original = std::mem::replace(&mut request.context, rebuilt);
-        let encoded = self
-            .encode_request(&request, None)
-            .map_err(|cause| {
-                failure(
-                    ModelFailureKind::IncompatibleContext,
-                    CheckpointRebuildError(Box::new(cause)),
-                )
-            })?
-            .completion;
-        request.context = original;
-        let options = ThreadCompactionOptions {
-            strategy: ThreadCompactionStrategy::TextSummary,
-            ..options
-        };
-        self.compact_encoded(request, options, encoded).await
+        Ok(rebuilt)
     }
 
     async fn compact_encoded(
@@ -211,6 +172,7 @@ impl ThreadModel {
         request: ModelRequest,
         options: ThreadCompactionOptions,
         mut encoded: crate::completion::CompletionRequest,
+        generation: &mut u32,
     ) -> Result<ThreadCompaction, ModelError> {
         let has_attachments = !encoded.attachments.is_empty();
         if self.runtime.remote_compaction_policy == crate::config::RemoteCompactionPolicy::Enabled
@@ -232,7 +194,12 @@ impl ThreadModel {
         // Native and text compaction do not inherit the ordinary turn's speed selection.
         encoded.service_tier = None;
         let binding = receipt::ModelCallBinding::capture(&self.runtime, "compaction");
-        let session = ModelSession::default();
+        let native = (options.strategy == ThreadCompactionStrategy::PreferNative
+            && !has_attachments)
+            .then(|| self.runtime.compaction())
+            .flatten();
+        let active = native.as_ref().and_then(|_| self.active_session(&request));
+        let session = active.as_deref().cloned().unwrap_or_default();
         let invocation = ModelInvocationContext::new(session.clone())
             .with_cancellation(Some(request.cancellation.clone()))
             .with_stream(request.stream.clone())
@@ -245,11 +212,8 @@ impl ThreadModel {
                 turn_id: request.turn_id.clone(),
                 inference_id: request.attempt_id.clone(),
             });
-        let invocation = invocation.bind_call_port();
-        let native = (options.strategy == ThreadCompactionStrategy::PreferNative
-            && !has_attachments)
-            .then(|| self.runtime.compaction())
-            .flatten();
+        let mut invocation = invocation.bind_call_port();
+        invocation.generation_base = *generation;
         let mut report = super::super::invocation::InvocationReport::default();
         let result = if let Some(native) = native {
             native
@@ -290,7 +254,12 @@ impl ThreadModel {
                     )
                 })
         };
-        let cleanup = session.close().await;
+        *generation = generation.saturating_add(report.settlements.len() as u32);
+        let cleanup = if active.is_some() {
+            Ok(())
+        } else {
+            session.close().await
+        };
         let (item, text, accounting, model_observation, timing, implementation) = match result {
             Ok(result) => {
                 if let Err(source) = cleanup {
@@ -368,24 +337,7 @@ impl ThreadModel {
                 text: format!("{}\n{}", options.summary_prefix, text.unwrap_or_default()).into(),
             }]
         };
-        // Compression canonicalizes instruction revisions to the current complete snapshot.
-        let snapshot = request
-            .context
-            .records
-            .iter()
-            .rev()
-            .find(|record| matches!(record.source, ContextSource::InstructionSnapshot { .. }));
-        let mut records = if let Some(record) = snapshot {
-            vec![record.clone()]
-        } else {
-            request
-                .context
-                .records
-                .iter()
-                .filter(|record| record.source == ContextSource::Instruction)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let mut records = instructions(&request.context);
         records.push(ContextRecord {
             tool_data: Default::default(),
             id: format!("compaction:{}", request.attempt_id),
@@ -408,6 +360,15 @@ impl ThreadModel {
                     call.rejection.is_none() && request.context.records.result(&call.call_id).is_some()
                 })
         });
+        let retained = if implementation == ThreadCompactionStrategy::PreferNative {
+            retained_users(
+                &request.context,
+                &request.turn_id,
+                self.runtime.context().auto_compact_limit,
+            )
+        } else {
+            Default::default()
+        };
         // Delegated inputs and the active task survive independently of summarizer quality.
         records.extend(
             request
@@ -419,7 +380,7 @@ impl ThreadModel {
                     if ThreadModel::is_native_checkpoint(record) {
                         return false;
                     }
-                    (record.source == ContextSource::User
+                    retained.contains(index) || (record.source == ContextSource::User
                         && record.turn_id.as_deref() == Some(request.turn_id.as_str()))
                         || matches!(&record.source, ContextSource::AgentMessage { purpose, .. } if *purpose != pl_model_types::context::AgentMessageKind::Report)
                         || (latest_batch.is_some_and(|start| {
@@ -475,6 +436,62 @@ pub(super) fn decode(
         ));
     }
     Ok(Some(checkpoint))
+}
+
+// Codex v2 retains user input within a 64k budget. Keep whole records so
+// checkpoint recovery can prove the overlap. Pin the opening request when
+// small enough, then fill from newest to oldest. The current task is already
+// preserved independently. Never re-send old attachment bytes just to pin text.
+fn retained_users(
+    context: &ContextSnapshot,
+    active_turn: &str,
+    threshold: Option<u64>,
+) -> std::collections::BTreeSet<usize> {
+    let mut remaining = threshold.unwrap_or(u64::MAX).saturating_div(3).min(64_000);
+    let mut selected = std::collections::BTreeSet::new();
+    let mut users = context.records.iter().enumerate().filter(|(_, r)| {
+        r.source == ContextSource::User && r.turn_id.as_deref() != Some(active_turn)
+    });
+    let first = users.next();
+    for (index, record) in first.into_iter().chain(users.rev()) {
+        let cost = record.content.iter().try_fold(0u64, |total, item| {
+            if let ContextContent::Text { text } = item {
+                Some(
+                    total.saturating_add(codex_utils_string::approx_tokens_from_byte_count(
+                        text.len(),
+                    )),
+                )
+            } else {
+                None
+            }
+        });
+        if let Some(cost) = cost
+            && cost <= remaining
+        {
+            selected.insert(index);
+            remaining -= cost;
+        }
+    }
+    selected
+}
+
+fn instructions(context: &ContextSnapshot) -> Vec<ContextRecord> {
+    // A summary starts a new prefix with the current complete instruction snapshot.
+    if let Some(record) = context
+        .records
+        .iter()
+        .rev()
+        .find(|record| matches!(record.source, ContextSource::InstructionSnapshot { .. }))
+    {
+        vec![record.clone()]
+    } else {
+        context
+            .records
+            .iter()
+            .filter(|r| r.source == ContextSource::Instruction)
+            .cloned()
+            .collect()
+    }
 }
 
 fn checkpoint_recovery_required() -> ModelError {
@@ -776,6 +793,39 @@ mod tests {
             content: vec![ContextContent::Text { text: text.into() }],
             tool_calls: Vec::new(),
             tool_data: Default::default(),
+        }
+    }
+
+    #[test]
+    fn native_checkpoint_pins_the_first_request_and_recent_whole_inputs_within_budget() {
+        let mut records = Vec::new();
+        for index in 0..16 {
+            records.push(turn_input(&format!("user-{index}"), &" old".repeat(15_300)));
+            records.push(ContextRecord {
+                source: ContextSource::Assistant,
+                ..turn_input(&format!("answer-{index}"), "answer")
+            });
+        }
+        records.push(ContextRecord {
+            turn_id: Some("active".into()),
+            ..turn_input("preserved-separately", "task")
+        });
+        let context = ContextSnapshot {
+            revision: 1,
+            records: records.into(),
+        };
+        for (limit, expected) in [
+            (None, vec![0, 26, 28, 30]),
+            (Some(244_800), vec![0, 26, 28, 30]),
+            (Some(96_000), vec![0, 30]),
+            (Some(30_000), vec![]),
+        ] {
+            assert_eq!(
+                retained_users(&context, "active", limit)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+                expected
+            );
         }
     }
 

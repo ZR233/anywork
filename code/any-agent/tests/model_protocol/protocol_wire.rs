@@ -2441,7 +2441,7 @@ async fn provider_context_overflow_is_typed_and_keeps_the_original_receipt() {
 }
 
 #[tokio::test]
-async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_prior_usage() {
+async fn native_preview_counts_unreported_tail_and_validates_the_observed_prefix() {
     use any_agent::thread::context_preparation::PreviousContextUsage;
     use any_agent::{
         context::{ContextRecord, ContextSnapshot},
@@ -2620,7 +2620,9 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
             .estimate_input(&request, None)
             .await
             .unwrap()
-            .is_none()
+            .unwrap()
+            .tokens
+            > 0
     );
     assert_eq!(
         source
@@ -2629,7 +2631,7 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
             .unwrap()
             .unwrap()
             .tokens,
-        16
+        18
     );
     assert_eq!(
         source
@@ -2638,9 +2640,10 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
             .unwrap()
             .unwrap()
             .accuracy,
-        any_agent::model::EstimateAccuracy::LowerBound
+        any_agent::model::EstimateAccuracy::Approximate
     );
     previous.usage.output_tokens = None;
+    previous.usage.total_tokens = None;
     assert_eq!(
         source
             .estimate_input(&request, Some(&previous))
@@ -2648,7 +2651,7 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
             .unwrap()
             .unwrap()
             .tokens,
-        11
+        13
     );
     // A retained resource descriptor must not erase the measured prefix's capacity signal.
     let mut records = request.context.records.to_vec();
@@ -2701,12 +2704,21 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
             >= 11
     );
     previous.origin.binding.route_identity = Some("another-route".into());
-    assert!(
+    let recomputed = source
+        .estimate_input(&request, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        recomputed.accuracy,
+        any_agent::model::EstimateAccuracy::LowerBound
+    );
+    assert_eq!(
         source
             .estimate_input(&request, Some(&previous))
             .await
-            .unwrap()
-            .is_none()
+            .unwrap(),
+        Some(recomputed)
     );
     let requests = fixture.finish().await.unwrap();
     let key = requests[0].body["prompt_cache_key"].as_str().unwrap();
