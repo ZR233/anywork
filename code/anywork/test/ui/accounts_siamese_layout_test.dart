@@ -10,10 +10,6 @@ class _SiameseScene {
   _SiameseScene({required this.initial, this.textScale = 1})
     : search = initial.search,
       category = initial.category,
-      inspectorState = AccountInspectorSelection(
-        selected: initial.selected,
-        drawerOpen: initial.drawerOpen,
-      ),
       disabledExpanded = initial.disabledExpanded;
 
   final AccountListPreviewData initial;
@@ -22,7 +18,6 @@ class _SiameseScene {
 
   String search;
   AccountListCategory category;
-  AccountInspectorSelection inspectorState;
   bool disabledExpanded;
   final List<String> events = [];
 
@@ -87,18 +82,9 @@ class _SiameseTestHostState extends State<_SiameseTestHost> {
       home: Scaffold(
         body: AccountsListView(
           value: presentation,
-          inspectorState: s.inspectorState,
-          onInspectorStateChanged: (next) {
-            if (next == s.inspectorState) return;
-            setState(() => s.inspectorState = next);
-          },
           disabledExpanded: s.disabledExpanded,
           onDisabledExpandedChanged: (expanded) => setState(() {
             s.disabledExpanded = expanded;
-            s.inspectorState = pruneHiddenSelection(
-              s.inspectorState,
-              visibleAccountMembers(presentation, disabledExpanded: expanded),
-            );
             s.events.add('disabled:$expanded');
           }),
           onSearchChanged: (raw) => setState(() => s.search = raw),
@@ -110,34 +96,16 @@ class _SiameseTestHostState extends State<_SiameseTestHost> {
           onRowAction: (key, action) =>
               s.events.add('row:${key.kind.name}/${key.id}:${action.name}'),
           onRetry: () => s.events.add('retry'),
-          cardBuilder: (context, key, layout, selected, onOpen, onAction) =>
+          cardBuilder: (context, key, layout, onOpen, onAction) =>
               AccountListItem(
                 value: rows.singleWhere((row) => row.key == key),
                 layout: layout,
-                selected: selected,
                 inTable: true,
                 onEnabledChanged: (enabled) =>
                     s.events.add('enabled:${key.id}:$enabled'),
                 onOpen: onOpen,
                 onAction: onAction,
               ),
-          inspectorBuilder:
-              (context, key, canPrev, canNext, onPrev, onNext, onClose) =>
-                  AccountsInspectorPanel(
-                    value: rows.singleWhere((row) => row.key == key),
-                    canSelectPrev: canPrev,
-                    canSelectNext: canNext,
-                    onPrev: onPrev,
-                    onNext: onNext,
-                    onClose: onClose,
-                    onAction: (action) => s.events.add(
-                      'inspector:${key.kind.name}/${key.id}:${action.name}',
-                    ),
-                    onEnabledChanged: (enabled) =>
-                        s.events.add('inspector-enabled:${key.id}:$enabled'),
-                    onOpenDetails: () =>
-                        s.events.add('details:${key.kind.name}/${key.id}'),
-                  ),
         ),
       ),
     );
@@ -218,24 +186,13 @@ void main() {
   );
 
   testWidgets(
-    'default desktop opens first enabled row, narrow defaults closed, and resize preserves focus and filter',
+    'resize preserves list focus and filter without changing the row layout',
     (tester) async {
       setViewport(tester, const Size(1440, 900));
-      final initial = AccountPreviewFixtures.siamesePopulatedList.copyWith(
-        clearSelected: true,
-        drawerOpen: false,
-      );
+      final initial = AccountPreviewFixtures.siamesePopulatedList;
       final scene = _SiameseScene(initial: initial);
       await tester.pumpWidget(scene.buildApp());
       await tester.pumpAndSettle();
-
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
-      );
-      expect(
-        find.descendant(of: inspector, matching: find.text('DeepSeek')),
-        findsOneWidget,
-      );
 
       await tester.tap(
         find.byKey(ValueKey(AccountViewKeyValues.categoryChip('subscription'))),
@@ -271,11 +228,9 @@ void main() {
         expect(scene.category, AccountListCategory.subscription);
         expect(scene.disabledExpanded, isFalse);
         expect(
-          inspector,
-          size.width >= accountInspectorDockedBreakpoint
-              ? findsOneWidget
-              : findsNothing,
-          reason: 'narrow resize must not open an unrequested drawer at $size',
+          find.byType(AccountListItem),
+          findsWidgets,
+          reason: 'list rows disappeared at $size',
         );
         // Single-line input scrolls its text, not the surrounding layout.
         final horizontalScrolls = tester
@@ -295,7 +250,7 @@ void main() {
   );
 
   testWidgets(
-    'all-disabled list selects first visible disabled row when expanded on wide screens',
+    'all-disabled list stays visible until the disabled group is collapsed',
     (tester) async {
       setViewport(tester, const Size(1440, 900));
       const onlyDisabled = AccountDisplayKey(
@@ -322,11 +277,11 @@ void main() {
       );
       await tester.pumpWidget(scene.buildApp());
       await tester.pumpAndSettle();
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
+      final disabledRow = find.byKey(
+        ValueKey(AccountViewKeyValues.row('native', onlyDisabled.id)),
       );
       expect(
-        find.descendant(of: inspector, matching: find.text('Only Disabled')),
+        find.descendant(of: disabledRow, matching: find.text('Only Disabled')),
         findsOneWidget,
       );
       await tester.tap(
@@ -335,7 +290,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(inspector, findsNothing);
+      expect(find.byType(AccountListItem), findsNothing);
     },
   );
 
@@ -357,7 +312,7 @@ void main() {
   );
 
   testWidgets(
-    'stale error preserves last-good reading and inspector/menu actions remain reachable',
+    'stale error preserves last-good reading and row actions remain reachable',
     (tester) async {
       setViewport(tester, const Size(1440, 900));
       final scene = _SiameseScene(
@@ -366,31 +321,43 @@ void main() {
       await tester.pumpWidget(scene.buildApp());
       await tester.pumpAndSettle();
 
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
-      );
-      expect(
-        find.descendant(of: inspector, matching: find.textContaining('72%')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: inspector,
-          matching: find.textContaining('保留上次成功用量'),
+      final staleRow = find.byKey(
+        ValueKey(
+          AccountViewKeyValues.row(
+            AccountPreviewFixtures.siameseDisabledZhipuStaleKey.kind.name,
+            AccountPreviewFixtures.siameseDisabledZhipuStaleKey.id,
+          ),
         ),
-        findsOneWidget,
       );
-      final l10n = AppLocalizations.of(
-        tester.element(find.byType(AccountsListView)),
-      );
+      final l10n = AppLocalizations.of(tester.element(staleRow));
+      for (final label in [
+        l10n.accountsQueryFailed,
+        l10n.accountsUsageRetainedShort,
+      ]) {
+        expect(
+          find.descendant(of: staleRow, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
       await tester.tap(
-        find.descendant(of: inspector, matching: find.text(l10n.accountsRetry)),
+        find.byKey(
+          ValueKey(
+            AccountViewKeyValues.rowMenu(
+              AccountPreviewFixtures.siameseDisabledZhipuStaleKey.kind.name,
+              AccountPreviewFixtures.siameseDisabledZhipuStaleKey.id,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(MenuItemButton, l10n.settingsEditAccount),
       );
       await tester.pump();
       expect(
         scene.events,
         contains(
-          'inspector:native/${AccountPreviewFixtures.siameseDisabledZhipuStaleKey.id}:refresh',
+          'row:native/${AccountPreviewFixtures.siameseDisabledZhipuStaleKey.id}:edit',
         ),
       );
 
@@ -407,7 +374,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(
         find.descendant(
-          of: inspector,
+          of: find.byKey(
+            ValueKey(
+              AccountViewKeyValues.row(
+                AccountPreviewFixtures.siameseChatGptKey.kind.name,
+                AccountPreviewFixtures.siameseChatGptKey.id,
+              ),
+            ),
+          ),
           matching: find.text(l10n.accountsChatGptUsage),
         ),
       );
@@ -415,9 +389,38 @@ void main() {
       expect(
         scene.events,
         contains(
-          'inspector:native/${AccountPreviewFixtures.siameseChatGptKey.id}:manageChatGptUsage',
+          'row:native/${AccountPreviewFixtures.siameseChatGptKey.id}:manageChatGptUsage',
         ),
       );
+      expect(scene.events.where((event) => event.startsWith('open:')), [
+        'open:native/${AccountPreviewFixtures.siameseChatGptKey.id}',
+      ]);
+      final staleUsage = switch (AccountPreviewFixtures.siameseStaleList.rows
+          .singleWhere(
+            (row) =>
+                row.key == AccountPreviewFixtures.siameseDisabledZhipuStaleKey,
+          )
+          .content) {
+        NativeAccountRowContent(:final usage) => usage,
+        _ => throw StateError('Stale quota fixture must be Native'),
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          theme: pureStudioTheme(locale: const Locale('zh')),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: AccountUsageView(value: staleUsage)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('72%'), findsOneWidget);
+      expect(find.textContaining('10/25 18:10'), findsOneWidget);
+      expect(find.textContaining('保留上次成功用量'), findsOneWidget);
+
       expect(tester.takeException(), isNull);
     },
   );
@@ -433,7 +436,6 @@ void main() {
       final scene = _SiameseScene(
         initial: const AccountListPreviewData(
           canRefresh: true,
-          selected: key,
           rows: [
             AccountRowPresentation(
               key: key,
@@ -478,7 +480,7 @@ void main() {
   );
 
   testWidgets(
-    'quotaRestrictions render verbatim across list, inspector, recovered state, and unsupported ACP details',
+    'quotaRestrictions render verbatim in the list, recovered state, and unsupported ACP details',
     (tester) async {
       setViewport(tester, const Size(1440, 900));
       final restrictedScene = _SiameseScene(
@@ -489,9 +491,6 @@ void main() {
 
       final l10n = AppLocalizations.of(
         tester.element(find.byType(AccountsListView)),
-      );
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
       );
       expect(find.text(l10n.accountsQuotaExhausted), findsWidgets);
       expect(find.text(l10n.accountsQuotaExpired), findsWidgets);
@@ -537,21 +536,6 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(
-        find.descendant(
-          of: inspector,
-          matching: find.text(l10n.accountsQuotaScopeAccount),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: inspector,
-          matching: find.text(l10n.accountsQuotaNextCheck('14:30')),
-        ),
-        findsOneWidget,
-      );
-
       final modelRow = find.byKey(
         ValueKey(
           AccountViewKeyValues.row(
@@ -573,14 +557,6 @@ void main() {
         find.descendant(of: modelRow, matching: find.text('MiniMax-M4')),
         findsOneWidget,
       );
-      expect(
-        find.descendant(
-          of: inspector,
-          matching: find.text(l10n.accountsQuotaScopeModel('MiniMax-M4')),
-        ),
-        findsOneWidget,
-      );
-
       await tester.tap(
         find.byKey(
           ValueKey(
@@ -592,26 +568,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: inspector,
-          matching: find.text(l10n.accountsQuotaPendingVerification),
-        ),
-        findsWidgets,
-      );
-      expect(
-        find.descendant(
-          of: inspector,
-          matching: find.text(l10n.accountsDisabled),
-        ),
-        findsNothing,
-      );
-      expect(
-        find.byKey(
-          const ValueKey<String>(AccountViewKeyValues.inspectorRefresh),
-        ),
-        findsNothing,
-      );
+      expect(find.text(l10n.accountsQuotaPendingVerification), findsWidgets);
+      expect(find.text(l10n.accountsDisabled), findsNothing);
 
       final recoveredScene = _SiameseScene(
         initial: AccountPreviewFixtures.siameseRecoveredList,
@@ -629,17 +587,34 @@ void main() {
         find.descendant(of: exhaustedRow, matching: find.text('100%')),
         findsOneWidget,
       );
-      expect(
-        find.descendant(
-          of: inspector,
-          matching: find.textContaining('10/26 14:32'),
-        ),
-        findsOneWidget,
-      );
       expect(find.text(l10n.accountsQuotaExhausted), findsNothing);
       expect(find.text(l10n.accountsQuotaExpired), findsNothing);
       expect(find.text(l10n.accountsQuotaInsufficientBalance), findsNothing);
       expect(find.text(l10n.accountsQuotaPendingVerification), findsNothing);
+
+      final recoveredUsage = switch (AccountPreviewFixtures
+          .siameseRecoveredList
+          .rows
+          .first
+          .content) {
+        NativeAccountRowContent(:final usage) => usage,
+        _ => throw StateError('Recovered quota fixture must be Native'),
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          theme: pureStudioTheme(locale: const Locale('zh')),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: AccountUsageView(value: recoveredUsage)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('100%'), findsOneWidget);
+      expect(find.textContaining('10/26 14:32'), findsOneWidget);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -685,7 +660,7 @@ void main() {
   );
 
   testWidgets(
-    'docked inspector hides duplicate row upgrade banner, keeps compact quota labels distinct, and drops stray ACP status',
+    'ACP upgrade banner stays in its row and compact quota labels stay distinct',
     (tester) async {
       setViewport(tester, const Size(1440, 900));
       final scene = _SiameseScene(
@@ -703,28 +678,9 @@ void main() {
           ),
         ),
       );
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
-      );
       expect(
         find.byKey(ValueKey(AccountViewKeyValues.rowUpgrade('acp', agyId))),
-        findsNothing,
-      );
-      expect(
-        find.byKey(
-          ValueKey(AccountViewKeyValues.inspectorUpgrade('acp', agyId)),
-        ),
         findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.descendant(
-            of: inspector,
-            matching: find.byType(AcpUsageMetrics),
-          ),
-          matching: find.text('已连接'),
-        ),
-        findsNothing,
       );
       expect(
         find.descendant(of: agyRow, matching: find.text('3.1 Pro (High)')),
@@ -738,13 +694,10 @@ void main() {
       expect(find.text('Gemini · Gemini 3 Flash'), findsNothing);
 
       await tester.tap(
-        find.byKey(const ValueKey<String>(AccountViewKeyValues.inspectorClose)),
+        find.byKey(ValueKey(AccountViewKeyValues.rowUpgrade('acp', agyId))),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(ValueKey(AccountViewKeyValues.rowUpgrade('acp', agyId))),
-        findsOneWidget,
-      );
+      expect(scene.events, contains('row:acp/$agyId:upgrade'));
       expect(tester.takeException(), isNull);
     },
   );

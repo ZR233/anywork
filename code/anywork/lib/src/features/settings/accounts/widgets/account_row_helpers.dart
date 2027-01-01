@@ -8,28 +8,6 @@ import 'account_usage_view.dart'
 import 'acp_upgrade_banner.dart' show acpPhaseStyle;
 import 'chatgpt_connection_labels.dart';
 
-/// Publishes the row shown inside an open docked inspector so row chrome can
-/// avoid duplicating inspector-owned upgrade banners.
-class AccountSelectedInspectorScope extends InheritedWidget {
-  const AccountSelectedInspectorScope({
-    required this.activeKey,
-    required super.child,
-    super.key,
-  });
-
-  final AccountDisplayKey? activeKey;
-
-  static bool isDisplayed(BuildContext context, AccountDisplayKey key) =>
-      context
-          .dependOnInheritedWidgetOfExactType<AccountSelectedInspectorScope>()
-          ?.activeKey ==
-      key;
-
-  @override
-  bool updateShouldNotify(AccountSelectedInspectorScope oldWidget) =>
-      activeKey != oldWidget.activeKey;
-}
-
 typedef AccountRowCapabilities = ({
   bool canRefresh,
   bool canEdit,
@@ -116,18 +94,15 @@ bool accountShowUpgradeBanner(AcpCardUpgradePresentation? upgrade) =>
 Widget buildAccountConnectionBadge(
   BuildContext context,
   AppLocalizations l10n,
-  AccountRowPresentation value, {
-  bool selectedSurface = false,
-}) {
+  AccountRowPresentation value,
+) {
   final scheme = context.colors;
   final semantic = context.statusColors;
   if (value.enabled == false) {
     return AccountStatusBadge(
       label: l10n.accountsDisabled,
       foreground: scheme.onSurfaceVariant,
-      background: selectedSurface
-          ? scheme.surface
-          : scheme.surfaceContainerHigh,
+      background: scheme.surfaceContainerHigh,
       indicator: scheme.onSurfaceVariant,
       labelLayout: AccountStatusLabelLayout.wrap,
     );

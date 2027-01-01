@@ -132,9 +132,6 @@ void main() {
       final nativeRow = find.byKey(
         ValueKey(AccountViewKeyValues.row('native', 'native')),
       );
-      final inspector = find.byKey(
-        const ValueKey<String>(AccountViewKeyValues.inspector),
-      );
       final disabledGroup = find.byKey(
         const ValueKey<String>(AccountViewKeyValues.disabledGroupToggle),
       );
@@ -145,10 +142,6 @@ void main() {
         );
         expect(
           find.descendant(of: nativeRow, matching: find.text('Disabled')),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: inspector, matching: find.text('Disabled')),
           findsOneWidget,
         );
       }

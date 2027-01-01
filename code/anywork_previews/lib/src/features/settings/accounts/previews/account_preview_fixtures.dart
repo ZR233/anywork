@@ -524,7 +524,6 @@ abstract final class AccountPreviewFixtures {
   static final listWithManagedAcp = AccountListPreviewData(
     canRefresh: true,
     rows: [acpManagedUpdateRow, ...list.rows, acpLocalRow],
-    acpInspectors: {acpManagedKey: _acpManagedUpdatePanel},
   );
   static final acpDetailsManagedUpdate = AccountDetailsPresentation(
     enabled: true,
@@ -1081,22 +1080,15 @@ abstract final class AccountPreviewFixtures {
   static final siamesePopulatedList = AccountListPreviewData(
     canRefresh: true,
     rows: siamesePopulatedRows,
-    acpInspectors: {siameseAgyKey: _acpManagedUpdatePanel},
-    chatGptCatalogs: {
-      siameseChatGptKey: const AccountCatalogPresentation(canSync: true),
-    },
-    selected: siameseAgyKey,
     disabledExpanded: true,
   );
 
   static final siameseStaleList = siamesePopulatedList.copyWith(
-    selected: siameseDisabledZhipuStaleKey,
     disabledExpanded: true,
   );
 
   static const siameseRestrictedList = AccountListPreviewData(
     canRefresh: true,
-    selected: siameseRestrictedExhaustedKey,
     rows: [
       AccountRowPresentation(
         key: siameseRestrictedExhaustedKey,
@@ -1259,7 +1251,6 @@ abstract final class AccountPreviewFixtures {
 
   static final siameseRecoveredList = AccountListPreviewData(
     canRefresh: true,
-    selected: siameseRestrictedExhaustedKey,
     rows: [
       const AccountRowPresentation(
         key: siameseRestrictedExhaustedKey,
@@ -1446,13 +1437,7 @@ abstract final class AccountPreviewFixtures {
 
   static final siameseAcpFailedLastGoodList = AccountListPreviewData(
     canRefresh: true,
-    selected: siameseAcpFailedLastGoodKey,
     rows: [siameseAcpFailedLastGoodRow, ...siamesePopulatedRows],
-    acpInspectors: {
-      ...siamesePopulatedList.acpInspectors,
-      siameseAcpFailedLastGoodKey: _siameseAcpFailedLastGoodPanel,
-    },
-    chatGptCatalogs: siamesePopulatedList.chatGptCatalogs,
   );
 
   static final siameseAcpFailedLastGoodDetails = AccountDetailsPresentation(

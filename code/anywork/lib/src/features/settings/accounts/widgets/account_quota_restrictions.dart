@@ -206,7 +206,7 @@ class _SummaryLine extends StatelessWidget {
   }
 }
 
-/// Detailed restriction callouts for the inspector and account details views.
+/// Detailed restriction callouts for account cards and details views.
 class AccountQuotaRestrictionsCallout extends StatelessWidget {
   const AccountQuotaRestrictionsCallout({
     required this.restrictions,

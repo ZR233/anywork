@@ -53,13 +53,11 @@ List<AccountQuotaLine> flattenAcpQuotaGroups(
 class AccountCompactQuotaList extends StatelessWidget {
   const AccountCompactQuotaList({
     required this.items,
-    this.selectedRow = false,
     this.maxVisible = 3,
     super.key,
   });
 
   final List<AccountQuotaLine> items;
-  final bool selectedRow;
   final int maxVisible;
 
   @override
@@ -77,7 +75,6 @@ class AccountCompactQuotaList extends StatelessWidget {
             remaining: visible[i].quota.remaining,
             remainingFraction: visible[i].quota.remainingFraction,
             low: visible[i].quota.low,
-            selectedRow: selectedRow,
           ),
         ],
         if (overflow > 0)
@@ -103,7 +100,6 @@ class AccountCompactQuotaRow extends StatelessWidget {
     required this.remaining,
     this.remainingFraction,
     this.low = false,
-    this.selectedRow = false,
     this.barHeight = 4,
     this.labelWidth,
     this.valueWidth = 42,
@@ -114,7 +110,6 @@ class AccountCompactQuotaRow extends StatelessWidget {
   final String remaining;
   final double? remainingFraction;
   final bool low;
-  final bool selectedRow;
   final double barHeight;
   final double? labelWidth;
   final double valueWidth;
@@ -151,9 +146,7 @@ class AccountCompactQuotaRow extends StatelessWidget {
             fraction: remainingFraction!,
             height: barHeight,
             low: low,
-            backgroundColor: selectedRow
-                ? scheme.surface
-                : scheme.surfaceContainer,
+            backgroundColor: scheme.surfaceContainer,
           );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -254,7 +247,7 @@ class AccountBalanceSummaryLine extends StatelessWidget {
   }
 }
 
-/// Siamese inspector balance card matching surface and hairline styling.
+/// Account balance card matching the shared surface and hairline styling.
 class AccountInspectorBalanceCard extends StatelessWidget {
   const AccountInspectorBalanceCard({
     required this.value,
@@ -370,7 +363,7 @@ class AccountInspectorBalanceCard extends StatelessWidget {
   }
 }
 
-/// Siamese inspector quota group card showing separate windows without merging.
+/// Quota group card showing separate windows without merging.
 class AccountInspectorQuotaCard extends StatelessWidget {
   const AccountInspectorQuotaCard({
     required this.quotas,

@@ -41,38 +41,24 @@ Widget accountChatGptReauthorizationDetailsPreview() =>
     );
 
 @Preview(
-  name: 'ACP connection in use / narrow inspector',
+  name: 'ACP connection in use / narrow details',
   group: 'Accounts · Recovery',
   size: Size(390, 844),
 )
-Widget accountAcpRestartBusyInspectorPreview() => _connectedInspector(
+Widget accountAcpRestartBusyDetailsPreview() => _connectedDetails(
   error: 'Restart did not run: the connection was in use. Finish the active work and retry. No conversation was interrupted.',
 );
 
 @Preview(
-  name: 'ACP connected / desktop inspector / 326',
+  name: 'ACP connected / narrow details / 326',
   group: 'Accounts · Recovery',
   size: Size(326, 658),
 )
-Widget accountAcpConnectedInspectorPreview() => _connectedInspector();
+Widget accountAcpConnectedDetailsPreview() => _connectedDetails();
 
-Widget _connectedInspector({String? error}) => accountPreviewHost(
-  (record) => AccountsInspectorPanel(
-    value: const AccountRowPresentation(
-      key: AccountDisplayKey(kind: AccountKind.acp, id: 'acp-restart-busy'),
-      name: 'Antigravity',
-      iconKey: 'antigravity',
-      enabled: true,
-      content: AccountRowContent.acp(
-        status: 'Connected',
-        phase: AcpPresentationPhase.connected,
-        billing: AccountBilling.subscription,
-        sourceLabel: 'Managed',
-        versionLabel: 'v1.5.2',
-      ),
-      actions: [AccountRowAction.edit],
-    ),
-    acp: AcpAccountPresentation(
+Widget _connectedDetails({String? error}) => accountPreviewHost(
+  (record) => AcpAccountPanel(
+    value: AcpAccountPresentation(
       phase: AcpPresentationPhase.connected,
       status: 'Connected',
       error: error,
@@ -82,14 +68,8 @@ Widget _connectedInspector({String? error}) => accountPreviewHost(
       ],
       primaryAction: AcpAccountAction.check,
     ),
-    canSelectPrev: true,
-    canSelectNext: true,
-    onPrev: () => record('previous'),
-    onNext: () => record('next'),
-    onClose: () => record('close'),
-    onOpenDetails: () => record('details'),
     onAction: (action) => record(action.name),
-    onAcpAction: (action) => record(action.name),
+    onLoginMethodChanged: (id) => record('login method: $id'),
   ),
   scenarioIdentity: error == null ? 'acp-connected' : 'acp-restart-busy',
   locale: const Locale('en'),

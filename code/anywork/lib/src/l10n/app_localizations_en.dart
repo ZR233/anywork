@@ -10523,27 +10523,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsDisabledGroup => 'Disabled';
 
   @override
-  String get accountsInspectorTitle => 'Account details';
-
-  @override
-  String get accountsInspectorPrev => 'Previous account';
-
-  @override
-  String get accountsInspectorNext => 'Next account';
-
-  @override
-  String get accountsInspectorClose => 'Collapse details';
-
-  @override
-  String get accountsInspectorOpen => 'Show selected details';
-
-  @override
-  String get accountsInspectorOpenDetails => 'Full details';
-
-  @override
-  String get accountsInspectorRemainingQuota => 'Remaining quota';
-
-  @override
   String get accountsUsageRetainedShort => 'Last reading kept';
 
   @override
