@@ -788,10 +788,6 @@ async fn upgrade(
 ) -> (WebSocketStream<TcpStream>, String, uuid::Uuid) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut affinity = None;
-    #[expect(
-        clippy::result_large_err,
-        reason = "tungstenite fixes the handshake callback error type"
-    )]
     let socket =
         tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response: Response| {
             let headers = request.headers();

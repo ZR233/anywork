@@ -1385,10 +1385,6 @@ async fn websocket_affinity_matches_body_and_reconnects_when_scope_changes() {
         for _ in 0..2 {
             let (socket, _) = listener.accept().await.unwrap();
             let mut key = String::new();
-            #[expect(
-                clippy::result_large_err,
-                reason = "tungstenite fixes the handshake callback error type"
-            )]
             let mut ws =
                 tokio_tungstenite::accept_hdr_async(socket, |req: &Request, response: Response| {
                     key = req.headers()["session-id"].to_str().unwrap().to_owned();
