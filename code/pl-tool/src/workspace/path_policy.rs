@@ -283,8 +283,8 @@ fn path_has_ambiguous_anchor(path: &Path) -> bool {
 pub(crate) fn path_is_inside_workspace(path: &Path, workspace_root: &Path) -> bool {
     #[cfg(windows)]
     {
-        let path = comparable_windows_path(path);
-        let root = comparable_windows_path(workspace_root);
+        let path = pl_remote_helper::windows_path::comparable_windows_spelling(path);
+        let root = pl_remote_helper::windows_path::comparable_windows_spelling(workspace_root);
         if path == root {
             return true;
         }
@@ -298,22 +298,5 @@ pub(crate) fn path_is_inside_workspace(path: &Path, workspace_root: &Path) -> bo
     #[cfg(not(windows))]
     {
         path.starts_with(workspace_root)
-    }
-}
-
-#[cfg(windows)]
-fn comparable_windows_path(path: &Path) -> String {
-    let path = normalize_windows_verbatim_path(&path.to_string_lossy()).replace('/', "\\");
-    path.trim_end_matches('\\').to_ascii_lowercase()
-}
-
-#[cfg(windows)]
-fn normalize_windows_verbatim_path(path: &str) -> String {
-    if let Some(path) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{path}")
-    } else if let Some(path) = path.strip_prefix(r"\\?\") {
-        path.to_string()
-    } else {
-        path.to_string()
     }
 }

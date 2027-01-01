@@ -5,7 +5,7 @@ pub(super) fn mounted_file(root: &Path, relative: &str) -> Option<PathBuf> {
     // string would leave embedded '/' separators that SHParseDisplayName rejects.
     let mut path = root.to_owned();
     path.extend(relative.split('/'));
-    fits_shell(&path).then_some(path)
+    pl_remote_helper::windows_path::fits_windows_shell_length(&path).then_some(path)
 }
 
 pub(super) fn copy_directory(home: &Path, id: &str) -> PathBuf {
@@ -15,26 +15,14 @@ pub(super) fn copy_directory(home: &Path, id: &str) -> PathBuf {
 pub(super) fn copy_file(dir: &Path, filename: &str) -> Option<PathBuf> {
     if pl_remote_mount::component(filename) && filename.len() < 200 {
         let path = dir.join(filename);
-        if fits_shell(&path) {
+        if pl_remote_helper::windows_path::fits_windows_shell_length(&path) {
             return Some(path);
         }
     }
     // Only filenames with a launchable extension reach the copy operation.
     let (_, extension) = filename.rsplit_once('.')?;
     let path = dir.join(format!("file.{extension}"));
-    fits_shell(&path).then_some(path)
-}
-
-#[cfg(windows)]
-fn fits_shell(path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    // The runner uses GetFileAttributesW without a verbatim path prefix.
-    path.as_os_str().encode_wide().count() < windows_sys::Win32::Foundation::MAX_PATH as usize
-}
-
-#[cfg(not(windows))]
-fn fits_shell(_: &Path) -> bool {
-    true
+    pl_remote_helper::windows_path::fits_windows_shell_length(&path).then_some(path)
 }
 
 #[cfg(test)]

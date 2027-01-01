@@ -16,41 +16,12 @@ use tokio::{process::Command, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 pub fn component(s: &str) -> bool {
+    if cfg!(windows) {
+        return pl_remote_helper::windows_path::is_windows_file_component_name(s);
+    }
     !matches!(s, "" | "." | "..")
         && !s.contains(['\\', '/', '\0'])
         && !s.chars().any(char::is_control)
-        && (!cfg!(windows)
-            || (!s.contains([':', '<', '>', '"', '|', '?', '*'])
-                && !s.ends_with([' ', '.'])
-                && !matches!(
-                    s.split('.')
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_uppercase()
-                        .as_str(),
-                    "CON"
-                        | "PRN"
-                        | "AUX"
-                        | "NUL"
-                        | "COM1"
-                        | "COM2"
-                        | "COM3"
-                        | "COM4"
-                        | "COM5"
-                        | "COM6"
-                        | "COM7"
-                        | "COM8"
-                        | "COM9"
-                        | "LPT1"
-                        | "LPT2"
-                        | "LPT3"
-                        | "LPT4"
-                        | "LPT5"
-                        | "LPT6"
-                        | "LPT7"
-                        | "LPT8"
-                        | "LPT9"
-                )))
 }
 
 fn command(bin: &Path, server: &dav::Server) -> Command {

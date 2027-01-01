@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "local_file_dialogs.cpp"
+  "local_path.cpp"
   "main.cpp"
   "renderer_selection.cpp"
   "desktop_instance.cpp"

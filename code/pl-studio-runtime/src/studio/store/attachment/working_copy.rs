@@ -109,7 +109,9 @@ impl ComposerDestination {
             let publish_parent = path.parent().context("missing uploads directory")?;
             #[cfg(windows)]
             // tempfile's Windows persist_noclobber uses MoveFileExW; canonical paths avoid its
-            // failure on long ordinary paths when the parent itself is valid.
+            // failure on long ordinary paths when the parent itself is valid. Keep OS
+            // canonicalization here: it resolves filesystem identity, while the shared
+            // windows_path contract only covers lexical spellings (design/30-local-paths.md).
             let publish_parent = tokio::fs::canonicalize(publish_parent).await?;
             let target = publish_parent.join(name);
             let mut source =

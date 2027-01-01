@@ -107,6 +107,7 @@
 | 公共接口、类型、错误、模块、依赖与协议 | `rust-api-design` |
 | 同步、异步取消、回调与资源生命周期 | `rust-concurrency-safety` |
 | unsafe、FFI、外部句柄与安全证明 | `rust-unsafe-safety` |
+| 本地文件路径、Windows 长路径与 Shell 打开/定位 | `local-file-paths` |
 
 Rust 质量技能以 TGOSKits `4713bfc98f` 为迁移基线，经泛化后在本仓库独立维护。运行任务时不依赖源仓库。命令、授权与项目架构以本文件为准；技能负责相应方法与证明，不复制另一套审批或门禁。
 

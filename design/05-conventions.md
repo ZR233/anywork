@@ -56,6 +56,8 @@
 
 本地与 SSH 消费同一 `Executor / Command / Child`。`Executor` 固定创建时的目标平台、初始目录和环境，不持有工作区、Thread、授权或可变默认 cwd。`WorkspaceExecutionBinding { executor, root }` 负责相对目录解析，文件、命令和 Git 视图共享该具体执行器。`TargetPath` 绑定 `ExecutorId`，跨连接混用明确失败；目标路径不交给桌面操作系统解析。
 
+桌面本地文件路径（打开、定位、另存、复制、URI 与展示）按用途分层并遵循 [30 本地文件路径与 Windows 规则](./30-local-paths.md)；目标机路径继续由各自执行器的 `TargetPath` 解释。
+
 `Command` 独立传递程序和 argv，不插入 shell；模型 shell 文本由产品层按实际执行侧 shell 构造。默认标准流关闭。`output()` 并发收集原始双流，`status()` 拒绝不可访问的管道与捕获配置。`Child` Drop 请求终止，异步回收归已登记 owner。wait 只等根进程并关闭仍由 Child 持有的输入；已 take 的输入归调用方，取消 wait future 后可再次 wait 同一终态。输出 EOF 与根退出分别观察，Windows Job 仍由存活的管道 owner 保有；kill 不伪造退出或在已确认根退出后继续操作 PID。进程退出码 255 是业务结果，SSH 失败是类型化执行错误。
 
 执行器关闭停止准入、取消 I/O 并回收持有的直接 child，最多等待两秒，超时明确报告未确认并保留清理 owner。自行脱离的后代、不可中断内核等待和宿主强制退出不提供全部回收保证，不能把验收工具后续回收当作产品已正常关闭。协议和 SSH 资源边界见 [22](./22-ssh-remote.md)。

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:path/path.dart' as p;
 
 final Random _correlationRandom = Random();
 int _correlationCounter = 0;
@@ -29,8 +30,7 @@ String? studioLogDirectory() {
 
 Directory _logsDirectory() {
   final root = _studioRoot();
-  return Directory('${root.path}${Platform.pathSeparator}logs')
-    ..createSync(recursive: true);
+  return Directory(p.join(root.path, 'logs'))..createSync(recursive: true);
 }
 
 /// 规范诊断根目录，必须与 Rust `diagnostics_root()` 完全一致（同一事实源）：
@@ -41,19 +41,17 @@ Directory _logsDirectory() {
 Directory _studioRoot() {
   final anyworkHome = _env('ANYWORK_HOME');
   if (anyworkHome != null) {
-    return Directory('$anyworkHome${Platform.pathSeparator}studio');
+    return Directory(p.join(anyworkHome, 'studio'));
   }
   final localAppData = _env('LOCALAPPDATA');
   if (localAppData != null) {
-    return Directory('$localAppData${Platform.pathSeparator}anywork');
+    return Directory(p.join(localAppData, 'anywork'));
   }
   final home = _env('USERPROFILE') ?? _env('HOME');
   if (home != null) {
-    return Directory(
-      '$home${Platform.pathSeparator}.anywork${Platform.pathSeparator}studio',
-    );
+    return Directory(p.join(home, '.anywork', 'studio'));
   }
-  return Directory('.${Platform.pathSeparator}anywork-diagnostics');
+  return Directory(p.join('.', 'anywork-diagnostics'));
 }
 
 String? _env(String name) {
@@ -89,7 +87,7 @@ void recordDartError(
   // 1) canonical 日志目录。
   try {
     final logs = _logsDirectory();
-    File('${logs.path}${Platform.pathSeparator}dart-error-$date.log')
+    File(p.join(logs.path, 'dart-error-$date.log'))
         .writeAsStringSync(entry, mode: FileMode.append, flush: true);
     return;
   } on Object {
@@ -98,8 +96,7 @@ void recordDartError(
   // 2) 系统 temp 文件。
   try {
     final temp = File(
-      '${Directory.systemTemp.path}${Platform.pathSeparator}'
-      'anywork-dart-error-$date.log',
+      p.join(Directory.systemTemp.path, 'anywork-dart-error-$date.log'),
     );
     temp.writeAsStringSync(entry, mode: FileMode.append, flush: true);
     return;

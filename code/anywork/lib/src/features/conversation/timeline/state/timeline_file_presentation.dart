@@ -1,6 +1,7 @@
 import 'package:anywork_client/models.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../../platform/local_file_paths.dart';
 import 'chat_payload_reading.dart';
 
 /// Mirrors `can_launch` in `code/pl-studio-runtime/src/studio/runtime/file_display/desktop.rs`.
@@ -146,7 +147,7 @@ final class TimelineFilesPresentation {
     final path = kind == TimelineFileOrigin.local
         ? chatString(origin['path'], 'file.origin.path')
         : null;
-    if (path != null && !p.isAbsolute(path)) {
+    if (path != null && !isAbsoluteLocalFilePath(path)) {
       throw const FormatException('本地文件来源必须是当前设备绝对路径');
     }
     return TimelineFileEntry(

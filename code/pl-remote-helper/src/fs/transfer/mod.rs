@@ -5,8 +5,6 @@ pub(crate) fn directory_identity(path: &std::path::Path) -> std::io::Result<Stri
     storage::Directory::open(path)?.identity()
 }
 pub(crate) mod transport;
-#[cfg(any(windows, test))]
-mod windows_path;
 mod writers;
 
 use super::{FileReader, FileSystem};
