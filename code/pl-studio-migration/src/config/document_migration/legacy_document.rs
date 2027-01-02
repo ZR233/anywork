@@ -82,7 +82,7 @@ pub fn migrate_legacy_main(legacy: MainWire<AccountConfig>) -> Result<MainDocume
         },
         instructions: legacy.instructions,
         skills: legacy.skills,
-        ui: legacy.ui,
+        ui: legacy.ui.into(),
     }))
 }
 

@@ -34,6 +34,8 @@ class NativeAccountEditorView extends StatelessWidget {
     this.manualSectionKey,
     this.focusManualModelEditorKey,
     this.focusManualModelId = false,
+    this.guided = false,
+    this.focusCredential = false,
     this.onSetDefaultOnCreateChanged,
     this.onAuthenticationChanged,
     this.onStartChatGptLogin,
@@ -65,6 +67,8 @@ class NativeAccountEditorView extends StatelessWidget {
   final Key? manualSectionKey;
   final String? focusManualModelEditorKey;
   final bool focusManualModelId;
+  final bool guided;
+  final bool focusCredential;
   final ValueChanged<bool>? onSetDefaultOnCreateChanged;
   final ValueChanged<AccountAuthenticationMethod>? onAuthenticationChanged;
   final VoidCallback? onStartChatGptLogin;
@@ -212,6 +216,7 @@ class NativeAccountEditorView extends StatelessWidget {
                 value: value,
                 onChanged: onFieldChanged,
                 hideApiCredentials: usesChatGpt,
+                focusCredential: focusCredential,
                 onRemoteCompactionPolicyChanged:
                     onRemoteCompactionPolicyChanged,
               ),
@@ -229,7 +234,7 @@ class NativeAccountEditorView extends StatelessWidget {
                 onReset: onResetBilling,
                 fieldLayout: true,
               ),
-              if (value.showSetDefaultOnCreate) ...[
+              if (!guided && value.showSetDefaultOnCreate) ...[
                 const SizedBox(height: 12),
                 Divider(
                   height: 1,
@@ -263,7 +268,7 @@ class NativeAccountEditorView extends StatelessWidget {
             onCancel: onCancel,
           ),
         ),
-        if (value.declaredModels.isNotEmpty)
+        if (!guided && value.declaredModels.isNotEmpty)
           AccountSection(
             title: l10n.settingsAccountModelsTitle,
             child: Column(

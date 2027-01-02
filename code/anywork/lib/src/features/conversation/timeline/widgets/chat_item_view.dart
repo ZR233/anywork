@@ -814,6 +814,12 @@ class _ChatItemViewState extends State<ChatItemView> {
       disclosed: disclosed || body.resource == null,
       showCopy: showCopy,
       messageActions: item.type == 'text',
+      readAloud:
+          item.type == 'text' &&
+          item.authorId == 'assistant' &&
+          item.finalTurnDelivery &&
+          item.completedAt != null &&
+          body.key == 'body',
       completedAt: item.completedAt,
       frameBody: frameBody,
       isDisplayActive: widget.isDisplayActive,

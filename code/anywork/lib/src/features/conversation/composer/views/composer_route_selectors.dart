@@ -22,6 +22,10 @@ List<ComposerConfigurationEntry> modelRouteConfigurationEntries({
   ModelSelectionChanged? onModelSelected,
   EffortSelectionChanged? onEffortSelected,
   ValueChanged<String?>? onServiceTierSelected,
+  ComposerConfigurationEntry? guidedModelEntry,
+  String? modelSetupLabel,
+  String? modelSetupProblem,
+  VoidCallback? onModelSetup,
 }) {
   final hasRoute =
       accountId != null &&
@@ -42,6 +46,9 @@ List<ComposerConfigurationEntry> modelRouteConfigurationEntries({
     blockedReason: blockedReason,
     onExplain: onExplain,
     onModelSelected: onModelSelected,
+    setupLabel: modelSetupLabel,
+    setupProblem: modelSetupProblem,
+    onSetup: onModelSetup,
   );
   ReasoningEffortSelector reasoning(bool inMenu) => ReasoningEffortSelector(
     accounts: accounts,
@@ -81,12 +88,13 @@ List<ComposerConfigurationEntry> modelRouteConfigurationEntries({
     );
   }
   return [
-    ComposerConfigurationEntry(
-      id: 'native-model',
-      inline: inlineModel,
-      measureInlineWidth: inlineModel.measureInlineWidth,
-      menuItem: model(true),
-    ),
+    guidedModelEntry ??
+        ComposerConfigurationEntry(
+          id: 'native-model',
+          inline: inlineModel,
+          measureInlineWidth: inlineModel.measureInlineWidth,
+          menuItem: model(true),
+        ),
     effortEntry,
     ?serviceTierConfigurationEntry(
       accounts: accounts,

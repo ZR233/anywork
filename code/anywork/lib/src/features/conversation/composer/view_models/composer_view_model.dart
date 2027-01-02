@@ -8,6 +8,7 @@ import '../../../../platform/clipboard_attachments.dart';
 import '../../../../platform/dropped_file.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../platform/file_picking.dart';
+import '../../../../presentation/providers/account_domains.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/mode_catalog_store.dart';
 import '../../../../presentation/providers/observe_client.dart';
@@ -16,6 +17,7 @@ import '../../../../presentation/providers/project_store.dart';
 import '../../../../presentation/providers/settings_store.dart';
 import '../../timeline/view_models/timeline_view_model.dart';
 import '../state/composer_input_state.dart';
+import '../state/composer_model_setup.dart';
 import '../state/composer_view_state.dart';
 import 'composer_actions.dart';
 import 'composer_attachment_intents.dart';
@@ -218,12 +220,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
 
   @override
   void submit() {
-    final current = _current;
-    if (current == null ||
-        !current.input.enabled ||
-        !current.input.action.enterSubmits) {
-      return;
-    }
+    if (!_canSubmitCurrent()) return;
     unawaited(_submitAfterClipboardWork());
   }
 
@@ -233,11 +230,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
       StartComposerTarget(:final workspaceId) => 'start:$workspaceId',
     };
     await ClipboardImageWork.submitAfterPending(key, () async {
-      if (!ref.mounted ||
-          _current?.input.enabled != true ||
-          _current?.input.action.enterSubmits != true) {
-        return;
-      }
+      if (!ref.mounted || !_canSubmitCurrent()) return;
       switch (target) {
         case ThreadComposerTarget(:final threadId):
           final owner = _client.drafts.existingComposer(threadId);
@@ -249,6 +242,22 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
           });
       }
     });
+  }
+
+  bool _canSubmitCurrent() {
+    final current = _current;
+    if (current == null ||
+        !current.input.enabled ||
+        !current.input.enterSubmits) {
+      return false;
+    }
+    if (current.start == null) return true;
+    return composerModelSetup(
+          current,
+          ref.read(accountsStateProvider),
+          ref.read(modelDirectoryStateProvider),
+        ) ==
+        null;
   }
 
   void reopenFirstInput(String inputId) {

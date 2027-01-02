@@ -356,6 +356,7 @@ mod tests {
             active_run: None,
             stopping_run: None,
             prompt_activity: None,
+            pending_permission_ids: Vec::new(),
             last_completed: None,
             host_instructions: None,
             observation_gap: None,

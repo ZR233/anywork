@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../domain/models/chat_model_setup.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/composer_configuration_bar.dart';
@@ -11,9 +12,16 @@ import 'start_model_selector.dart';
 import '../views/composer_route_selectors.dart';
 
 class StartComposerSelectors extends ConsumerWidget {
-  const StartComposerSelectors({required this.workspaceId, super.key});
+  const StartComposerSelectors({
+    required this.workspaceId,
+    this.modelSetup,
+    this.onModelSetup,
+    super.key,
+  });
 
   final String workspaceId;
+  final ChatModelSetup? modelSetup;
+  final VoidCallback? onModelSetup;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -65,21 +73,25 @@ class StartComposerSelectors extends ConsumerWidget {
           context: context,
           ref: ref,
           workspaceId: workspaceId,
+          modelSetup: modelSetup,
+          onModelSetup: onModelSetup,
         ),
-        ComposerConfigurationEntry(
-          id: 'native-effort',
-          inline: inlineEffort,
-          measureInlineWidth: inlineEffort.measureInlineWidth,
-          menuItem: effortSelector(true),
-        ),
-        ?serviceTierConfigurationEntry(
-          accounts: start.accounts,
-          accountId: route?.accountId ?? '',
-          modelId: route?.modelId ?? '',
-          serviceTier: start.sessionDraft.serviceTierIntents[mode.id],
-          enabled: enabled,
-          onSelected: actions.setServiceTier,
-        ),
+        if (modelSetup == null) ...[
+          ComposerConfigurationEntry(
+            id: 'native-effort',
+            inline: inlineEffort,
+            measureInlineWidth: inlineEffort.measureInlineWidth,
+            menuItem: effortSelector(true),
+          ),
+          ?serviceTierConfigurationEntry(
+            accounts: start.accounts,
+            accountId: route?.accountId ?? '',
+            modelId: route?.modelId ?? '',
+            serviceTier: start.sessionDraft.serviceTierIntents[mode.id],
+            enabled: enabled,
+            onSelected: actions.setServiceTier,
+          ),
+        ],
       ],
     );
   }

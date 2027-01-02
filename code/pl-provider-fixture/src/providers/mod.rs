@@ -9,6 +9,8 @@ mod gemini;
 mod openai;
 mod request;
 mod services;
+#[cfg(test)]
+mod speech_tests;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -17,25 +19,41 @@ use std::{
 
 use anyhow::{Result, ensure};
 use axum::{
-    Router,
+    Json, Router,
     extract::{
         Path, Request, State, WebSocketUpgrade, rejection::PathRejection,
         ws::rejection::WebSocketUpgradeRejection,
     },
     http::{HeaderMap, Method, StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::any,
 };
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use self::error::Rejection;
+use crate::provider_usage::fast_deepseek_balance;
 
 pub const TOKEN: &str = "fixture-provider-token";
 pub const ANSWER: &str = "The local provider fixture is ready.";
 pub const TOOL_NAME: &str = "fixture_lookup";
 pub const TOOL_CALL_ID: &str = "fixture-tool-call";
 pub const TOOL_RESULT: &str = "fixture tool result";
+pub const SPEECH_FIXTURE_PROVIDER_ID: &str = "speech-fixture";
+
+/// Dedicated local DeepSeek endpoint for GUI speech acceptance.
+pub fn speech_fixture_provider() -> Provider {
+    let mut provider = Provider::new(
+        SPEECH_FIXTURE_PROVIDER_ID,
+        Dialect::DeepSeek,
+        vec![Model::new(
+            "speech-fixture-model",
+            vec![Operation::ChatCompletions],
+        )],
+    );
+    provider.services.speech = true;
+    provider
+}
 
 /// Wire differences belong to the provider, independently of its account or model names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +85,8 @@ pub enum Operation {
     Fetch,
     Balance,
     SubscriptionUsage,
+    SpeechAsr,
+    SpeechTts,
 }
 
 /// Model identity, endpoint alias and operations copied from the host's metadata.
@@ -125,6 +145,7 @@ pub struct Provider {
 pub struct Services {
     pub upload: bool,
     pub standalone_search: bool,
+    pub speech: bool,
     pub remote_compaction: bool,
     pub usage: Option<Usage>,
 }
@@ -141,6 +162,7 @@ impl Services {
             (!self.upload || matches!(dialect, Dialect::DeepSeek | Dialect::MiniMax))
                 && (!self.standalone_search
                     || matches!(dialect, Dialect::OpenAi | Dialect::DeepSeek))
+                && (!self.speech || dialect == Dialect::DeepSeek)
                 && (!self.remote_compaction || dialect == Dialect::OpenAi)
                 && (self.usage.is_none() || dialect == Dialect::MiniMax),
             "standalone service does not belong to {dialect:?}"
@@ -342,7 +364,21 @@ pub struct ProviderServer {
 impl ProviderServer {
     pub async fn start(providers: ProviderSet, port: Option<u16>) -> Result<Self> {
         let stopping = CancellationToken::new();
-        let routes = providers.router(stopping.clone());
+        let mut routes = providers.router(stopping.clone());
+        // The account page queries the origin, not the versioned provider URL.
+        // Only the dedicated GUI speech server owns this unprefixed route.
+        if providers.data.providers.len() == 1
+            && providers
+                .data
+                .providers
+                .get(SPEECH_FIXTURE_PROVIDER_ID)
+                .is_some_and(|provider| provider.services.speech)
+        {
+            routes = routes.route(
+                "/user/balance",
+                any(speech_balance).with_state(providers.clone()),
+            );
+        }
         let unknown = providers.clone();
         let listener = crate::LoopbackServer::bind(
             routes.fallback(move || async move {
@@ -378,6 +414,29 @@ impl ProviderServer {
         self.listener.shutdown().await?;
         Ok(self.providers.report())
     }
+}
+
+async fn speech_balance(State(set): State<ProviderSet>, request: Request) -> Response {
+    let provider = &set.data.providers[SPEECH_FIXTURE_PROVIDER_ID];
+    let validation = if request.method() != Method::GET {
+        Err(Rejection::UnknownRoute)
+    } else if request.uri().query().is_some() {
+        Err(Rejection::InvalidRequest)
+    } else {
+        authenticate(provider.dialect, request.headers())
+    };
+    let response = match validation {
+        Ok(()) => Json(fast_deepseek_balance("88.00", "8.00")).into_response(),
+        Err(error) => error.response(Some(provider.dialect)),
+    };
+    set.record(
+        Some(provider),
+        Some(Operation::Balance),
+        None,
+        response.status(),
+        validation.is_err(),
+    );
+    response
 }
 
 async fn handle(

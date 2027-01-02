@@ -12,6 +12,7 @@ use crate::{
 use anyhow::{Context, Result};
 use pl_model::model::CatalogModel;
 use pl_model::protocol::ConnectionMode;
+use pl_studio_config::speech::SpeechService;
 
 use crate::{ConfigRuntimeSnapshot, ModelCatalogRuntimeSnapshot};
 use pl_model::config::AccountCapabilitySelection;
@@ -167,6 +168,21 @@ fn settings_view(
         general: StudioGeneralSettings {
             language: config.ui.language,
             follow_active_turn: config.ui.follow_active_turn,
+            speech_input_account_id: config
+                .ui
+                .speech_input_account_id
+                .as_ref()
+                .map(ToString::to_string),
+            read_aloud_account_id: config
+                .ui
+                .read_aloud_account_id
+                .as_ref()
+                .map(ToString::to_string),
+            read_aloud_voice: config.ui.read_aloud_voice,
+            interaction_sound: config.ui.interaction_sound,
+            keep_screen_awake: config.ui.keep_screen_awake,
+            speech_input_options: SpeechService::Input.options(&state.config),
+            read_aloud_options: SpeechService::ReadAloud.options(&state.config),
             compact_timeline: config.ui.compact_timeline,
             sidebar_width: config.ui.sidebar_width,
             pinned_thread_ids: config.ui.pinned_thread_ids.clone(),
@@ -176,121 +192,6 @@ fn settings_view(
         web_search,
         deepseek_web_search,
     })
-}
-
-fn custom_model_settings(model: &CatalogModel) -> StudioCustomModelSettings {
-    StudioCustomModelSettings {
-        input_capabilities: model
-            .spec
-            .capabilities
-            .input
-            .iter()
-            .map(Into::into)
-            .collect(),
-        context_window: model.spec.metadata.max_context_window,
-        max_output_tokens: model.spec.max_output_tokens,
-        model_id: model.spec.metadata.model_id.clone(),
-        display_name: model.spec.metadata.display_name.clone(),
-        reasoning_efforts: model.supported_efforts(),
-        base_instructions: model.spec.metadata.instructions.clone(),
-        wire_api: model.spec.binding.api().label().into(),
-        supported_connection_modes: model
-            .spec
-            .binding
-            .supported_connection_modes
-            .iter()
-            .copied()
-            .map(ConnectionMode::label)
-            .map(str::to_string)
-            .collect(),
-        default_connection_mode: model.spec.binding.default_connection_mode.label().into(),
-    }
-}
-
-fn search_settings(
-    config: &crate::StudioConfig,
-) -> Result<(StudioWebSearchSettings, StudioDeepSeekWebSearchSettings)> {
-    // Search service availability is independent of any session/executor model; the shared
-    // pl-tool service planner is the single source of truth used by Thread consumption too.
-    let services = pl_tool::search::plan_web_search_services(
-        &config.models,
-        &config.web_search,
-        &WebSearchDeepSeekOptions {
-            enabled: config.deepseek_web_search.enabled,
-            fetch_enabled: config.deepseek_web_search.fetch_enabled,
-        },
-    )?;
-    let openai = services.openai.resolution;
-    let deepseek = services.deepseek.resolution;
-    let deepseek_available = deepseek.availability == WebSearchAvailability::Available;
-    let location = config.web_search.location.as_ref();
-    Ok((
-        StudioWebSearchSettings {
-            configured_mode: web_search_mode_label(openai.configured_mode).to_string(),
-            effective_mode: web_search_mode_label(openai.effective_mode).to_string(),
-            availability: web_search_availability_label(openai.availability).to_string(),
-            context_size: config
-                .web_search
-                .context_size
-                .map(|size| match size {
-                    WebSearchContextSize::Low => "low",
-                    WebSearchContextSize::Medium => "medium",
-                    WebSearchContextSize::High => "high",
-                })
-                .map(str::to_string),
-            allowed_domains: config.web_search.allowed_domains.clone(),
-            country: location.and_then(|location| location.country.clone()),
-            region: location.and_then(|location| location.region.clone()),
-            city: location.and_then(|location| location.city.clone()),
-            timezone: location.and_then(|location| location.timezone.clone()),
-            account_id: openai.account_id.map(|account| account.to_string()),
-            model_id: openai.model_id,
-        },
-        StudioDeepSeekWebSearchSettings {
-            configured_enabled: config.deepseek_web_search.enabled,
-            effective_enabled: config.deepseek_web_search.enabled && deepseek_available,
-            configured_fetch_enabled: config.deepseek_web_search.fetch_enabled,
-            effective_fetch_enabled: config.deepseek_web_search.fetch_enabled && deepseek_available,
-            availability: web_search_availability_label(deepseek.availability).to_string(),
-            account_id: deepseek.account_id.map(|account| account.to_string()),
-        },
-    ))
-}
-
-fn web_search_availability_label(availability: WebSearchAvailability) -> &'static str {
-    match availability {
-        WebSearchAvailability::Available => "available",
-        WebSearchAvailability::Disabled => "disabled",
-        WebSearchAvailability::MissingCredential => "missingCredential",
-        WebSearchAvailability::AccountUnsupported => "accountUnsupported",
-        WebSearchAvailability::ModelUnsupported => "modelUnsupported",
-    }
-}
-
-pub(super) fn normalized_optional(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-pub(super) fn normalized_string_list(values: Vec<String>) -> Vec<String> {
-    let mut values = values
-        .into_iter()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>();
-    values.sort();
-    values.dedup();
-    values
-}
-
-fn web_search_mode_label(mode: WebSearchMode) -> &'static str {
-    match mode {
-        WebSearchMode::Disabled => "disabled",
-        WebSearchMode::Cached => "cached",
-        WebSearchMode::Indexed => "indexed",
-        WebSearchMode::Live => "live",
-    }
 }
 
 /// Projects only this account; list and usage observations never expand every model.
@@ -390,6 +291,121 @@ pub(crate) fn account_settings(
             .collect(),
         catalog_id,
     })
+}
+
+fn custom_model_settings(model: &CatalogModel) -> StudioCustomModelSettings {
+    StudioCustomModelSettings {
+        input_capabilities: model
+            .spec
+            .capabilities
+            .input
+            .iter()
+            .map(Into::into)
+            .collect(),
+        context_window: model.spec.metadata.max_context_window,
+        max_output_tokens: model.spec.max_output_tokens,
+        model_id: model.spec.metadata.model_id.clone(),
+        display_name: model.spec.metadata.display_name.clone(),
+        reasoning_efforts: model.supported_efforts(),
+        base_instructions: model.spec.metadata.instructions.clone(),
+        wire_api: model.spec.binding.api().label().into(),
+        supported_connection_modes: model
+            .spec
+            .binding
+            .supported_connection_modes
+            .iter()
+            .copied()
+            .map(ConnectionMode::label)
+            .map(str::to_string)
+            .collect(),
+        default_connection_mode: model.spec.binding.default_connection_mode.label().into(),
+    }
+}
+
+fn search_settings(
+    config: &crate::StudioConfig,
+) -> Result<(StudioWebSearchSettings, StudioDeepSeekWebSearchSettings)> {
+    // Search service availability is independent of any session/executor model; the shared
+    // pl-tool service planner is the single source of truth used by Thread consumption too.
+    let services = pl_tool::search::plan_web_search_services(
+        &config.models,
+        &config.web_search,
+        &WebSearchDeepSeekOptions {
+            enabled: config.deepseek_web_search.enabled,
+            fetch_enabled: config.deepseek_web_search.fetch_enabled,
+        },
+    )?;
+    let openai = services.openai.resolution;
+    let deepseek = services.deepseek.resolution;
+    let deepseek_available = deepseek.availability == WebSearchAvailability::Available;
+    let location = config.web_search.location.as_ref();
+    Ok((
+        StudioWebSearchSettings {
+            configured_mode: web_search_mode_label(openai.configured_mode).to_string(),
+            effective_mode: web_search_mode_label(openai.effective_mode).to_string(),
+            availability: web_search_availability_label(openai.availability).to_string(),
+            context_size: config
+                .web_search
+                .context_size
+                .map(|size| match size {
+                    WebSearchContextSize::Low => "low",
+                    WebSearchContextSize::Medium => "medium",
+                    WebSearchContextSize::High => "high",
+                })
+                .map(str::to_string),
+            allowed_domains: config.web_search.allowed_domains.clone(),
+            country: location.and_then(|location| location.country.clone()),
+            region: location.and_then(|location| location.region.clone()),
+            city: location.and_then(|location| location.city.clone()),
+            timezone: location.and_then(|location| location.timezone.clone()),
+            account_id: openai.account_id.map(|account| account.to_string()),
+            model_id: openai.model_id,
+        },
+        StudioDeepSeekWebSearchSettings {
+            configured_enabled: config.deepseek_web_search.enabled,
+            effective_enabled: config.deepseek_web_search.enabled && deepseek_available,
+            configured_fetch_enabled: config.deepseek_web_search.fetch_enabled,
+            effective_fetch_enabled: config.deepseek_web_search.fetch_enabled && deepseek_available,
+            availability: web_search_availability_label(deepseek.availability).to_string(),
+            account_id: deepseek.account_id.map(|account| account.to_string()),
+        },
+    ))
+}
+
+fn web_search_mode_label(mode: WebSearchMode) -> &'static str {
+    match mode {
+        WebSearchMode::Disabled => "disabled",
+        WebSearchMode::Cached => "cached",
+        WebSearchMode::Indexed => "indexed",
+        WebSearchMode::Live => "live",
+    }
+}
+
+fn web_search_availability_label(availability: WebSearchAvailability) -> &'static str {
+    match availability {
+        WebSearchAvailability::Available => "available",
+        WebSearchAvailability::Disabled => "disabled",
+        WebSearchAvailability::MissingCredential => "missingCredential",
+        WebSearchAvailability::AccountUnsupported => "accountUnsupported",
+        WebSearchAvailability::ModelUnsupported => "modelUnsupported",
+    }
+}
+
+pub(super) fn normalized_optional(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+pub(super) fn normalized_string_list(values: Vec<String>) -> Vec<String> {
+    let mut values = values
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    values.sort();
+    values.dedup();
+    values
 }
 
 #[cfg(all(test, feature = "config-document-migration"))]

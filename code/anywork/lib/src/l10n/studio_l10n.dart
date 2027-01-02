@@ -320,6 +320,7 @@ extension StudioLocalizationsX on BuildContext {
   /// 后端 typed 失败原因的用户说明。
   String composerFailureReasonLabel(StudioFailureReason? reason) {
     return switch (reason) {
+      StudioFailureReason.speechPaymentRequired => l10n.speechPaymentError,
       StudioFailureReason.childThreadRequiresParentScheduling =>
         l10n.composerFailureChildRequiresParentScheduling,
       StudioFailureReason.continuationUnavailable =>

@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{FromRequest, Multipart, Request},
-    http::Method,
+    http::{Method, header},
     response::{IntoResponse, Response},
 };
 use pl_model_openai_schema::search::{
@@ -25,6 +25,8 @@ pub(super) enum Service {
     OpenAiSearch,
     DeepSeekSearch,
     DeepSeekFetch,
+    SpeechAsr,
+    SpeechTts,
     Balance,
     SubscriptionUsage,
 }
@@ -53,6 +55,12 @@ impl Service {
             {
                 Some(Self::DeepSeekFetch)
             }
+            (&Method::POST, Dialect::DeepSeek, "v1/tools/asr") if provider.services.speech => {
+                Some(Self::SpeechAsr)
+            }
+            (&Method::POST, Dialect::DeepSeek, "v1/tools/tts") if provider.services.speech => {
+                Some(Self::SpeechTts)
+            }
             (&Method::GET, Dialect::MiniMax, "account/query_balance")
                 if provider.services.usage == Some(Usage::Balance) =>
             {
@@ -72,6 +80,8 @@ impl Service {
             Self::Upload => Operation::Upload,
             Self::OpenAiSearch | Self::DeepSeekSearch => Operation::Search,
             Self::DeepSeekFetch => Operation::Fetch,
+            Self::SpeechAsr => Operation::SpeechAsr,
+            Self::SpeechTts => Operation::SpeechTts,
             Self::Balance => Operation::Balance,
             Self::SubscriptionUsage => Operation::SubscriptionUsage,
         }
@@ -83,8 +93,13 @@ pub(super) async fn serve(
     service: Service,
     request: Request,
 ) -> Result<Response, Rejection> {
+    if matches!(service, Service::SpeechTts) {
+        return tts(&json_body(request).await?);
+    }
     let body = match service {
         Service::Upload => upload(provider.dialect, request).await?,
+        Service::SpeechAsr => asr(request).await?,
+        Service::SpeechTts => unreachable!("handled before JSON service dispatch"),
         Service::OpenAiSearch | Service::DeepSeekSearch | Service::DeepSeekFetch => {
             search(service, &json_body(request).await?)?
         }
@@ -103,6 +118,62 @@ pub(super) async fn serve(
         return Ok(error::provider(provider.dialect));
     }
     Ok(Json(body).into_response())
+}
+
+const TRANSCRIPTION: &str = "本地语音测试转写。";
+const TTS_PCM_SECONDS: usize = 3;
+const TTS_SAMPLE_RATE: usize = 24_000;
+
+async fn asr(request: Request) -> Result<Value, Rejection> {
+    let mut multipart = Multipart::from_request(request, &())
+        .await
+        .map_err(|_| Rejection::InvalidRequest)?;
+    let field = multipart
+        .next_field()
+        .await
+        .map_err(|_| Rejection::InvalidRequest)?
+        .ok_or(Rejection::InvalidRequest)?;
+    let valid_headers = field.name() == Some("file")
+        && field.file_name() == Some("speech.wav")
+        && field.content_type() == Some("audio/wav");
+    let wav = field.bytes().await.map_err(|_| Rejection::InvalidRequest)?;
+    if !valid_headers
+        || wav.len() < 44
+        || wav.len() > 8 * 1024 * 1024
+        || &wav[..4] != b"RIFF"
+        || &wav[8..12] != b"WAVE"
+        || multipart
+            .next_field()
+            .await
+            .map_err(|_| Rejection::InvalidRequest)?
+            .is_some()
+    {
+        return Err(Rejection::InvalidRequest);
+    }
+    Ok(json!({"text": TRANSCRIPTION}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpeechTtsRequest {
+    text: String,
+    voice_id: String,
+    format: String,
+    filter_markdown: bool,
+}
+
+fn tts(body: &[u8]) -> Result<Response, Rejection> {
+    let request: SpeechTtsRequest = parse(body)?;
+    if request.text.trim().is_empty()
+        || request.text.chars().count() > 10_000
+        || !matches!(request.voice_id.as_str(), "stella" | "tide")
+        || request.format != "pcm"
+        || !request.filter_markdown
+    {
+        return Err(Rejection::InvalidRequest);
+    }
+    let pcm_bytes = TTS_SAMPLE_RATE * TTS_PCM_SECONDS * size_of::<i16>();
+    Ok(([(header::CONTENT_TYPE, "audio/pcm")], vec![0; pcm_bytes]).into_response())
 }
 
 async fn upload(dialect: Dialect, request: Request) -> Result<Value, Rejection> {

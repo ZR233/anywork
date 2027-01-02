@@ -34,7 +34,7 @@ configuration are different locations:
 
 | Configure | Current file/location | Read next |
 | --- | --- | --- |
-| Runtime, delegation, skills, instructions, UI and search | `<studio-home>/config.toml`, TOML schema 40 | [Main configuration](references/main-config.md) |
+| Runtime, delegation, skills, instructions, UI, speech, interaction sounds, screen wake and search | `<studio-home>/config.toml`, TOML schema 40 | [Main configuration](references/main-config.md) |
 | Native accounts, routes, sign-in, compaction and timeouts | `config.toml` account and mode tables; ChatGPT subscriptions prefer WebSocket, with `connection = "http"` available per model; explicit `response_idle_timeout_secs` (including `300`) overrides HTTP initial progress (120 s), WebSocket send and initial progress (300 s), and subsequent idle (300 s) | [Native accounts](references/native-accounts.md) |
 | Catalog, model enablement and overrides | Account catalog in `config.toml` | [Model catalog](references/model-catalog.md) |
 | Vendor defaults, request limits and prompt caching | Account and model fields | [Provider options](references/provider-options.md) |
@@ -48,6 +48,11 @@ configuration are different locations:
 | User child Agent Profiles | `<studio-home>/agents/<id>.toml`, TOML schema 3. Automatic dispatch can use the shared `executor` role without a user file. | [Profiles, model selection and work modes](references/agents-and-modes.md) |
 | Custom work modes | `<studio-home>/modes/<id>.json`, JSON editing document | [Profiles and work modes](references/agents-and-modes.md) |
 | SSH connections, project instructions, skill files | Standard user/project locations, independent of Studio home | [Other configuration and storage](references/other-config.md) |
+
+For voice input and read-aloud, use **Settings → General** or the two `[ui]`
+account references in the [speech example](references/main-config.md#desktop-speech-and-attention).
+These are separate services, not chat model IDs. Both the interaction sound and
+keeping the display awake during work default to on.
 
 For [HTTP SSE capture or SSH drive setup](references/diagnostics.md), check
 the prerequisites first. Capture requests only with explicit consent.

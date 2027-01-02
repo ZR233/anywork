@@ -451,6 +451,15 @@ Responses、Chat Completions 和 Gemini 的回放收集层按协议保留原始�
 
 Native 的联网搜索以 Lua 业务工具装配。OpenAI 独立搜索接口（`/alpha/search`）提供 `web_search`。DeepSeek 官方工具接口提供 `deepseek_web_search` 与 `deepseek_web_fetch`。多个已启用的独立后端和 MCP 服务可以并存，通过 `api` 查询各自的调用签名。
 
+### DeepSeek 语音服务
+
+本地候选只证明账号和端点满足配置要求。启动、展示和选模型不额外发起付费语音请求。使用时区分鉴权拒绝（401/403）、支付限制（402，`permissionDenied` 且 `details.reason = speechPaymentRequired`）、端点不支持（404/405）与限流（429，`overloaded`）。不通过解析供应商错误文本判断原因。
+
+桌面语音是账号提供的两项独立服务，不是对话补全、附件或智能体工具。DeepSeek 的 `/models` 并不列出这两项服务。Studio 按服务类型和显式账号投影候选，不往聊天目录添加模型，不把 `audio` 模态当作转写或合成能力，也不向接口传 `model`。凭据、端点前缀和禁止重定向、自动重试的策略复用 DeepSeek 工具客户端；不使用搜索服务的账号仲裁。只发送本次用户主动选择的录音或回复正文，不附带上下文，不留音频、正文、凭据或原始错误响应供诊断。
+
+- [语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)：16 kHz 单声道有符号 16 位小端 PCM 在内存封装为 WAV，停止后以 `multipart/form-data` 的 `file` 提交到 `/v1/tools/asr`。最长 120 秒，文件最大 8 MiB，完整结果取 `text`，静音可能无文本。
+- [朗读](https://api-docs.deepseek.com/zh-cn/guides/tts/)：`POST /v1/tools/tts` 只传 `text`、`voice_id`、`format = "pcm"` 和 `filter_markdown = true`。限制 10,000 计费字符及 64 KiB 请求，逐块播放 24 kHz 单声道 16 位小端 PCM，最长 30 分钟。取消要停止读取和播放；已开始返回后断流同样是失败，不能把部分播放当作成功或自动重发。
+
 ### 独立搜索服务规划与 DeepSeek 工具客户端契约
 
 OpenAI 独立搜索沿用当前轮发送给供应商的模型标识（含 `api_model` 覆盖），前缀区分大小写且必须是 `gpt-`。其他模型使用 `gpt-6-luna`，设置页也以它作为无会话时的默认搜索模型。搜索优先使用声明 `/alpha/search` 且有可用凭据的当前账号，其余候选按账号 ID 排序。账号目录用于补充输出上限和判断显式禁用状态，搜索服务实际接受的模型以端点响应为准。DeepSeek 独立搜索直接调用原生工具端点。

@@ -186,6 +186,21 @@ pub enum SettingsFieldInput {
     GeneralFollowActiveTurn {
         value: bool,
     },
+    GeneralSpeechInputAccount {
+        value: Option<String>,
+    },
+    GeneralReadAloudAccount {
+        value: Option<String>,
+    },
+    GeneralReadAloudVoice {
+        value: String,
+    },
+    GeneralInteractionSound {
+        value: bool,
+    },
+    GeneralKeepScreenAwake {
+        value: bool,
+    },
     GeneralCompactTimeline {
         value: bool,
     },
@@ -291,6 +306,21 @@ impl From<SettingsFieldInput> for pl_studio_runtime::SettingsFieldUpdate {
             }
             SettingsFieldInput::GeneralFollowActiveTurn { value } => {
                 Update::GeneralFollowActiveTurn { value }
+            }
+            SettingsFieldInput::GeneralSpeechInputAccount { value } => {
+                Update::GeneralSpeechInputAccount { value }
+            }
+            SettingsFieldInput::GeneralReadAloudAccount { value } => {
+                Update::GeneralReadAloudAccount { value }
+            }
+            SettingsFieldInput::GeneralReadAloudVoice { value } => {
+                Update::GeneralReadAloudVoice { value }
+            }
+            SettingsFieldInput::GeneralInteractionSound { value } => {
+                Update::GeneralInteractionSound { value }
+            }
+            SettingsFieldInput::GeneralKeepScreenAwake { value } => {
+                Update::GeneralKeepScreenAwake { value }
             }
             SettingsFieldInput::GeneralCompactTimeline { value } => {
                 Update::GeneralCompactTimeline { value }
@@ -683,6 +713,20 @@ pub struct BridgeGeneralSettingsDto {
     #[serde(default)]
     pub language: BridgeUiLanguage,
     pub follow_active_turn: bool,
+    #[serde(default)]
+    pub speech_input_account_id: Option<String>,
+    #[serde(default)]
+    pub read_aloud_account_id: Option<String>,
+    #[serde(default = "default_read_aloud_voice")]
+    pub read_aloud_voice: String,
+    #[serde(default = "enabled_by_default")]
+    pub interaction_sound: bool,
+    #[serde(default = "enabled_by_default")]
+    pub keep_screen_awake: bool,
+    #[serde(default)]
+    pub speech_input_options: Vec<BridgeSpeechOptionDto>,
+    #[serde(default)]
+    pub read_aloud_options: Vec<BridgeSpeechOptionDto>,
     pub compact_timeline: bool,
     #[serde(default)]
     pub sidebar_width: Option<u16>,
@@ -699,6 +743,13 @@ impl Default for BridgeGeneralSettingsDto {
         Self {
             language: BridgeUiLanguage::System,
             follow_active_turn: true,
+            speech_input_account_id: None,
+            read_aloud_account_id: None,
+            read_aloud_voice: default_read_aloud_voice(),
+            interaction_sound: true,
+            keep_screen_awake: true,
+            speech_input_options: Vec::new(),
+            read_aloud_options: Vec::new(),
             compact_timeline: false,
             sidebar_width: None,
             pinned_thread_ids: Vec::new(),
@@ -706,6 +757,23 @@ impl Default for BridgeGeneralSettingsDto {
             chat_gpt_plan_acknowledged_users: Vec::new(),
         }
     }
+}
+
+fn default_read_aloud_voice() -> String {
+    pl_studio_runtime::StudioReadAloudVoice::default()
+        .as_str()
+        .to_owned()
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeSpeechOptionDto {
+    pub account_id: String,
+    pub account_name: String,
 }
 
 // ── Account catalog output ──

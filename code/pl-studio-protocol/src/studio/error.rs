@@ -64,6 +64,8 @@ impl StudioErrorCode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioErrorReason {
+    /// A speech provider declined payment, not the credential itself.
+    SpeechPaymentRequired,
     AccountModelDiscoveryUnsupported,
     NativeAccountDisabled,
     NativeModelDisabled,
@@ -103,6 +105,7 @@ impl StudioErrorReason {
     /// 稳定 camelCase 标签，与序列化结果一致。
     pub const fn label(self) -> &'static str {
         match self {
+            Self::SpeechPaymentRequired => "speechPaymentRequired",
             Self::AccountModelDiscoveryUnsupported => "accountModelDiscoveryUnsupported",
             Self::NativeAccountDisabled => "nativeAccountDisabled",
             Self::NativeModelDisabled => "nativeModelDisabled",

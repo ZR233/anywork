@@ -16,6 +16,7 @@ pub mod prompt;
 pub mod settings;
 pub mod skills;
 pub mod snapshot;
+pub mod speech;
 pub mod ssh;
 pub mod thread;
 pub mod timeline;

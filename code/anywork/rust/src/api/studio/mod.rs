@@ -26,6 +26,7 @@ pub use self::handlers::agent_info::{studio_read_acp_agent_info, studio_read_thr
 pub use self::handlers::file_download::{
     BridgeFileDownload, BridgeFileDownloadPhase, BridgeFileDownloadStatus, start_file_download,
 };
+pub use self::handlers::speech::{BridgeSpeechChunk, BridgeSpeechRequest, open_speech_request};
 pub use self::handlers::timeline::{BridgeConversationFeed, open_conversation_feed};
 pub use self::handlers::{
     BridgeStudioUpdateOperation, activate_project, apply_settings_field, archive_project,

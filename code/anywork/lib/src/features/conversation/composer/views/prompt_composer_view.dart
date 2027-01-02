@@ -4,6 +4,7 @@ import '../../../../shared/session_reference_widgets.dart';
 import 'package:anywork_client/models.dart' show SkillSummaryView;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../domain/models/chat_model_setup.dart';
 import '../../../../domain/models/composer_primary_action.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
@@ -13,6 +14,7 @@ import '../../../../shared/composer_exceptions.dart';
 import '../../../../shared/start_page_composer_view.dart';
 import '../state/composer_input_state.dart';
 import '../view_models/composer_actions.dart';
+import '../widgets/chat_model_setup_flow.dart';
 import 'prompt_composer_exceptions.dart';
 
 class PromptComposerView extends StatelessWidget {
@@ -32,6 +34,8 @@ class PromptComposerView extends StatelessWidget {
     this.receiverThreadId,
     this.referenceProjectNames = const {},
     this.skillCompletionScope,
+    this.modelSetup,
+    this.onModelSetupSubmit,
     super.key,
   });
 
@@ -50,16 +54,13 @@ class PromptComposerView extends StatelessWidget {
   final String? receiverThreadId;
   final Map<String, String> referenceProjectNames;
   final Object? skillCompletionScope;
-
-  ComposerPrimaryAction get _action => state.action;
-  void _submit() {
-    if (state.enterSubmits) actions.submit();
-  }
+  final ChatModelSetup? modelSetup;
+  final VoidCallback? onModelSetupSubmit;
 
   @override
   Widget build(BuildContext context) {
     final composer = state.composer;
-    final action = _action;
+    final action = state.action;
     final attachmentEnabled = state.enabled;
     final editor = ConversationComposer(
       identity: targetKey,
@@ -79,7 +80,9 @@ class PromptComposerView extends StatelessWidget {
       compact: compact,
       configuration: selectorBar,
       onTextChanged: actions.updateText,
-      onSubmit: state.enterSubmits ? actions.submit : null,
+      onSubmit:
+          onModelSetupSubmit ??
+          (modelSetup == null && state.enterSubmits ? actions.submit : null),
       attachments: composer.attachments,
       canAttach: attachmentEnabled,
       onRemoveAttachment: attachmentEnabled ? actions.removeAttachment : null,
@@ -133,7 +136,9 @@ class PromptComposerView extends StatelessWidget {
     final sendKind =
         action.kind == ComposerPrimaryActionKind.send ||
         action.kind == ComposerPrimaryActionKind.sendAndContinue;
-    final enabled = action.enabled;
+    final enabled = sendKind
+        ? onModelSetupSubmit != null || (modelSetup == null && action.enabled)
+        : action.enabled;
     final key = switch (action.kind) {
       ComposerPrimaryActionKind.stop => StudioDriverKeys.composerStop,
       ComposerPrimaryActionKind.sendAndContinue ||
@@ -165,7 +170,9 @@ class PromptComposerView extends StatelessWidget {
     return ComposerActionPresentation(
       buttonKey: key,
       progressKey: StudioDriverKeys.composerPending,
-      tooltip: tooltip,
+      tooltip: sendKind && modelSetup != null
+          ? chatModelSetupLabel(context, modelSetup!.step)
+          : tooltip,
       state: action.busy
           ? ComposerActionButtonState.busy
           : switch (action.kind) {
@@ -188,7 +195,7 @@ class PromptComposerView extends StatelessWidget {
           : action.kind == ComposerPrimaryActionKind.continueConversation
           ? actions.continueConversation
           : sendKind
-          ? _submit
+          ? onModelSetupSubmit ?? actions.submit
           : null,
     );
   }

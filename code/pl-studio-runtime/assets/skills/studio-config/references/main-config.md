@@ -77,6 +77,36 @@ the app-maintained list of SHA-256 user keys that already saw the one-time ChatG
 plan confirmation; settings commands only append valid keys and refuse anything
 else, so do not edit it by hand. The application uses a fixed light theme.
 
+### Desktop speech and attention
+
+Merge into the existing `[ui]` table. Replace `my-deepseek` with an existing,
+enabled DeepSeek API-key account ID with a usable tools endpoint and credential.
+Omit either account key to leave that feature unconfigured (the default).
+
+```toml
+[ui]
+speech_input_account_id = "my-deepseek"
+read_aloud_account_id = "my-deepseek"
+read_aloud_voice = "stella"
+interaction_sound = true
+keep_screen_awake = true
+```
+
+The two account selections use independent DeepSeek ASR and TTS services, not
+chat model IDs. Never put a secret here. `read_aloud_voice` accepts `stella`
+(default) or `tide`. Recording or reading sends the selected audio or text
+to the configured service and can incur charges. No automatic account fallback.
+The two switches default to `true`: signal new human decisions, and keep the
+display awake while any session works (not while only waiting for a person).
+Settings saves apply immediately; explicitly reload external edits. Verify the
+two selections in **Settings → General** without starting a paid call. Replace
+or clear a stale selection in its menu. An unconfigured microphone or read-aloud
+action opens only that service's choices. If none are available, add a DeepSeek
+API key account or fix the existing one first, then select the service explicitly.
+Saving a choice does not resume the original action.
+
+### Search
+
 `[web_search]` configures OpenAI standalone search: `mode` is `disabled`, `cached`
 (default), `indexed` or `live`; optional `context_size` is `low`, `medium` or `high`;
 `allowed_domains` defaults to `[]`. Optional `[web_search.location]` contains

@@ -374,6 +374,18 @@ pub(super) struct WakeClaim {
     known_unsent: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::studio::runtime::acp_business) struct InteractionActivity {
+    pub(in crate::studio::runtime::acp_business) pending: Option<PendingInteractionActivity>,
+    pub(in crate::studio::runtime::acp_business) waking: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::studio::runtime::acp_business) struct PendingInteractionActivity {
+    pub(in crate::studio::runtime::acp_business) id: Arc<str>,
+    pub(in crate::studio::runtime::acp_business) origin: Option<RunId>,
+}
+
 impl AcpWorkflowPlanOwner {
     #[cfg(all(test, target_os = "linux"))]
     pub(in crate::studio::runtime) async fn ask_user(
@@ -831,9 +843,9 @@ impl AcpWorkflowPlanOwner {
 
     /// Subscribe before reading a receipt or repairing and looking for a claim.
     /// Activity changes and unconfirmed writes both notify; a claim still requires a human decision.
-    pub(in crate::studio::runtime) fn subscribe_interaction_wake(
+    pub(in crate::studio::runtime::acp_business) fn subscribe_interaction_wake(
         &self,
-    ) -> watch::Receiver<(bool, bool)> {
+    ) -> watch::Receiver<InteractionActivity> {
         self.interaction_wakes.subscribe()
     }
 
@@ -847,8 +859,10 @@ impl AcpWorkflowPlanOwner {
                 .any(|record| record.needs_wake(&guard.plan))
     }
 
-    pub(in crate::studio::runtime::acp_business) fn interaction_activity(&self) -> (bool, bool) {
-        *self.interaction_wakes.borrow()
+    pub(in crate::studio::runtime::acp_business) fn interaction_activity(
+        &self,
+    ) -> InteractionActivity {
+        self.interaction_wakes.borrow().clone()
     }
 
     pub(in crate::studio::runtime) fn claim_interaction_wake(&self) -> Option<String> {
@@ -948,14 +962,19 @@ impl AcpWorkflowPlanOwner {
 }
 
 impl AcpWorkflowStateInner {
-    pub(super) fn interaction_activity(&self) -> (bool, bool) {
-        let pending = self.active_interaction().is_some();
+    pub(super) fn interaction_activity(&self) -> InteractionActivity {
+        let pending = self
+            .active_interaction()
+            .map(|record| PendingInteractionActivity {
+                id: Arc::from(record.id()),
+                origin: record.origin_run,
+            });
         let waking = self.wake_claim.is_some()
             || self
                 .interactions
                 .iter()
                 .any(|record| record.needs_wake(&self.plan));
-        (pending, waking)
+        InteractionActivity { pending, waking }
     }
 }
 

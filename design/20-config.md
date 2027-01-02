@@ -117,6 +117,10 @@ Antigravity 是普通定义的内置启动模板，其受管安装、固定发�
 
 `[ui]` 配置段持有界面偏好，包括 `follow_active_turn`（默认 `true`）、`compact_timeline`（默认 `false`）及侧栏布局和固定项目／会话选择；视觉主题不属于持久化配置项。
 
+语音和桌面提醒也属于全局 `[ui]`。`speech_input_account_id`、`read_aloud_account_id` 是两个可独立清除的账号 ID，缺省均未选择。两项分别绑定 [语音识别与合成](06-model.md#deepseek-语音服务)，不存 API Key、聊天模型名或推理参数。`read_aloud_voice` 取 `stella`（默认）或 `tide`。`interaction_sound`、`keep_screen_awake` 是独立布尔值，默认均为 `true`。各项通过独立设置命令保存；声音和亮屏开关即时生效，音色从下次朗读生效。外部编辑后显式重载。
+
+候选、保存新选择和实际请求使用同一能力判断：账号已启用、使用 DeepSeek 协议和 API Key 认证、可解析凭据及工具端点。不会把 ACP、订阅或仅支持多模态输入的对话模型作为候选。删除或停用账号后保留不可用的引用，不影响其他设置；调用时核对当前已存选择，失效或不匹配即拒绝，不自动换号。
+
 界面语言由 `[ui].language` 唯一持久化，取值为 `system | zh | en`，默认及缺失字段均为 `system`。`system` 表示跟随宿主系统语言，`zh` 与 `en` 表示显式选择中文或英文；未知值作为配置错误处理，不静默改写。语言偏好通过携带设置修订号的类型化命令更新，并在权威设置快照的 `general.language` 中发布；它只影响界面本地化，不改变模型指令、消息或会话内容。该字段为具有默认值的增量配置；28 → 29 移除旧技能目录配置时保留已发布的显式语言值，缺失字段继续采用 `system`，不重置其他用户配置。
 
 `[ui].chat_gpt_plan_acknowledged_users`（默认空，空列表不写入 TOML）记录已经看过「首次启用 ChatGPT plan」确认的用户，由设置字段命令 `ChatGptPlanAcknowledged` 追加：键是已验证 `issuer + subject` 的 SHA-256 小写十六进制摘要，不含邮箱、授权范围或令牌；仅追加、重复提交无变化（`NoChange`）、上限 64 条，非法键与超额都返回配置错误且不静默改写。该偏好只是界面已提示过的事实，不复制授权 scope 或会话权限。

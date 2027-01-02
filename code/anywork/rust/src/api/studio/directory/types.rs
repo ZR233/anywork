@@ -5,6 +5,7 @@ pub enum BridgeThreadDirectoryFilter {
     All,
     Running,
     Attention,
+    DesktopActivity,
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +34,13 @@ pub struct BridgeThreadDirectoryFrame {
     pub thread_ids: Vec<String>,
     pub workspace_ids: Vec<String>,
     pub next_cursor: Option<String>,
+    pub desktop_activity: Option<BridgeDesktopActivity>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BridgeDesktopActivity {
+    pub has_work: bool,
+    pub interaction_watermark: u64,
 }
 
 #[derive(Debug, Clone)]

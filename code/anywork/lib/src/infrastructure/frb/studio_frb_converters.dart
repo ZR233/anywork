@@ -561,13 +561,6 @@ ChildInteractionSummary _childInteractionFromFrb(
   );
 }
 
-ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
-    ResourceStamp(
-      resourceKey: value.resourceKey,
-      ownerEpoch: value.ownerEpoch,
-      revision: value.revision.toInt(),
-    );
-
 /// A null cost carries no fee material.
 SessionCostsStateView _sessionCostsStateFromFrb(
   frb.BridgeSessionCostsSnapshot value,
@@ -740,23 +733,7 @@ ThreadDirectoryPage _threadDirectoryPageFromFrb(
 ThreadDirectoryFrame _threadDirectoryFrameFromFrb(
   frb_directory_types.BridgeThreadDirectoryFrame value,
 ) => ThreadDirectoryFrame(
-  query: DirectoryQuery.withThreadIds(
-    workspaceId: value.query.workspaceId,
-    search: value.query.search,
-    archived: value.query.archived,
-    filter: switch (value.query.filter) {
-      frb_directory_types.BridgeThreadDirectoryFilter.all =>
-        DirectoryFilter.all,
-      frb_directory_types.BridgeThreadDirectoryFilter.running =>
-        DirectoryFilter.running,
-      frb_directory_types.BridgeThreadDirectoryFilter.attention =>
-        DirectoryFilter.attention,
-    },
-    threadIds: value.query.threadIds,
-    excludedThreadIds: value.query.excludedThreadIds,
-    groupByWorkspace: value.query.groupByWorkspace,
-    pinnedWorkspaceIds: value.query.pinnedWorkspaceIds,
-  ),
+  query: _directoryQueryFromFrb(value.query),
   window: DirectoryWindow(
     before: value.window.before,
     limit: value.window.limit,
@@ -765,7 +742,37 @@ ThreadDirectoryFrame _threadDirectoryFrameFromFrb(
   threadIds: value.threadIds,
   workspaceIds: value.workspaceIds,
   nextCursor: value.nextCursor,
+  desktopActivity: switch (value.desktopActivity) {
+    final activity? => DesktopActivity(
+      hasWork: activity.hasWork,
+      interactionWatermark: activity.interactionWatermark.toInt(),
+    ),
+    null => null,
+  },
 );
+
+DirectoryQuery _directoryQueryFromFrb(
+  frb_directory_types.BridgeThreadDirectoryQuery value,
+) => switch (value.filter) {
+  frb_directory_types.BridgeThreadDirectoryFilter.desktopActivity =>
+    const DirectoryQuery.desktopActivity(),
+  final filter => DirectoryQuery.withThreadIds(
+    workspaceId: value.workspaceId,
+    search: value.search,
+    archived: value.archived,
+    filter: switch (filter) {
+      frb_directory_types.BridgeThreadDirectoryFilter.running =>
+        DirectoryFilter.running,
+      frb_directory_types.BridgeThreadDirectoryFilter.attention =>
+        DirectoryFilter.attention,
+      _ => DirectoryFilter.all,
+    },
+    threadIds: value.threadIds,
+    excludedThreadIds: value.excludedThreadIds,
+    groupByWorkspace: value.groupByWorkspace,
+    pinnedWorkspaceIds: value.pinnedWorkspaceIds,
+  ),
+};
 
 ThreadMetadataFrame _threadMetadataFrameFromFrb(
   frb_directory_types.BridgeThreadMetadataFrame value,
@@ -1486,3 +1493,10 @@ ThreadWorktreeStatus _threadWorktreeStatusFromFrb(
   migrationState: status.migrationState,
   state: status.state,
 );
+
+ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
+    ResourceStamp(
+      resourceKey: value.resourceKey,
+      ownerEpoch: value.ownerEpoch,
+      revision: value.revision.toInt(),
+    );

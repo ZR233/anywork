@@ -99,6 +99,7 @@ pub fn deployments(behavior: Behavior) -> Vec<Deployment> {
             provider.discovery = catalog.discovery.is_some();
             provider.behavior = behavior;
             provider.services = Services {
+                speech: false,
                 upload: template.service_capabilities.files
                     != pl_model::protocol::FileUploadCapability::NONE,
                 standalone_search: template

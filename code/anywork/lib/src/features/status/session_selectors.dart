@@ -312,8 +312,11 @@ class ModelRoleSelector extends StatelessWidget {
     this.unavailableReason,
     this.blockedReason,
     this.onExplain,
+    this.setupLabel,
+    this.setupProblem,
+    this.onSetup,
     super.key,
-  });
+  }) : assert(onSetup == null || setupLabel != null);
 
   final List<ModelSelectionAccount> accounts;
   final bool inMenu;
@@ -334,64 +337,13 @@ class ModelRoleSelector extends StatelessWidget {
   final String? unavailableReason;
   final String? blockedReason;
   final ValueChanged<String>? onExplain;
+  final String? setupLabel;
+  final String? setupProblem;
+  final VoidCallback? onSetup;
 
   static const double _warningWidth = 32;
   static const double _pendingSize = 12;
   static const double _pendingGap = 6;
-
-  ({ModelRouteSelector selector, bool warning, String? filterMessage})
-  _presentation(BuildContext context) {
-    final options = modelOptions(accounts);
-    final current = modelForRoute(accounts, accountId, modelId);
-    final filterMessage = modelTextFilterMessage(context, current?.descriptor);
-    final warningPresentedElsewhere = !available && routeBlockerPresented;
-    final showWarning =
-        (!available || current == null || filterMessage != null) &&
-        !warningPresentedElsewhere;
-    // 禁用必须先给出原因：未就绪/提交进行中优先，其次才是空模型目录的筛选说明，
-    // 否则点击会被静默吞掉。
-    final selectionBlockedReason =
-        blockedReason ??
-        (!enabled ? context.l10n.statusSelectorsNotReady : null) ??
-        (options.isEmpty ? context.l10n.modelTextFilterEmpty : null);
-    return (
-      warning: showWarning,
-      filterMessage: filterMessage,
-      selector: ModelRouteSelector(
-        inMenu: inMenu,
-        selectorKey: StudioDriverKeys.model,
-        options: options,
-        accountId: accountId,
-        modelId: modelId,
-        fieldLabel: context.l10n.statusPlannerModel,
-        tooltip:
-            selectionBlockedReason ??
-            filterMessage ??
-            (warningPresentedElsewhere
-                ? _routeExplanation(context)
-                : context.l10n.statusPlannerModel),
-        unresolvedLabel: filterMessage,
-        labelMaxWidth: 140,
-        // Pending is an optimistic projection, not a lock. The controller
-        // supersedes older route intents by stable target identity.
-        enabled: enabled && selectionBlockedReason == null,
-        onBlockedTap: selectionBlockedReason == null
-            ? null
-            : () =>
-                  _explainSelection(context, onExplain, selectionBlockedReason),
-        onSelected: (option) async {
-          await onModelSelected?.call(option.accountId, option.modelId);
-        },
-        optionKeyBuilder: (option) =>
-            StudioDriverKeys.modelOption(option.accountId, option.modelId),
-      ),
-    );
-  }
-
-  String _routeExplanation(BuildContext context) =>
-      unavailableReason?.isNotEmpty == true
-      ? context.l10n.statusModelRouteUnavailableDetail(unavailableReason!)
-      : context.l10n.statusModelRouteUnavailableFallback;
 
   double measureInlineWidth(BuildContext context) {
     final presentation = _presentation(context);
@@ -440,6 +392,67 @@ class ModelRoleSelector extends StatelessWidget {
       ],
     );
   }
+
+  ({ModelRouteSelector selector, bool warning, String? filterMessage})
+  _presentation(BuildContext context) {
+    final options = modelOptions(accounts);
+    final current = modelForRoute(accounts, accountId, modelId);
+    final filterMessage = modelTextFilterMessage(context, current?.descriptor);
+    final warningPresentedElsewhere = !available && routeBlockerPresented;
+    final showWarning =
+        (!available || current == null || filterMessage != null) &&
+        !warningPresentedElsewhere;
+    // 禁用必须先给出原因：未就绪/提交进行中优先，其次才是空模型目录的筛选说明，
+    // 否则点击会被静默吞掉。
+    final selectionBlockedReason =
+        blockedReason ??
+        (!enabled ? context.l10n.statusSelectorsNotReady : null) ??
+        (options.isEmpty ? context.l10n.modelTextFilterEmpty : null);
+    return (
+      warning: showWarning,
+      filterMessage: filterMessage,
+      selector: ModelRouteSelector(
+        inMenu: inMenu,
+        selectorKey: StudioDriverKeys.model,
+        options: options,
+        accountId: accountId,
+        modelId: modelId,
+        fieldLabel: context.l10n.statusPlannerModel,
+        tooltip:
+            selectionBlockedReason ??
+            (warningPresentedElsewhere ? _routeExplanation(context) : null) ??
+            setupProblem ??
+            filterMessage ??
+            setupLabel ??
+            context.l10n.statusPlannerModel,
+        unresolvedLabel: setupLabel ?? filterMessage,
+        labelMaxWidth: 140,
+        // Pending is an optimistic projection, not a lock. The controller
+        // supersedes older route intents by stable target identity.
+        enabled: enabled && selectionBlockedReason == null,
+        onBlockedTap: selectionBlockedReason == null
+            ? null
+            : () =>
+                  _explainSelection(context, onExplain, selectionBlockedReason),
+        onSelected: (option) async {
+          await onModelSelected?.call(option.accountId, option.modelId);
+        },
+        optionKeyBuilder: (option) =>
+            StudioDriverKeys.modelOption(option.accountId, option.modelId),
+        menuFooter: onSetup == null
+            ? null
+            : (_, _, _, _) => [
+                const Divider(height: 8),
+                MenuItemButton(onPressed: onSetup, child: Text(setupLabel!)),
+              ],
+      ),
+    );
+  }
+
+  String _routeExplanation(BuildContext context) =>
+      unavailableReason?.isNotEmpty == true
+      ? context.l10n.statusModelRouteUnavailableDetail(unavailableReason!)
+      : context.l10n.statusModelRouteUnavailableFallback;
 }
 
 /// 根会话或 Mode 默认路由的思考强度选择器。

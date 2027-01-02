@@ -164,3 +164,41 @@ fn clear_inline_credentials(config: &mut StudioConfig) {
         account.bearer_token = None;
     }
 }
+
+#[cfg(test)]
+mod speech_tests {
+    use super::*;
+    use crate::AccountId;
+    use pl_studio_protocol::StudioReadAloudVoice;
+
+    #[test]
+    fn speech_preferences_round_trip_and_older_documents_get_defaults() -> Result<()> {
+        let mut config = StudioConfig::default_config()?;
+        let defaults = serialize_persisted_config(&config)?;
+        assert!(!defaults.contains("[ui]"));
+        let decoded = parse_current_config(&defaults, || Ok(Default::default()))?;
+        assert_eq!(decoded.ui.speech_input_account_id, None);
+        assert_eq!(decoded.ui.read_aloud_account_id, None);
+        assert_eq!(decoded.ui.read_aloud_voice, StudioReadAloudVoice::Stella);
+        assert!(decoded.ui.interaction_sound && decoded.ui.keep_screen_awake);
+
+        config.ui.speech_input_account_id = Some(AccountId::new("previously-removed-input")?);
+        config.ui.read_aloud_account_id = Some(AccountId::new("previously-removed-output")?);
+        config.ui.read_aloud_voice = StudioReadAloudVoice::Tide;
+        config.ui.interaction_sound = false;
+        config.ui.keep_screen_awake = false;
+        config.ui.follow_active_turn = false;
+        let stored = serialize_persisted_config(&config)?;
+        assert_eq!(
+            parse_current_config(&stored, || Ok(Default::default()))?.ui,
+            config.ui
+        );
+        let invalid = stored.replace(
+            r#"read_aloud_voice = "tide""#,
+            r#"read_aloud_voice = "bad""#,
+        );
+        assert_ne!(stored, invalid);
+        assert!(parse_current_config(&invalid, || Ok(Default::default())).is_err());
+        Ok(())
+    }
+}

@@ -31,6 +31,7 @@ import 'api/studio/handlers/prompt.dart';
 import 'api/studio/handlers/settings.dart';
 import 'api/studio/handlers/skills.dart';
 import 'api/studio/handlers/snapshot.dart';
+import 'api/studio/handlers/speech.dart';
 import 'api/studio/handlers/ssh.dart';
 import 'api/studio/handlers/thread.dart';
 import 'api/studio/handlers/timeline.dart';
@@ -124,6 +125,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeObservationHandle;
 
   CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_BridgeSpeechRequestPtr => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest;
+
+  CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_BridgeStatisticsFeedPtr => wire
       .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeStatisticsFeed;
 
@@ -185,6 +190,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeObservationHandle
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeObservationHandle(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeSpeechRequest
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
     dynamic raw,
   );
 
@@ -257,6 +268,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeObservationHandle
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeObservationHandle(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeSpeechRequest
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
     dynamic raw,
   );
 
@@ -346,6 +363,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSpeechRequest
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    dynamic raw,
+  );
+
+  @protected
   BridgeStatisticsFeed
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeStatisticsFeed(
     dynamic raw,
@@ -386,6 +409,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   RustStreamSink<BridgeShutdownProgress>
   dco_decode_StreamSink_bridge_shutdown_progress_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<BridgeSpeechChunk>
+  dco_decode_StreamSink_bridge_speech_chunk_Sse(dynamic raw);
 
   @protected
   RustStreamSink<BridgeStartupStage>
@@ -1068,6 +1095,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeDeleteThreadCommandReply
   dco_decode_box_autoadd_bridge_delete_thread_command_reply(dynamic raw);
+
+  @protected
+  BridgeDesktopActivity dco_decode_box_autoadd_bridge_desktop_activity(
+    dynamic raw,
+  );
 
   @protected
   BridgeDesktopRequest dco_decode_box_autoadd_bridge_desktop_request(
@@ -3075,6 +3107,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeDesktopAction dco_decode_bridge_desktop_action(dynamic raw);
 
   @protected
+  BridgeDesktopActivity dco_decode_bridge_desktop_activity(dynamic raw);
+
+  @protected
   BridgeDesktopFile dco_decode_bridge_desktop_file(dynamic raw);
 
   @protected
@@ -3804,6 +3839,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeSkillsStateSnapshot dco_decode_bridge_skills_state_snapshot(
     dynamic raw,
   );
+
+  @protected
+  BridgeSpeechChunk dco_decode_bridge_speech_chunk(dynamic raw);
+
+  @protected
+  BridgeSpeechOptionDto dco_decode_bridge_speech_option_dto(dynamic raw);
 
   @protected
   BridgeStaleResource dco_decode_bridge_stale_resource(dynamic raw);
@@ -4990,6 +5031,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeSpeechOptionDto> dco_decode_list_bridge_speech_option_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<BridgeStatisticsEffortSummary>
   dco_decode_list_bridge_statistics_effort_summary(dynamic raw);
 
@@ -5127,6 +5173,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeWorkflowTransition> dco_decode_list_bridge_workflow_transition(
     dynamic raw,
   );
+
+  @protected
+  List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -5509,6 +5558,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeDeleteThreadCommandReply?
   dco_decode_opt_box_autoadd_bridge_delete_thread_command_reply(dynamic raw);
+
+  @protected
+  BridgeDesktopActivity? dco_decode_opt_box_autoadd_bridge_desktop_activity(
+    dynamic raw,
+  );
 
   @protected
   BridgeDraftStartRequest?
@@ -6057,6 +6111,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSpeechRequest
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeStatisticsFeed
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeStatisticsFeed(
     SseDeserializer deserializer,
@@ -6125,6 +6185,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeObservationHandle
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeObservationHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeSpeechRequest
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
     SseDeserializer deserializer,
   );
 
@@ -6222,6 +6288,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSpeechRequest
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeStatisticsFeed
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeStatisticsFeed(
     SseDeserializer deserializer,
@@ -6268,6 +6340,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   sse_decode_StreamSink_bridge_shutdown_progress_Sse(
     SseDeserializer deserializer,
   );
+
+  @protected
+  RustStreamSink<BridgeSpeechChunk>
+  sse_decode_StreamSink_bridge_speech_chunk_Sse(SseDeserializer deserializer);
 
   @protected
   RustStreamSink<BridgeStartupStage>
@@ -7092,6 +7168,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeDeleteThreadCommandReply
   sse_decode_box_autoadd_bridge_delete_thread_command_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeDesktopActivity sse_decode_box_autoadd_bridge_desktop_activity(
     SseDeserializer deserializer,
   );
 
@@ -9713,6 +9794,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeDesktopActivity sse_decode_bridge_desktop_activity(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeDesktopFile sse_decode_bridge_desktop_file(
     SseDeserializer deserializer,
   );
@@ -10660,6 +10746,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeSkillsStateSnapshot sse_decode_bridge_skills_state_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeSpeechChunk sse_decode_bridge_speech_chunk(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeSpeechOptionDto sse_decode_bridge_speech_option_dto(
     SseDeserializer deserializer,
   );
 
@@ -12096,6 +12192,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeSpeechOptionDto> sse_decode_list_bridge_speech_option_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<BridgeStatisticsEffortSummary>
   sse_decode_list_bridge_statistics_effort_summary(
     SseDeserializer deserializer,
@@ -12269,6 +12370,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeWorkflowTransition> sse_decode_list_bridge_workflow_transition(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -12749,6 +12853,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeDeleteThreadCommandReply?
   sse_decode_opt_box_autoadd_bridge_delete_thread_command_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeDesktopActivity? sse_decode_opt_box_autoadd_bridge_desktop_activity(
     SseDeserializer deserializer,
   );
 
@@ -13452,6 +13561,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    BridgeSpeechRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeStatisticsFeed(
     BridgeStatisticsFeed self,
     SseSerializer serializer,
@@ -13531,6 +13647,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeObservationHandle(
     BridgeObservationHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    BridgeSpeechRequest self,
     SseSerializer serializer,
   );
 
@@ -13644,6 +13767,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    BridgeSpeechRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeStatisticsFeed(
     BridgeStatisticsFeed self,
     SseSerializer serializer,
@@ -13692,6 +13822,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_bridge_shutdown_progress_Sse(
     RustStreamSink<BridgeShutdownProgress> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_bridge_speech_chunk_Sse(
+    RustStreamSink<BridgeSpeechChunk> self,
     SseSerializer serializer,
   );
 
@@ -14628,6 +14764,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_delete_thread_command_reply(
     BridgeDeleteThreadCommandReply self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_desktop_activity(
+    BridgeDesktopActivity self,
     SseSerializer serializer,
   );
 
@@ -17710,6 +17852,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_desktop_activity(
+    BridgeDesktopActivity self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_desktop_file(
     BridgeDesktopFile self,
     SseSerializer serializer,
@@ -18867,6 +19015,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_skills_state_snapshot(
     BridgeSkillsStateSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_speech_chunk(
+    BridgeSpeechChunk self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_speech_option_dto(
+    BridgeSpeechOptionDto self,
     SseSerializer serializer,
   );
 
@@ -20605,6 +20765,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_speech_option_dto(
+    List<BridgeSpeechOptionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_statistics_effort_summary(
     List<BridgeStatisticsEffortSummary> self,
     SseSerializer serializer,
@@ -20801,6 +20967,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<BridgeWorkflowTransition> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_8_strict(
@@ -21330,6 +21499,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_delete_thread_command_reply(
     BridgeDeleteThreadCommandReply? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_desktop_activity(
+    BridgeDesktopActivity? self,
     SseSerializer serializer,
   );
 
@@ -22167,6 +22342,22 @@ class RustLibWire implements BaseWire {
       );
 
   void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    int ptr,
+  ) => wasmModule
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+        ptr,
+      );
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    int ptr,
+  ) => wasmModule
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+        ptr,
+      );
+
+  void
   rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeStatisticsFeed(
     int ptr,
   ) => wasmModule
@@ -22320,6 +22511,16 @@ extension type RustLibWasmModule._(JSObject _) implements JSObject {
 
   external void
   rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeObservationHandle(
+    int ptr,
+  );
+
+  external void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
+    int ptr,
+  );
+
+  external void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerBridgeSpeechRequest(
     int ptr,
   );
 

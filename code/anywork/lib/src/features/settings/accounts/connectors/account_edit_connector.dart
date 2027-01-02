@@ -8,11 +8,13 @@ class AccountEditConnector extends StatelessWidget {
     required this.entry,
     this.focusModelId,
     this.addModel = false,
+    this.guided = false,
     super.key,
   });
   final AccountEditorEntryKey entry;
   final String? focusModelId;
   final bool addModel;
+  final bool guided;
 
   @override
   Widget build(BuildContext context) => AccountEditorEntryConnector(
@@ -20,5 +22,6 @@ class AccountEditConnector extends StatelessWidget {
     entry: entry,
     focusModelId: focusModelId,
     addModel: addModel,
+    guided: guided,
   );
 }

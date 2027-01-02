@@ -145,12 +145,14 @@ class AccountNativeConnectionFields extends StatelessWidget {
     required this.onChanged,
     this.onRemoteCompactionPolicyChanged,
     this.hideApiCredentials = false,
+    this.focusCredential = false,
     super.key,
   });
   final NativeAccountEditorPresentation value;
   final void Function(NativeAccountField field, String raw) onChanged;
   final ValueChanged<RemoteCompactionPolicy>? onRemoteCompactionPolicyChanged;
   final bool hideApiCredentials;
+  final bool focusCredential;
 
   @override
   Widget build(BuildContext context) {
@@ -198,6 +200,7 @@ class AccountNativeConnectionFields extends StatelessWidget {
                     ? l10n.settingsApiKey
                     : l10n.settingsApiKeyOptional,
                 obscure: true,
+                autofocus: focusCredential,
                 onChanged: (raw) =>
                     onChanged(NativeAccountField.credential, raw),
               ),

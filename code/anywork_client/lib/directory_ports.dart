@@ -40,10 +40,14 @@ final class DirectoryObservationState<T> {
     this.isLoading = true,
     this.error,
     this.closed = false,
+    this.isInitial = false,
   });
 
   final T? frame;
   final bool isLoading;
   final StudioFailure? error;
   final bool closed;
+
+  /// The first successful frame from the current native handle, including refresh.
+  final bool isInitial;
 }

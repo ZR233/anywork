@@ -1278,13 +1278,15 @@ impl AcpResources {
                 let close = self.cancellation.clone();
                 let resources = Arc::downgrade(self);
                 let initial = session
-                    .snapshot_with(|snapshot| self.activity_at(snapshot))
+                    .snapshot_with(|snapshot| self.directory_activity_at(snapshot))
                     .1;
                 self.activity_updates.send_replace(());
-                let observation = events.attach_acp_activity_with(
+                let observation = events.attach_acp_activity_with_requests(
                     &activity_source,
                     self.instance,
-                    initial.directory_activity(),
+                    initial.activity,
+                    initial.has_work,
+                    initial.requests,
                 );
                 owned.activity_join = Some(tokio::spawn(async move {
                     loop {
@@ -1295,10 +1297,14 @@ impl AcpResources {
                                 break;
                             };
                             let activity = session
-                                .snapshot_with(|snapshot| resources.activity_at(snapshot))
+                                .snapshot_with(|snapshot| resources.directory_activity_at(snapshot))
                                 .1;
                             if let Some(observation) = &observation {
-                                observation.update(activity.directory_activity());
+                                observation.update_with_requests(
+                                    activity.activity,
+                                    activity.has_work,
+                                    activity.requests,
+                                );
                             }
                             // This is invalidation, not retained business data.
                             // A fresh observer may have seen an intermediate

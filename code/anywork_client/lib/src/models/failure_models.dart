@@ -24,6 +24,9 @@ enum StudioFailureCode {
 /// 标签与后端 `details.reason` 的 camelCase 值一一对应；未识别的标签保留为 `null`，
 /// 不猜测成任何一个已知原因。
 enum StudioFailureReason {
+  /// The speech service requires payment, not a replacement API key.
+  speechPaymentRequired,
+
   /// 用户不能对子会话发送、继续或提交；子会话的执行由主智能体调度。
   childThreadRequiresParentScheduling,
 
@@ -64,6 +67,7 @@ enum StudioFailureReason {
 
   /// 按 canonical 标签解析；未知或缺失返回 `null`。
   static StudioFailureReason? fromLabel(String? label) => switch (label) {
+    'speechPaymentRequired' => StudioFailureReason.speechPaymentRequired,
     'childThreadRequiresParentScheduling' =>
       StudioFailureReason.childThreadRequiresParentScheduling,
     'continuationUnavailable' => StudioFailureReason.continuationUnavailable,

@@ -12,6 +12,8 @@ pl-protocol = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 reqwest = { workspace = true, features = ["multipart"] }
+hound = "3.5.1"
+icu_properties = "2.4.0"
 base64 = { workspace = true }
 serde = { workspace = true }
 pl-model-wire = { workspace = true }

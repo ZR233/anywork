@@ -807,30 +807,6 @@ class AcpTimelineEntryView extends StatelessWidget {
   );
 }
 
-String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
-  final buffer = StringBuffer();
-  for (final block in blocks) {
-    switch (block) {
-      case AcpTextBlockPresentation(:final text):
-        if (text.trim().isEmpty) continue;
-        if (buffer.isNotEmpty) buffer.write('\n\n');
-        buffer.write(text);
-      case AcpResourceLinkBlockPresentation(:final uri):
-      case AcpTextResourceBlockPresentation(:final uri):
-      case AcpBlobResourceBlockPresentation(:final uri):
-        if (uri.trim().isEmpty) continue;
-        if (buffer.isNotEmpty) buffer.write('\n');
-        buffer.write(uri);
-      case AcpSubmittedAttachmentBlockPresentation(:final attachment):
-        buffer.writeln(attachment.filename);
-      case AcpImageBlockPresentation():
-      case AcpAudioBlockPresentation():
-        break;
-    }
-  }
-  return buffer.toString();
-}
-
 class _UserMessageBubble extends StatelessWidget {
   final Widget? referenceRail;
   const _UserMessageBubble({
@@ -955,11 +931,39 @@ class _AssistantProseBlock extends StatelessWidget {
     return MessageActions(
       buttonKey: ValueKey('acp-copy-message:${item.id}'),
       text: text,
+      readAloudText: item.blocks
+          .whereType<AcpTextBlockPresentation>()
+          .map((block) => block.text)
+          .join('\n\n'),
       tooltip: context.l10n.acpCopyMessage,
       completedAt: item.completedAt,
       child: body,
     );
   }
+}
+
+String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
+  final buffer = StringBuffer();
+  for (final block in blocks) {
+    switch (block) {
+      case AcpTextBlockPresentation(:final text):
+        if (text.trim().isEmpty) continue;
+        if (buffer.isNotEmpty) buffer.write('\n\n');
+        buffer.write(text);
+      case AcpResourceLinkBlockPresentation(:final uri):
+      case AcpTextResourceBlockPresentation(:final uri):
+      case AcpBlobResourceBlockPresentation(:final uri):
+        if (uri.trim().isEmpty) continue;
+        if (buffer.isNotEmpty) buffer.write('\n');
+        buffer.write(uri);
+      case AcpSubmittedAttachmentBlockPresentation(:final attachment):
+        buffer.writeln(attachment.filename);
+      case AcpImageBlockPresentation():
+      case AcpAudioBlockPresentation():
+        break;
+    }
+  }
+  return buffer.toString();
 }
 
 class _SessionUpdateBlock extends StatelessWidget {

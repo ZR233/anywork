@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:anywork_client/models.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/conversation/composer/widgets/composer_attachments.dart';
@@ -15,6 +16,9 @@ import 'composer_notice.dart';
 import 'studio_driver_keys.dart';
 import 'skill_completion.dart';
 import 'session_reference_widgets.dart';
+import 'speech/conversation_speech_scope.dart';
+import 'speech/speech_controller.dart';
+import 'speech/speech_input_control.dart';
 
 /// The shared drop surface awaits the handler before releasing borrowed files.
 typedef ComposerDropHandler = Future<void> Function(
@@ -167,6 +171,17 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
   var _referenceDropRevision = 0;
   final _attachmentErrors = <String, String>{};
   final _removing = <String>{};
+  final _speechOwner = Object();
+  final _speechFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
+  ConversationSpeechAccess? _speech;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final speech = ConversationSpeechScope.maybeOf(context);
+    if (_speech != speech) _cancelSpeech();
+    _speech = speech;
+  }
 
   void _handleFocusChanged() {
     if (!_focusNode.hasFocus) _focusGeneration++;
@@ -183,6 +198,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
   @override
   void didUpdateWidget(covariant _ConversationComposerScope oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!_composer.enabled) _cancelSpeech();
     _attachmentErrors.removeWhere(
       (id, _) => !_composer.attachments.any((item) => item.id == id),
     );
@@ -210,12 +226,14 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
 
   @override
   void dispose() {
+    _cancelSpeech();
     // Descendant editors are unmounted before their controller owner. Invalidate
     // the retired selection so a framework paste already awaiting the clipboard
     // cannot resume against this draft, even when it does not check mounted.
     _controller.value = const TextEditingValue();
     _controller.dispose();
     _focusNode.dispose();
+    _speechFocus.dispose();
     super.dispose();
   }
 
@@ -231,27 +249,6 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         _composer.enabled &&
         _focusNode.hasFocus &&
         _focusGeneration == generation;
-  }
-
-  void _submit() {
-    final state = _composer.primaryAction.state;
-    if (!_composer.enabled ||
-        (state != ComposerActionButtonState.send &&
-            state != ComposerActionButtonState.sendAndContinue) ||
-        _controller.value.composing.isValid) {
-      return;
-    }
-    _composer.onSubmit?.call();
-  }
-
-  void _primaryAction() {
-    final action = _composer.primaryAction;
-    if ((action.state == ComposerActionButtonState.send ||
-            action.state == ComposerActionButtonState.sendAndContinue) &&
-        (!_composer.enabled || _controller.value.composing.isValid)) {
-      return;
-    }
-    action.onPressed?.call();
   }
 
   Future<void> _removeAttachment(String id) async {
@@ -311,6 +308,39 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
 
   @override
   Widget build(BuildContext context) {
+    final speech = _speech;
+    if (speech == null) return _buildComposer(context);
+    return Consumer(
+      builder: (context, ref, _) {
+        final activity = ref.watch(
+          speechControllerProvider.select(
+            (activity) =>
+                activity?.scope == speech && activity?.owner == _speechOwner
+                ? activity
+                : null,
+          ),
+        );
+        return _buildComposer(
+          context,
+          speechControl: _composer.enabled
+              ? SpeechInputControl(
+                  access: speech,
+                  owner: _speechOwner,
+                  activity: activity,
+                  onText: _insertSpokenText,
+                )
+              : null,
+          speechActive: activity != null,
+        );
+      },
+    );
+  }
+
+  Widget _buildComposer(
+    BuildContext context, {
+    SpeechInputControl? speechControl,
+    bool speechActive = false,
+  }) {
     final action = _composer.primaryAction;
     Widget buildEditor() => MultilineEnterShortcuts(
       controller: _controller,
@@ -370,7 +400,9 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
       dragging: _dragging || _composer.dragging,
       referenceDragging: referenceDragging,
       referenceDropRevision: _referenceDropRevision,
-      configuration: _composer.configuration,
+      configuration: speechControl == null
+          ? _composer.configuration
+          : _configurationWithSpeech(speechControl),
       attachmentAction: AttachmentMenu(
         enabled: _composer.canAttach,
         onPickLocal: () async {
@@ -383,7 +415,11 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
         tooltip: action.tooltip,
         buttonKey: action.buttonKey,
         progressKey: action.progressKey,
-        onPressed: action.onPressed == null ? null : _primaryAction,
+        onPressed:
+            action.onPressed == null ||
+                (speechActive && _isSendAction(action.state))
+            ? null
+            : _primaryAction,
       ),
       editor: editor,
       attachments: Column(
@@ -448,5 +484,85 @@ class _ConversationComposerState extends State<_ConversationComposerScope>
       },
       child: frame,
     );
+  }
+
+  void _insertSpokenText(String spoken) {
+    if (!mounted || !_composer.enabled || _speech?.isVisible() != true) return;
+    final value = _controller.value;
+    final selection = value.selection;
+    final range = selection.isValid && selection.end <= value.text.length
+        ? selection
+        : TextSelection.collapsed(offset: value.text.length);
+    final text = value.text.replaceRange(range.start, range.end, spoken);
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: range.start + spoken.length),
+    );
+    _composer.onTextChanged(text);
+    if (_speechFocus.hasFocus) _focusNode.requestFocus();
+  }
+
+  void _submit() {
+    final state = _composer.primaryAction.state;
+    if (!_composer.enabled ||
+        !_isSendAction(state) ||
+        _speechBlocksSend ||
+        _controller.value.composing.isValid) {
+      return;
+    }
+    _composer.onSubmit?.call();
+  }
+
+  Widget _configurationWithSpeech(SpeechInputControl control) {
+    final configuration = _composer.configuration;
+    final speech = Focus(focusNode: _speechFocus, child: control);
+    if (configuration == null) {
+      return Align(alignment: AlignmentDirectional.centerEnd, child: speech);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Leave room for the existing configuration overflow button. On the
+        // narrowest windows, stack rather than hide any active voice controls.
+        if (constraints.maxWidth < SpeechInputControl.recordingWidth + 36) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [configuration, speech],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: configuration),
+            speech,
+          ],
+        );
+      },
+    );
+  }
+
+  void _primaryAction() {
+    final action = _composer.primaryAction;
+    if (_isSendAction(action.state) &&
+        (!_composer.enabled ||
+            _speechBlocksSend ||
+            _controller.value.composing.isValid)) {
+      return;
+    }
+    action.onPressed?.call();
+  }
+
+  bool _isSendAction(ComposerActionButtonState state) =>
+      state == ComposerActionButtonState.send ||
+      state == ComposerActionButtonState.sendAndContinue;
+
+  bool get _speechBlocksSend {
+    final speech = _speech;
+    return speech != null &&
+        speech.controller.blocksInput(speech, _speechOwner);
+  }
+
+  void _cancelSpeech() {
+    final speech = _speech;
+    if (speech != null) speech.controller.cancelInput(speech, _speechOwner);
   }
 }

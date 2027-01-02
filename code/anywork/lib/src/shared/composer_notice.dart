@@ -8,7 +8,10 @@ mixin ComposerNotice<T extends StatefulWidget> on State<T> {
   OverlayEntry? _notice;
   Timer? _noticeTimer;
 
-  void showComposerNotice(String message) {
+  void showComposerNotice(
+    String message, {
+    ({String label, VoidCallback onPressed})? action,
+  }) {
     if (!mounted || _notice != null) return;
     final overlay = Overlay.maybeOf(context);
     if (overlay == null) return;
@@ -21,6 +24,7 @@ mixin ComposerNotice<T extends StatefulWidget> on State<T> {
         child: SafeArea(
           top: false,
           child: IgnorePointer(
+            ignoring: action == null,
             child: Align(
               alignment: Alignment.bottomCenter,
               child: Material(
@@ -33,13 +37,28 @@ mixin ComposerNotice<T extends StatefulWidget> on State<T> {
                   ),
                   child: Semantics(
                     liveRegion: true,
-                    child: Text(
-                      message,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onInverseSurface,
-                      ),
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      children: [
+                        Text(
+                          message,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onInverseSurface,
+                          ),
+                        ),
+                        if (action != null)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: theme.colorScheme.inversePrimary,
+                            ),
+                            onPressed: () {
+                              retireComposerNotice();
+                              action.onPressed();
+                            },
+                            child: Text(action.label),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -51,7 +70,12 @@ mixin ComposerNotice<T extends StatefulWidget> on State<T> {
     );
     overlay.insert(notice);
     _notice = notice;
-    _noticeTimer = Timer(const Duration(seconds: 3), retireComposerNotice);
+    if (action == null || !MediaQuery.accessibleNavigationOf(context)) {
+      _noticeTimer = Timer(
+        Duration(seconds: action == null ? 3 : 8),
+        retireComposerNotice,
+      );
+    }
   }
 
   void retireComposerNotice() {

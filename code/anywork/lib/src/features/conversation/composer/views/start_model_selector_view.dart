@@ -1,12 +1,15 @@
+import 'package:anywork_client/model_directory.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
+import '../../../../domain/models/chat_model_setup.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/widgets/account_brand.dart';
 import '../../../../shared/model_route_selector.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../status/session_selectors.dart' show modelOptions;
 import '../state/start_backend_view_state.dart';
+import '../widgets/chat_model_setup_flow.dart';
 
 class StartModelSelectorView extends StatelessWidget {
   const StartModelSelectorView({
@@ -14,6 +17,9 @@ class StartModelSelectorView extends StatelessWidget {
     required this.onSelectModel,
     required this.onSelectService,
     required this.onManageServices,
+    this.modelSetup,
+    this.onModelSetup,
+    this.guidedAccounts,
     this.inMenu = false,
     super.key,
   });
@@ -22,6 +28,9 @@ class StartModelSelectorView extends StatelessWidget {
   final void Function(String accountId, String modelId) onSelectModel;
   final ValueChanged<String?> onSelectService;
   final VoidCallback onManageServices;
+  final ChatModelSetup? modelSetup;
+  final VoidCallback? onModelSetup;
+  final List<ModelSelectionAccount>? guidedAccounts;
   final bool inMenu;
 
   double measureInlineWidth(BuildContext context) =>
@@ -34,7 +43,7 @@ class StartModelSelectorView extends StatelessWidget {
     final l10n = context.l10n;
     final service = state.selectedService;
     final isAcp = state.accountId != null;
-    final options = modelOptions(state.modelAccounts);
+    final options = modelOptions(guidedAccounts ?? state.modelAccounts);
     final accountId = isAcp ? '' : state.modelAccountId ?? '';
     final modelId = isAcp ? '' : state.modelId ?? '';
     final available = isAcp
@@ -45,7 +54,9 @@ class StartModelSelectorView extends StatelessWidget {
           );
     final fallbackLabel = isAcp
         ? service?.name ?? l10n.accountUnavailable
-        : state.modelId ?? l10n.statusPlannerModel;
+        : modelSetup == null
+        ? state.modelId ?? l10n.statusPlannerModel
+        : chatModelSetupLabel(context, modelSetup!.step);
     return ModelRouteSelector(
       options: options,
       accountId: accountId,
@@ -69,7 +80,10 @@ class StartModelSelectorView extends StatelessWidget {
               size: ModelRouteSelector.triggerIconSize,
               color: context.colors.error,
             ),
-      tooltip: !state.enabled
+      tooltip: modelSetup != null
+          ? chatModelSetupProblem(context, modelSetup!) ??
+                chatModelSetupLabel(context, modelSetup!.step)
+          : !state.enabled
           ? l10n.statusSelectorsNotReady
           : available
           ? l10n.statusPlannerModel
@@ -90,6 +104,8 @@ class StartModelSelectorView extends StatelessWidget {
     bool hasMatchingModels,
   ) {
     final l10n = context.l10n;
+    final loading =
+        state.loading || modelSetup?.step == ChatModelSetupStep.loading;
     final services = state.services
         .where(
           (service) =>
@@ -98,7 +114,7 @@ class StartModelSelectorView extends StatelessWidget {
         )
         .toList();
     return [
-      if (state.loading) const LinearProgressIndicator(),
+      if (loading) const LinearProgressIndicator(),
       if (services.isNotEmpty) ...[
         if (hasMatchingModels) const Divider(height: 8),
         Padding(
@@ -141,7 +157,10 @@ class StartModelSelectorView extends StatelessWidget {
             ),
           ),
       ],
-      if (!hasMatchingModels && services.isEmpty && !state.loading)
+      if (!hasMatchingModels &&
+          services.isEmpty &&
+          !loading &&
+          (query.isNotEmpty || modelSetup == null))
         Padding(
           padding: const EdgeInsets.all(12),
           child: Text(l10n.composerModelSearchEmpty),
@@ -166,6 +185,13 @@ class StartModelSelectorView extends StatelessWidget {
             padding: const EdgeInsets.all(12),
             child: Text(diagnostic.fileName),
           ),
+        ),
+      if (modelSetup case final setup?
+          when query.isEmpty && chatModelSetupHasAccountAction(setup.step))
+        MenuItemButton(
+          overflowAxis: Axis.vertical,
+          onPressed: state.enabled && state.nativeEnabled ? onModelSetup : null,
+          child: Text(chatModelSetupLabel(context, setup.step)),
         ),
       const Divider(height: 8),
       MenuItemButton(

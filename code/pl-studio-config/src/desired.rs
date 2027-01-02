@@ -6,7 +6,7 @@ use pl_model::config::{
     AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig, ReasoningEffort,
 };
 use pl_protocol::{DelegationSettings, PureError, Result};
-use pl_studio_protocol::{ThreadModeId, prelude::StudioUiLanguage};
+use pl_studio_protocol::{StudioReadAloudVoice, StudioUiLanguage, ThreadModeId};
 use pl_tool::{search::WebSearchConfig, skill::SkillsConfig, workspace::ToolCapabilityConfig};
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,22 @@ pub struct StudioUiConfig {
     pub language: StudioUiLanguage,
     #[serde(default = "default_true")]
     pub follow_active_turn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_input_account_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_aloud_account_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "crate::document_wire::is_default")]
+    pub read_aloud_voice: StudioReadAloudVoice,
+    #[serde(
+        default = "default_true",
+        skip_serializing_if = "crate::document_wire::is_true"
+    )]
+    pub interaction_sound: bool,
+    #[serde(
+        default = "default_true",
+        skip_serializing_if = "crate::document_wire::is_true"
+    )]
+    pub keep_screen_awake: bool,
     #[serde(default)]
     pub compact_timeline: bool,
     #[serde(default)]
@@ -80,6 +96,11 @@ impl Default for StudioUiConfig {
         Self {
             language: StudioUiLanguage::System,
             follow_active_turn: true,
+            speech_input_account_id: None,
+            read_aloud_account_id: None,
+            read_aloud_voice: StudioReadAloudVoice::default(),
+            interaction_sound: true,
+            keep_screen_awake: true,
             compact_timeline: false,
             sidebar_width: None,
             pinned_thread_ids: Vec::new(),

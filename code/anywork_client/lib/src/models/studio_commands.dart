@@ -133,6 +133,31 @@ class SkillsAutoLearnMinToolCallsCommand extends SettingsFieldCommand {
   final int value;
 }
 
+class GeneralSpeechInputAccountCommand extends SettingsFieldCommand {
+  const GeneralSpeechInputAccountCommand(this.value);
+  final String? value;
+}
+
+class GeneralReadAloudAccountCommand extends SettingsFieldCommand {
+  const GeneralReadAloudAccountCommand(this.value);
+  final String? value;
+}
+
+class GeneralReadAloudVoiceCommand extends SettingsFieldCommand {
+  const GeneralReadAloudVoiceCommand(this.value);
+  final String value;
+}
+
+class GeneralInteractionSoundCommand extends SettingsFieldCommand {
+  const GeneralInteractionSoundCommand(this.value);
+  final bool value;
+}
+
+class GeneralKeepScreenAwakeCommand extends SettingsFieldCommand {
+  const GeneralKeepScreenAwakeCommand(this.value);
+  final bool value;
+}
+
 class GeneralFollowActiveTurnCommand extends SettingsFieldCommand {
   const GeneralFollowActiveTurnCommand(this.value);
   final bool value;

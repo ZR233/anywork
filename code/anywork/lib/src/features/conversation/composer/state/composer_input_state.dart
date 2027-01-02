@@ -87,10 +87,7 @@ final class ComposerInputState {
     isChild: false,
     execution: execution,
     continuation: continuation,
-    hasContent:
-        text.trim().isNotEmpty ||
-        composer.attachments.isNotEmpty ||
-        sessionReferences.isNotEmpty,
+    hasContent: hasContent,
     inputEnabled: enabled,
     submissionPending: submissionPending,
     stopPending: stopPending,
@@ -100,6 +97,11 @@ final class ComposerInputState {
     continuationPending: continuationPending,
     blocker: blocker,
   );
+
+  bool get hasContent =>
+      text.trim().isNotEmpty ||
+      composer.attachments.isNotEmpty ||
+      sessionReferences.isNotEmpty;
 
   bool get primaryEnabled => action.enabled;
 
