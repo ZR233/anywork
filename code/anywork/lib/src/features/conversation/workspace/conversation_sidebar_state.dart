@@ -13,6 +13,8 @@ enum ConversationSidebarLayoutMode { split, expanded }
 
 typedef _SidebarSelection = ({ConversationSidebarPanelKind kind, bool open});
 
+enum _PendingPlanSelection { automatic, userControlled }
+
 /// 单个会话线程的右侧边栏局部 UI 状态，不持有或改写业务事实。
 ///
 /// 窗口宽度变化只影响实际呈现（窄窗自动转为浮层或全宽），不会覆盖用户的
@@ -25,6 +27,7 @@ class ConversationSidebarState<F> {
   _modeByKind = {};
   Object? _planIdentity;
   Object? _lastPendingPlanIdentity;
+  _PendingPlanSelection? _pendingPlanSelection;
   F? _file;
   final Map<ConversationSidebarPanelKind, _SidebarSelection> _returnOnClose =
       {};
@@ -42,53 +45,40 @@ class ConversationSidebarState<F> {
         ConversationSidebarLayoutMode.split,
   }) => _modeByKind[kind] ?? defaultMode;
 
-  /// 观察当前会话计划引用：
-  /// - 新的待确认计划仅在宽屏且没有其他阅读面板打开时自动并排打开；窄屏保留紧凑卡片；
-  /// - 同一待确认身份重复观察绝不覆盖用户的收起、页签切换或分栏选择；
-  /// - 只读计划身份变化或计划移除时，自动退休旧的计划阅读选中态。
-  void observePlan({
-    required Object? identity,
-    required bool pending,
-    ConversationSidebarLayoutMode pendingDefaultMode =
-        ConversationSidebarLayoutMode.split,
-    bool openPending = true,
-  }) {
-    if (_planIdentity != identity) {
-      _planIdentity = identity;
-      _modeByKind.remove(ConversationSidebarPanelKind.plan);
-      if (_activeKind == ConversationSidebarPanelKind.plan) {
-        if (identity == null) {
-          _open = false;
-          _activeKind = null;
-        } else if (!pending) {
-          _open = false;
-        }
+  /// 按交互去重，不因投影暂时清空而忘记已展示的交互。
+  /// 只有自动打开的计划借用临时页签返回路径；主动切回时允许继续阅读。
+  void observePlan({required Object? identity, required bool pending}) {
+    const plan = ConversationSidebarPanelKind.plan;
+    final changed = _planIdentity != identity;
+    _planIdentity = identity;
+    if (pending && identity != null) {
+      if (identity != _lastPendingPlanIdentity) {
+        _lastPendingPlanIdentity = identity;
+        openTemporaryPanel(plan);
+        _pendingPlanSelection = _PendingPlanSelection.automatic;
       }
-      if (identity == null) {
-        _returnOnClose.removeWhere(
-          (_, selection) => selection.kind == ConversationSidebarPanelKind.plan,
-        );
-      }
+      _pendingPlanSelection ??= _PendingPlanSelection.userControlled;
+      return;
     }
 
-    if (pending && identity != null && identity != _lastPendingPlanIdentity) {
-      _lastPendingPlanIdentity = identity;
-      if (!isOpen || _activeKind == ConversationSidebarPanelKind.plan) {
-        _activeKind = ConversationSidebarPanelKind.plan;
-        _open = openPending;
+    final selection = _pendingPlanSelection;
+    _pendingPlanSelection = null;
+    if (selection != null) {
+      if (selection == _PendingPlanSelection.automatic ||
+          !isPanelOpen(plan) ||
+          identity == null) {
+        closeTemporaryPanel(plan);
       }
-      _modeByKind[ConversationSidebarPanelKind.plan] = pendingDefaultMode;
+      return;
     }
-  }
-
-  void openPanel(
-    ConversationSidebarPanelKind kind, {
-    ConversationSidebarLayoutMode? defaultMode,
-  }) {
-    _activeKind = kind;
-    _open = true;
-    if (defaultMode != null && !_modeByKind.containsKey(kind)) {
-      _modeByKind[kind] = defaultMode;
+    if (!changed) return;
+    _modeByKind.remove(plan);
+    if (_activeKind == plan) {
+      _open = false;
+      if (identity == null) _activeKind = null;
+    }
+    if (identity == null) {
+      _returnOnClose.removeWhere((_, selection) => selection.kind == plan);
     }
   }
 
@@ -103,6 +93,16 @@ class ConversationSidebarState<F> {
     }
   }
 
+  void toggleSidebar({
+    required List<ConversationSidebarPanelKind> availableOrder,
+  }) {
+    if (isOpen) {
+      collapse();
+    } else {
+      expand(availableOrder: availableOrder);
+    }
+  }
+
   void collapse() {
     _open = false;
   }
@@ -111,22 +111,26 @@ class ConversationSidebarState<F> {
     final remembered = _activeKind;
     if (remembered != null &&
         (availableOrder.isEmpty || availableOrder.contains(remembered))) {
-      _open = true;
-      return;
-    }
-    if (availableOrder.isNotEmpty) {
-      _activeKind = availableOrder.first;
-      _open = true;
+      openPanel(remembered);
+    } else if (availableOrder.isNotEmpty) {
+      openPanel(availableOrder.first);
     }
   }
 
-  void toggleSidebar({
-    required List<ConversationSidebarPanelKind> availableOrder,
+  void openPanel(
+    ConversationSidebarPanelKind kind, {
+    ConversationSidebarLayoutMode? defaultMode,
   }) {
-    if (isOpen) {
-      collapse();
-    } else {
-      expand(availableOrder: availableOrder);
+    if (kind == ConversationSidebarPanelKind.plan &&
+        _pendingPlanSelection != null &&
+        !isPanelOpen(kind)) {
+      _pendingPlanSelection = _PendingPlanSelection.userControlled;
+      _returnOnClose.remove(kind);
+    }
+    _activeKind = kind;
+    _open = true;
+    if (defaultMode != null && !_modeByKind.containsKey(kind)) {
+      _modeByKind[kind] = defaultMode;
     }
   }
 
@@ -166,7 +170,8 @@ class ConversationSidebarState<F> {
       _returnOnClose[kind] = (kind: active, open: isOpen);
     }
     _modeByKind.remove(kind);
-    openPanel(kind);
+    _activeKind = kind;
+    _open = true;
   }
 
   /// Omitting [remainingAvailable] keeps the last reconciled return route,
@@ -193,18 +198,6 @@ class ConversationSidebarState<F> {
     _open = _open && (fallback?.open ?? false);
   }
 
-  void _setReturnSelection(
-    ConversationSidebarPanelKind kind,
-    _SidebarSelection? target, {
-    required bool open,
-  }) {
-    if (target == null) {
-      _returnOnClose.remove(kind);
-    } else {
-      _returnOnClose[kind] = (kind: target.kind, open: open && target.open);
-    }
-  }
-
   void toggleLayoutMode(
     ConversationSidebarPanelKind kind, {
     ConversationSidebarLayoutMode defaultMode =
@@ -225,6 +218,18 @@ class ConversationSidebarState<F> {
     if (_activeKind != null && !available.contains(_activeKind)) {
       _open = false;
       _activeKind = null;
+    }
+  }
+
+  void _setReturnSelection(
+    ConversationSidebarPanelKind kind,
+    _SidebarSelection? target, {
+    required bool open,
+  }) {
+    if (target == null) {
+      _returnOnClose.remove(kind);
+    } else {
+      _returnOnClose[kind] = (kind: target.kind, open: open && target.open);
     }
   }
 }

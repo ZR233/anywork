@@ -388,6 +388,30 @@ mod tests {
     }
 
     #[test]
+    fn default_progress_guidance_is_shared_but_channels_are_backend_specific() {
+        let catalog = load_builtin_catalog();
+        let general = catalog.document("system").unwrap().body.as_ref();
+        assert!(general.contains("根智能体和子智能体都在自己的会话中报告进展"));
+        assert!(general.contains("首次工具调用前"));
+        assert!(!general.contains("无需重复向用户汇报"));
+        for delegating in [false, true] {
+            let native = catalog.render_base(
+                BackendKind::Native,
+                Some(WireApi::Responses),
+                None,
+                delegating,
+            );
+            let acp = catalog.render_base(BackendKind::Acp, None, None, delegating);
+            assert_eq!(native.matches(general).count(), 1);
+            assert_eq!(acp.matches(general).count(), 1);
+            assert!(native.contains("`commentary`"));
+            assert!(!native.contains("普通可见 ACP 消息"));
+            assert!(acp.contains("普通可见 ACP 消息"));
+            assert!(!acp.contains("`commentary`"));
+        }
+    }
+
+    #[test]
     fn turn_control_is_shared_by_all_builtin_native_protocols() {
         let instructions = load_builtin_catalog();
         for wire_api in [

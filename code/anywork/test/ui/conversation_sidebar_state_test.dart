@@ -41,25 +41,262 @@ void main() {
       );
     });
 
-    test('narrow pending plan waits for an explicit open', () {
+    test('each pending interaction opens once and stays closed after a '
+        'manual collapse', () {
       final state = ConversationSidebarState<String>();
-      state.observePlan(
-        identity: 'interaction:narrow',
-        pending: true,
-        openPending: false,
-      );
-      expect(state.isOpen, isFalse);
+
+      state.observePlan(identity: 'interaction:narrow', pending: true);
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
+
+      state.collapse();
       state.observePlan(identity: 'interaction:narrow', pending: true);
       expect(state.isOpen, isFalse);
+
       state.togglePanel(ConversationSidebarPanelKind.plan);
       expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
     });
 
-    test('new pending plan preserves an open reading panel', () {
+    test('a projection gap does not turn the same approval into a new one', () {
+      const workflow = ConversationSidebarPanelKind.workflow;
+      final state = ConversationSidebarState<String>()
+        ..openPanel(workflow)
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..collapse()
+        ..observePlan(identity: null, pending: false)
+        ..observePlan(identity: 'interaction:1', pending: true);
+      expect(state.isOpen, isFalse);
+
+      state
+        ..openPanel(workflow)
+        ..observePlan(identity: 'plan:1', pending: false)
+        ..observePlan(identity: 'interaction:1', pending: true);
+      expect(state.isPanelOpen(workflow), isTrue);
+
+      state.observePlan(identity: 'interaction:2', pending: true);
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
+    });
+
+    test('manually returning to the plan keeps the read-only pane open', () {
+      const plan = ConversationSidebarPanelKind.plan;
+      const workflow = ConversationSidebarPanelKind.workflow;
+      final state = ConversationSidebarState<String>()
+        ..openPanel(workflow)
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..openPanel(workflow)
+        ..togglePanel(plan)
+        ..toggleLayoutMode(plan)
+        ..observePlan(identity: 'plan:2', pending: false);
+      expect(state.isPanelOpen(plan), isTrue);
+      expect(state.layoutModeFor(plan), ConversationSidebarLayoutMode.expanded);
+
+      state.observePlan(identity: 'plan:3', pending: false);
+      expect(state.isOpen, isFalse);
+    });
+
+    test('explicit sidebar expansion keeps the plan only if available', () {
+      const plan = ConversationSidebarPanelKind.plan;
+      for (final resolved in ['plan:2', null]) {
+        final state = ConversationSidebarState<String>()
+          ..openPanel(ConversationSidebarPanelKind.agentInfo)
+          ..observePlan(identity: 'interaction:1', pending: true)
+          ..collapse()
+          ..toggleSidebar(availableOrder: const [plan])
+          ..observePlan(identity: resolved, pending: false);
+        expect(state.isOpen, resolved != null);
+        expect(state.isPanelOpen(plan), resolved != null);
+      }
+    });
+
+    test('new pending plan takes priority over an open reading panel', () {
       final state = ConversationSidebarState<String>()
         ..openPanel(ConversationSidebarPanelKind.workflow);
+
       state.observePlan(identity: 'interaction:1', pending: true);
-      expect(state.isPanelOpen(ConversationSidebarPanelKind.workflow), isTrue);
+
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
+      expect(state.activeKind, ConversationSidebarPanelKind.plan);
+    });
+
+    test('new pending plan takes priority over the agent list, a file and a '
+        'history receipt', () {
+      const agentInfo = ConversationSidebarPanelKind.agentInfo;
+      const history = ConversationSidebarPanelKind.planHistory;
+      for (final opener in <void Function(ConversationSidebarState<String>)>[
+        (state) => state.openPanel(agentInfo),
+        (state) => state.openFile('AGENTS.md'),
+        (state) => state.openTemporaryPanel(history),
+      ]) {
+        final state = ConversationSidebarState<String>();
+        opener(state);
+        expect(state.isOpen, isTrue);
+
+        state.observePlan(identity: 'interaction:1', pending: true);
+
+        expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
+      }
+    });
+
+    test('pending end restores the previously open panel and its layout', () {
+      const workflow = ConversationSidebarPanelKind.workflow;
+      final state = ConversationSidebarState<String>()
+        ..openPanel(workflow)
+        ..toggleLayoutMode(workflow);
+      expect(
+        state.layoutModeFor(workflow),
+        ConversationSidebarLayoutMode.expanded,
+      );
+
+      state.observePlan(identity: 'interaction:1', pending: true);
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
+
+      state.observePlan(identity: 'plan:2', pending: false);
+
+      expect(state.isPanelOpen(workflow), isTrue);
+      expect(
+        state.layoutModeFor(workflow),
+        ConversationSidebarLayoutMode.expanded,
+      );
+    });
+
+    test('toggling the auto-opened plan layout still restores afterwards', () {
+      const workflow = ConversationSidebarPanelKind.workflow;
+      final state = ConversationSidebarState<String>()
+        ..openPanel(workflow)
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..toggleLayoutMode(ConversationSidebarPanelKind.plan);
+
+      state.observePlan(identity: 'plan:2', pending: false);
+
+      expect(state.isPanelOpen(workflow), isTrue);
+    });
+
+    test('pending over a read-only plan collapses instead of reopening '
+        'another version', () {
+      const plan = ConversationSidebarPanelKind.plan;
+      final state = ConversationSidebarState<String>()
+        ..observePlan(identity: 'plan:1', pending: false)
+        ..openPanel(plan);
+
+      state.observePlan(identity: 'interaction:1', pending: true);
+      expect(state.isPanelOpen(plan), isTrue);
+
+      state.observePlan(identity: 'plan:2', pending: false);
+
+      expect(state.isOpen, isFalse);
+    });
+
+    test(
+      'another approval while reading history keeps the return path acyclic',
+      () {
+        const plan = ConversationSidebarPanelKind.plan;
+        const history = ConversationSidebarPanelKind.planHistory;
+        final state = ConversationSidebarState<String>()
+          ..openPanel(ConversationSidebarPanelKind.workflow)
+          ..observePlan(identity: 'interaction:1', pending: true)
+          ..openTemporaryPanel(history)
+          ..observePlan(identity: 'interaction:2', pending: true)
+          ..openFile('notes.md');
+
+        state.closeFile();
+        expect(state.isPanelOpen(plan), isTrue);
+        state.observePlan(identity: 'plan:3', pending: false);
+        expect(state.isPanelOpen(history), isTrue);
+        state.closeTemporaryPanel(history);
+        expect(
+          state.isPanelOpen(ConversationSidebarPanelKind.workflow),
+          isTrue,
+        );
+      },
+    );
+
+    test('pending end relinks temporary tabs away from the ended plan', () {
+      const file = ConversationSidebarPanelKind.file;
+      const history = ConversationSidebarPanelKind.planHistory;
+      final state = ConversationSidebarState<String>()
+        ..openFile('AGENTS.md')
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..openTemporaryPanel(history);
+
+      state.observePlan(identity: 'plan:2', pending: false);
+      expect(state.isPanelOpen(history), isTrue);
+
+      state.closeTemporaryPanel(history, remainingAvailable: [file]);
+
+      expect(state.isPanelOpen(file), isTrue);
+    });
+
+    test(
+      'pending end respects a manual switch away from the auto-opened plan',
+      () {
+        const file = ConversationSidebarPanelKind.file;
+        final state = ConversationSidebarState<String>()
+          ..openPanel(ConversationSidebarPanelKind.workflow)
+          ..observePlan(identity: 'interaction:1', pending: true)
+          ..openFile('AGENTS.md');
+
+        state.observePlan(identity: 'plan:2', pending: false);
+
+        expect(state.isPanelOpen(file), isTrue);
+      },
+    );
+
+    test('pending end respects a manual collapse of the auto-opened plan', () {
+      final state = ConversationSidebarState<String>()
+        ..openPanel(ConversationSidebarPanelKind.workflow)
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..collapse();
+
+      state.observePlan(identity: 'plan:2', pending: false);
+
+      expect(state.isOpen, isFalse);
+    });
+
+    test('pending end collapses when the previous selection was collapsed', () {
+      final state = ConversationSidebarState<String>()
+        ..openPanel(ConversationSidebarPanelKind.workflow)
+        ..collapse()
+        ..observePlan(identity: 'interaction:1', pending: true);
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
+
+      state.observePlan(identity: 'plan:2', pending: false);
+
+      expect(state.isOpen, isFalse);
+    });
+
+    test('pending end collapses when the restored panel disappeared', () {
+      final state = ConversationSidebarState<String>()
+        ..openTemporaryPanel(ConversationSidebarPanelKind.planHistory)
+        ..observePlan(identity: 'interaction:1', pending: true);
+
+      state.observePlan(identity: 'plan:2', pending: false);
+      state.reconcileAvailable(const {ConversationSidebarPanelKind.plan});
+
+      expect(state.isOpen, isFalse);
+      expect(state.activeKind, isNull);
+    });
+
+    test('resubmitted interaction reopens and keeps the earliest return '
+        'target', () {
+      const workflow = ConversationSidebarPanelKind.workflow;
+      final state = ConversationSidebarState<String>()
+        ..openPanel(workflow)
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..observePlan(identity: 'interaction:2', pending: true);
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
+
+      state.observePlan(identity: 'plan:3', pending: false);
+
+      expect(state.isPanelOpen(workflow), isTrue);
+    });
+
+    test('read-only plan never opens on its own', () {
+      final state = ConversationSidebarState<String>();
+
+      state.observePlan(identity: 'plan:1', pending: false);
+      state.observePlan(identity: 'plan:2', pending: false);
+
+      expect(state.isOpen, isFalse);
+      expect(state.activeKind, isNull);
     });
 
     test(
@@ -122,7 +359,7 @@ void main() {
 
         state.observePlan(identity: 'plan:2', pending: false);
         expect(state.isOpen, isFalse);
-        expect(state.activeKind, ConversationSidebarPanelKind.plan);
+        expect(state.activeKind, isNull);
 
         state.openPanel(
           ConversationSidebarPanelKind.plan,

@@ -353,6 +353,8 @@ fn assert_role_prompt(host: &StudioAgentHost, prompt: &Value, role: &str) -> Res
         .as_str()
         .context("ACP host instruction block")?;
     assert_eq!(text.matches(instructions).count(), 1);
+    assert!(text.contains("根智能体和子智能体都在自己的会话中报告进展"));
+    assert!(text.contains("普通可见 ACP 消息"));
     assert_eq!(prompt.as_array().context("prompt contents")?.len(), 2);
     Ok(())
 }

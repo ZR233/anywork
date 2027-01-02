@@ -69,6 +69,11 @@ class AcpWorkspaceConnector extends ConsumerWidget {
     final identity = pending
         ? 'acp-interaction:${target.instance}:$pendingId'
         : 'acp-plan:${hostPlan?.revision}:${hostPlan?.document?.contentHash ?? ''}';
+    // 边栏的自动优先按「待决交互身份」裁决：同一交互在目标实例轮换或重建时
+    // 仍是同一次提请，只有新的交互 ID 才算重新提请；非待确认沿用既有身份语义。
+    final sidebarIdentity = pending
+        ? 'acp-interaction:$pendingId'
+        : (target, identity);
     final steps = ref.watch(acpPlanCardViewModelProvider(threadId));
     final l10n = context.l10n;
     const workflowKind = ConversationSidebarPanelKind.workflow;
@@ -136,7 +141,7 @@ class AcpWorkspaceConnector extends ConsumerWidget {
             handoffNotifier.clearIfMatches(threadId),
         plan: pending || hasHostPlan
             ? ConversationWorkspacePlan(
-                identity: pending ? (target, pendingId) : (target, identity),
+                identity: sidebarIdentity,
                 badge: PlanDetailStatusBadge(
                   status: pending
                       ? PlanDetailStatus.awaitingConfirmation
