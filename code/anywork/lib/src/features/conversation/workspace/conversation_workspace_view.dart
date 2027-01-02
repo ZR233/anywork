@@ -303,11 +303,7 @@ class ConversationWorkspaceState extends State<ConversationWorkspace> {
     final workflow = hasCurrent ? widget.workflowPanel : null;
     final task = hasCurrent ? widget.taskPanel : null;
     if (hasCurrent) {
-      sidebar.observePlan(
-        identity: plan?.identity,
-        pending: pending,
-        openPending: workspaceWidth >= 701,
-      );
+      sidebar.observePlan(identity: plan?.identity, pending: pending);
     }
     final currentHistory = history != null && history.isCurrent()
         ? history

@@ -274,11 +274,7 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final state = ConversationSidebarState<String>()
-          ..observePlan(
-            identity: 'interaction:1',
-            pending: true,
-            pendingDefaultMode: ConversationSidebarLayoutMode.expanded,
-          );
+          ..observePlan(identity: 'interaction:1', pending: true);
 
         await tester.pumpWidget(
           _zhApp(
