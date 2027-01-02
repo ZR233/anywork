@@ -2950,6 +2950,63 @@ async fn history_and_pending_reads_leave_the_original_observer_and_permission_in
 }
 
 #[tokio::test]
+async fn permission_ids_invalidate_activity_even_while_the_prompt_keeps_waiting() {
+    let mut harness = Harness::new(Open::New, Scenario::default());
+    harness.ready().await;
+    harness
+        .session
+        .submit(input("two permissions"))
+        .await
+        .unwrap();
+    harness.wait(|state| state.prompts.len() == 1).await;
+    let mut changes = harness.session.activity_changes();
+    assert_eq!(*changes.borrow_and_update(), Some(PromptActivity::Running));
+
+    let mut expected = Vec::new();
+    for _ in 0..2 {
+        // Both peer requests reuse the same tool call ID, but need separate answers.
+        harness.control.send(PeerCommand::Permission).await.unwrap();
+        let Event::Permission { id, .. } = harness.event().await else {
+            panic!("expected a manual permission");
+        };
+        assert!(!expected.contains(&id));
+        expected.push(id);
+        let (snapshot, ids) = harness
+            .session
+            .snapshot_with(|snapshot| snapshot.pending_permission_ids.clone());
+        assert_eq!(
+            snapshot.prompt_activity,
+            Some(PromptActivity::WaitingInteraction)
+        );
+        assert_eq!(ids, expected);
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(
+            *changes.borrow_and_update(),
+            Some(PromptActivity::WaitingInteraction)
+        );
+    }
+
+    harness
+        .session
+        .answer_permission(expected[0], Some("allow".into()), false)
+        .await
+        .unwrap();
+    let (snapshot, ()) = harness.session.snapshot_with(|_| ());
+    assert_eq!(snapshot.pending_permission_ids, vec![expected[1]]);
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(
+        *changes.borrow_and_update(),
+        Some(PromptActivity::WaitingInteraction)
+    );
+
+    harness.complete(StopReason::EndTurn).await;
+    assert!(matches!(harness.event().await, Event::Completed(_)));
+    let (snapshot, ()) = harness.session.snapshot_with(|_| ());
+    assert!(snapshot.pending_permission_ids.is_empty());
+    harness.finish().await;
+}
+
+#[tokio::test]
 async fn prompt_busy_permissions_cancel_tail_replacement_and_stale_interrupt() {
     let mut harness = Harness::new(Open::New, Scenario::default());
     harness.ready().await;

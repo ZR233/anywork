@@ -3841,6 +3841,11 @@ class DemoStudioTransport extends StudioTransport
 
   EffectPoint _demoFieldEffect(SettingsFieldCommand command) =>
       switch (command) {
+        GeneralSpeechInputAccountCommand() ||
+        GeneralReadAloudAccountCommand() ||
+        GeneralReadAloudVoiceCommand() ||
+        GeneralInteractionSoundCommand() ||
+        GeneralKeepScreenAwakeCommand() ||
         GeneralFollowActiveTurnCommand() ||
         GeneralCompactTimelineCommand() ||
         GeneralLanguageCommand() ||
@@ -3917,6 +3922,11 @@ class DemoStudioTransport extends StudioTransport
     [
       s.general.language,
       s.general.followActiveTurn,
+      s.general.speechInputAccountId,
+      s.general.readAloudAccountId,
+      s.general.readAloudVoice,
+      s.general.interactionSound,
+      s.general.keepScreenAwake,
       s.general.compactTimeline,
       s.general.sidebarWidth,
       s.general.pinnedThreadIds,
@@ -4325,6 +4335,16 @@ class DemoStudioTransport extends StudioTransport
         _skills = _skills.copyWith(autoLearnMinToolCalls: value);
       case GeneralFollowActiveTurnCommand(:final value):
         _general = _general.copyWith(followActiveTurn: value);
+      case GeneralSpeechInputAccountCommand(:final value):
+        _general = _general.copyWith(speechInputAccountId: value);
+      case GeneralReadAloudAccountCommand(:final value):
+        _general = _general.copyWith(readAloudAccountId: value);
+      case GeneralReadAloudVoiceCommand(:final value):
+        _general = _general.copyWith(readAloudVoice: value);
+      case GeneralInteractionSoundCommand(:final value):
+        _general = _general.copyWith(interactionSound: value);
+      case GeneralKeepScreenAwakeCommand(:final value):
+        _general = _general.copyWith(keepScreenAwake: value);
       case GeneralCompactTimelineCommand(:final value):
         _general = _general.copyWith(compactTimeline: value);
       case GeneralLanguageCommand(:final value):

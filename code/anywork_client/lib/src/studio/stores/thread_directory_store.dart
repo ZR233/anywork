@@ -47,7 +47,7 @@ final class ThreadDirectoryStore {
   Iterable<ThreadDirectoryFrame> get observedWindows sync* {
     for (final slot in _threads.values) {
       final frame = slot.frame;
-      if (frame != null) yield frame;
+      if (frame != null && !frame.query.desktopActivityOnly) yield frame;
     }
   }
 
@@ -55,6 +55,12 @@ final class ThreadDirectoryStore {
   /// a consumer. This neither opens a demand nor searches list windows.
   SessionDirectoryRow? observedThread(String threadId) =>
       _metadata[threadId]?.frame?.row;
+
+  DirectoryObservation<ThreadDirectoryFrame> observeDesktopActivity() =>
+      observeThreads(
+        const DirectoryQuery.desktopActivity(),
+        DirectoryWindow(limit: 1),
+      );
 
   DirectoryObservation<ThreadDirectoryFrame> observeThreads(
     DirectoryQuery query,
@@ -83,7 +89,7 @@ final class ThreadDirectoryStore {
               'Thread directory observation demand mismatch',
             );
           }
-          if (frame.stamp.resourceKey != 'thread-directory') {
+          if (frame.stamp.resourceKey != query.resourceKey) {
             throw _protocolFailure(
               'Thread directory observation resource mismatch',
             );
@@ -93,7 +99,9 @@ final class ThreadDirectoryStore {
             throw _protocolFailure('Thread directory frame exceeds its window');
           }
         },
-        onAccept: (frame) => _onStamp?.call(frame.stamp),
+        onAccept: (frame) {
+          if (!query.desktopActivityOnly) _onStamp?.call(frame.stamp);
+        },
       );
       _threads[demand] = slot;
       slot.start();
@@ -226,64 +234,10 @@ final class _DirectorySlot<T> {
     }
   }
 
-  void _open() {
-    if (_retiring || owner._sealed) return;
-    final generation = ++_generation;
-    final current = _current = _DirectorySource<T>();
-    current.acquisition = owner._scope.open<_NativeObservation<T>>(
-      'thread-directory:$label',
-      (operation) {
-        current.resourceId = operation.resourceId;
-        return open(operation);
-      },
-      ownership: ClientOwnership.proxy,
-      consume: (handle, operation) async {
-        while (!operation.closeRequested) {
-          final frame = await handle.next();
-          if (frame == null) {
-            if (!operation.closeRequested) {
-              throw StateError('Directory observation ended without close');
-            }
-            return;
-          }
-          // Do not drop a next that already completed before requestClose.
-          accept(generation, frame);
-        }
-      },
-      onFailure: (error, stack) => failed(generation, error),
-    );
-    if (_retiring || owner._sealed) current.requestClose();
-  }
-
   DirectoryObservation<T> borrow() {
     if (_retiring) throw StateError('Directory observation is retiring');
     _borrowers += 1;
     return _DirectoryBorrow<T>(this);
-  }
-
-  void accept(int generation, T frame) {
-    if (_retiring || generation != _generation) return;
-    validate(frame);
-    onAccept(frame);
-    source.publish(DirectoryObservationState(frame: frame, isLoading: false));
-  }
-
-  void failed(int generation, Object error) {
-    if (_retiring || generation != _generation) return;
-    source.publish(
-      DirectoryObservationState(
-        frame: source.value.frame,
-        isLoading: false,
-        error: error is StudioFailure
-            ? error
-            : const StudioFailure(
-                code: StudioFailureCode.internal,
-                message: 'Thread directory observation failed',
-                retryable: true,
-                correlationId: 'thread-directory-observation',
-              ),
-      ),
-    );
   }
 
   Future<void> refresh() {
@@ -319,6 +273,68 @@ final class _DirectorySlot<T> {
       }),
     );
     return transition;
+  }
+
+  void _open() {
+    if (_retiring || owner._sealed) return;
+    final generation = ++_generation;
+    final current = _current = _DirectorySource<T>();
+    current.acquisition = owner._scope.open<_NativeObservation<T>>(
+      'thread-directory:$label',
+      (operation) {
+        current.resourceId = operation.resourceId;
+        return open(operation);
+      },
+      ownership: ClientOwnership.proxy,
+      consume: (handle, operation) async {
+        var initial = true;
+        while (!operation.closeRequested) {
+          final frame = await handle.next();
+          if (frame == null) {
+            if (!operation.closeRequested) {
+              throw StateError('Directory observation ended without close');
+            }
+            return;
+          }
+          // Do not drop a next that already completed before requestClose.
+          accept(generation, frame, initial: initial);
+          initial = false;
+        }
+      },
+      onFailure: (error, stack) => failed(generation, error),
+    );
+    if (_retiring || owner._sealed) current.requestClose();
+  }
+
+  void accept(int generation, T frame, {required bool initial}) {
+    if (_retiring || generation != _generation) return;
+    validate(frame);
+    onAccept(frame);
+    source.publish(
+      DirectoryObservationState(
+        frame: frame,
+        isLoading: false,
+        isInitial: initial,
+      ),
+    );
+  }
+
+  void failed(int generation, Object error) {
+    if (_retiring || generation != _generation) return;
+    source.publish(
+      DirectoryObservationState(
+        frame: source.value.frame,
+        isLoading: false,
+        error: error is StudioFailure
+            ? error
+            : const StudioFailure(
+                code: StudioFailureCode.internal,
+                message: 'Thread directory observation failed',
+                retryable: true,
+                correlationId: 'thread-directory-observation',
+              ),
+      ),
+    );
   }
 
   _DirectorySource<T>? release() {

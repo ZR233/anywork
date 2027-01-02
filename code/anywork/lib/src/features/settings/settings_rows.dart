@@ -2,6 +2,37 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/studio_tokens.dart';
 
+class SettingsToggleRow extends StatelessWidget {
+  const SettingsToggleRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsRow(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      trailing: Semantics(
+        label: title,
+        child: Switch(value: value, onChanged: onChanged),
+      ),
+      onTap: onChanged == null ? null : () => onChanged!(!value),
+    );
+  }
+}
+
 class _SettingsRow extends StatelessWidget {
   const _SettingsRow({
     required this.icon,
@@ -56,34 +87,6 @@ class _SettingsRow extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: onTap == null ? content : InkWell(onTap: onTap, child: content),
-    );
-  }
-}
-
-class SettingsToggleRow extends StatelessWidget {
-  const SettingsToggleRow({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.value,
-    required this.onChanged,
-    this.subtitle,
-  });
-
-  final IconData icon;
-  final String title;
-  final String? subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return _SettingsRow(
-      icon: icon,
-      title: title,
-      subtitle: subtitle,
-      trailing: Switch(value: value, onChanged: onChanged),
-      onTap: () => onChanged(!value),
     );
   }
 }

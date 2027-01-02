@@ -18,6 +18,13 @@ Future<OnEnterResult> _protectModeSectionChange(
   GoRouterState nextState,
   GoRouter router,
 ) async {
+  // Guided account editors are pushed over the current page; they don't
+  // replace the Settings section or ask the underlying mode draft to leave.
+  if (nextState.extra == true &&
+      (nextState.topRoute?.name == AccountCreateRoute.name ||
+          nextState.topRoute?.name == AccountEditRoute.name)) {
+    return const Allow();
+  }
   final currentMatches = router.routerDelegate.currentConfiguration.matches;
   if (!currentMatchesSettings(currentMatches)) return const Allow();
 

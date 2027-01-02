@@ -217,14 +217,16 @@ class FrbStudioTransport
           workspaceId: query.workspaceId,
           search: query.search,
           archived: query.archived,
-          filter: switch (query.filter) {
-            DirectoryFilter.all =>
-              frb_directory_types.BridgeThreadDirectoryFilter.all,
-            DirectoryFilter.running =>
-              frb_directory_types.BridgeThreadDirectoryFilter.running,
-            DirectoryFilter.attention =>
-              frb_directory_types.BridgeThreadDirectoryFilter.attention,
-          },
+          filter: query.desktopActivityOnly
+              ? frb_directory_types.BridgeThreadDirectoryFilter.desktopActivity
+              : switch (query.filter) {
+                  DirectoryFilter.all =>
+                    frb_directory_types.BridgeThreadDirectoryFilter.all,
+                  DirectoryFilter.running =>
+                    frb_directory_types.BridgeThreadDirectoryFilter.running,
+                  DirectoryFilter.attention =>
+                    frb_directory_types.BridgeThreadDirectoryFilter.attention,
+                },
           threadIds: query.threadIds,
           excludedThreadIds: query.excludedThreadIds,
           groupByWorkspace: query.groupByWorkspace,

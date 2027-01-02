@@ -43,6 +43,7 @@ import '../../platform/vscode_launcher.dart';
 import '../../platform/zed_launcher.dart';
 import '../../shared/studio_chrome.dart';
 import '../../shared/studio_driver_keys.dart';
+import '../../shared/speech/conversation_speech_scope.dart';
 import '../../shared/widgets/studio_menu_button.dart';
 import '../../shared/delegation_labels.dart';
 import 'agent_list_button.dart';
@@ -361,10 +362,21 @@ class _StudioShellState extends ConsumerState<StudioShell> {
                                     .read(appGraphProvider)
                                     .timeline
                                     .updateReadDemand,
-                                child: AgentWorkspacePane(
-                                  workspaceKey: _workspaceKey,
-                                  threadId: selection.selectedThreadId,
-                                  needsOpen: selection.needsOpen,
+                                child: ConversationSpeechScope(
+                                  key: ValueKey((
+                                    selection.selectedThreadId,
+                                    ifNoThread:
+                                        selection.selectedThreadId == null
+                                        ? selection.selectedProjectId
+                                        : null,
+                                  )),
+                                  isCurrent: () =>
+                                      _isCurrentSpeechWorkspace(selection),
+                                  child: AgentWorkspacePane(
+                                    workspaceKey: _workspaceKey,
+                                    threadId: selection.selectedThreadId,
+                                    needsOpen: selection.needsOpen,
+                                  ),
                                 ),
                               ),
                             ),
@@ -393,5 +405,12 @@ class _StudioShellState extends ConsumerState<StudioShell> {
         );
       },
     );
+  }
+
+  bool _isCurrentSpeechWorkspace(SelectionStoreState expected) {
+    final current = ref.read(anyworkClientProvider).selection.state;
+    return current.selectedThreadId == expected.selectedThreadId &&
+        (expected.selectedThreadId != null ||
+            current.selectedProjectId == expected.selectedProjectId);
   }
 }

@@ -32,6 +32,7 @@ pub mod paths;
 pub mod ports;
 pub mod profiles_resource;
 pub mod runtime;
+pub mod speech;
 pub mod store;
 pub mod toml_schema;
 

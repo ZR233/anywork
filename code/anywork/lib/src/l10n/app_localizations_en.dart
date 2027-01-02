@@ -13,6 +13,105 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get setupAddAccount => 'Add account';
+
+  @override
+  String get setupAddDeepSeek => 'Add DeepSeek account';
+
+  @override
+  String get setupChooseModel => 'Choose model';
+
+  @override
+  String get setupAddModel => 'Add model';
+
+  @override
+  String get setupEnableAccount => 'Enable account';
+
+  @override
+  String get setupFixAccount => 'Check account';
+
+  @override
+  String get setupAddKey => 'Add API key';
+
+  @override
+  String get setupReselectModel => 'Choose another model';
+
+  @override
+  String get setupRetry => 'Retry';
+
+  @override
+  String get setupLoading => 'Loading';
+
+  @override
+  String get setupSpeechInput => 'Voice input';
+
+  @override
+  String get setupReadAloud => 'Read aloud';
+
+  @override
+  String get setupClear => 'Clear selection';
+
+  @override
+  String get setupModelUnavailable => 'Model unavailable';
+
+  @override
+  String get speechInput => 'Voice input';
+
+  @override
+  String get speechFinish => 'Finish recording and transcribe';
+
+  @override
+  String get speechCancel => 'Cancel voice input';
+
+  @override
+  String get speechTranscribing => 'Transcribing';
+
+  @override
+  String get speechReadAloud => 'Read aloud';
+
+  @override
+  String get speechStopReading => 'Stop reading';
+
+  @override
+  String get speechLoading => 'Generating speech';
+
+  @override
+  String get speechMicrophoneError =>
+      'Can\'t record. Check your microphone connection and system permissions.';
+
+  @override
+  String get speechPlaybackError =>
+      'Can\'t play speech. Check your audio output device.';
+
+  @override
+  String get speechEmptyError =>
+      'No speech detected. Move closer to the microphone and try again.';
+
+  @override
+  String get speechLimitError =>
+      'Speech service limit exceeded. Try a shorter recording or response.';
+
+  @override
+  String get speechAuthenticationError =>
+      'Invalid API key or missing speech permissions.';
+
+  @override
+  String get speechPaymentError =>
+      'Insufficient balance for speech. Top up or switch accounts.';
+
+  @override
+  String get speechRateLimitError =>
+      'Too many speech requests. Try again later.';
+
+  @override
+  String get speechUnavailableError =>
+      'Speech is unavailable for the selected account.';
+
+  @override
+  String get speechNetworkError =>
+      'Speech request failed. Check your connection or try again later.';
+
+  @override
   String get resourceProject => 'Project';
 
   @override
@@ -3676,6 +3775,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsGeneralTitle => 'General';
+
+  @override
+  String get settingsSpeechGroup => 'Speech';
+
+  @override
+  String get settingsSpeechRecognitionService => 'DeepSeek Speech Recognition';
+
+  @override
+  String get settingsSpeechSynthesisService => 'DeepSeek Speech Synthesis';
+
+  @override
+  String get settingsReadAloudVoice => 'Read-aloud voice';
+
+  @override
+  String get settingsReadAloudVoiceStella => 'Stella';
+
+  @override
+  String get settingsReadAloudVoiceTide => 'Tide';
+
+  @override
+  String get settingsSpeechBillingNotice =>
+      'Recordings or text are sent to the selected service and may incur charges.';
+
+  @override
+  String get settingsInteractionSound => 'Play a sound when I need to act';
+
+  @override
+  String get settingsKeepScreenAwake =>
+      'Keep the screen awake while a conversation is working';
 
   @override
   String get settingsGeneralSubtitle =>

@@ -13,6 +13,9 @@ impl From<BridgeThreadDirectoryQuery> for p::ThreadDirectoryQuery {
                 BridgeThreadDirectoryFilter::All => p::ThreadDirectoryFilter::All,
                 BridgeThreadDirectoryFilter::Running => p::ThreadDirectoryFilter::Running,
                 BridgeThreadDirectoryFilter::Attention => p::ThreadDirectoryFilter::Attention,
+                BridgeThreadDirectoryFilter::DesktopActivity => {
+                    p::ThreadDirectoryFilter::DesktopActivity
+                }
             },
             thread_ids: value.thread_ids,
             excluded_thread_ids: value.excluded_thread_ids,
@@ -31,14 +34,6 @@ impl From<BridgeThreadDirectoryWindow> for p::ThreadDirectoryWindow {
     }
 }
 
-fn stamp(value: p::ResourceStamp) -> BridgeResourceStamp {
-    BridgeResourceStamp {
-        resource_key: value.resource_key,
-        owner_epoch: value.owner_epoch,
-        revision: value.revision,
-    }
-}
-
 pub(crate) fn directory_frame(value: p::ThreadDirectoryFrame) -> BridgeThreadDirectoryFrame {
     BridgeThreadDirectoryFrame {
         query: BridgeThreadDirectoryQuery {
@@ -49,6 +44,9 @@ pub(crate) fn directory_frame(value: p::ThreadDirectoryFrame) -> BridgeThreadDir
                 p::ThreadDirectoryFilter::All => BridgeThreadDirectoryFilter::All,
                 p::ThreadDirectoryFilter::Running => BridgeThreadDirectoryFilter::Running,
                 p::ThreadDirectoryFilter::Attention => BridgeThreadDirectoryFilter::Attention,
+                p::ThreadDirectoryFilter::DesktopActivity => {
+                    BridgeThreadDirectoryFilter::DesktopActivity
+                }
             },
             thread_ids: value.query.thread_ids,
             excluded_thread_ids: value.query.excluded_thread_ids,
@@ -63,6 +61,12 @@ pub(crate) fn directory_frame(value: p::ThreadDirectoryFrame) -> BridgeThreadDir
         thread_ids: value.thread_ids,
         workspace_ids: value.workspace_ids,
         next_cursor: value.next_cursor,
+        desktop_activity: value
+            .desktop_activity
+            .map(|activity| BridgeDesktopActivity {
+                has_work: activity.has_work,
+                interaction_watermark: activity.interaction_watermark,
+            }),
     }
 }
 
@@ -72,5 +76,13 @@ pub(crate) fn metadata_frame(value: p::ThreadMetadataFrame) -> BridgeThreadMetad
         stamp: stamp(value.stamp),
         row: value.row.map(bridge_session_row),
         root_thread_id: value.root_thread_id,
+    }
+}
+
+fn stamp(value: p::ResourceStamp) -> BridgeResourceStamp {
+    BridgeResourceStamp {
+        resource_key: value.resource_key,
+        owner_epoch: value.owner_epoch,
+        revision: value.revision,
     }
 }

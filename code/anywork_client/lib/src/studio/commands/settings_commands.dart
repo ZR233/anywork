@@ -249,6 +249,11 @@ String settingsFieldMutationKey(SettingsFieldCommand command) =>
       SkillsAutoLearnMinToolCallsCommand() =>
         'skills:auto-learn-min-tool-calls',
       GeneralFollowActiveTurnCommand() => 'general:follow-active-turn',
+      GeneralSpeechInputAccountCommand() => 'general:speech-input-account',
+      GeneralReadAloudAccountCommand() => 'general:read-aloud-account',
+      GeneralReadAloudVoiceCommand() => 'general:read-aloud-voice',
+      GeneralInteractionSoundCommand() => 'general:interaction-sound',
+      GeneralKeepScreenAwakeCommand() => 'general:keep-screen-awake',
       GeneralCompactTimelineCommand() => 'general:compact-timeline',
       GeneralLanguageCommand() => 'general:language',
       GeneralSidebarWidthCommand() => 'general:sidebar-width',

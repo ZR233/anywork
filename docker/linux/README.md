@@ -21,9 +21,11 @@ Zig/cargo-zigbuild、FRB 生成器、cargo-expand、GTK/C++ 原生构建和 Debi
 不要绕过 xtask 直接构建 Flutter Linux 工程。
 
 Linux 前端 CI 也使用同次解析并校验的完整镜像，直接运行官方 Flutter/Dart 检查与
-无显示的 widget 测试，不因此运行 Rust/FRB 或桌面测试。`cnativeapi` 的 native-assets
-hook 所需 GTK 3、X11、Xi 头文件与 C++ 工具统一预装在镜像中；消费者作业不执行 `apt-get`
-补装。镜像 smoke 使用真实 GTK/X11/Xi C++ 工程验证这些依赖。
+无显示的 widget 测试，不因此运行 Rust/FRB 或桌面测试。这些测试也会构建原生资源：
+`cnativeapi` 需要 GTK 3、X11、Xi，`flutter_recorder` 链接 `-lasound` 需要 ALSA 开发包
+`libasound2-dev`，只有运行库 `libasound2` 不够。开发依赖与 C++ 工具统一预装在镜像中，
+消费者作业不执行 `apt-get` 补装。镜像 smoke 编译并运行 C++ 程序，验证上述依赖；
+检查 ALSA 时只读取库版本，不需要音频设备。
 
 运行脚本挂载当前 checkout，并保留其绝对路径和工作目录，便于预构建工具的工作区
 身份核验。它不挂载真实 HOME、Docker socket 或个人凭据，也不需要 GitHub 环境变量。

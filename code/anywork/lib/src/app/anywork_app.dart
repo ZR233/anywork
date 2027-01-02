@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:anywork_client/studio_client.dart';
 
 import '../platform/desktop_tray_host.dart';
+import '../platform/desktop_attention.dart';
 import '../platform/external_url_launcher.dart';
 import '../presentation/providers/settings_store.dart';
 import '../features/conversation/timeline/connectors/timeline_media_connector.dart';
@@ -18,6 +19,7 @@ import '../platform/error_log.dart';
 import '../shared/studio_markdown.dart';
 import 'routing/application_router.dart';
 import 'studio_host_lifecycle.dart';
+import 'desktop_attention.dart';
 import 'app_graph.dart';
 import 'studio_shutdown.dart';
 import '../capture/flutter_content_capture.dart';
@@ -181,6 +183,7 @@ class _StudioLifecycleCoordinatorState
   late final StudioShutdownProgressState _shutdownProgress;
   late final StudioExitCoordinator _coordinator;
   late final AppGraph _graph;
+  DesktopAttentionBinding? _desktopAttention;
 
   @override
   void initState() {
@@ -191,6 +194,16 @@ class _StudioLifecycleCoordinatorState
     _shutdownProgress = ref.read(studioShutdownProgressStateProvider.notifier);
     final graph = ref.read(appGraphProvider);
     _graph = graph;
+    if (supportsDesktopAttention) {
+      _desktopAttention = DesktopAttentionBinding(
+        graph.client,
+        DesktopAttentionController(
+          playAlert: playDesktopAlert,
+          setWakelock: setDesktopWakelock,
+          onError: _logDesktopAttentionError,
+        ),
+      );
+    }
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     graph.setHostVisible(
       lifecycle != AppLifecycleState.hidden &&
@@ -208,13 +221,24 @@ class _StudioLifecycleCoordinatorState
         if (mounted) _shutdownProgress.fail(report);
       },
       onBeginExit: (version, restart) {
+        unawaited(_desktopAttention?.close());
         if (mounted) _shutdownProgress.beginExit(version, restart);
       },
       shutdownOverride: widget.shutdown,
       flushDraft: graph.client.drafts.startDraft.flushForExit,
-      closeClient: (budget) => graph.close(budget: budget),
+      closeClient: (budget) async {
+        final reports = await Future.wait<CloseReport?>([
+          graph.close(budget: budget),
+          if (_desktopAttention case final attention?)
+            attention.close().then<CloseReport?>((_) => null),
+        ]);
+        return reports.first!;
+      },
       closeRoot: graph.closeLifecycleRoot,
-      onDetachedCleanup: graph.timeline.detachDisplayForExit,
+      onDetachedCleanup: () {
+        unawaited(_desktopAttention?.close());
+        graph.timeline.detachDisplayForExit();
+      },
     );
     // 安装 native -> Dart 退出回调，并提前把 canonical 日志目录交给 native。
     StudioExitCoordinator.install(_coordinator);
@@ -224,6 +248,7 @@ class _StudioLifecycleCoordinatorState
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _graph.setHostVisible(true);
+      _desktopAttention?.retryFailedObservation();
     } else if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -247,10 +272,24 @@ class _StudioLifecycleCoordinatorState
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_desktopAttention?.close());
     // 卸载兜底：此时 overlay 与 account container 均已销毁，只执行关机；协调器
     // 通过共享 future 复用同一次收束，且不会再向已销毁的 progress notifier 写状态。
     unawaited(StudioExitCoordinator.requestExit().catchError(_logExitError));
     super.dispose();
+  }
+
+  void _logDesktopAttentionError(
+    String stage,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    recordDartError(
+      error,
+      stackTrace,
+      stage: 'desktop-attention-$stage',
+      correlationId: newStudioCorrelationId(),
+    );
   }
 
   void _logExitError(Object error, StackTrace stackTrace) {

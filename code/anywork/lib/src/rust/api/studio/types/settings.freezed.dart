@@ -1366,7 +1366,7 @@ extension SettingsFieldInputPatterns on SettingsFieldInput {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( SettingsFieldInput_InstructionBaseOverride value)?  instructionBaseOverride,TResult Function( SettingsFieldInput_InstructionDeveloper value)?  instructionDeveloper,TResult Function( SettingsFieldInput_InstructionUser value)?  instructionUser,TResult Function( SettingsFieldInput_ProjectDocMaxBytes value)?  projectDocMaxBytes,TResult Function( SettingsFieldInput_ProjectDocFallbackFilenames value)?  projectDocFallbackFilenames,TResult Function( SettingsFieldInput_SkillsEnabled value)?  skillsEnabled,TResult Function( SettingsFieldInput_SkillsAutoLearn value)?  skillsAutoLearn,TResult Function( SettingsFieldInput_SkillsSystemEnabled value)?  skillsSystemEnabled,TResult Function( SettingsFieldInput_SkillsProjectDir value)?  skillsProjectDir,TResult Function( SettingsFieldInput_SkillsExternalDirs value)?  skillsExternalDirs,TResult Function( SettingsFieldInput_SkillDisabled value)?  skillDisabled,TResult Function( SettingsFieldInput_SkillsAutoLearnMinToolCalls value)?  skillsAutoLearnMinToolCalls,TResult Function( SettingsFieldInput_GeneralFollowActiveTurn value)?  generalFollowActiveTurn,TResult Function( SettingsFieldInput_GeneralCompactTimeline value)?  generalCompactTimeline,TResult Function( SettingsFieldInput_GeneralLanguage value)?  generalLanguage,TResult Function( SettingsFieldInput_GeneralSidebarWidth value)?  generalSidebarWidth,TResult Function( SettingsFieldInput_ThreadPinned value)?  threadPinned,TResult Function( SettingsFieldInput_ProjectPinned value)?  projectPinned,TResult Function( SettingsFieldInput_ChatGptPlanAcknowledged value)?  chatGptPlanAcknowledged,TResult Function( SettingsFieldInput_WebSearchMode value)?  webSearchMode,TResult Function( SettingsFieldInput_WebSearchContextSize value)?  webSearchContextSize,TResult Function( SettingsFieldInput_WebSearchAllowedDomains value)?  webSearchAllowedDomains,TResult Function( SettingsFieldInput_WebSearchCountry value)?  webSearchCountry,TResult Function( SettingsFieldInput_WebSearchRegion value)?  webSearchRegion,TResult Function( SettingsFieldInput_WebSearchCity value)?  webSearchCity,TResult Function( SettingsFieldInput_WebSearchTimezone value)?  webSearchTimezone,TResult Function( SettingsFieldInput_DeepSeekWebSearchEnabled value)?  deepSeekWebSearchEnabled,TResult Function( SettingsFieldInput_DeepSeekWebFetchEnabled value)?  deepSeekWebFetchEnabled,TResult Function( SettingsFieldInput_ModeModel value)?  modeModel,TResult Function( SettingsFieldInput_ModeReasoningEffort value)?  modeReasoningEffort,TResult Function( SettingsFieldInput_RoleModel value)?  roleModel,TResult Function( SettingsFieldInput_RoleReasoningEffort value)?  roleReasoningEffort,TResult Function( SettingsFieldInput_DelegationMode value)?  delegationMode,TResult Function( SettingsFieldInput_DelegationPreference value)?  delegationPreference,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( SettingsFieldInput_InstructionBaseOverride value)?  instructionBaseOverride,TResult Function( SettingsFieldInput_InstructionDeveloper value)?  instructionDeveloper,TResult Function( SettingsFieldInput_InstructionUser value)?  instructionUser,TResult Function( SettingsFieldInput_ProjectDocMaxBytes value)?  projectDocMaxBytes,TResult Function( SettingsFieldInput_ProjectDocFallbackFilenames value)?  projectDocFallbackFilenames,TResult Function( SettingsFieldInput_SkillsEnabled value)?  skillsEnabled,TResult Function( SettingsFieldInput_SkillsAutoLearn value)?  skillsAutoLearn,TResult Function( SettingsFieldInput_SkillsSystemEnabled value)?  skillsSystemEnabled,TResult Function( SettingsFieldInput_SkillsProjectDir value)?  skillsProjectDir,TResult Function( SettingsFieldInput_SkillsExternalDirs value)?  skillsExternalDirs,TResult Function( SettingsFieldInput_SkillDisabled value)?  skillDisabled,TResult Function( SettingsFieldInput_SkillsAutoLearnMinToolCalls value)?  skillsAutoLearnMinToolCalls,TResult Function( SettingsFieldInput_GeneralFollowActiveTurn value)?  generalFollowActiveTurn,TResult Function( SettingsFieldInput_GeneralSpeechInputAccount value)?  generalSpeechInputAccount,TResult Function( SettingsFieldInput_GeneralReadAloudAccount value)?  generalReadAloudAccount,TResult Function( SettingsFieldInput_GeneralReadAloudVoice value)?  generalReadAloudVoice,TResult Function( SettingsFieldInput_GeneralInteractionSound value)?  generalInteractionSound,TResult Function( SettingsFieldInput_GeneralKeepScreenAwake value)?  generalKeepScreenAwake,TResult Function( SettingsFieldInput_GeneralCompactTimeline value)?  generalCompactTimeline,TResult Function( SettingsFieldInput_GeneralLanguage value)?  generalLanguage,TResult Function( SettingsFieldInput_GeneralSidebarWidth value)?  generalSidebarWidth,TResult Function( SettingsFieldInput_ThreadPinned value)?  threadPinned,TResult Function( SettingsFieldInput_ProjectPinned value)?  projectPinned,TResult Function( SettingsFieldInput_ChatGptPlanAcknowledged value)?  chatGptPlanAcknowledged,TResult Function( SettingsFieldInput_WebSearchMode value)?  webSearchMode,TResult Function( SettingsFieldInput_WebSearchContextSize value)?  webSearchContextSize,TResult Function( SettingsFieldInput_WebSearchAllowedDomains value)?  webSearchAllowedDomains,TResult Function( SettingsFieldInput_WebSearchCountry value)?  webSearchCountry,TResult Function( SettingsFieldInput_WebSearchRegion value)?  webSearchRegion,TResult Function( SettingsFieldInput_WebSearchCity value)?  webSearchCity,TResult Function( SettingsFieldInput_WebSearchTimezone value)?  webSearchTimezone,TResult Function( SettingsFieldInput_DeepSeekWebSearchEnabled value)?  deepSeekWebSearchEnabled,TResult Function( SettingsFieldInput_DeepSeekWebFetchEnabled value)?  deepSeekWebFetchEnabled,TResult Function( SettingsFieldInput_ModeModel value)?  modeModel,TResult Function( SettingsFieldInput_ModeReasoningEffort value)?  modeReasoningEffort,TResult Function( SettingsFieldInput_RoleModel value)?  roleModel,TResult Function( SettingsFieldInput_RoleReasoningEffort value)?  roleReasoningEffort,TResult Function( SettingsFieldInput_DelegationMode value)?  delegationMode,TResult Function( SettingsFieldInput_DelegationPreference value)?  delegationPreference,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case SettingsFieldInput_InstructionBaseOverride() when instructionBaseOverride != null:
@@ -1382,7 +1382,12 @@ return skillsProjectDir(_that);case SettingsFieldInput_SkillsExternalDirs() when
 return skillsExternalDirs(_that);case SettingsFieldInput_SkillDisabled() when skillDisabled != null:
 return skillDisabled(_that);case SettingsFieldInput_SkillsAutoLearnMinToolCalls() when skillsAutoLearnMinToolCalls != null:
 return skillsAutoLearnMinToolCalls(_that);case SettingsFieldInput_GeneralFollowActiveTurn() when generalFollowActiveTurn != null:
-return generalFollowActiveTurn(_that);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
+return generalFollowActiveTurn(_that);case SettingsFieldInput_GeneralSpeechInputAccount() when generalSpeechInputAccount != null:
+return generalSpeechInputAccount(_that);case SettingsFieldInput_GeneralReadAloudAccount() when generalReadAloudAccount != null:
+return generalReadAloudAccount(_that);case SettingsFieldInput_GeneralReadAloudVoice() when generalReadAloudVoice != null:
+return generalReadAloudVoice(_that);case SettingsFieldInput_GeneralInteractionSound() when generalInteractionSound != null:
+return generalInteractionSound(_that);case SettingsFieldInput_GeneralKeepScreenAwake() when generalKeepScreenAwake != null:
+return generalKeepScreenAwake(_that);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
 return generalCompactTimeline(_that);case SettingsFieldInput_GeneralLanguage() when generalLanguage != null:
 return generalLanguage(_that);case SettingsFieldInput_GeneralSidebarWidth() when generalSidebarWidth != null:
 return generalSidebarWidth(_that);case SettingsFieldInput_ThreadPinned() when threadPinned != null:
@@ -1421,7 +1426,7 @@ return delegationPreference(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( SettingsFieldInput_InstructionBaseOverride value)  instructionBaseOverride,required TResult Function( SettingsFieldInput_InstructionDeveloper value)  instructionDeveloper,required TResult Function( SettingsFieldInput_InstructionUser value)  instructionUser,required TResult Function( SettingsFieldInput_ProjectDocMaxBytes value)  projectDocMaxBytes,required TResult Function( SettingsFieldInput_ProjectDocFallbackFilenames value)  projectDocFallbackFilenames,required TResult Function( SettingsFieldInput_SkillsEnabled value)  skillsEnabled,required TResult Function( SettingsFieldInput_SkillsAutoLearn value)  skillsAutoLearn,required TResult Function( SettingsFieldInput_SkillsSystemEnabled value)  skillsSystemEnabled,required TResult Function( SettingsFieldInput_SkillsProjectDir value)  skillsProjectDir,required TResult Function( SettingsFieldInput_SkillsExternalDirs value)  skillsExternalDirs,required TResult Function( SettingsFieldInput_SkillDisabled value)  skillDisabled,required TResult Function( SettingsFieldInput_SkillsAutoLearnMinToolCalls value)  skillsAutoLearnMinToolCalls,required TResult Function( SettingsFieldInput_GeneralFollowActiveTurn value)  generalFollowActiveTurn,required TResult Function( SettingsFieldInput_GeneralCompactTimeline value)  generalCompactTimeline,required TResult Function( SettingsFieldInput_GeneralLanguage value)  generalLanguage,required TResult Function( SettingsFieldInput_GeneralSidebarWidth value)  generalSidebarWidth,required TResult Function( SettingsFieldInput_ThreadPinned value)  threadPinned,required TResult Function( SettingsFieldInput_ProjectPinned value)  projectPinned,required TResult Function( SettingsFieldInput_ChatGptPlanAcknowledged value)  chatGptPlanAcknowledged,required TResult Function( SettingsFieldInput_WebSearchMode value)  webSearchMode,required TResult Function( SettingsFieldInput_WebSearchContextSize value)  webSearchContextSize,required TResult Function( SettingsFieldInput_WebSearchAllowedDomains value)  webSearchAllowedDomains,required TResult Function( SettingsFieldInput_WebSearchCountry value)  webSearchCountry,required TResult Function( SettingsFieldInput_WebSearchRegion value)  webSearchRegion,required TResult Function( SettingsFieldInput_WebSearchCity value)  webSearchCity,required TResult Function( SettingsFieldInput_WebSearchTimezone value)  webSearchTimezone,required TResult Function( SettingsFieldInput_DeepSeekWebSearchEnabled value)  deepSeekWebSearchEnabled,required TResult Function( SettingsFieldInput_DeepSeekWebFetchEnabled value)  deepSeekWebFetchEnabled,required TResult Function( SettingsFieldInput_ModeModel value)  modeModel,required TResult Function( SettingsFieldInput_ModeReasoningEffort value)  modeReasoningEffort,required TResult Function( SettingsFieldInput_RoleModel value)  roleModel,required TResult Function( SettingsFieldInput_RoleReasoningEffort value)  roleReasoningEffort,required TResult Function( SettingsFieldInput_DelegationMode value)  delegationMode,required TResult Function( SettingsFieldInput_DelegationPreference value)  delegationPreference,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( SettingsFieldInput_InstructionBaseOverride value)  instructionBaseOverride,required TResult Function( SettingsFieldInput_InstructionDeveloper value)  instructionDeveloper,required TResult Function( SettingsFieldInput_InstructionUser value)  instructionUser,required TResult Function( SettingsFieldInput_ProjectDocMaxBytes value)  projectDocMaxBytes,required TResult Function( SettingsFieldInput_ProjectDocFallbackFilenames value)  projectDocFallbackFilenames,required TResult Function( SettingsFieldInput_SkillsEnabled value)  skillsEnabled,required TResult Function( SettingsFieldInput_SkillsAutoLearn value)  skillsAutoLearn,required TResult Function( SettingsFieldInput_SkillsSystemEnabled value)  skillsSystemEnabled,required TResult Function( SettingsFieldInput_SkillsProjectDir value)  skillsProjectDir,required TResult Function( SettingsFieldInput_SkillsExternalDirs value)  skillsExternalDirs,required TResult Function( SettingsFieldInput_SkillDisabled value)  skillDisabled,required TResult Function( SettingsFieldInput_SkillsAutoLearnMinToolCalls value)  skillsAutoLearnMinToolCalls,required TResult Function( SettingsFieldInput_GeneralFollowActiveTurn value)  generalFollowActiveTurn,required TResult Function( SettingsFieldInput_GeneralSpeechInputAccount value)  generalSpeechInputAccount,required TResult Function( SettingsFieldInput_GeneralReadAloudAccount value)  generalReadAloudAccount,required TResult Function( SettingsFieldInput_GeneralReadAloudVoice value)  generalReadAloudVoice,required TResult Function( SettingsFieldInput_GeneralInteractionSound value)  generalInteractionSound,required TResult Function( SettingsFieldInput_GeneralKeepScreenAwake value)  generalKeepScreenAwake,required TResult Function( SettingsFieldInput_GeneralCompactTimeline value)  generalCompactTimeline,required TResult Function( SettingsFieldInput_GeneralLanguage value)  generalLanguage,required TResult Function( SettingsFieldInput_GeneralSidebarWidth value)  generalSidebarWidth,required TResult Function( SettingsFieldInput_ThreadPinned value)  threadPinned,required TResult Function( SettingsFieldInput_ProjectPinned value)  projectPinned,required TResult Function( SettingsFieldInput_ChatGptPlanAcknowledged value)  chatGptPlanAcknowledged,required TResult Function( SettingsFieldInput_WebSearchMode value)  webSearchMode,required TResult Function( SettingsFieldInput_WebSearchContextSize value)  webSearchContextSize,required TResult Function( SettingsFieldInput_WebSearchAllowedDomains value)  webSearchAllowedDomains,required TResult Function( SettingsFieldInput_WebSearchCountry value)  webSearchCountry,required TResult Function( SettingsFieldInput_WebSearchRegion value)  webSearchRegion,required TResult Function( SettingsFieldInput_WebSearchCity value)  webSearchCity,required TResult Function( SettingsFieldInput_WebSearchTimezone value)  webSearchTimezone,required TResult Function( SettingsFieldInput_DeepSeekWebSearchEnabled value)  deepSeekWebSearchEnabled,required TResult Function( SettingsFieldInput_DeepSeekWebFetchEnabled value)  deepSeekWebFetchEnabled,required TResult Function( SettingsFieldInput_ModeModel value)  modeModel,required TResult Function( SettingsFieldInput_ModeReasoningEffort value)  modeReasoningEffort,required TResult Function( SettingsFieldInput_RoleModel value)  roleModel,required TResult Function( SettingsFieldInput_RoleReasoningEffort value)  roleReasoningEffort,required TResult Function( SettingsFieldInput_DelegationMode value)  delegationMode,required TResult Function( SettingsFieldInput_DelegationPreference value)  delegationPreference,}){
 final _that = this;
 switch (_that) {
 case SettingsFieldInput_InstructionBaseOverride():
@@ -1437,7 +1442,12 @@ return skillsProjectDir(_that);case SettingsFieldInput_SkillsExternalDirs():
 return skillsExternalDirs(_that);case SettingsFieldInput_SkillDisabled():
 return skillDisabled(_that);case SettingsFieldInput_SkillsAutoLearnMinToolCalls():
 return skillsAutoLearnMinToolCalls(_that);case SettingsFieldInput_GeneralFollowActiveTurn():
-return generalFollowActiveTurn(_that);case SettingsFieldInput_GeneralCompactTimeline():
+return generalFollowActiveTurn(_that);case SettingsFieldInput_GeneralSpeechInputAccount():
+return generalSpeechInputAccount(_that);case SettingsFieldInput_GeneralReadAloudAccount():
+return generalReadAloudAccount(_that);case SettingsFieldInput_GeneralReadAloudVoice():
+return generalReadAloudVoice(_that);case SettingsFieldInput_GeneralInteractionSound():
+return generalInteractionSound(_that);case SettingsFieldInput_GeneralKeepScreenAwake():
+return generalKeepScreenAwake(_that);case SettingsFieldInput_GeneralCompactTimeline():
 return generalCompactTimeline(_that);case SettingsFieldInput_GeneralLanguage():
 return generalLanguage(_that);case SettingsFieldInput_GeneralSidebarWidth():
 return generalSidebarWidth(_that);case SettingsFieldInput_ThreadPinned():
@@ -1472,7 +1482,7 @@ return delegationPreference(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( SettingsFieldInput_InstructionBaseOverride value)?  instructionBaseOverride,TResult? Function( SettingsFieldInput_InstructionDeveloper value)?  instructionDeveloper,TResult? Function( SettingsFieldInput_InstructionUser value)?  instructionUser,TResult? Function( SettingsFieldInput_ProjectDocMaxBytes value)?  projectDocMaxBytes,TResult? Function( SettingsFieldInput_ProjectDocFallbackFilenames value)?  projectDocFallbackFilenames,TResult? Function( SettingsFieldInput_SkillsEnabled value)?  skillsEnabled,TResult? Function( SettingsFieldInput_SkillsAutoLearn value)?  skillsAutoLearn,TResult? Function( SettingsFieldInput_SkillsSystemEnabled value)?  skillsSystemEnabled,TResult? Function( SettingsFieldInput_SkillsProjectDir value)?  skillsProjectDir,TResult? Function( SettingsFieldInput_SkillsExternalDirs value)?  skillsExternalDirs,TResult? Function( SettingsFieldInput_SkillDisabled value)?  skillDisabled,TResult? Function( SettingsFieldInput_SkillsAutoLearnMinToolCalls value)?  skillsAutoLearnMinToolCalls,TResult? Function( SettingsFieldInput_GeneralFollowActiveTurn value)?  generalFollowActiveTurn,TResult? Function( SettingsFieldInput_GeneralCompactTimeline value)?  generalCompactTimeline,TResult? Function( SettingsFieldInput_GeneralLanguage value)?  generalLanguage,TResult? Function( SettingsFieldInput_GeneralSidebarWidth value)?  generalSidebarWidth,TResult? Function( SettingsFieldInput_ThreadPinned value)?  threadPinned,TResult? Function( SettingsFieldInput_ProjectPinned value)?  projectPinned,TResult? Function( SettingsFieldInput_ChatGptPlanAcknowledged value)?  chatGptPlanAcknowledged,TResult? Function( SettingsFieldInput_WebSearchMode value)?  webSearchMode,TResult? Function( SettingsFieldInput_WebSearchContextSize value)?  webSearchContextSize,TResult? Function( SettingsFieldInput_WebSearchAllowedDomains value)?  webSearchAllowedDomains,TResult? Function( SettingsFieldInput_WebSearchCountry value)?  webSearchCountry,TResult? Function( SettingsFieldInput_WebSearchRegion value)?  webSearchRegion,TResult? Function( SettingsFieldInput_WebSearchCity value)?  webSearchCity,TResult? Function( SettingsFieldInput_WebSearchTimezone value)?  webSearchTimezone,TResult? Function( SettingsFieldInput_DeepSeekWebSearchEnabled value)?  deepSeekWebSearchEnabled,TResult? Function( SettingsFieldInput_DeepSeekWebFetchEnabled value)?  deepSeekWebFetchEnabled,TResult? Function( SettingsFieldInput_ModeModel value)?  modeModel,TResult? Function( SettingsFieldInput_ModeReasoningEffort value)?  modeReasoningEffort,TResult? Function( SettingsFieldInput_RoleModel value)?  roleModel,TResult? Function( SettingsFieldInput_RoleReasoningEffort value)?  roleReasoningEffort,TResult? Function( SettingsFieldInput_DelegationMode value)?  delegationMode,TResult? Function( SettingsFieldInput_DelegationPreference value)?  delegationPreference,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( SettingsFieldInput_InstructionBaseOverride value)?  instructionBaseOverride,TResult? Function( SettingsFieldInput_InstructionDeveloper value)?  instructionDeveloper,TResult? Function( SettingsFieldInput_InstructionUser value)?  instructionUser,TResult? Function( SettingsFieldInput_ProjectDocMaxBytes value)?  projectDocMaxBytes,TResult? Function( SettingsFieldInput_ProjectDocFallbackFilenames value)?  projectDocFallbackFilenames,TResult? Function( SettingsFieldInput_SkillsEnabled value)?  skillsEnabled,TResult? Function( SettingsFieldInput_SkillsAutoLearn value)?  skillsAutoLearn,TResult? Function( SettingsFieldInput_SkillsSystemEnabled value)?  skillsSystemEnabled,TResult? Function( SettingsFieldInput_SkillsProjectDir value)?  skillsProjectDir,TResult? Function( SettingsFieldInput_SkillsExternalDirs value)?  skillsExternalDirs,TResult? Function( SettingsFieldInput_SkillDisabled value)?  skillDisabled,TResult? Function( SettingsFieldInput_SkillsAutoLearnMinToolCalls value)?  skillsAutoLearnMinToolCalls,TResult? Function( SettingsFieldInput_GeneralFollowActiveTurn value)?  generalFollowActiveTurn,TResult? Function( SettingsFieldInput_GeneralSpeechInputAccount value)?  generalSpeechInputAccount,TResult? Function( SettingsFieldInput_GeneralReadAloudAccount value)?  generalReadAloudAccount,TResult? Function( SettingsFieldInput_GeneralReadAloudVoice value)?  generalReadAloudVoice,TResult? Function( SettingsFieldInput_GeneralInteractionSound value)?  generalInteractionSound,TResult? Function( SettingsFieldInput_GeneralKeepScreenAwake value)?  generalKeepScreenAwake,TResult? Function( SettingsFieldInput_GeneralCompactTimeline value)?  generalCompactTimeline,TResult? Function( SettingsFieldInput_GeneralLanguage value)?  generalLanguage,TResult? Function( SettingsFieldInput_GeneralSidebarWidth value)?  generalSidebarWidth,TResult? Function( SettingsFieldInput_ThreadPinned value)?  threadPinned,TResult? Function( SettingsFieldInput_ProjectPinned value)?  projectPinned,TResult? Function( SettingsFieldInput_ChatGptPlanAcknowledged value)?  chatGptPlanAcknowledged,TResult? Function( SettingsFieldInput_WebSearchMode value)?  webSearchMode,TResult? Function( SettingsFieldInput_WebSearchContextSize value)?  webSearchContextSize,TResult? Function( SettingsFieldInput_WebSearchAllowedDomains value)?  webSearchAllowedDomains,TResult? Function( SettingsFieldInput_WebSearchCountry value)?  webSearchCountry,TResult? Function( SettingsFieldInput_WebSearchRegion value)?  webSearchRegion,TResult? Function( SettingsFieldInput_WebSearchCity value)?  webSearchCity,TResult? Function( SettingsFieldInput_WebSearchTimezone value)?  webSearchTimezone,TResult? Function( SettingsFieldInput_DeepSeekWebSearchEnabled value)?  deepSeekWebSearchEnabled,TResult? Function( SettingsFieldInput_DeepSeekWebFetchEnabled value)?  deepSeekWebFetchEnabled,TResult? Function( SettingsFieldInput_ModeModel value)?  modeModel,TResult? Function( SettingsFieldInput_ModeReasoningEffort value)?  modeReasoningEffort,TResult? Function( SettingsFieldInput_RoleModel value)?  roleModel,TResult? Function( SettingsFieldInput_RoleReasoningEffort value)?  roleReasoningEffort,TResult? Function( SettingsFieldInput_DelegationMode value)?  delegationMode,TResult? Function( SettingsFieldInput_DelegationPreference value)?  delegationPreference,}){
 final _that = this;
 switch (_that) {
 case SettingsFieldInput_InstructionBaseOverride() when instructionBaseOverride != null:
@@ -1488,7 +1498,12 @@ return skillsProjectDir(_that);case SettingsFieldInput_SkillsExternalDirs() when
 return skillsExternalDirs(_that);case SettingsFieldInput_SkillDisabled() when skillDisabled != null:
 return skillDisabled(_that);case SettingsFieldInput_SkillsAutoLearnMinToolCalls() when skillsAutoLearnMinToolCalls != null:
 return skillsAutoLearnMinToolCalls(_that);case SettingsFieldInput_GeneralFollowActiveTurn() when generalFollowActiveTurn != null:
-return generalFollowActiveTurn(_that);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
+return generalFollowActiveTurn(_that);case SettingsFieldInput_GeneralSpeechInputAccount() when generalSpeechInputAccount != null:
+return generalSpeechInputAccount(_that);case SettingsFieldInput_GeneralReadAloudAccount() when generalReadAloudAccount != null:
+return generalReadAloudAccount(_that);case SettingsFieldInput_GeneralReadAloudVoice() when generalReadAloudVoice != null:
+return generalReadAloudVoice(_that);case SettingsFieldInput_GeneralInteractionSound() when generalInteractionSound != null:
+return generalInteractionSound(_that);case SettingsFieldInput_GeneralKeepScreenAwake() when generalKeepScreenAwake != null:
+return generalKeepScreenAwake(_that);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
 return generalCompactTimeline(_that);case SettingsFieldInput_GeneralLanguage() when generalLanguage != null:
 return generalLanguage(_that);case SettingsFieldInput_GeneralSidebarWidth() when generalSidebarWidth != null:
 return generalSidebarWidth(_that);case SettingsFieldInput_ThreadPinned() when threadPinned != null:
@@ -1526,7 +1541,7 @@ return delegationPreference(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String value)?  instructionBaseOverride,TResult Function( String value)?  instructionDeveloper,TResult Function( String value)?  instructionUser,TResult Function( BigInt value)?  projectDocMaxBytes,TResult Function( List<String> value)?  projectDocFallbackFilenames,TResult Function( bool value)?  skillsEnabled,TResult Function( bool value)?  skillsAutoLearn,TResult Function( bool value)?  skillsSystemEnabled,TResult Function( String value)?  skillsProjectDir,TResult Function( List<String> value)?  skillsExternalDirs,TResult Function( String id,  bool value)?  skillDisabled,TResult Function( int value)?  skillsAutoLearnMinToolCalls,TResult Function( bool value)?  generalFollowActiveTurn,TResult Function( bool value)?  generalCompactTimeline,TResult Function( BridgeUiLanguage value)?  generalLanguage,TResult Function( int? value)?  generalSidebarWidth,TResult Function( String id,  bool value)?  threadPinned,TResult Function( String id,  bool value)?  projectPinned,TResult Function( String userKey)?  chatGptPlanAcknowledged,TResult Function( String value)?  webSearchMode,TResult Function( String? value)?  webSearchContextSize,TResult Function( List<String> value)?  webSearchAllowedDomains,TResult Function( String? value)?  webSearchCountry,TResult Function( String? value)?  webSearchRegion,TResult Function( String? value)?  webSearchCity,TResult Function( String? value)?  webSearchTimezone,TResult Function( bool value)?  deepSeekWebSearchEnabled,TResult Function( bool value)?  deepSeekWebFetchEnabled,TResult Function( String modeId,  String accountId,  String modelId)?  modeModel,TResult Function( String modeId,  String? effort)?  modeReasoningEffort,TResult Function( String role,  String accountId,  String modelId)?  roleModel,TResult Function( String role,  String? effort)?  roleReasoningEffort,TResult Function( BridgeDelegationMode value)?  delegationMode,TResult Function( BridgeDelegationPreference value)?  delegationPreference,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String value)?  instructionBaseOverride,TResult Function( String value)?  instructionDeveloper,TResult Function( String value)?  instructionUser,TResult Function( BigInt value)?  projectDocMaxBytes,TResult Function( List<String> value)?  projectDocFallbackFilenames,TResult Function( bool value)?  skillsEnabled,TResult Function( bool value)?  skillsAutoLearn,TResult Function( bool value)?  skillsSystemEnabled,TResult Function( String value)?  skillsProjectDir,TResult Function( List<String> value)?  skillsExternalDirs,TResult Function( String id,  bool value)?  skillDisabled,TResult Function( int value)?  skillsAutoLearnMinToolCalls,TResult Function( bool value)?  generalFollowActiveTurn,TResult Function( String? value)?  generalSpeechInputAccount,TResult Function( String? value)?  generalReadAloudAccount,TResult Function( String value)?  generalReadAloudVoice,TResult Function( bool value)?  generalInteractionSound,TResult Function( bool value)?  generalKeepScreenAwake,TResult Function( bool value)?  generalCompactTimeline,TResult Function( BridgeUiLanguage value)?  generalLanguage,TResult Function( int? value)?  generalSidebarWidth,TResult Function( String id,  bool value)?  threadPinned,TResult Function( String id,  bool value)?  projectPinned,TResult Function( String userKey)?  chatGptPlanAcknowledged,TResult Function( String value)?  webSearchMode,TResult Function( String? value)?  webSearchContextSize,TResult Function( List<String> value)?  webSearchAllowedDomains,TResult Function( String? value)?  webSearchCountry,TResult Function( String? value)?  webSearchRegion,TResult Function( String? value)?  webSearchCity,TResult Function( String? value)?  webSearchTimezone,TResult Function( bool value)?  deepSeekWebSearchEnabled,TResult Function( bool value)?  deepSeekWebFetchEnabled,TResult Function( String modeId,  String accountId,  String modelId)?  modeModel,TResult Function( String modeId,  String? effort)?  modeReasoningEffort,TResult Function( String role,  String accountId,  String modelId)?  roleModel,TResult Function( String role,  String? effort)?  roleReasoningEffort,TResult Function( BridgeDelegationMode value)?  delegationMode,TResult Function( BridgeDelegationPreference value)?  delegationPreference,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case SettingsFieldInput_InstructionBaseOverride() when instructionBaseOverride != null:
 return instructionBaseOverride(_that.value);case SettingsFieldInput_InstructionDeveloper() when instructionDeveloper != null:
@@ -1541,7 +1556,12 @@ return skillsProjectDir(_that.value);case SettingsFieldInput_SkillsExternalDirs(
 return skillsExternalDirs(_that.value);case SettingsFieldInput_SkillDisabled() when skillDisabled != null:
 return skillDisabled(_that.id,_that.value);case SettingsFieldInput_SkillsAutoLearnMinToolCalls() when skillsAutoLearnMinToolCalls != null:
 return skillsAutoLearnMinToolCalls(_that.value);case SettingsFieldInput_GeneralFollowActiveTurn() when generalFollowActiveTurn != null:
-return generalFollowActiveTurn(_that.value);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
+return generalFollowActiveTurn(_that.value);case SettingsFieldInput_GeneralSpeechInputAccount() when generalSpeechInputAccount != null:
+return generalSpeechInputAccount(_that.value);case SettingsFieldInput_GeneralReadAloudAccount() when generalReadAloudAccount != null:
+return generalReadAloudAccount(_that.value);case SettingsFieldInput_GeneralReadAloudVoice() when generalReadAloudVoice != null:
+return generalReadAloudVoice(_that.value);case SettingsFieldInput_GeneralInteractionSound() when generalInteractionSound != null:
+return generalInteractionSound(_that.value);case SettingsFieldInput_GeneralKeepScreenAwake() when generalKeepScreenAwake != null:
+return generalKeepScreenAwake(_that.value);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
 return generalCompactTimeline(_that.value);case SettingsFieldInput_GeneralLanguage() when generalLanguage != null:
 return generalLanguage(_that.value);case SettingsFieldInput_GeneralSidebarWidth() when generalSidebarWidth != null:
 return generalSidebarWidth(_that.value);case SettingsFieldInput_ThreadPinned() when threadPinned != null:
@@ -1580,7 +1600,7 @@ return delegationPreference(_that.value);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String value)  instructionBaseOverride,required TResult Function( String value)  instructionDeveloper,required TResult Function( String value)  instructionUser,required TResult Function( BigInt value)  projectDocMaxBytes,required TResult Function( List<String> value)  projectDocFallbackFilenames,required TResult Function( bool value)  skillsEnabled,required TResult Function( bool value)  skillsAutoLearn,required TResult Function( bool value)  skillsSystemEnabled,required TResult Function( String value)  skillsProjectDir,required TResult Function( List<String> value)  skillsExternalDirs,required TResult Function( String id,  bool value)  skillDisabled,required TResult Function( int value)  skillsAutoLearnMinToolCalls,required TResult Function( bool value)  generalFollowActiveTurn,required TResult Function( bool value)  generalCompactTimeline,required TResult Function( BridgeUiLanguage value)  generalLanguage,required TResult Function( int? value)  generalSidebarWidth,required TResult Function( String id,  bool value)  threadPinned,required TResult Function( String id,  bool value)  projectPinned,required TResult Function( String userKey)  chatGptPlanAcknowledged,required TResult Function( String value)  webSearchMode,required TResult Function( String? value)  webSearchContextSize,required TResult Function( List<String> value)  webSearchAllowedDomains,required TResult Function( String? value)  webSearchCountry,required TResult Function( String? value)  webSearchRegion,required TResult Function( String? value)  webSearchCity,required TResult Function( String? value)  webSearchTimezone,required TResult Function( bool value)  deepSeekWebSearchEnabled,required TResult Function( bool value)  deepSeekWebFetchEnabled,required TResult Function( String modeId,  String accountId,  String modelId)  modeModel,required TResult Function( String modeId,  String? effort)  modeReasoningEffort,required TResult Function( String role,  String accountId,  String modelId)  roleModel,required TResult Function( String role,  String? effort)  roleReasoningEffort,required TResult Function( BridgeDelegationMode value)  delegationMode,required TResult Function( BridgeDelegationPreference value)  delegationPreference,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String value)  instructionBaseOverride,required TResult Function( String value)  instructionDeveloper,required TResult Function( String value)  instructionUser,required TResult Function( BigInt value)  projectDocMaxBytes,required TResult Function( List<String> value)  projectDocFallbackFilenames,required TResult Function( bool value)  skillsEnabled,required TResult Function( bool value)  skillsAutoLearn,required TResult Function( bool value)  skillsSystemEnabled,required TResult Function( String value)  skillsProjectDir,required TResult Function( List<String> value)  skillsExternalDirs,required TResult Function( String id,  bool value)  skillDisabled,required TResult Function( int value)  skillsAutoLearnMinToolCalls,required TResult Function( bool value)  generalFollowActiveTurn,required TResult Function( String? value)  generalSpeechInputAccount,required TResult Function( String? value)  generalReadAloudAccount,required TResult Function( String value)  generalReadAloudVoice,required TResult Function( bool value)  generalInteractionSound,required TResult Function( bool value)  generalKeepScreenAwake,required TResult Function( bool value)  generalCompactTimeline,required TResult Function( BridgeUiLanguage value)  generalLanguage,required TResult Function( int? value)  generalSidebarWidth,required TResult Function( String id,  bool value)  threadPinned,required TResult Function( String id,  bool value)  projectPinned,required TResult Function( String userKey)  chatGptPlanAcknowledged,required TResult Function( String value)  webSearchMode,required TResult Function( String? value)  webSearchContextSize,required TResult Function( List<String> value)  webSearchAllowedDomains,required TResult Function( String? value)  webSearchCountry,required TResult Function( String? value)  webSearchRegion,required TResult Function( String? value)  webSearchCity,required TResult Function( String? value)  webSearchTimezone,required TResult Function( bool value)  deepSeekWebSearchEnabled,required TResult Function( bool value)  deepSeekWebFetchEnabled,required TResult Function( String modeId,  String accountId,  String modelId)  modeModel,required TResult Function( String modeId,  String? effort)  modeReasoningEffort,required TResult Function( String role,  String accountId,  String modelId)  roleModel,required TResult Function( String role,  String? effort)  roleReasoningEffort,required TResult Function( BridgeDelegationMode value)  delegationMode,required TResult Function( BridgeDelegationPreference value)  delegationPreference,}) {final _that = this;
 switch (_that) {
 case SettingsFieldInput_InstructionBaseOverride():
 return instructionBaseOverride(_that.value);case SettingsFieldInput_InstructionDeveloper():
@@ -1595,7 +1615,12 @@ return skillsProjectDir(_that.value);case SettingsFieldInput_SkillsExternalDirs(
 return skillsExternalDirs(_that.value);case SettingsFieldInput_SkillDisabled():
 return skillDisabled(_that.id,_that.value);case SettingsFieldInput_SkillsAutoLearnMinToolCalls():
 return skillsAutoLearnMinToolCalls(_that.value);case SettingsFieldInput_GeneralFollowActiveTurn():
-return generalFollowActiveTurn(_that.value);case SettingsFieldInput_GeneralCompactTimeline():
+return generalFollowActiveTurn(_that.value);case SettingsFieldInput_GeneralSpeechInputAccount():
+return generalSpeechInputAccount(_that.value);case SettingsFieldInput_GeneralReadAloudAccount():
+return generalReadAloudAccount(_that.value);case SettingsFieldInput_GeneralReadAloudVoice():
+return generalReadAloudVoice(_that.value);case SettingsFieldInput_GeneralInteractionSound():
+return generalInteractionSound(_that.value);case SettingsFieldInput_GeneralKeepScreenAwake():
+return generalKeepScreenAwake(_that.value);case SettingsFieldInput_GeneralCompactTimeline():
 return generalCompactTimeline(_that.value);case SettingsFieldInput_GeneralLanguage():
 return generalLanguage(_that.value);case SettingsFieldInput_GeneralSidebarWidth():
 return generalSidebarWidth(_that.value);case SettingsFieldInput_ThreadPinned():
@@ -1630,7 +1655,7 @@ return delegationPreference(_that.value);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String value)?  instructionBaseOverride,TResult? Function( String value)?  instructionDeveloper,TResult? Function( String value)?  instructionUser,TResult? Function( BigInt value)?  projectDocMaxBytes,TResult? Function( List<String> value)?  projectDocFallbackFilenames,TResult? Function( bool value)?  skillsEnabled,TResult? Function( bool value)?  skillsAutoLearn,TResult? Function( bool value)?  skillsSystemEnabled,TResult? Function( String value)?  skillsProjectDir,TResult? Function( List<String> value)?  skillsExternalDirs,TResult? Function( String id,  bool value)?  skillDisabled,TResult? Function( int value)?  skillsAutoLearnMinToolCalls,TResult? Function( bool value)?  generalFollowActiveTurn,TResult? Function( bool value)?  generalCompactTimeline,TResult? Function( BridgeUiLanguage value)?  generalLanguage,TResult? Function( int? value)?  generalSidebarWidth,TResult? Function( String id,  bool value)?  threadPinned,TResult? Function( String id,  bool value)?  projectPinned,TResult? Function( String userKey)?  chatGptPlanAcknowledged,TResult? Function( String value)?  webSearchMode,TResult? Function( String? value)?  webSearchContextSize,TResult? Function( List<String> value)?  webSearchAllowedDomains,TResult? Function( String? value)?  webSearchCountry,TResult? Function( String? value)?  webSearchRegion,TResult? Function( String? value)?  webSearchCity,TResult? Function( String? value)?  webSearchTimezone,TResult? Function( bool value)?  deepSeekWebSearchEnabled,TResult? Function( bool value)?  deepSeekWebFetchEnabled,TResult? Function( String modeId,  String accountId,  String modelId)?  modeModel,TResult? Function( String modeId,  String? effort)?  modeReasoningEffort,TResult? Function( String role,  String accountId,  String modelId)?  roleModel,TResult? Function( String role,  String? effort)?  roleReasoningEffort,TResult? Function( BridgeDelegationMode value)?  delegationMode,TResult? Function( BridgeDelegationPreference value)?  delegationPreference,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String value)?  instructionBaseOverride,TResult? Function( String value)?  instructionDeveloper,TResult? Function( String value)?  instructionUser,TResult? Function( BigInt value)?  projectDocMaxBytes,TResult? Function( List<String> value)?  projectDocFallbackFilenames,TResult? Function( bool value)?  skillsEnabled,TResult? Function( bool value)?  skillsAutoLearn,TResult? Function( bool value)?  skillsSystemEnabled,TResult? Function( String value)?  skillsProjectDir,TResult? Function( List<String> value)?  skillsExternalDirs,TResult? Function( String id,  bool value)?  skillDisabled,TResult? Function( int value)?  skillsAutoLearnMinToolCalls,TResult? Function( bool value)?  generalFollowActiveTurn,TResult? Function( String? value)?  generalSpeechInputAccount,TResult? Function( String? value)?  generalReadAloudAccount,TResult? Function( String value)?  generalReadAloudVoice,TResult? Function( bool value)?  generalInteractionSound,TResult? Function( bool value)?  generalKeepScreenAwake,TResult? Function( bool value)?  generalCompactTimeline,TResult? Function( BridgeUiLanguage value)?  generalLanguage,TResult? Function( int? value)?  generalSidebarWidth,TResult? Function( String id,  bool value)?  threadPinned,TResult? Function( String id,  bool value)?  projectPinned,TResult? Function( String userKey)?  chatGptPlanAcknowledged,TResult? Function( String value)?  webSearchMode,TResult? Function( String? value)?  webSearchContextSize,TResult? Function( List<String> value)?  webSearchAllowedDomains,TResult? Function( String? value)?  webSearchCountry,TResult? Function( String? value)?  webSearchRegion,TResult? Function( String? value)?  webSearchCity,TResult? Function( String? value)?  webSearchTimezone,TResult? Function( bool value)?  deepSeekWebSearchEnabled,TResult? Function( bool value)?  deepSeekWebFetchEnabled,TResult? Function( String modeId,  String accountId,  String modelId)?  modeModel,TResult? Function( String modeId,  String? effort)?  modeReasoningEffort,TResult? Function( String role,  String accountId,  String modelId)?  roleModel,TResult? Function( String role,  String? effort)?  roleReasoningEffort,TResult? Function( BridgeDelegationMode value)?  delegationMode,TResult? Function( BridgeDelegationPreference value)?  delegationPreference,}) {final _that = this;
 switch (_that) {
 case SettingsFieldInput_InstructionBaseOverride() when instructionBaseOverride != null:
 return instructionBaseOverride(_that.value);case SettingsFieldInput_InstructionDeveloper() when instructionDeveloper != null:
@@ -1645,7 +1670,12 @@ return skillsProjectDir(_that.value);case SettingsFieldInput_SkillsExternalDirs(
 return skillsExternalDirs(_that.value);case SettingsFieldInput_SkillDisabled() when skillDisabled != null:
 return skillDisabled(_that.id,_that.value);case SettingsFieldInput_SkillsAutoLearnMinToolCalls() when skillsAutoLearnMinToolCalls != null:
 return skillsAutoLearnMinToolCalls(_that.value);case SettingsFieldInput_GeneralFollowActiveTurn() when generalFollowActiveTurn != null:
-return generalFollowActiveTurn(_that.value);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
+return generalFollowActiveTurn(_that.value);case SettingsFieldInput_GeneralSpeechInputAccount() when generalSpeechInputAccount != null:
+return generalSpeechInputAccount(_that.value);case SettingsFieldInput_GeneralReadAloudAccount() when generalReadAloudAccount != null:
+return generalReadAloudAccount(_that.value);case SettingsFieldInput_GeneralReadAloudVoice() when generalReadAloudVoice != null:
+return generalReadAloudVoice(_that.value);case SettingsFieldInput_GeneralInteractionSound() when generalInteractionSound != null:
+return generalInteractionSound(_that.value);case SettingsFieldInput_GeneralKeepScreenAwake() when generalKeepScreenAwake != null:
+return generalKeepScreenAwake(_that.value);case SettingsFieldInput_GeneralCompactTimeline() when generalCompactTimeline != null:
 return generalCompactTimeline(_that.value);case SettingsFieldInput_GeneralLanguage() when generalLanguage != null:
 return generalLanguage(_that.value);case SettingsFieldInput_GeneralSidebarWidth() when generalSidebarWidth != null:
 return generalSidebarWidth(_that.value);case SettingsFieldInput_ThreadPinned() when threadPinned != null:
@@ -2564,6 +2594,346 @@ class _$SettingsFieldInput_GeneralFollowActiveTurnCopyWithImpl<$Res>
 /// with the given fields replaced by the non-null parameter values.
 @pragma('vm:prefer-inline') $Res call({Object? value = null,}) {
   return _then(SettingsFieldInput_GeneralFollowActiveTurn(
+value: null == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
+as bool,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class SettingsFieldInput_GeneralSpeechInputAccount extends SettingsFieldInput {
+  const SettingsFieldInput_GeneralSpeechInputAccount({this.value}): super._();
+
+
+ final  String? value;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$SettingsFieldInput_GeneralSpeechInputAccountCopyWith<SettingsFieldInput_GeneralSpeechInputAccount> get copyWith => _$SettingsFieldInput_GeneralSpeechInputAccountCopyWithImpl<SettingsFieldInput_GeneralSpeechInputAccount>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SettingsFieldInput_GeneralSpeechInputAccount&&(identical(other.value, value) || other.value == value));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,value);
+}
+
+@override
+String toString() {
+    return 'SettingsFieldInput.generalSpeechInputAccount(value: $value)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $SettingsFieldInput_GeneralSpeechInputAccountCopyWith<$Res> implements $SettingsFieldInputCopyWith<$Res> {
+  factory $SettingsFieldInput_GeneralSpeechInputAccountCopyWith(SettingsFieldInput_GeneralSpeechInputAccount value, $Res Function(SettingsFieldInput_GeneralSpeechInputAccount) _then) = _$SettingsFieldInput_GeneralSpeechInputAccountCopyWithImpl;
+@useResult
+$Res call({
+ String? value
+});
+
+
+
+
+}
+/// @nodoc
+class _$SettingsFieldInput_GeneralSpeechInputAccountCopyWithImpl<$Res>
+    implements $SettingsFieldInput_GeneralSpeechInputAccountCopyWith<$Res> {
+  _$SettingsFieldInput_GeneralSpeechInputAccountCopyWithImpl(this._self, this._then);
+
+  final SettingsFieldInput_GeneralSpeechInputAccount _self;
+  final $Res Function(SettingsFieldInput_GeneralSpeechInputAccount) _then;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? value = freezed,}) {
+  return _then(SettingsFieldInput_GeneralSpeechInputAccount(
+value: freezed == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
+as String?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class SettingsFieldInput_GeneralReadAloudAccount extends SettingsFieldInput {
+  const SettingsFieldInput_GeneralReadAloudAccount({this.value}): super._();
+
+
+ final  String? value;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$SettingsFieldInput_GeneralReadAloudAccountCopyWith<SettingsFieldInput_GeneralReadAloudAccount> get copyWith => _$SettingsFieldInput_GeneralReadAloudAccountCopyWithImpl<SettingsFieldInput_GeneralReadAloudAccount>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SettingsFieldInput_GeneralReadAloudAccount&&(identical(other.value, value) || other.value == value));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,value);
+}
+
+@override
+String toString() {
+    return 'SettingsFieldInput.generalReadAloudAccount(value: $value)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $SettingsFieldInput_GeneralReadAloudAccountCopyWith<$Res> implements $SettingsFieldInputCopyWith<$Res> {
+  factory $SettingsFieldInput_GeneralReadAloudAccountCopyWith(SettingsFieldInput_GeneralReadAloudAccount value, $Res Function(SettingsFieldInput_GeneralReadAloudAccount) _then) = _$SettingsFieldInput_GeneralReadAloudAccountCopyWithImpl;
+@useResult
+$Res call({
+ String? value
+});
+
+
+
+
+}
+/// @nodoc
+class _$SettingsFieldInput_GeneralReadAloudAccountCopyWithImpl<$Res>
+    implements $SettingsFieldInput_GeneralReadAloudAccountCopyWith<$Res> {
+  _$SettingsFieldInput_GeneralReadAloudAccountCopyWithImpl(this._self, this._then);
+
+  final SettingsFieldInput_GeneralReadAloudAccount _self;
+  final $Res Function(SettingsFieldInput_GeneralReadAloudAccount) _then;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? value = freezed,}) {
+  return _then(SettingsFieldInput_GeneralReadAloudAccount(
+value: freezed == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
+as String?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class SettingsFieldInput_GeneralReadAloudVoice extends SettingsFieldInput {
+  const SettingsFieldInput_GeneralReadAloudVoice({required this.value}): super._();
+
+
+ final  String value;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$SettingsFieldInput_GeneralReadAloudVoiceCopyWith<SettingsFieldInput_GeneralReadAloudVoice> get copyWith => _$SettingsFieldInput_GeneralReadAloudVoiceCopyWithImpl<SettingsFieldInput_GeneralReadAloudVoice>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SettingsFieldInput_GeneralReadAloudVoice&&(identical(other.value, value) || other.value == value));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,value);
+}
+
+@override
+String toString() {
+    return 'SettingsFieldInput.generalReadAloudVoice(value: $value)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $SettingsFieldInput_GeneralReadAloudVoiceCopyWith<$Res> implements $SettingsFieldInputCopyWith<$Res> {
+  factory $SettingsFieldInput_GeneralReadAloudVoiceCopyWith(SettingsFieldInput_GeneralReadAloudVoice value, $Res Function(SettingsFieldInput_GeneralReadAloudVoice) _then) = _$SettingsFieldInput_GeneralReadAloudVoiceCopyWithImpl;
+@useResult
+$Res call({
+ String value
+});
+
+
+
+
+}
+/// @nodoc
+class _$SettingsFieldInput_GeneralReadAloudVoiceCopyWithImpl<$Res>
+    implements $SettingsFieldInput_GeneralReadAloudVoiceCopyWith<$Res> {
+  _$SettingsFieldInput_GeneralReadAloudVoiceCopyWithImpl(this._self, this._then);
+
+  final SettingsFieldInput_GeneralReadAloudVoice _self;
+  final $Res Function(SettingsFieldInput_GeneralReadAloudVoice) _then;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? value = null,}) {
+  return _then(SettingsFieldInput_GeneralReadAloudVoice(
+value: null == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class SettingsFieldInput_GeneralInteractionSound extends SettingsFieldInput {
+  const SettingsFieldInput_GeneralInteractionSound({required this.value}): super._();
+
+
+ final  bool value;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$SettingsFieldInput_GeneralInteractionSoundCopyWith<SettingsFieldInput_GeneralInteractionSound> get copyWith => _$SettingsFieldInput_GeneralInteractionSoundCopyWithImpl<SettingsFieldInput_GeneralInteractionSound>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SettingsFieldInput_GeneralInteractionSound&&(identical(other.value, value) || other.value == value));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,value);
+}
+
+@override
+String toString() {
+    return 'SettingsFieldInput.generalInteractionSound(value: $value)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $SettingsFieldInput_GeneralInteractionSoundCopyWith<$Res> implements $SettingsFieldInputCopyWith<$Res> {
+  factory $SettingsFieldInput_GeneralInteractionSoundCopyWith(SettingsFieldInput_GeneralInteractionSound value, $Res Function(SettingsFieldInput_GeneralInteractionSound) _then) = _$SettingsFieldInput_GeneralInteractionSoundCopyWithImpl;
+@useResult
+$Res call({
+ bool value
+});
+
+
+
+
+}
+/// @nodoc
+class _$SettingsFieldInput_GeneralInteractionSoundCopyWithImpl<$Res>
+    implements $SettingsFieldInput_GeneralInteractionSoundCopyWith<$Res> {
+  _$SettingsFieldInput_GeneralInteractionSoundCopyWithImpl(this._self, this._then);
+
+  final SettingsFieldInput_GeneralInteractionSound _self;
+  final $Res Function(SettingsFieldInput_GeneralInteractionSound) _then;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? value = null,}) {
+  return _then(SettingsFieldInput_GeneralInteractionSound(
+value: null == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
+as bool,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class SettingsFieldInput_GeneralKeepScreenAwake extends SettingsFieldInput {
+  const SettingsFieldInput_GeneralKeepScreenAwake({required this.value}): super._();
+
+
+ final  bool value;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$SettingsFieldInput_GeneralKeepScreenAwakeCopyWith<SettingsFieldInput_GeneralKeepScreenAwake> get copyWith => _$SettingsFieldInput_GeneralKeepScreenAwakeCopyWithImpl<SettingsFieldInput_GeneralKeepScreenAwake>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SettingsFieldInput_GeneralKeepScreenAwake&&(identical(other.value, value) || other.value == value));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,value);
+}
+
+@override
+String toString() {
+    return 'SettingsFieldInput.generalKeepScreenAwake(value: $value)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $SettingsFieldInput_GeneralKeepScreenAwakeCopyWith<$Res> implements $SettingsFieldInputCopyWith<$Res> {
+  factory $SettingsFieldInput_GeneralKeepScreenAwakeCopyWith(SettingsFieldInput_GeneralKeepScreenAwake value, $Res Function(SettingsFieldInput_GeneralKeepScreenAwake) _then) = _$SettingsFieldInput_GeneralKeepScreenAwakeCopyWithImpl;
+@useResult
+$Res call({
+ bool value
+});
+
+
+
+
+}
+/// @nodoc
+class _$SettingsFieldInput_GeneralKeepScreenAwakeCopyWithImpl<$Res>
+    implements $SettingsFieldInput_GeneralKeepScreenAwakeCopyWith<$Res> {
+  _$SettingsFieldInput_GeneralKeepScreenAwakeCopyWithImpl(this._self, this._then);
+
+  final SettingsFieldInput_GeneralKeepScreenAwake _self;
+  final $Res Function(SettingsFieldInput_GeneralKeepScreenAwake) _then;
+
+/// Create a copy of SettingsFieldInput
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? value = null,}) {
+  return _then(SettingsFieldInput_GeneralKeepScreenAwake(
 value: null == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
 as bool,
   ));

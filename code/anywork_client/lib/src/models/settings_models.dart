@@ -383,11 +383,27 @@ class SkillsSettingsView {
 
 enum UiLanguage { system, zh, en }
 
+class SpeechOptionView {
+  const SpeechOptionView({required this.accountId, required this.accountName});
+
+  final String accountId;
+  final String accountName;
+}
+
+const _unchangedSpeechAccount = Object();
+
 class GeneralSettingsView {
   const GeneralSettingsView({
     this.language = UiLanguage.system,
     this.followActiveTurn = true,
     this.compactTimeline = false,
+    this.speechInputAccountId,
+    this.readAloudAccountId,
+    this.readAloudVoice = 'stella',
+    this.interactionSound = true,
+    this.keepScreenAwake = true,
+    this.speechInputOptions = const [],
+    this.readAloudOptions = const [],
     this.sidebarWidth = 336,
     this.pinnedThreadIds = const [],
     this.pinnedProjectIds = const [],
@@ -397,6 +413,13 @@ class GeneralSettingsView {
   final UiLanguage language;
   final bool followActiveTurn;
   final bool compactTimeline;
+  final String? speechInputAccountId;
+  final String? readAloudAccountId;
+  final String readAloudVoice;
+  final bool interactionSound;
+  final bool keepScreenAwake;
+  final List<SpeechOptionView> speechInputOptions;
+  final List<SpeechOptionView> readAloudOptions;
   final int sidebarWidth;
   final List<String> pinnedThreadIds;
   final List<String> pinnedProjectIds;
@@ -406,6 +429,13 @@ class GeneralSettingsView {
     UiLanguage? language,
     bool? followActiveTurn,
     bool? compactTimeline,
+    Object? speechInputAccountId = _unchangedSpeechAccount,
+    Object? readAloudAccountId = _unchangedSpeechAccount,
+    String? readAloudVoice,
+    bool? interactionSound,
+    bool? keepScreenAwake,
+    List<SpeechOptionView>? speechInputOptions,
+    List<SpeechOptionView>? readAloudOptions,
     int? sidebarWidth,
     List<String>? pinnedThreadIds,
     List<String>? pinnedProjectIds,
@@ -415,6 +445,18 @@ class GeneralSettingsView {
       language: language ?? this.language,
       followActiveTurn: followActiveTurn ?? this.followActiveTurn,
       compactTimeline: compactTimeline ?? this.compactTimeline,
+      speechInputAccountId:
+          identical(speechInputAccountId, _unchangedSpeechAccount)
+          ? this.speechInputAccountId
+          : speechInputAccountId as String?,
+      readAloudAccountId: identical(readAloudAccountId, _unchangedSpeechAccount)
+          ? this.readAloudAccountId
+          : readAloudAccountId as String?,
+      readAloudVoice: readAloudVoice ?? this.readAloudVoice,
+      interactionSound: interactionSound ?? this.interactionSound,
+      keepScreenAwake: keepScreenAwake ?? this.keepScreenAwake,
+      speechInputOptions: speechInputOptions ?? this.speechInputOptions,
+      readAloudOptions: readAloudOptions ?? this.readAloudOptions,
       sidebarWidth: sidebarWidth ?? this.sidebarWidth,
       pinnedThreadIds: pinnedThreadIds ?? this.pinnedThreadIds,
       pinnedProjectIds: pinnedProjectIds ?? this.pinnedProjectIds,

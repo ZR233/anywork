@@ -87,7 +87,7 @@ impl PromptCommand {
         let result = start_prompt(connection, owner, self.content, origin, pending_statistics);
         if let Ok(run) = &result {
             (self.admitted)(*run);
-            owner.publish_activity();
+            owner.publish_activity(false);
         }
         let _ = self.reply.send(result);
     }
@@ -236,7 +236,7 @@ impl PromptInput {
         }
         active.waiting_for_host_input = true;
         self.waiting = true;
-        state.publish_activity();
+        state.publish_activity(false);
         Ok(())
     }
 
@@ -248,7 +248,7 @@ impl PromptInput {
                 && let Some(active) = state.active.as_mut().filter(|active| active.id == self.run)
             {
                 active.waiting_for_host_input = false;
-                state.publish_activity();
+                state.publish_activity(false);
             }
         }
     }
@@ -740,7 +740,9 @@ impl Session {
         self.title_changes.clone()
     }
 
-    /// Latest activity without consuming content events. Close clears the value.
+    /// Latest activity without consuming content events. Changes to the pending
+    /// permission IDs also notify, even while the prompt is already waiting.
+    /// Read [`Snapshot::pending_permission_ids`] for the IDs. Close clears the value.
     pub fn activity_changes(&self) -> watch::Receiver<Option<PromptActivity>> {
         self.activity_changes.clone()
     }
@@ -1123,6 +1125,17 @@ pub(crate) struct State {
 }
 
 impl State {
+    fn publish_activity(&self, permissions_changed: bool) {
+        let activity = self.prompt_activity();
+        if let Some(changes) = &self.activity_changes {
+            changes.send_if_modified(|previous| {
+                let changed = *previous != activity || permissions_changed;
+                *previous = activity;
+                changed
+            });
+        }
+    }
+
     fn prompt_activity(&self) -> Option<PromptActivity> {
         let activity = self
             .active
@@ -1146,19 +1159,6 @@ impl State {
                 .filter(|_| !self.closing && !self.finished)
                 .map(|_| PromptActivity::Cancelling)
         })
-    }
-
-    fn publish_activity(&self) {
-        let activity = self.prompt_activity();
-        if let Some(changes) = &self.activity_changes {
-            changes.send_if_modified(|previous| {
-                if *previous == activity {
-                    return false;
-                }
-                *previous = activity;
-                true
-            });
-        }
     }
 
     fn fail_dispatch(&mut self, error: Error) {
@@ -1274,6 +1274,7 @@ impl State {
     }
 
     fn snapshot(&self) -> Snapshot {
+        let observation_gap = self.events.gap();
         Snapshot {
             session_id: self.session_id.clone(),
             capabilities: self.capabilities.clone(),
@@ -1287,9 +1288,17 @@ impl State {
             active_run: self.active.as_ref().map(|run| run.id),
             stopping_run: self.stopping_run,
             prompt_activity: self.prompt_activity(),
+            pending_permission_ids: if observation_gap.is_none() {
+                self.permissions
+                    .iter()
+                    .map(|permission| permission.pending.id)
+                    .collect()
+            } else {
+                Vec::new()
+            },
             last_completed: self.last_completed.clone(),
             host_instructions: self.host_instructions.clone(),
-            observation_gap: self.events.gap(),
+            observation_gap,
             server_info: self.server_info.clone(),
             auth_methods: self.auth_methods.clone(),
             latest_usage: self.latest_usage,
@@ -1505,6 +1514,7 @@ impl State {
     }
 
     fn cancel_permissions(&mut self) {
+        let permissions_changed = !self.permissions.is_empty();
         let mut callback_panicked = false;
         for permission in self.permissions.drain(..) {
             self.events.retire_permission(permission.position);
@@ -1524,7 +1534,7 @@ impl State {
         if callback_panicked {
             self.fail_dispatch(inbound::callback_error());
         }
-        self.publish_activity();
+        self.publish_activity(permissions_changed);
     }
 
     fn lose_observation(&mut self) {
@@ -1834,7 +1844,7 @@ impl State {
                 can_remember_for_session,
                 _bytes: permit,
             });
-            self.publish_activity();
+            self.publish_activity(true);
         } else {
             self.lose_observation();
             self.cancel_manual_permission(id, responder);
@@ -2092,7 +2102,7 @@ impl Driver {
                         run,
                         stopping: false,
                     });
-                    owner.publish_activity();
+                    owner.publish_activity(false);
                 }
                 if !owner.closing && owner.stopping_run.is_some() && stop_deadline.is_none() {
                     stop_deadline =
@@ -2856,7 +2866,7 @@ fn start_prompt(
                     owner.emit(Event::Completed(completed.clone()));
                     let sequence = completed.completion_sequence;
                     owner.last_completed = Some(completed);
-                    owner.publish_activity();
+                    owner.publish_activity(false);
                     if let Some(changes) = &owner.completion_changes {
                         changes.send_replace(sequence);
                     }
@@ -3008,7 +3018,7 @@ fn answer_permission(
     } else if let Some(on_cancelled) = &owner.on_permission_cancelled {
         on_cancelled(id);
     }
-    owner.publish_activity();
+    owner.publish_activity(true);
     result.map_err(Error::from)
 }
 

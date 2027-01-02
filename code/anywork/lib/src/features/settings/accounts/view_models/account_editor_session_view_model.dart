@@ -150,6 +150,7 @@ final class AccountEditorSessionOwner {
   AccountEditorKey? _editor;
   AccountEditorViewModel? _editorOwner;
   bool _initialized = false;
+  bool _preferDeepSeek = false;
   bool _finished = false;
   bool _templatesLoading = false;
   String? _error;
@@ -317,9 +318,10 @@ final class AccountEditorSessionOwner {
 
   /// Allocate this entry's resources once. Query hints are consumed separately
   /// by the current Connector/Editor and never participate in resource identity.
-  Future<void> initialize() {
+  Future<void> initialize({bool deepSeek = false}) {
     if (!isActive || _initialized) return _loading ?? Future.value();
     _initialized = true;
+    _preferDeepSeek = deepSeek && _entry is CreatingAccountEditorEntryKey;
     // Direct entry uses the existing narrow summary resource too: saved
     // billing and save readiness must not depend on constructing a list page.
     _summaryDemand = _accounts.observeSummaries();
@@ -358,7 +360,10 @@ final class AccountEditorSessionOwner {
 
   Future<void> _loadTemplates(Object intent) async {
     try {
-      await Future.wait([_accounts.loadTemplates(), _acp.loadTemplates()]);
+      await Future.wait([
+        _accounts.loadTemplates(),
+        if (!_preferDeepSeek) _acp.loadTemplates(),
+      ]);
       if (!isActive) return;
       if (_editor == null && identical(intent, _templateIntent)) {
         _defaultIntent = intent;
@@ -488,8 +493,11 @@ final class AccountEditorSessionOwner {
         _accounts.state.value.stale) {
       return;
     }
-    final native = _accounts.state.value.templates.templates.firstOrNull;
-    final template = native != null
+    final catalog = _accounts.state.value.templates;
+    final native = catalog.templates.firstOrNull;
+    final template = _preferDeepSeek
+        ? const AccountTemplateKey(kind: AccountKind.native, id: 'deepseek')
+        : native != null
         ? AccountTemplateKey(kind: AccountKind.native, id: native.id)
         : const AccountTemplateKey(kind: AccountKind.acp, id: 'command');
     final next = _newDraft(template);

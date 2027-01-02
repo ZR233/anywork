@@ -7,6 +7,7 @@ use crate::{
     ThreadDirectoryWindow, ThreadMetadataFrame,
 };
 use anyhow::Result;
+use pl_studio_protocol::{DesktopActivity, ThreadDirectoryFilter};
 use tokio_util::sync::CancellationToken;
 
 use super::StudioRuntime;
@@ -28,7 +29,12 @@ struct ThreadsInner {
     next: ObservationGate<Subscription<(), Signal>, Option<DirectorySelection>>,
 }
 
-type DirectorySelection = (Vec<String>, Vec<String>, Option<String>);
+type DirectorySelection = (
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
+    Option<DesktopActivity>,
+);
 
 #[derive(Clone)]
 pub struct ThreadMetadataObservation {
@@ -78,6 +84,13 @@ impl ThreadsObservation {
     ) -> Result<Self> {
         let query = query.normalized()?;
         window.validate()?;
+        let activity_only = query.filter == ThreadDirectoryFilter::DesktopActivity;
+        if activity_only && (window.limit != 1 || window.before.is_some()) {
+            return Err(StudioError::invalid_argument(
+                "Desktop activity requires a single unpaginated demand",
+            )
+            .into());
+        }
         if window.before.as_ref().is_some_and(|before| {
             if query.group_by_workspace {
                 WorkspaceDirectoryCursor::decode(before).is_none()
@@ -89,7 +102,11 @@ impl ThreadsObservation {
         }
         // Registration precedes every initial read, including an empty result.
         let next = ObservationGate::open(
-            events.subscribe_thread_window(),
+            if activity_only {
+                events.subscribe_desktop_activity()
+            } else {
+                events.subscribe_thread_window()
+            },
             None,
             CancellationToken::new(),
         )
@@ -155,11 +172,15 @@ impl ThreadsObservation {
                     revision = frame.stamp.revision,
                     grouped = frame.query.group_by_workspace,
                     "directory window read");
-                if last.as_ref().is_some_and(|(threads, workspaces, cursor)| {
-                    threads == &frame.thread_ids
-                        && workspaces == &frame.workspace_ids
-                        && cursor == &frame.next_cursor
-                }) {
+                if last
+                    .as_ref()
+                    .is_some_and(|(threads, workspaces, cursor, activity)| {
+                        threads == &frame.thread_ids
+                            && workspaces == &frame.workspace_ids
+                            && cursor == &frame.next_cursor
+                            && activity == &frame.desktop_activity
+                    })
+                {
                     return Ok(PullStep::WaitAgain);
                 }
                 // No await separates the consistent owner read and delivery.
@@ -167,6 +188,7 @@ impl ThreadsObservation {
                     frame.thread_ids.clone(),
                     frame.workspace_ids.clone(),
                     frame.next_cursor.clone(),
+                    frame.desktop_activity,
                 ));
                 tracing::trace!(target: "studio_directory_profile",
                     revision = frame.stamp.revision,
@@ -823,5 +845,239 @@ mod tests {
         assert!(observed.next().await?.unwrap().row.is_none());
         observed.close().await?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn desktop_activity_observes_native_background_work_and_only_new_requests() -> Result<()>
+    {
+        use any_agent::context::OpaquePayload;
+        use any_agent::thread::{
+            ActiveExecution, ExecutionPhase, ThreadSnapshot,
+            permissions::{PermissionRecord, PermissionState},
+            task::{LifetimeOwner, TaskKind, TaskRecord, TaskStatus},
+        };
+
+        let (_temp, events) = fixture().await?;
+        let visible = row("visible", 10);
+        let background = row("background", 2);
+        let mut child = row("background-child", 1);
+        child.session_id.clone_from(&background.session_id);
+        child.parent_agent_id = Some(background.agent_id.clone());
+        events
+            .apply_thread_delta(vec![visible, background, child], vec![])
+            .await?;
+        let list = observe(&events, 1)?;
+        assert_eq!(list.next().await?.unwrap().thread_ids, ["visible"]);
+        let activity = observe_desktop(&events)?;
+        assert_desktop_cut(&activity, false, 0).await?;
+
+        let id = "background-child";
+        let token = events
+            .begin_native_observation(id)
+            .context("native member")?;
+        let patch = |snapshot: &ThreadSnapshot| -> Result<()> {
+            events
+                .patch_thread_runtime(Some(&token), crate::ThreadStatus::Idle, 0, snapshot, None)?
+                .context("current native observation")?;
+            Ok(())
+        };
+        let mut snapshot = ThreadSnapshot::default();
+        let replayed = native_question("first-cut");
+        snapshot
+            .interactions
+            .insert(replayed.request.id.clone(), replayed);
+        patch(&snapshot)?;
+        assert!(futures::poll!(Box::pin(activity.next())).is_pending());
+
+        snapshot.interactions.clear();
+        snapshot.observation_revision += 1;
+        snapshot.execution = Some(ActiveExecution {
+            id: "execution".into(),
+            phase: ExecutionPhase::Running,
+            turn_id: Some("turn".into()),
+        });
+        patch(&snapshot)?;
+        assert_desktop_cut(&activity, true, 0).await?;
+
+        let question = native_question("live-question");
+        snapshot
+            .interactions
+            .insert(question.request.id.clone(), question);
+        snapshot.observation_revision += 1;
+        snapshot.execution.as_mut().unwrap().phase = ExecutionPhase::Waiting;
+        patch(&snapshot)?;
+        assert_desktop_cut(&activity, false, 1).await?;
+
+        snapshot.permissions.insert(
+            "permission:call".into(),
+            PermissionRecord {
+                created_at: 0,
+                updated_at: 0,
+                response: None,
+                id: "permission:call".into(),
+                task_id: "task".into(),
+                call_id: "call".into(),
+                turn_id: "turn".into(),
+                tool_id: "tool".into(),
+                revision: 1,
+                payload: OpaquePayload::text("{}"),
+                state: PermissionState::Pending,
+            },
+        );
+        snapshot.observation_revision += 1;
+        patch(&snapshot)?;
+        assert_desktop_cut(&activity, false, 2).await?;
+        patch(&snapshot)?;
+        assert!(futures::poll!(Box::pin(activity.next())).is_pending());
+
+        snapshot.interactions.clear();
+        snapshot.permissions.clear();
+        snapshot.execution.as_mut().unwrap().phase = ExecutionPhase::Running;
+        snapshot.observation_revision += 1;
+        patch(&snapshot)?;
+        assert_desktop_cut(&activity, true, 2).await?;
+        snapshot.execution = None;
+        snapshot.tasks.insert(
+            "background-process".into(),
+            TaskRecord {
+                id: "background-process".into(),
+                kind: TaskKind::Process,
+                lifetime_owner: LifetimeOwner::Thread,
+                origin_program_id: None,
+                process_domain: None,
+                wake_interval: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+                parent_call_id: None,
+                invocation: None,
+                call_id: "call-bg".into(),
+                tool_id: "process".into(),
+                turn_id: "turn".into(),
+                revision: 1,
+                status: TaskStatus::Running,
+                cancel_requested: false,
+                acknowledgement: None,
+                external_epoch: None,
+                started_sequence: None,
+            },
+        );
+        snapshot.observation_revision += 1;
+        patch(&snapshot)?;
+        assert!(
+            futures::poll!(Box::pin(activity.next())).is_pending(),
+            "a detached process must keep the already-held wakelock after its Turn"
+        );
+        snapshot.tasks.clear();
+        snapshot.observation_revision += 1;
+        patch(&snapshot)?;
+        assert_desktop_cut(&activity, false, 2).await?;
+        activity.close().await?;
+        list.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn desktop_activity_acp_dedupes_baselines_and_revokes_retired_members() -> Result<()> {
+        use crate::AcpDirectoryActivity::{Running, WaitingInteraction};
+
+        let (_temp, events) = fixture().await?;
+        let mut external = row("external", 1);
+        external.mode = None;
+        external.backend = crate::AgentBackend::Acp {
+            reference: crate::AcpSessionReference {
+                account_id: "peer".into(),
+                acp_session_id: "remote".into(),
+                cwd: "/tmp".into(),
+            },
+        };
+        events.apply_thread_delta(vec![external], vec![]).await?;
+        let activity = observe_desktop(&events)?;
+        assert_desktop_cut(&activity, false, 0).await?;
+        let (_, agent) = events.directory_facts("external").context("ACP agent")?;
+        let first = events
+            .attach_acp_activity_with_requests(
+                &agent,
+                1,
+                Some(WaitingInteraction),
+                false,
+                vec!["plan:baseline".into()],
+            )
+            .context("observe ACP")?;
+        assert!(futures::poll!(Box::pin(activity.next())).is_pending());
+        let pending = vec!["plan:baseline".into(), "permission:new".into()];
+        first.update_with_requests(Some(WaitingInteraction), false, pending.clone());
+        assert_desktop_cut(&activity, false, 1).await?;
+        assert_desktop_cut(&observe_desktop(&events)?, false, 1).await?;
+
+        let replacement = events
+            .attach_acp_activity_with_requests(&agent, 2, Some(WaitingInteraction), false, pending)
+            .context("replace ACP instance")?;
+        first.update_with_requests(Some(Running), true, vec!["stale".into()]);
+        drop(first);
+        assert!(futures::poll!(Box::pin(activity.next())).is_pending());
+
+        replacement.update_with_requests(Some(Running), true, vec![]);
+        assert_desktop_cut(&activity, true, 1).await?;
+        drop(replacement);
+        assert_desktop_cut(&activity, false, 1).await?;
+        activity.close().await?;
+        Ok(())
+    }
+
+    fn observe_desktop(events: &StudioDirectoryState) -> Result<ThreadsObservation> {
+        ThreadsObservation::open(
+            events.clone(),
+            "desktop-fixture".into(),
+            ThreadDirectoryQuery {
+                filter: ThreadDirectoryFilter::DesktopActivity,
+                ..Default::default()
+            },
+            ThreadDirectoryWindow {
+                before: None,
+                limit: 1,
+            },
+            CancellationToken::new(),
+        )
+    }
+
+    async fn assert_desktop_cut(
+        observation: &ThreadsObservation,
+        has_work: bool,
+        watermark: u64,
+    ) -> Result<()> {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), observation.next())
+            .await??
+            .context("desktop cut")?;
+        assert!(frame.thread_ids.is_empty());
+        assert!(frame.workspace_ids.is_empty());
+        assert_eq!(frame.stamp.resource_key, "desktop-activity");
+        assert_eq!(
+            frame.desktop_activity,
+            Some(DesktopActivity {
+                has_work,
+                interaction_watermark: watermark
+            }),
+        );
+        Ok(())
+    }
+
+    fn native_question(id: &str) -> any_agent::thread::interactions::InteractionRecord {
+        use any_agent::thread::interactions::{
+            InteractionRecord, InteractionRequest, InteractionState,
+        };
+
+        InteractionRecord {
+            created_at: 0,
+            updated_at: 0,
+            continuation_id: None,
+            request: InteractionRequest {
+                id: id.into(),
+                turn_id: "turn".into(),
+                payload: any_agent::context::OpaquePayload::text("{}"),
+            },
+            revision: 1,
+            state: InteractionState::Pending,
+            extension_mutations: Vec::new(),
+        }
     }
 }

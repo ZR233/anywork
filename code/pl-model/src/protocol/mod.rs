@@ -6,7 +6,9 @@ pub use pl_model_wire::protocol::*;
 pub mod providers {
     pub use pl_model_gemini::endpoint as gemini;
     pub use pl_model_openai::endpoint as openai;
-    pub use pl_model_openai_deepseek::endpoint as deepseek;
+    pub mod deepseek {
+        pub use pl_model_openai_deepseek::{endpoint::*, tools};
+    }
     pub use pl_model_openai_glm::endpoint as glm;
     pub use pl_model_openai_mimo::endpoint as mimo;
     pub mod minimax {

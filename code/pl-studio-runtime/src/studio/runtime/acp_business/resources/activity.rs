@@ -6,8 +6,15 @@ use tokio::sync::watch;
 
 use super::AcpResources;
 use super::continuation::{ParkActivity, ParkState, ParkStop, ParkStopGuard};
-use crate::AcpSessionActivity;
 use crate::studio::runtime::acp_business::projection;
+use crate::studio::runtime::acp_business::workflow_plan::InteractionActivity;
+use crate::{AcpDirectoryActivity, AcpSessionActivity};
+
+pub(super) struct DirectoryActivity {
+    pub(super) activity: Option<AcpDirectoryActivity>,
+    pub(super) has_work: bool,
+    pub(super) requests: Vec<String>,
+}
 
 impl AcpResources {
     /// Read the physical SDK state and logical work at the same cut. Missing
@@ -58,14 +65,31 @@ impl AcpResources {
         &self,
         snapshot: &Snapshot,
     ) -> AcpSessionActivity {
-        let interaction = self
-            .workflow_plan
+        self.project_activity(snapshot, &self.interaction_activity())
+    }
+
+    pub(super) fn directory_activity_at(&self, snapshot: &Snapshot) -> DirectoryActivity {
+        let interaction = self.interaction_activity();
+        let activity = self.project_activity(snapshot, &interaction);
+        desktop_projection(snapshot, activity, &interaction)
+    }
+
+    fn interaction_activity(&self) -> InteractionActivity {
+        self.workflow_plan
             .get()
-            .map(|owner| owner.interaction_activity());
+            .map(|owner| owner.interaction_activity())
+            .unwrap_or_default()
+    }
+
+    fn project_activity(
+        &self,
+        snapshot: &Snapshot,
+        interaction: &InteractionActivity,
+    ) -> AcpSessionActivity {
         project(
             snapshot,
             self.continuation.activity(),
-            interaction.unwrap_or_default(),
+            (interaction.pending.is_some(), interaction.waking),
             self.cancellation.is_cancelled(),
         )
     }
@@ -86,6 +110,55 @@ impl AcpResources {
                     .flatten()
             })
             .1
+    }
+}
+
+fn desktop_projection(
+    snapshot: &Snapshot,
+    activity: AcpSessionActivity,
+    interaction: &InteractionActivity,
+) -> DirectoryActivity {
+    use AcpSessionActivity as Activity;
+
+    let mut requests = Vec::new();
+    if !matches!(activity, Activity::Idle) {
+        requests.extend(
+            snapshot
+                .pending_permission_ids
+                .iter()
+                .map(|id| format!("permission:{}:{}", id.instance, id.sequence)),
+        );
+        if let Some(pending) = &interaction.pending {
+            requests.push(format!("interaction:{}", pending.id));
+        }
+    }
+    let has_work = match &activity {
+        Activity::Running { .. }
+        | Activity::Parked { .. }
+        | Activity::Stopping { .. }
+        | Activity::Waking => true,
+        Activity::WaitingInteraction { parked_run, .. } => {
+            // A human gate blocks its own prompt, not an independent park,
+            // another running prompt, or an already-answered wake when idle.
+            parked_run.is_some()
+                || (snapshot.active_run.is_none() && interaction.waking)
+                || (snapshot.prompt_activity == Some(PromptActivity::Running)
+                    && snapshot.active_run.is_some_and(|run| {
+                        interaction
+                            .pending
+                            .as_ref()
+                            .is_some_and(|pending| pending.origin != Some(run))
+                    }))
+        }
+        Activity::Idle
+        | Activity::Completed { .. }
+        | Activity::Cancelled
+        | Activity::Failed { .. } => false,
+    };
+    DirectoryActivity {
+        activity: activity.directory_activity(),
+        has_work,
+        requests,
     }
 }
 

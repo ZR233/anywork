@@ -12,6 +12,7 @@ mod shutdown;
 mod sidebar_profile_seed;
 mod sidebar_query;
 mod skill_activity;
+mod speech_fixture;
 mod thread_lsp_status;
 mod timeline_history_20k;
 mod wait_events;
@@ -72,6 +73,10 @@ pub(crate) struct ManualGuiOptions {
     /// resident hot-reload session.
     #[arg(long)]
     pub(crate) inspect: bool,
+    /// Exercise the default template without an API key (gui --inspect only).
+    /// Uses a run-specific account and loopback endpoint. Do not enter real credentials.
+    #[arg(long)]
+    pub(crate) first_run: bool,
     /// Measure native Profile first-content layout with the conversation-read-work preset.
     #[arg(long)]
     pub(crate) profile_read_samples: bool,
@@ -147,6 +152,11 @@ pub(crate) struct ManualGuiOptions {
 
 fn validate_inspect_options(options: &ManualGuiOptions) -> Result<()> {
     ensure!(
+        !options.first_run
+            || (options.inspect && is_plain_gui(options) && !options.execution_domains),
+        "--first-run requires plain --preset gui --inspect without other fixtures"
+    );
+    ensure!(
         !options.inspect
             || (!options.bots_fixture
                 && (matches!(
@@ -157,6 +167,26 @@ fn validate_inspect_options(options: &ManualGuiOptions) -> Result<()> {
          without --bots-fixture"
     );
     Ok(())
+}
+
+fn is_plain_gui(options: &ManualGuiOptions) -> bool {
+    options.preset == "gui"
+        && !options.retain_environment
+        && options.ssh_target.is_none()
+        && options.ssh_workspace_parent.is_none()
+        && options.startup_fault.is_none()
+        && options.seed_home_copy.is_none()
+        && options.model_catalog_url.is_none()
+        && options.model_catalog_inventory.is_none()
+        && options.model_catalog_control.is_none()
+        && !options.model_catalog_restart
+        && !options.model_catalog_restart_check
+        && options.web_search_fault.is_none()
+        && options.web_search_accounts.is_none()
+        && options.web_search_models.is_none()
+        && options.web_search_probe.is_none()
+        && !options.bots_fixture
+        && options.delegation_driver.is_none()
 }
 
 fn parse_manual_gui_scenario(value: &str) -> std::result::Result<String, String> {
@@ -956,23 +986,7 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
     let workspace = paths::workspace_root()?;
     let app_dir = paths::studio_app_dir(&workspace);
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let ordinary_gui = options.preset == "gui"
-        && !options.retain_environment
-        && options.ssh_target.is_none()
-        && options.ssh_workspace_parent.is_none()
-        && options.startup_fault.is_none()
-        && options.seed_home_copy.is_none()
-        && options.model_catalog_url.is_none()
-        && options.model_catalog_inventory.is_none()
-        && options.model_catalog_control.is_none()
-        && !options.model_catalog_restart
-        && !options.model_catalog_restart_check
-        && options.web_search_fault.is_none()
-        && options.web_search_accounts.is_none()
-        && options.web_search_models.is_none()
-        && options.web_search_probe.is_none()
-        && !options.bots_fixture
-        && options.delegation_driver.is_none();
+    let ordinary_gui = is_plain_gui(&options) && !options.first_run;
     let output = options.output.clone().unwrap_or_else(|| {
         workspace
             .join("target/manual-gui")
@@ -1210,7 +1224,9 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         ready.scenario == fixture_scenario,
         "fixture scenario does not match request"
     );
-    if let Err(error) = (if options.seed_home_copy.is_some() {
+    if let Err(error) = (if options.first_run {
+        write_first_run_config(&home, run_id, &ready.base_url)
+    } else if options.seed_home_copy.is_some() {
         write_copy_fixture_config(&home, &ready)
     } else {
         write_config(
@@ -1701,6 +1717,14 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
             );
         }
     };
+    if options.first_run {
+        gui_command.env_remove("DEEPSEEK_API_KEY");
+    }
+    let speech = if ordinary_gui && options.inspect {
+        Some(speech_fixture::start(&home, &mut gui_command)?)
+    } else {
+        None
+    };
     gui_command
         .stdout(Stdio::from(gui_stdout))
         .stderr(Stdio::from(gui_log));
@@ -1968,6 +1992,9 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         }
         let fixture_result = fixture.stop(&requests_file);
         drop(fixture);
+        if let Some(speech) = speech {
+            speech.finish(&output)?;
+        }
         write_fixture_log(&fixture_log_path, &output.join("fixture.log"))?;
         model_catalog::copy_hits(
             &catalog_hits_path,
@@ -2812,10 +2839,38 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
         .with_context(|| format!("failed to create isolated config: {}", file.display()))
 }
 
-/// This is the single writer every scenario (including the descendant
-/// `shutdown` module) uses; the `web_search_fault` selector is only meaningful
-/// for the `web-search` scenario, so the other callers pass `None`. Only the
-/// ordinary GUI run requests a mixed explicit/inherited role fixture.
+fn write_first_run_config(home: &Path, run_id: &str, base_url: &str) -> Result<()> {
+    // A different home alone does not isolate a desktop user's system keychain.
+    // Retain the actual default model and template, but never their credential identity.
+    let url = reqwest::Url::parse(base_url)?;
+    ensure!(
+        url.host_str() == Some("127.0.0.1"),
+        "expected a local fixture"
+    );
+    let mut config = StudioConfig::default_config()?;
+    let (original, mut account) = config
+        .models
+        .accounts
+        .pop_first()
+        .context("missing first account")?;
+    ensure!(
+        config.models.accounts.is_empty(),
+        "unexpected extra default accounts"
+    );
+    let id = AccountId::new(run_id)?;
+    ensure!(id != original, "expected an isolated account identity");
+    account.bearer_token = None;
+    account.bearer_token_env = None;
+    account.base_url = base_url.into();
+    config.models.accounts.insert(id.clone(), account);
+    for route in config.mode_model_routes.values_mut() {
+        route.account_id = id.clone();
+    }
+    persist_config(home, &config)
+}
+
+/// Only the web-search scenario selects a fault; only the ordinary GUI run
+/// requests a mixed explicit/inherited role fixture.
 fn write_config(
     home: &Path,
     ready: &FixtureReady,
@@ -8130,6 +8185,48 @@ mod scenario_cli_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn first_run_isolates_the_default_account_without_changing_the_model() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let url = "http://127.0.0.1:45678/v1";
+        super::write_first_run_config(home.path(), "environment-test", url)?;
+        let config: super::StudioConfig =
+            toml::from_str(&std::fs::read_to_string(home.path().join("config.toml"))?)?;
+        let mode = super::ThreadModeId::auto();
+        let route = config.mode_model_route(&mode)?;
+        assert_eq!(route.account_id.as_str(), "environment-test");
+        assert_eq!(
+            route.model_id,
+            super::StudioConfig::default_config()?
+                .mode_model_route(&mode)?
+                .model_id
+        );
+        let account = &config.models.accounts[&route.account_id];
+        assert_eq!(account.base_url, url);
+        assert!(account.bearer_token_env.is_none());
+        assert!(account.resolved_bearer_token().is_none());
+        assert!(
+            super::write_first_run_config(home.path(), "environment-test", "https://example.org")
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn first_run_does_not_mix_with_fixture_or_copied_home() {
+        for (extra, allowed) in [
+            (vec!["--inspect"], true),
+            (vec![], false),
+            (vec!["--inspect", "--preset", "statistics"], false),
+            (vec!["--inspect", "--seed-home-copy", "example"], false),
+            (vec!["--inspect", "--retain-environment"], false),
+        ] {
+            let args = ["acceptance", "--first-run"].into_iter().chain(extra);
+            let options = ManualGuiOptions::try_parse_from(args).expect("parse options");
+            assert_eq!(validate_inspect_options(&options).is_ok(), allowed);
+        }
     }
 
     #[test]

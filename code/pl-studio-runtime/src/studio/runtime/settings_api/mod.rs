@@ -11,6 +11,7 @@ use crate::{
     UpdatePermissionSettingsRequest, UpdateSettingsFieldRequest,
 };
 use anyhow::Result;
+use pl_studio_config::speech::SpeechService;
 
 use crate::account_usage::account_usage_query_kind;
 use crate::approval::PermissionMode;
@@ -23,6 +24,7 @@ mod account_patch;
 mod acp;
 mod acp_detection;
 mod acp_install;
+mod speech;
 mod view;
 
 use account_edit::invalid_settings_argument;
@@ -34,16 +36,6 @@ use view::{normalized_optional, normalized_string_list, settings_config_snapshot
 // Local UI history: allow many identities on one installation but bound config growth.
 // On overflow, reject the new entry rather than forgetting an existing acknowledgment.
 const MAX_CHAT_GPT_PLAN_ACKNOWLEDGED_USERS: usize = 64;
-
-fn set_list_membership(list: &mut Vec<String>, id: String, present: bool) {
-    let id = id.trim();
-    if present && !id.is_empty() && !list.iter().any(|item| item == id) {
-        list.push(id.to_owned());
-        list.sort();
-    } else if !present {
-        list.retain(|item| item != id);
-    }
-}
 
 /// 调用方须持有配置提交边界，以便与同步更新的 ACP 连接代次对齐。
 fn project_settings_config(
@@ -164,6 +156,11 @@ impl StudioSettingsHandle<'_> {
         );
         let effect = match &request.update {
             SettingsFieldUpdate::GeneralFollowActiveTurn { .. }
+            | SettingsFieldUpdate::GeneralSpeechInputAccount { .. }
+            | SettingsFieldUpdate::GeneralReadAloudAccount { .. }
+            | SettingsFieldUpdate::GeneralReadAloudVoice { .. }
+            | SettingsFieldUpdate::GeneralInteractionSound { .. }
+            | SettingsFieldUpdate::GeneralKeepScreenAwake { .. }
             | SettingsFieldUpdate::GeneralCompactTimeline { .. }
             | SettingsFieldUpdate::GeneralLanguage { .. }
             | SettingsFieldUpdate::GeneralSidebarWidth { .. }
@@ -593,6 +590,36 @@ impl crate::studio::runtime::AccountServices {
                     SettingsFieldUpdate::GeneralFollowActiveTurn { value } => {
                         config.ui.follow_active_turn = value;
                     }
+                    SettingsFieldUpdate::GeneralSpeechInputAccount { value } => {
+                        config.ui.speech_input_account_id = speech_account_edit(
+                            value,
+                            desired.ui.speech_input_account_id.as_ref(),
+                            effective,
+                            SpeechService::Input,
+                        )?;
+                    }
+                    SettingsFieldUpdate::GeneralReadAloudAccount { value } => {
+                        config.ui.read_aloud_account_id = speech_account_edit(
+                            value,
+                            desired.ui.read_aloud_account_id.as_ref(),
+                            effective,
+                            SpeechService::ReadAloud,
+                        )?;
+                    }
+                    SettingsFieldUpdate::GeneralReadAloudVoice { value } => {
+                        config.ui.read_aloud_voice =
+                            crate::StudioReadAloudVoice::from_id(&value).ok_or_else(|| {
+                                crate::PureError::ConfigError(
+                                    "Read aloud voice must be stella or tide".into(),
+                                )
+                            })?;
+                    }
+                    SettingsFieldUpdate::GeneralInteractionSound { value } => {
+                        config.ui.interaction_sound = value;
+                    }
+                    SettingsFieldUpdate::GeneralKeepScreenAwake { value } => {
+                        config.ui.keep_screen_awake = value;
+                    }
                     SettingsFieldUpdate::GeneralCompactTimeline { value } => {
                         config.ui.compact_timeline = value;
                     }
@@ -716,6 +743,35 @@ impl crate::studio::runtime::AccountServices {
             })?;
         Ok((state, changed))
     }
+}
+
+fn set_list_membership(list: &mut Vec<String>, id: String, present: bool) {
+    let id = id.trim();
+    if present && !id.is_empty() && !list.iter().any(|item| item == id) {
+        list.push(id.to_owned());
+        list.sort();
+    } else if !present {
+        list.retain(|item| item != id);
+    }
+}
+
+fn speech_account_edit(
+    value: Option<String>,
+    previous: Option<&AccountId>,
+    config: &crate::StudioConfig,
+    service: SpeechService,
+) -> crate::Result<Option<AccountId>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let id = AccountId::new(value)
+        .map_err(|_| crate::PureError::ConfigError("Invalid speech account ID".into()))?;
+    // The config owner validates changes. An explicit repeat also rechecks availability
+    // even though it would not change the persisted ID.
+    if Some(&id) == previous {
+        service.validate_account(config, &id)?;
+    }
+    Ok(Some(id))
 }
 
 fn parse_web_search_mode(value: &str) -> crate::Result<crate::WebSearchMode> {

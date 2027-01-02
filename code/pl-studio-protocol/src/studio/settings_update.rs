@@ -54,6 +54,21 @@ pub enum SettingsFieldUpdate {
     GeneralFollowActiveTurn {
         value: bool,
     },
+    GeneralSpeechInputAccount {
+        value: Option<String>,
+    },
+    GeneralReadAloudAccount {
+        value: Option<String>,
+    },
+    GeneralReadAloudVoice {
+        value: String,
+    },
+    GeneralInteractionSound {
+        value: bool,
+    },
+    GeneralKeepScreenAwake {
+        value: bool,
+    },
     GeneralCompactTimeline {
         value: bool,
     },

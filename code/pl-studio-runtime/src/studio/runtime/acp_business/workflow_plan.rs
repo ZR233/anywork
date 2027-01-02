@@ -30,6 +30,7 @@ use pl_studio_session::thread_projection::workflow_graph_from_saved_mode;
 mod interaction;
 mod persistence;
 
+pub(super) use interaction::InteractionActivity;
 pub(in crate::studio::runtime) use interaction::{
     AcpInteractionRun, AcpPlanConfirmation, InteractionStatus,
 };
@@ -133,7 +134,7 @@ pub(crate) struct AcpWorkflowPlanOwner {
     updates: watch::Sender<Option<AcpWorkflowStateSnapshot>>,
     // Retain the activity cut alongside its invalidation. SDK observation
     // must never wait for the interaction StateCell while holding its lock.
-    interaction_wakes: watch::Sender<(bool, bool)>,
+    interaction_wakes: watch::Sender<InteractionActivity>,
     session: OnceLock<pl_acp::session::Session>,
 }
 
@@ -796,14 +797,16 @@ impl PreparedInstall {
         self,
         guard: &mut AcpWorkflowStateInner,
         updates: &watch::Sender<Option<AcpWorkflowStateSnapshot>>,
-        wakes: &watch::Sender<(bool, bool)>,
+        wakes: &watch::Sender<InteractionActivity>,
     ) {
         self.install.commit(guard);
         let activity = guard.interaction_activity();
         wakes.send_if_modified(|previous| {
-            let changed = *previous != activity;
+            if *previous == activity {
+                return false;
+            }
             *previous = activity;
-            changed
+            true
         });
         if let Some(mut snapshot) = self.snapshot {
             snapshot.pending_interaction = guard.pending_interaction();

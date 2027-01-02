@@ -1,4 +1,4 @@
-//! Native DeepSeek access：官方 Search & Fetch 工具接口。
+//! Native DeepSeek access：官方 Search、Fetch、ASR 和 TTS 工具接口。
 //!
 //! 该模块是 `pl-model` 暴露给上层的公开工具域：调用方只消费 [`ToolsClient`]、
 //! [`ToolsOptions`]、[`SearchRequest`]、[`SearchSource`]、[`SearchResponse`]、
@@ -7,9 +7,9 @@
 //!
 //! 契约要点：
 //! - 端点由 `provider.base_url` 自身地址组装：去掉尾部 `/`、去掉一个尾部 `/v1`，保留
-//!   自定义 reverse-proxy 的 path 前缀，再分别追加 `/v1/tools/search` 与 `/v1/tools/fetch`。
+//!   自定义 reverse-proxy 的 path 前缀，再追加对应的 `/v1/tools/<tool>` 路径。
 //!   已指向 `/anthropic` 或 `/anthropic/v1` 的地址明确失败，不静默改写。
-//! - 鉴权只使用所选 provider 的 `Authorization: Bearer`（附带 JSON headers）；显式禁用
+//! - 鉴权只使用所选 provider 的 `Authorization: Bearer`；显式禁用
 //!   重定向与 reqwest 默认 protocol 重试。
 //! - 超时覆盖整个请求（等待 headers 与读取 body）；取消同样覆盖这两段读取。
 //! - search 只发送 `query` / `count` / `need_content = false`；fetch 只发送 `url`。空
@@ -18,15 +18,18 @@
 //!   `content` 为字符串。已完整取得的响应正文通过 [`ToolsError::observed_response`] 保留：
 //!   合法 JSON 保留解析值，非 JSON（含畸形 JSON 与非 UTF-8 字节）按 base64 约定无损保留
 //!   原始字节。错误信息与 `Debug` 输出都不包含凭据。
+//! - ASR 上传 WAV 并返回文本；TTS 流式返回 PCM。语音错误不保留请求、响应正文或底层错误。
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use pl_model_wire::protocol::ProtocolEndpoint;
+
+mod voice;
 
 /// 与运行时共享的精确取消类型重导出。
 pub use tokio_util::sync::CancellationToken;
@@ -40,6 +43,8 @@ const MAX_ERROR_MESSAGE_CHARS: usize = 512;
 const RAW_BODY_ENCODING: &str = "base64";
 const SEARCH_PATH: &str = "/v1/tools/search";
 const FETCH_PATH: &str = "/v1/tools/fetch";
+const ASR_PATH: &str = "/v1/tools/asr";
+const TTS_PATH: &str = "/v1/tools/tts";
 const RESERVED_HEADERS: [&str; 4] = ["authorization", "content-type", "accept", "host"];
 
 /// 官方 Search & Fetch 工具接口的请求参数。
@@ -129,7 +134,7 @@ pub enum Observed {
     Fetch(Box<FetchResponse>),
 }
 
-/// 独立 Search & Fetch 的类型化错误；已观察到的响应通过 [`ToolsError::observed_response`] 保留。
+/// 独立工具的类型化错误；只有 Search & Fetch 保留已观察到的响应。
 #[derive(Debug, thiserror::Error)]
 pub enum ToolsError {
     /// 所选 provider 没有可用凭据。
@@ -192,12 +197,24 @@ pub enum ToolsError {
     /// fetch 响应缺少字符串 `content`。
     #[error("deepseek tools fetch response is missing content")]
     MissingContent { observed: Box<Observed> },
+    /// 语音输入不符合工具契约。
+    #[error("invalid deepseek voice input: {reason}")]
+    InvalidVoiceInput { reason: &'static str },
+    /// 请求没有完成 HTTP 传输。底层错误可能带敏感数据，不向调用方传播。
+    #[error("deepseek voice request failed during transport")]
+    VoiceTransport,
+    /// 整体时限（含读取响应）已到。
+    #[error("deepseek voice request timed out after {timeout:?}")]
+    VoiceTimeout { timeout: Duration },
+    /// 语音响应的类型、结构或大小不符合工具契约。
+    #[error("invalid deepseek voice response: {reason}")]
+    InvalidVoiceResponse { reason: &'static str },
 }
 
 impl ToolsError {
-    /// 返回本次调用已取得的原始响应，未取得时为 `None`。
+    /// 返回本次 Search 或 Fetch 已取得的原始响应；语音调用不保存原始响应。
     ///
-    /// 完整收到响应正文时一定返回 `Some`：合法 JSON 保留解析后的 `raw_response`，非 JSON 正文
+    /// Search 或 Fetch 完整收到响应正文时返回 `Some`：合法 JSON 保留解析后的 `raw_response`，非 JSON 正文
     /// （畸形 JSON、非 UTF-8 字节、非 2xx 文本）以 base64 约定无损保留原始字节。超时或取消等
     /// 尚未取到完整正文的路径返回 `None`。
     pub fn observed_response(&self) -> Option<&Observed> {
@@ -215,12 +232,16 @@ impl ToolsError {
             | Self::InvalidQuery { .. }
             | Self::InvalidUrl { .. }
             | Self::Config { .. }
-            | Self::Client { .. } => None,
+            | Self::Client { .. }
+            | Self::InvalidVoiceInput { .. }
+            | Self::VoiceTransport
+            | Self::VoiceTimeout { .. }
+            | Self::InvalidVoiceResponse { .. } => None,
         }
     }
 }
 
-/// 只负责 DeepSeek 官方 Search & Fetch 工具接口的 HTTP 客户端。
+/// DeepSeek 官方独立工具接口的 HTTP 客户端。
 ///
 /// 客户端冻结一次解析出的端点、参数与凭据；凭据只作为 sensitive header 保存在内部，
 /// 不进入 `Debug` 或错误信息。
@@ -229,6 +250,8 @@ pub struct ToolsClient {
     client: reqwest::Client,
     search_endpoint: String,
     fetch_endpoint: String,
+    asr_endpoint: String,
+    tts_endpoint: String,
     options: ToolsOptions,
 }
 
@@ -251,12 +274,8 @@ impl ToolsClient {
     /// [`ToolsError::Config`]；构建 HTTP 客户端失败返回 [`ToolsError::Client`]。这些失败都
     /// 发生在发出任何请求之前。
     pub fn new(endpoint: &ProtocolEndpoint, options: ToolsOptions) -> Result<Self, ToolsError> {
-        let credential = endpoint
-            .bearer_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .ok_or(ToolsError::MissingCredential)?;
+        let ([search_endpoint, fetch_endpoint, asr_endpoint, tts_endpoint], headers) =
+            Self::prepare_endpoint(endpoint)?;
         if !(1..=MAX_COUNT).contains(&options.count) {
             return Err(ToolsError::Config {
                 message: "count must be between 1 and 50".to_string(),
@@ -268,8 +287,6 @@ impl ToolsClient {
             });
         }
 
-        let (search_endpoint, fetch_endpoint) = tools_endpoints(&endpoint.base_url)?;
-        let headers = request_headers(endpoint, credential)?;
         let client = reqwest::Client::builder()
             .timeout(options.timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -282,8 +299,33 @@ impl ToolsClient {
             client,
             search_endpoint,
             fetch_endpoint,
+            asr_endpoint,
+            tts_endpoint,
             options,
         })
+    }
+
+    /// 检查服务地址、凭据及请求头，不为设置列表的每一行构造 HTTP 客户端。
+    ///
+    /// # Errors
+    /// 无凭据或地址、请求头不合法时，与创建客户端返回相同的错误。
+    pub fn validate_endpoint(endpoint: &ProtocolEndpoint) -> Result<(), ToolsError> {
+        Self::prepare_endpoint(endpoint).map(drop)
+    }
+
+    fn prepare_endpoint(
+        endpoint: &ProtocolEndpoint,
+    ) -> Result<([String; 4], HeaderMap), ToolsError> {
+        let credential = endpoint
+            .bearer_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .ok_or(ToolsError::MissingCredential)?;
+        Ok((
+            tools_endpoints(&endpoint.base_url)?,
+            request_headers(endpoint, credential)?,
+        ))
     }
 
     /// 返回本次 search 实际使用的端点，便于上层无凭据地诊断。
@@ -343,7 +385,12 @@ impl ToolsClient {
         kind: CallKind,
         cancellation: CancellationToken,
     ) -> Result<(u16, serde_json::Value), ToolsError> {
-        let sending = self.client.post(url).json(body).send();
+        let sending = self
+            .client
+            .post(url)
+            .header(ACCEPT, "application/json")
+            .json(body)
+            .send();
         let response = tokio::select! {
             biased;
             () = cancellation.cancelled() => {
@@ -464,17 +511,17 @@ fn transport_error(source: reqwest::Error, timeout: Duration) -> ToolsError {
 /// 用 provider 的 base_url 自身地址组装官方工具端点。
 ///
 /// 去掉尾部 `/` 与一个尾部 `/v1`，保留自定义 reverse-proxy 的 path 前缀，再分别追加
-/// `/v1/tools/search` 与 `/v1/tools/fetch`。已指向 `/anthropic` 或 `/anthropic/v1` 的地址
+/// `/v1/tools/<tool>`。已指向 `/anthropic` 或 `/anthropic/v1` 的地址
 /// 明确失败。只接受无 userinfo / query / fragment 的 http(s) 地址，不替换 host，也不回退到
 /// 官方域名。
-fn tools_endpoints(base_url: &str) -> Result<(String, String), ToolsError> {
+fn tools_endpoints(base_url: &str) -> Result<[String; 4], ToolsError> {
     let trimmed = base_url.trim();
     if trimmed.is_empty() {
         return Err(ToolsError::Config {
             message: "deepseek tools base url must not be empty".to_string(),
         });
     }
-    let mut url = reqwest::Url::parse(trimmed).map_err(|error| ToolsError::Config {
+    let url = reqwest::Url::parse(trimmed).map_err(|error| ToolsError::Config {
         // ParseError 只描述失败类别，不含输入原文，因此不会回显 userinfo。
         message: format!("invalid deepseek tools base url: {error}"),
     })?;
@@ -507,10 +554,11 @@ fn tools_endpoints(base_url: &str) -> Result<(String, String), ToolsError> {
         });
     }
     let root = path.strip_suffix("/v1").unwrap_or(path);
-    let mut search = url.clone();
-    search.set_path(&format!("{root}{SEARCH_PATH}"));
-    url.set_path(&format!("{root}{FETCH_PATH}"));
-    Ok((search.to_string(), url.to_string()))
+    Ok([SEARCH_PATH, FETCH_PATH, ASR_PATH, TTS_PATH].map(|tool| {
+        let mut url = url.clone();
+        url.set_path(&format!("{root}{tool}"));
+        url.to_string()
+    }))
 }
 
 fn request_headers(endpoint: &ProtocolEndpoint, credential: &str) -> Result<HeaderMap, ToolsError> {
@@ -538,8 +586,6 @@ fn request_headers(endpoint: &ProtocolEndpoint, credential: &str) -> Result<Head
         })?;
     authorization.set_sensitive(true);
     headers.insert(AUTHORIZATION, authorization);
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     Ok(headers)
 }
 

@@ -1,5 +1,6 @@
 //! Single-row ACP activity from the resident instance, independent of directory membership.
 
+use super::desktop_activity::Request;
 use super::*;
 use pl_studio_protocol::{AcpDirectoryActivity, AcpSessionReference, AgentBackend};
 
@@ -56,6 +57,24 @@ impl StudioDirectoryState {
         instance: u64,
         initial: Option<AcpDirectoryActivity>,
     ) -> Option<AcpActivityObservation> {
+        self.attach_acp_activity_with_requests(
+            agent,
+            instance,
+            initial,
+            acp_has_work(initial),
+            Vec::new(),
+        )
+    }
+
+    /// Initial requests are a baseline, including those loaded by a reconnect.
+    pub fn attach_acp_activity_with_requests(
+        &self,
+        agent: &AgentDirectoryRecord,
+        instance: u64,
+        initial: Option<AcpDirectoryActivity>,
+        has_work: bool,
+        pending_request_ids: Vec<String>,
+    ) -> Option<AcpActivityObservation> {
         let AgentBackend::Acp { reference } = &agent.backend else {
             return None;
         };
@@ -91,6 +110,12 @@ impl StudioDirectoryState {
         if previous.and_then(|previous| previous.activity) != initial {
             self.notify_acp_activity(&mut index, &agent.thread_id);
         }
+        index.update_desktop_activity(
+            &agent.thread_id,
+            has_work,
+            acp_requests(pending_request_ids),
+            true,
+        );
         Some(AcpActivityObservation {
             events: self.clone(),
             thread_id: agent.thread_id.clone(),
@@ -116,23 +141,39 @@ impl StudioDirectoryState {
 
 impl AcpActivityObservation {
     pub fn update(&self, activity: Option<AcpDirectoryActivity>) {
+        self.update_with_requests(activity, acp_has_work(activity), Vec::new());
+    }
+
+    /// Accepts exact request identities alongside logical work, even when the
+    /// coarse directory row still reports the same waiting status.
+    pub fn update_with_requests(
+        &self,
+        activity: Option<AcpDirectoryActivity>,
+        has_work: bool,
+        pending_request_ids: Vec<String>,
+    ) {
         let mut index = self
             .events
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(projection) = index
+        let Some(projection) = index
             .acp_activity
             .get_mut(&self.thread_id)
-            .filter(|projection| {
-                projection.attached
-                    && projection.source == self.source
-                    && projection.activity != activity
-            })
-        {
+            .filter(|projection| projection.attached && projection.source == self.source)
+        else {
+            return;
+        };
+        if projection.activity != activity {
             projection.activity = activity;
             self.events.notify_acp_activity(&mut index, &self.thread_id);
         }
+        index.update_desktop_activity(
+            &self.thread_id,
+            has_work,
+            acp_requests(pending_request_ids),
+            false,
+        );
     }
 }
 
@@ -154,6 +195,22 @@ impl Drop for AcpActivityObservation {
             if projection.activity.take().is_some() {
                 self.events.notify_acp_activity(&mut index, &self.thread_id);
             }
+            index.clear_desktop_activity(&self.thread_id);
         }
     }
+}
+
+fn acp_requests(ids: Vec<String>) -> HashSet<Request> {
+    ids.into_iter().map(Request::Acp).collect()
+}
+
+fn acp_has_work(activity: Option<AcpDirectoryActivity>) -> bool {
+    matches!(
+        activity,
+        Some(
+            AcpDirectoryActivity::Running
+                | AcpDirectoryActivity::Parked
+                | AcpDirectoryActivity::Cancelling
+        )
+    )
 }

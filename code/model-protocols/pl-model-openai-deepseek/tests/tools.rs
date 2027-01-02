@@ -1,4 +1,4 @@
-//! DeepSeek Search、Fetch 和 Files 公开 API 的 loopback 测试。
+//! DeepSeek Search、Fetch、Voice 和 Files 公开 API 的 loopback 测试。
 //!
 //! 全部用例通过真实 loopback HTTP 服务驱动 [`ToolsClient`]，只消费公开类型；不访问任何真实
 //! 供应商，也不断言线上兼容性。
@@ -21,6 +21,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+
+#[path = "tools/voice.rs"]
+mod voice;
 
 /// 一次 loopback 响应脚本。
 enum Reply {
@@ -48,6 +51,12 @@ enum Reply {
         headers: &'static [(&'static str, &'static str)],
         extra_declared_bytes: usize,
     },
+    /// 手工指定响应分帧，可模拟音频跨块、断流和停顿。
+    Wire {
+        head: &'static str,
+        body: &'static [u8],
+        hang: bool,
+    },
     Disconnect,
     UnexpectedRequest,
     /// 接受连接并读取请求，但永不响应。
@@ -56,7 +65,7 @@ enum Reply {
 
 struct MockServer {
     base_url: String,
-    requests: mpsc::UnboundedReceiver<String>,
+    requests: mpsc::UnboundedReceiver<Vec<u8>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -66,6 +75,10 @@ impl MockServer {
     }
 
     async fn request(&mut self) -> String {
+        String::from_utf8_lossy(&self.request_bytes().await).into_owned()
+    }
+
+    async fn request_bytes(&mut self) -> Vec<u8> {
         self.requests
             .recv()
             .await
@@ -141,7 +154,7 @@ async fn mock_server_sequence(replies: Vec<Reply>) -> MockServer {
             let (mut socket, _) = listener.accept().await.expect("accept");
             socket.set_nodelay(true).unwrap();
             let captured = read_request(&mut socket).await;
-            let _ = sender.send(String::from_utf8_lossy(&captured).into_owned());
+            let _ = sender.send(captured);
             match reply {
                 Reply::Json { status, body } => {
                     let payload = serde_json::to_vec(&body).unwrap();
@@ -195,6 +208,14 @@ async fn mock_server_sequence(replies: Vec<Reply>) -> MockServer {
                         headers,
                     )
                     .await;
+                }
+                Reply::Wire { head, body, hang } => {
+                    socket.write_all(head.as_bytes()).await.unwrap();
+                    socket.write_all(body).await.unwrap();
+                    socket.flush().await.unwrap();
+                    if hang {
+                        tokio::time::sleep(Duration::from_secs(300)).await;
+                    }
                 }
                 Reply::Disconnect => {}
                 Reply::UnexpectedRequest => panic!("unexpected HTTP request"),

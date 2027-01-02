@@ -169,23 +169,41 @@ const _$SettingsScopeEnumMap = {
 
 mixin $AccountCreateRoute on GoRouteData {
   static AccountCreateRoute _fromState(GoRouterState state) =>
-      const AccountCreateRoute();
+      AccountCreateRoute(
+        deepSeek:
+            _$convertMapValue(
+              'deep-seek',
+              state.uri.queryParameters,
+              _$boolConverter,
+            ) ??
+            false,
+        $extra: state.extra as bool?,
+      );
+
+  AccountCreateRoute get _self => this as AccountCreateRoute;
 
   @override
-  String get location => GoRouteData.$location('/settings/accounts/new');
+  String get location => GoRouteData.$location(
+    '/settings/accounts/new',
+    queryParams: {
+      if (_self.deepSeek != false) 'deep-seek': _self.deepSeek.toString(),
+    },
+  );
 
   @override
-  void go(BuildContext context) => context.go(location);
+  void go(BuildContext context) => context.go(location, extra: _self.$extra);
 
   @override
-  Future<T?> push<T>(BuildContext context) => context.push<T>(location);
+  Future<T?> push<T>(BuildContext context) =>
+      context.push<T>(location, extra: _self.$extra);
 
   @override
   void pushReplacement(BuildContext context) =>
-      context.pushReplacement(location);
+      context.pushReplacement(location, extra: _self.$extra);
 
   @override
-  void replace(BuildContext context) => context.replace(location);
+  void replace(BuildContext context) =>
+      context.replace(location, extra: _self.$extra);
 }
 
 mixin $AccountDetailsRoute on GoRouteData {
@@ -233,6 +251,7 @@ mixin $AccountEditRoute on GoRouteData {
           _$boolConverter,
         ) ??
         false,
+    $extra: state.extra as bool?,
   );
 
   AccountEditRoute get _self => this as AccountEditRoute;
@@ -247,17 +266,19 @@ mixin $AccountEditRoute on GoRouteData {
   );
 
   @override
-  void go(BuildContext context) => context.go(location);
+  void go(BuildContext context) => context.go(location, extra: _self.$extra);
 
   @override
-  Future<T?> push<T>(BuildContext context) => context.push<T>(location);
+  Future<T?> push<T>(BuildContext context) =>
+      context.push<T>(location, extra: _self.$extra);
 
   @override
   void pushReplacement(BuildContext context) =>
-      context.pushReplacement(location);
+      context.pushReplacement(location, extra: _self.$extra);
 
   @override
-  void replace(BuildContext context) => context.replace(location);
+  void replace(BuildContext context) =>
+      context.replace(location, extra: _self.$extra);
 }
 
 mixin $AccountModelRoute on GoRouteData {

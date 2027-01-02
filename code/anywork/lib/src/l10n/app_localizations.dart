@@ -98,6 +98,186 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @setupAddAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add account'**
+  String get setupAddAccount;
+
+  /// No description provided for @setupAddDeepSeek.
+  ///
+  /// In en, this message translates to:
+  /// **'Add DeepSeek account'**
+  String get setupAddDeepSeek;
+
+  /// No description provided for @setupChooseModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose model'**
+  String get setupChooseModel;
+
+  /// No description provided for @setupAddModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Add model'**
+  String get setupAddModel;
+
+  /// No description provided for @setupEnableAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable account'**
+  String get setupEnableAccount;
+
+  /// No description provided for @setupFixAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Check account'**
+  String get setupFixAccount;
+
+  /// No description provided for @setupAddKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Add API key'**
+  String get setupAddKey;
+
+  /// No description provided for @setupReselectModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose another model'**
+  String get setupReselectModel;
+
+  /// No description provided for @setupRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get setupRetry;
+
+  /// No description provided for @setupLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading'**
+  String get setupLoading;
+
+  /// No description provided for @setupSpeechInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input'**
+  String get setupSpeechInput;
+
+  /// No description provided for @setupReadAloud.
+  ///
+  /// In en, this message translates to:
+  /// **'Read aloud'**
+  String get setupReadAloud;
+
+  /// No description provided for @setupClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear selection'**
+  String get setupClear;
+
+  /// No description provided for @setupModelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Model unavailable'**
+  String get setupModelUnavailable;
+
+  /// No description provided for @speechInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input'**
+  String get speechInput;
+
+  /// No description provided for @speechFinish.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish recording and transcribe'**
+  String get speechFinish;
+
+  /// No description provided for @speechCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel voice input'**
+  String get speechCancel;
+
+  /// No description provided for @speechTranscribing.
+  ///
+  /// In en, this message translates to:
+  /// **'Transcribing'**
+  String get speechTranscribing;
+
+  /// No description provided for @speechReadAloud.
+  ///
+  /// In en, this message translates to:
+  /// **'Read aloud'**
+  String get speechReadAloud;
+
+  /// No description provided for @speechStopReading.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop reading'**
+  String get speechStopReading;
+
+  /// No description provided for @speechLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating speech'**
+  String get speechLoading;
+
+  /// No description provided for @speechMicrophoneError.
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t record. Check your microphone connection and system permissions.'**
+  String get speechMicrophoneError;
+
+  /// No description provided for @speechPlaybackError.
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t play speech. Check your audio output device.'**
+  String get speechPlaybackError;
+
+  /// No description provided for @speechEmptyError.
+  ///
+  /// In en, this message translates to:
+  /// **'No speech detected. Move closer to the microphone and try again.'**
+  String get speechEmptyError;
+
+  /// No description provided for @speechLimitError.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech service limit exceeded. Try a shorter recording or response.'**
+  String get speechLimitError;
+
+  /// No description provided for @speechAuthenticationError.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid API key or missing speech permissions.'**
+  String get speechAuthenticationError;
+
+  /// No description provided for @speechPaymentError.
+  ///
+  /// In en, this message translates to:
+  /// **'Insufficient balance for speech. Top up or switch accounts.'**
+  String get speechPaymentError;
+
+  /// No description provided for @speechRateLimitError.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many speech requests. Try again later.'**
+  String get speechRateLimitError;
+
+  /// No description provided for @speechUnavailableError.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech is unavailable for the selected account.'**
+  String get speechUnavailableError;
+
+  /// No description provided for @speechNetworkError.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech request failed. Check your connection or try again later.'**
+  String get speechNetworkError;
+
   /// No description provided for @resourceProject.
   ///
   /// In en, this message translates to:
@@ -6683,6 +6863,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'General'**
   String get settingsGeneralTitle;
+
+  /// No description provided for @settingsSpeechGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech'**
+  String get settingsSpeechGroup;
+
+  /// No description provided for @settingsSpeechRecognitionService.
+  ///
+  /// In en, this message translates to:
+  /// **'DeepSeek Speech Recognition'**
+  String get settingsSpeechRecognitionService;
+
+  /// No description provided for @settingsSpeechSynthesisService.
+  ///
+  /// In en, this message translates to:
+  /// **'DeepSeek Speech Synthesis'**
+  String get settingsSpeechSynthesisService;
+
+  /// No description provided for @settingsReadAloudVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-aloud voice'**
+  String get settingsReadAloudVoice;
+
+  /// No description provided for @settingsReadAloudVoiceStella.
+  ///
+  /// In en, this message translates to:
+  /// **'Stella'**
+  String get settingsReadAloudVoiceStella;
+
+  /// No description provided for @settingsReadAloudVoiceTide.
+  ///
+  /// In en, this message translates to:
+  /// **'Tide'**
+  String get settingsReadAloudVoiceTide;
+
+  /// No description provided for @settingsSpeechBillingNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Recordings or text are sent to the selected service and may incur charges.'**
+  String get settingsSpeechBillingNotice;
+
+  /// No description provided for @settingsInteractionSound.
+  ///
+  /// In en, this message translates to:
+  /// **'Play a sound when I need to act'**
+  String get settingsInteractionSound;
+
+  /// No description provided for @settingsKeepScreenAwake.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the screen awake while a conversation is working'**
+  String get settingsKeepScreenAwake;
 
   /// No description provided for @settingsGeneralSubtitle.
   ///

@@ -619,6 +619,8 @@ pub struct Snapshot {
     pub stopping_run: Option<RunId>,
     /// Prompt activity at this exact snapshot cut, without consuming the observer.
     pub prompt_activity: Option<PromptActivity>,
+    /// IDs of the unresolved, observable manual permissions at this same cut.
+    pub pending_permission_ids: Vec<PermissionId>,
     pub last_completed: Option<Completed>,
     pub host_instructions: Option<HostInstructionsSnapshot>,
     pub observation_gap: Option<Gap>,

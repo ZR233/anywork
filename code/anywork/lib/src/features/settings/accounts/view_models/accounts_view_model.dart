@@ -441,7 +441,11 @@ class AccountsViewModel extends _$AccountsViewModel {
         )
       : Future.value(false);
 
-  Future<bool> setEnabled(AccountDisplayKey key, bool enabled) {
+  Future<bool> setEnabled(
+    AccountDisplayKey key,
+    bool enabled, {
+    bool awaitConfirmation = false,
+  }) {
     final identity = domainIdentity(key);
     final source = _accounts.state.value;
     if (!source.loaded || source.account(identity)?.capabilities.edit != true) {
@@ -460,6 +464,7 @@ class AccountsViewModel extends _$AccountsViewModel {
           source.stamp!.revision,
         ),
       },
+      awaitConfirmation: awaitConfirmation,
     );
   }
 
@@ -526,6 +531,7 @@ class AccountsViewModel extends _$AccountsViewModel {
     AccountDisplayKey key,
     Future<OperationState> Function(_ListAttempt) action, {
     bool removing = false,
+    bool awaitConfirmation = false,
   }) async {
     final source = _accounts.state.value;
     final summary = source.account(domainIdentity(key));
@@ -616,7 +622,11 @@ class AccountsViewModel extends _$AccountsViewModel {
         return _hasRemovalAbsence(attempt) &&
             operationSaved(attempt.removalOutcome!);
       }
-      return operationSaved(result);
+      if (!awaitConfirmation || result.failurePhase != null) {
+        return operationSaved(result);
+      }
+      final settled = await observeAccountOperation(attempt.lifetime, result);
+      return _owns(attempt) && settled != null && operationSaved(settled);
     } catch (error) {
       if (_owns(attempt)) {
         _errors[key] = safeAccountError(error, _strings);

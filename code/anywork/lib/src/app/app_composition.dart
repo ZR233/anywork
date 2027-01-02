@@ -5,6 +5,7 @@ import '../infrastructure/frb/statistics/frb_agent_statistics_port.dart';
 import '../infrastructure/frb/statistics/frb_statistics_feed.dart';
 import '../infrastructure/frb/studio_api.dart';
 import '../infrastructure/frb/studio_file_download.dart';
+import '../infrastructure/frb/studio_speech.dart';
 import '../infrastructure/frb/studio_update_api.dart';
 import 'app_graph.dart';
 import 'frb_startup_host.dart';
@@ -21,8 +22,13 @@ AppGraph createProductionAppGraph({
   );
   final content = root.child('transport-content');
   final progress = root.child('shutdown-progress');
+  final app = root.child('app');
   return AppGraph(
-    scope: root.child('app'),
+    scope: app,
+    speech: app.acquireLease<FrbSpeechPort>(
+      'speech',
+      () => FrbSpeechPort(runtime.ensureReady),
+    ),
     closeLifecycleRoot: (budget) async {
       final report = await root.close(budget: budget);
       runtime.recordLifecycleCloseReport(report);

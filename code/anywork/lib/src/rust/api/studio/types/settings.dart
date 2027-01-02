@@ -13,8 +13,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'settings.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `bridge_input_source`, `bridge_modality`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `bridge_input_source`, `bridge_modality`, `default_read_aloud_voice`, `enabled_by_default`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 class AccountInput {
   final String accountId;
@@ -563,6 +563,13 @@ class BridgeDeepSeekWebSearchSettingsDto {
 class BridgeGeneralSettingsDto {
   final BridgeUiLanguage language;
   final bool followActiveTurn;
+  final String? speechInputAccountId;
+  final String? readAloudAccountId;
+  final String readAloudVoice;
+  final bool interactionSound;
+  final bool keepScreenAwake;
+  final List<BridgeSpeechOptionDto> speechInputOptions;
+  final List<BridgeSpeechOptionDto> readAloudOptions;
   final bool compactTimeline;
   final int? sidebarWidth;
   final List<String> pinnedThreadIds;
@@ -572,6 +579,13 @@ class BridgeGeneralSettingsDto {
   const BridgeGeneralSettingsDto({
     required this.language,
     required this.followActiveTurn,
+    this.speechInputAccountId,
+    this.readAloudAccountId,
+    required this.readAloudVoice,
+    required this.interactionSound,
+    required this.keepScreenAwake,
+    required this.speechInputOptions,
+    required this.readAloudOptions,
     required this.compactTimeline,
     this.sidebarWidth,
     required this.pinnedThreadIds,
@@ -586,6 +600,13 @@ class BridgeGeneralSettingsDto {
   int get hashCode =>
       language.hashCode ^
       followActiveTurn.hashCode ^
+      speechInputAccountId.hashCode ^
+      readAloudAccountId.hashCode ^
+      readAloudVoice.hashCode ^
+      interactionSound.hashCode ^
+      keepScreenAwake.hashCode ^
+      speechInputOptions.hashCode ^
+      readAloudOptions.hashCode ^
       compactTimeline.hashCode ^
       sidebarWidth.hashCode ^
       pinnedThreadIds.hashCode ^
@@ -599,6 +620,13 @@ class BridgeGeneralSettingsDto {
           runtimeType == other.runtimeType &&
           language == other.language &&
           followActiveTurn == other.followActiveTurn &&
+          speechInputAccountId == other.speechInputAccountId &&
+          readAloudAccountId == other.readAloudAccountId &&
+          readAloudVoice == other.readAloudVoice &&
+          interactionSound == other.interactionSound &&
+          keepScreenAwake == other.keepScreenAwake &&
+          speechInputOptions == other.speechInputOptions &&
+          readAloudOptions == other.readAloudOptions &&
           compactTimeline == other.compactTimeline &&
           sidebarWidth == other.sidebarWidth &&
           pinnedThreadIds == other.pinnedThreadIds &&
@@ -1395,6 +1423,27 @@ class BridgeSkillsSettingsDto {
           autoLearnMinToolCalls == other.autoLearnMinToolCalls;
 }
 
+class BridgeSpeechOptionDto {
+  final String accountId;
+  final String accountName;
+
+  const BridgeSpeechOptionDto({
+    required this.accountId,
+    required this.accountName,
+  });
+
+  @override
+  int get hashCode => accountId.hashCode ^ accountName.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeSpeechOptionDto &&
+          runtimeType == other.runtimeType &&
+          accountId == other.accountId &&
+          accountName == other.accountName;
+}
+
 /// Studio 配置与本地界面设置的 canonical typed 快照。
 class BridgeStudioSettingsDto {
   final String? defaultAccountId;
@@ -1648,6 +1697,19 @@ sealed class SettingsFieldInput with _$SettingsFieldInput {
   const factory SettingsFieldInput.generalFollowActiveTurn({
     required bool value,
   }) = SettingsFieldInput_GeneralFollowActiveTurn;
+  const factory SettingsFieldInput.generalSpeechInputAccount({String? value}) =
+      SettingsFieldInput_GeneralSpeechInputAccount;
+  const factory SettingsFieldInput.generalReadAloudAccount({String? value}) =
+      SettingsFieldInput_GeneralReadAloudAccount;
+  const factory SettingsFieldInput.generalReadAloudVoice({
+    required String value,
+  }) = SettingsFieldInput_GeneralReadAloudVoice;
+  const factory SettingsFieldInput.generalInteractionSound({
+    required bool value,
+  }) = SettingsFieldInput_GeneralInteractionSound;
+  const factory SettingsFieldInput.generalKeepScreenAwake({
+    required bool value,
+  }) = SettingsFieldInput_GeneralKeepScreenAwake;
   const factory SettingsFieldInput.generalCompactTimeline({
     required bool value,
   }) = SettingsFieldInput_GeneralCompactTimeline;

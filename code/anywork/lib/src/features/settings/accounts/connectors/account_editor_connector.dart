@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anywork_client/accounts.dart' show ChatGptSignOutResult;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../../l10n/app_localizations.dart';
 import '../../../../app/routing/app_route.dart';
@@ -29,6 +30,7 @@ class AccountEditorConnector extends ConsumerStatefulWidget {
     required this.editor,
     this.focusModelId,
     this.addModel = false,
+    this.guided = false,
     super.key,
   });
   final AccountEditorEntryKey entry;
@@ -37,6 +39,7 @@ class AccountEditorConnector extends ConsumerStatefulWidget {
   final AccountEditorKey editor;
   final String? focusModelId;
   final bool addModel;
+  final bool guided;
   @override
   ConsumerState<AccountEditorConnector> createState() =>
       _AccountEditorConnectorState();
@@ -116,15 +119,7 @@ class _AccountEditorConnectorState
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    switch (widget.entry) {
-      case CreatingAccountEditorEntryKey():
-        const SettingsRoute().go(context);
-      case EditingAccountEditorEntryKey(:final account):
-        AccountDetailsRoute(
-          kind: account.kind,
-          accountId: account.id,
-        ).go(context);
-    }
+    _cancelAccountEditor(context, widget.entry, guided: widget.guided);
   }
 
   Future<void> _save() async {
@@ -161,6 +156,10 @@ class _AccountEditorConnectorState
     if (!mounted ||
         !_isCurrent(session, source, owner, sourceRoute) ||
         !owner.matchesLeaveToken(token)) {
+      return;
+    }
+    if (widget.guided) {
+      context.pop<String>(source.target.id);
       return;
     }
     AccountDetailsRoute(
@@ -443,6 +442,12 @@ class _AccountEditorConnectorState
           return NativeAccountEditorView(
             value: native,
             templateSelector: selector,
+            guided: widget.guided,
+            focusCredential:
+                widget.guided &&
+                !widget.addModel &&
+                native.credentialRequired &&
+                !native.hasStoredCredential,
             focusManualModelEditorKey:
                 native.manualModels.any(
                   (model) => model.editorKey == focusEditorKey,
@@ -509,7 +514,7 @@ class _AccountEditorConnectorState
                         ? l10n.accountsChatGptSignedOutLocalOnly
                         : l10n.accountsChatGptSignedOutRemoteConfirmed,
                   ),
-                  action: localOnly
+                  action: localOnly && !widget.guided
                       ? SnackBarAction(
                           label: l10n.accountsChatGptOpenSettings,
                           onPressed: () {
@@ -665,11 +670,15 @@ class AccountEditorEntryConnector extends ConsumerStatefulWidget {
     required this.entry,
     this.focusModelId,
     this.addModel = false,
+    this.guided = false,
+    this.deepSeek = false,
     super.key,
   });
   final AccountEditorEntryKey entry;
   final String? focusModelId;
   final bool addModel;
+  final bool guided;
+  final bool deepSeek;
 
   @override
   ConsumerState<AccountEditorEntryConnector> createState() =>
@@ -701,7 +710,7 @@ class _AccountEditorEntryConnectorState
     _session = _slot.claimMount(_mountOwner);
     scheduleMicrotask(() {
       if (_hasCurrentOwner()) {
-        unawaited(_session.initialize());
+        unawaited(_session.initialize(deepSeek: widget.deepSeek));
       }
     });
   }
@@ -728,15 +737,7 @@ class _AccountEditorEntryConnectorState
     if (!_hasCurrentOwner() || ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    switch (widget.entry) {
-      case CreatingAccountEditorEntryKey():
-        const SettingsRoute().go(context);
-      case EditingAccountEditorEntryKey(:final account):
-        AccountDetailsRoute(
-          kind: account.kind,
-          accountId: account.id,
-        ).go(context);
-    }
+    _cancelAccountEditor(context, widget.entry, guided: widget.guided);
   }
 
   @override
@@ -764,6 +765,7 @@ class _AccountEditorEntryConnectorState
         editor: editor,
         focusModelId: widget.focusModelId,
         addModel: widget.addModel,
+        guided: widget.guided,
       );
     }
     return ListView(
@@ -785,5 +787,25 @@ class _AccountEditorEntryConnectorState
         TextButton(onPressed: _cancel, child: Text(l10n.commonCancel)),
       ],
     );
+  }
+}
+
+void _cancelAccountEditor(
+  BuildContext context,
+  AccountEditorEntryKey entry, {
+  required bool guided,
+}) {
+  if (guided) {
+    context.pop();
+    return;
+  }
+  switch (entry) {
+    case CreatingAccountEditorEntryKey():
+      const SettingsRoute().go(context);
+    case EditingAccountEditorEntryKey(:final account):
+      AccountDetailsRoute(
+        kind: account.kind,
+        accountId: account.id,
+      ).go(context);
   }
 }

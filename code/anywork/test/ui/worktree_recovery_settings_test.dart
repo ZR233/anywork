@@ -17,49 +17,6 @@ import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
 import '../support/test_statistics_feed.dart';
 
-Widget _host(AppGraph graph, Widget child) => ProviderScope(
-  overrides: [appGraphProvider.overrideWithValue(graph)],
-  child: MaterialApp(
-    theme: pureStudioTheme(),
-    locale: const Locale('zh'),
-    localizationsDelegates: [
-      AppLocalizations.delegate,
-      ...GlobalMaterialLocalizations.delegates,
-    ],
-    supportedLocales: AppLocalizations.supportedLocales,
-    home: Scaffold(body: child),
-  ),
-);
-
-Future<AppGraph> _bootstrap(
-  WidgetTester tester,
-  RecordingDemoTransport transport,
-) async {
-  final graph = testAppGraph(
-    statisticsFeed: const TestStatisticsFeedPort(),
-    transport: transport,
-    clientId: 'worktree-recovery-settings',
-  );
-  addTearDown(() async {
-    await _close(tester, graph);
-  });
-  await pumpClientFuture(
-    tester,
-    graph.client.bootstrap(),
-    'worktree bootstrap',
-  );
-  return graph;
-}
-
-Future<void> _close(WidgetTester tester, AppGraph graph) async {
-  await tester.pumpWidget(const SizedBox.shrink());
-  await pumpClientFuture(
-    tester,
-    graph.close(budget: ClientCloseBudget(const Duration(seconds: 5))),
-    'worktree settings teardown',
-  );
-}
-
 void main() {
   testWidgets('工作目录故障在通用设置中展示，文件类别与诊断不重复', (tester) async {
     final transport = RecordingDemoTransport();
@@ -131,7 +88,16 @@ void main() {
     );
     await tester.pumpAndSettle();
     final panel = find.byKey(const ValueKey('settings-worktree-recovery'));
-    await tester.ensureVisible(panel);
+    await tester.scrollUntilVisible(
+      panel,
+      250,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('settings-pane-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     await tester.tap(panel);
     await tester.pumpAndSettle();
     expect(find.text('待提交文件：src/example.rs'), findsOneWidget);
@@ -217,6 +183,49 @@ void main() {
     await _close(tester, graph);
   });
 }
+
+Future<AppGraph> _bootstrap(
+  WidgetTester tester,
+  RecordingDemoTransport transport,
+) async {
+  final graph = testAppGraph(
+    statisticsFeed: const TestStatisticsFeedPort(),
+    transport: transport,
+    clientId: 'worktree-recovery-settings',
+  );
+  addTearDown(() async {
+    await _close(tester, graph);
+  });
+  await pumpClientFuture(
+    tester,
+    graph.client.bootstrap(),
+    'worktree bootstrap',
+  );
+  return graph;
+}
+
+Future<void> _close(WidgetTester tester, AppGraph graph) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await pumpClientFuture(
+    tester,
+    graph.close(budget: ClientCloseBudget(const Duration(seconds: 5))),
+    'worktree settings teardown',
+  );
+}
+
+Widget _host(AppGraph graph, Widget child) => ProviderScope(
+  overrides: [appGraphProvider.overrideWithValue(graph)],
+  child: MaterialApp(
+    theme: pureStudioTheme(),
+    locale: const Locale('zh'),
+    localizationsDelegates: [
+      AppLocalizations.delegate,
+      ...GlobalMaterialLocalizations.delegates,
+    ],
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(body: child),
+  ),
+);
 
 class _WorkspaceLookupTransport extends RecordingDemoTransport {
   int restores = 0;

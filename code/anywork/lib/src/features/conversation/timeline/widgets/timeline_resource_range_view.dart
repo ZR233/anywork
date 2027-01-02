@@ -39,6 +39,7 @@ class TimelineResourceRangeView extends StatefulWidget {
     this.disclosed = false,
     this.showCopy = true,
     this.messageActions = false,
+    this.readAloud = false,
     this.completedAt,
     this.summary = false,
     this.maxBodyHeight,
@@ -60,6 +61,7 @@ class TimelineResourceRangeView extends StatefulWidget {
   final bool disclosed;
   final bool showCopy;
   final bool messageActions;
+  final bool readAloud;
   final DateTime? completedAt;
   final bool summary;
   final double? maxBodyHeight;
@@ -436,6 +438,8 @@ class _TimelineResourceRangeState extends State<TimelineResourceRangeView> {
           widget.field,
         ),
         text: text,
+        readAloudText: widget.readAloud ? text : null,
+        readAloudId: (_handoffId, widget.field),
         completedAt: widget.completedAt,
         trailing: widget.frameBody != null,
         child: openBody,

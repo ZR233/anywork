@@ -64,6 +64,17 @@ pub struct ThreadDirectoryFrame {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspace_ids: Vec<String>,
     pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_activity: Option<DesktopActivity>,
+}
+
+/// Process-wide, live directory cut. The watermark counts newly observed
+/// human requests within the stamp's owner epoch; it is not a pending count.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DesktopActivity {
+    pub has_work: bool,
+    pub interaction_watermark: u64,
 }
 
 /// Metadata observation independent of all list memberships.
@@ -84,12 +95,25 @@ pub enum ThreadDirectoryFilter {
     All,
     Running,
     Attention,
+    /// Dedicated global observation; never selects directory identities.
+    DesktopActivity,
 }
 
 impl ThreadDirectoryQuery {
     pub const MAX_ID_FILTER_ITEMS: usize = 64;
 
     pub fn normalized(mut self) -> Result<Self, super::StudioError> {
+        if self.filter == ThreadDirectoryFilter::DesktopActivity
+            && self
+                != (Self {
+                    filter: ThreadDirectoryFilter::DesktopActivity,
+                    ..Self::default()
+                })
+        {
+            return Err(super::StudioError::invalid_argument(
+                "Desktop activity cannot be scoped or filtered",
+            ));
+        }
         if self.group_by_workspace
             && (self.workspace_id.is_some()
                 || self.thread_ids.is_some()
@@ -185,6 +209,7 @@ impl ThreadDirectoryQuery {
                             | ThreadStatus::CloseFailed
                     )
                 ),
+                ThreadDirectoryFilter::DesktopActivity => false,
             }
     }
 }

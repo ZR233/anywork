@@ -139,20 +139,30 @@ class SettingsRoute extends GoRouteData with $SettingsRoute {
 class AccountCreateRoute extends GoRouteData with $AccountCreateRoute {
   static const name = 'settings.account-create';
 
-  const AccountCreateRoute();
+  const AccountCreateRoute({this.$extra, this.deepSeek = false});
 
-  AccountEditorEntryKey _entry(GoRouterState state) =>
-      AccountEditorEntryKey.creating(routeEntryId: state.pageKey.value);
+  final bool? $extra;
+  final bool deepSeek;
 
   @override
   Future<bool> onExit(BuildContext context, GoRouterState state) =>
       confirmLeaveAccountEditorEntry(context, _entry(state));
 
   @override
-  Widget build(BuildContext context, GoRouterState state) => SettingsPage(
-    section: SettingsSection.accounts,
-    accountChild: AccountCreateConnector(entry: _entry(state)),
-  );
+  Widget build(BuildContext context, GoRouterState state) {
+    final guided = $extra == true;
+    return _accountEditorPage(
+      guided: guided,
+      editor: AccountCreateConnector(
+        entry: _entry(state),
+        guided: guided,
+        deepSeek: deepSeek,
+      ),
+    );
+  }
+
+  AccountEditorEntryKey _entry(GoRouterState state) =>
+      AccountEditorEntryKey.creating(routeEntryId: state.pageKey.value);
 }
 
 class AccountDetailsRoute extends GoRouteData with $AccountDetailsRoute {
@@ -192,33 +202,47 @@ class AccountEditRoute extends GoRouteData with $AccountEditRoute {
     required this.accountId,
     this.focusModelId,
     this.addModel = false,
+    this.$extra,
   });
 
   final AccountKind kind;
   final String accountId;
   final String? focusModelId;
   final bool addModel;
-
-  AccountEditorEntryKey _entry(GoRouterState state) =>
-      AccountEditorEntryKey.editing(
-        routeEntryId: state.pageKey.value,
-        account: AccountDisplayKey(kind: kind, id: accountId),
-      );
+  final bool? $extra;
 
   @override
   Future<bool> onExit(BuildContext context, GoRouterState state) =>
       confirmLeaveAccountEditorEntry(context, _entry(state));
 
   @override
-  Widget build(BuildContext context, GoRouterState state) => SettingsPage(
-    section: SettingsSection.accounts,
-    accountChild: AccountEditConnector(
-      entry: _entry(state),
-      focusModelId: focusModelId,
-      addModel: addModel,
-    ),
-  );
+  Widget build(BuildContext context, GoRouterState state) {
+    final guided = $extra == true;
+    return _accountEditorPage(
+      guided: guided,
+      editor: AccountEditConnector(
+        entry: _entry(state),
+        focusModelId: focusModelId,
+        addModel: addModel,
+        guided: guided,
+      ),
+    );
+  }
+
+  AccountEditorEntryKey _entry(GoRouterState state) =>
+      AccountEditorEntryKey.editing(
+        routeEntryId: state.pageKey.value,
+        account: AccountDisplayKey(kind: kind, id: accountId),
+      );
 }
+
+Widget _accountEditorPage({required bool guided, required Widget editor}) =>
+    guided
+    ? Scaffold(
+        appBar: AppBar(),
+        body: SafeArea(child: editor),
+      )
+    : SettingsPage(section: SettingsSection.accounts, accountChild: editor);
 
 class AccountModelRoute extends GoRouteData with $AccountModelRoute {
   static const name = 'settings.account-model';

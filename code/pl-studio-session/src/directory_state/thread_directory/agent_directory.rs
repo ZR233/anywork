@@ -162,6 +162,7 @@ impl StudioDirectoryState {
             .checked_add(1)
             .expect("Native observation generation exhausted");
         observation.generation = index.observation_generation;
+        index.clear_desktop_activity(thread_id);
         index.native_activity.insert(
             observation.agent_id.clone(),
             NativeAgentProjection {
@@ -279,6 +280,7 @@ impl StudioDirectoryState {
         {
             return Ok(None);
         }
+        let desktop_baseline = projection.revision.is_none();
         let (session_record, mut agent) = (session_record.clone(), agent.clone());
         let before_agents = index.agent_directory_members([agent.agent_id.clone()]);
         let previous_row = row_projection(&session_record, &agent);
@@ -290,6 +292,12 @@ impl StudioDirectoryState {
         session_next.updated_at = session_next.updated_at.max(committed_at);
         index.insert_agent(agent.clone());
         index.insert_session(session_next.clone());
+        index.update_native_desktop_activity(
+            &agent.thread_id,
+            snapshot,
+            agent.explicitly_closed,
+            desktop_baseline,
+        );
         // Early runtime publication has no new summary. Only the complete product projection
         // explicitly replaces or clears it; repeated terminal handoffs must not erase it briefly.
         let summary = summary.unwrap_or_else(|| {

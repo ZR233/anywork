@@ -13,6 +13,96 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get setupAddAccount => '添加账号';
+
+  @override
+  String get setupAddDeepSeek => '添加 DeepSeek 账号';
+
+  @override
+  String get setupChooseModel => '选择模型';
+
+  @override
+  String get setupAddModel => '添加模型';
+
+  @override
+  String get setupEnableAccount => '启用账号';
+
+  @override
+  String get setupFixAccount => '检查账号';
+
+  @override
+  String get setupAddKey => '补全 API Key';
+
+  @override
+  String get setupReselectModel => '重新选择模型';
+
+  @override
+  String get setupRetry => '重试';
+
+  @override
+  String get setupLoading => '正在加载';
+
+  @override
+  String get setupSpeechInput => '语音输入';
+
+  @override
+  String get setupReadAloud => '朗读';
+
+  @override
+  String get setupClear => '清除选择';
+
+  @override
+  String get setupModelUnavailable => '模型不可用';
+
+  @override
+  String get speechInput => '语音输入';
+
+  @override
+  String get speechFinish => '结束录音并转写';
+
+  @override
+  String get speechCancel => '取消语音输入';
+
+  @override
+  String get speechTranscribing => '正在转写';
+
+  @override
+  String get speechReadAloud => '朗读';
+
+  @override
+  String get speechStopReading => '停止朗读';
+
+  @override
+  String get speechLoading => '正在合成语音';
+
+  @override
+  String get speechMicrophoneError => '无法录音，请检查麦克风连接和系统权限。';
+
+  @override
+  String get speechPlaybackError => '无法播放语音，请检查音频输出设备。';
+
+  @override
+  String get speechEmptyError => '没有识别到语音，请靠近麦克风再试。';
+
+  @override
+  String get speechLimitError => '超出语音服务限制，请缩短录音或朗读内容。';
+
+  @override
+  String get speechAuthenticationError => 'API Key 无效或账号没有语音权限。';
+
+  @override
+  String get speechPaymentError => '语音账号余额不足，请充值或换用其他账号。';
+
+  @override
+  String get speechRateLimitError => '语音请求过于频繁，请稍后重试。';
+
+  @override
+  String get speechUnavailableError => '所选账号的语音服务不可用。';
+
+  @override
+  String get speechNetworkError => '语音请求失败，请检查网络或稍后重试。';
+
+  @override
   String get resourceProject => '项目';
 
   @override
@@ -3517,6 +3607,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsGeneralTitle => '通用';
+
+  @override
+  String get settingsSpeechGroup => '语音';
+
+  @override
+  String get settingsSpeechRecognitionService => 'DeepSeek 语音识别';
+
+  @override
+  String get settingsSpeechSynthesisService => 'DeepSeek 语音合成';
+
+  @override
+  String get settingsReadAloudVoice => '朗读音色';
+
+  @override
+  String get settingsReadAloudVoiceStella => '海星';
+
+  @override
+  String get settingsReadAloudVoiceTide => '暗潮';
+
+  @override
+  String get settingsSpeechBillingNotice => '录音或正文会发送给所选服务，可能产生费用。';
+
+  @override
+  String get settingsInteractionSound => '需要我处理时播放提示音';
+
+  @override
+  String get settingsKeepScreenAwake => '会话工作时保持亮屏';
 
   @override
   String get settingsGeneralSubtitle => '界面偏好保存到本地设置存储。';

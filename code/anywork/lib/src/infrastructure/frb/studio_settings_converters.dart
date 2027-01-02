@@ -37,6 +37,16 @@ frb.SettingsFieldInput _settingsFieldInputFromDomain(
     frb.SettingsFieldInput.skillsAutoLearnMinToolCalls(value: value),
   GeneralFollowActiveTurnCommand(:final value) =>
     frb.SettingsFieldInput.generalFollowActiveTurn(value: value),
+  GeneralSpeechInputAccountCommand(:final value) =>
+    frb.SettingsFieldInput.generalSpeechInputAccount(value: value),
+  GeneralReadAloudAccountCommand(:final value) =>
+    frb.SettingsFieldInput.generalReadAloudAccount(value: value),
+  GeneralReadAloudVoiceCommand(:final value) =>
+    frb.SettingsFieldInput.generalReadAloudVoice(value: value),
+  GeneralInteractionSoundCommand(:final value) =>
+    frb.SettingsFieldInput.generalInteractionSound(value: value),
+  GeneralKeepScreenAwakeCommand(:final value) =>
+    frb.SettingsFieldInput.generalKeepScreenAwake(value: value),
   GeneralCompactTimelineCommand(:final value) =>
     frb.SettingsFieldInput.generalCompactTimeline(value: value),
   GeneralLanguageCommand(:final value) =>
@@ -285,9 +295,26 @@ GeneralSettingsView _generalSettingsFromFrb(
     },
     followActiveTurn: value.followActiveTurn,
     compactTimeline: value.compactTimeline,
+    speechInputAccountId: value.speechInputAccountId,
+    readAloudAccountId: value.readAloudAccountId,
+    readAloudVoice: value.readAloudVoice,
+    interactionSound: value.interactionSound,
+    keepScreenAwake: value.keepScreenAwake,
+    speechInputOptions: value.speechInputOptions
+        .map(_speechOptionFromFrb)
+        .toList(growable: false),
+    readAloudOptions: value.readAloudOptions
+        .map(_speechOptionFromFrb)
+        .toList(growable: false),
     sidebarWidth: value.sidebarWidth ?? 336,
     pinnedThreadIds: value.pinnedThreadIds,
     pinnedProjectIds: value.pinnedProjectIds,
     chatGptPlanAcknowledgedUsers: value.chatGptPlanAcknowledgedUsers,
   );
 }
+
+SpeechOptionView _speechOptionFromFrb(frb.BridgeSpeechOptionDto value) =>
+    SpeechOptionView(
+      accountId: value.accountId,
+      accountName: value.accountName,
+    );

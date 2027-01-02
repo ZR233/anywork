@@ -1211,6 +1211,9 @@ fn invalidate_observations(
 fn validate_changed_selections(old: &StudioConfig, next: &StudioConfig) -> Result<()> {
     use pl_model::config::{AgentRoleId, ModelRouteAvailability, ModelRouteConfig};
 
+    crate::speech::SpeechService::Input.validate_changed_selection(old, next)?;
+    crate::speech::SpeechService::ReadAloud.validate_changed_selection(old, next)?;
+
     let validate_route = |role: AgentRoleId, route: &ModelRouteConfig| -> Result<()> {
         if next
             .models

@@ -418,6 +418,18 @@ final class DirectoryWindow {
   int get hashCode => Object.hash(before, limit);
 }
 
+final class DesktopActivity {
+  const DesktopActivity({
+    required this.hasWork,
+    required this.interactionWatermark,
+  }) : assert(interactionWatermark >= 0);
+
+  final bool hasWork;
+
+  /// Counts new human requests within this cut's owner epoch.
+  final int interactionWatermark;
+}
+
 final class ThreadDirectoryFrame {
   ThreadDirectoryFrame({
     required this.query,
@@ -426,10 +438,24 @@ final class ThreadDirectoryFrame {
     required List<String> threadIds,
     List<String> workspaceIds = const [],
     this.nextCursor,
+    this.desktopActivity,
   }) : threadIds = List.unmodifiable(threadIds),
        workspaceIds = List.unmodifiable(workspaceIds) {
-    if (stamp.resourceKey != 'thread-directory') {
+    if (stamp.resourceKey != query.resourceKey) {
       throw ArgumentError.value(stamp.resourceKey, 'stamp.resourceKey');
+    }
+    if (query.desktopActivityOnly
+        ? (desktopActivity == null ||
+              desktopActivity!.interactionWatermark < 0 ||
+              threadIds.isNotEmpty ||
+              workspaceIds.isNotEmpty ||
+              nextCursor != null ||
+              window.limit != 1 ||
+              window.before != null)
+        : desktopActivity != null) {
+      throw ArgumentError(
+        'Desktop activity requires one unpaginated, rowless cut',
+      );
     }
     if (query.groupByWorkspace
         ? threadIds.isNotEmpty
@@ -454,6 +480,7 @@ final class ThreadDirectoryFrame {
   final List<String> threadIds;
   final List<String> workspaceIds;
   final String? nextCursor;
+  final DesktopActivity? desktopActivity;
 }
 
 final class ThreadMetadataFrame {
@@ -555,7 +582,20 @@ class DirectoryQuery {
     this.groupByWorkspace = false,
   }) : threadIds = null,
        excludedThreadIds = const [],
-       pinnedWorkspaceIds = const [];
+       pinnedWorkspaceIds = const [],
+       desktopActivityOnly = false;
+
+  /// Fixed app-wide observation independent of all list demands.
+  const DirectoryQuery.desktopActivity()
+    : workspaceId = null,
+      search = null,
+      archived = false,
+      filter = DirectoryFilter.all,
+      groupByWorkspace = false,
+      pinnedWorkspaceIds = const [],
+      threadIds = null,
+      excludedThreadIds = const [],
+      desktopActivityOnly = true;
 
   factory DirectoryQuery.withThreadIds({
     String? workspaceId,
@@ -596,7 +636,7 @@ class DirectoryQuery {
     required this.pinnedWorkspaceIds,
     required this.threadIds,
     required this.excludedThreadIds,
-  });
+  }) : desktopActivityOnly = false;
 
   static const int maxIdFilterItems = 64;
 
@@ -608,6 +648,10 @@ class DirectoryQuery {
   final List<String> pinnedWorkspaceIds;
   final List<String>? threadIds;
   final List<String> excludedThreadIds;
+  final bool desktopActivityOnly;
+
+  String get resourceKey =>
+      desktopActivityOnly ? 'desktop-activity' : 'thread-directory';
 
   @override
   bool operator ==(Object other) =>
@@ -617,6 +661,7 @@ class DirectoryQuery {
       archived == other.archived &&
       filter == other.filter &&
       groupByWorkspace == other.groupByWorkspace &&
+      desktopActivityOnly == other.desktopActivityOnly &&
       _stringListsEqual(pinnedWorkspaceIds, other.pinnedWorkspaceIds) &&
       _stringListsEqual(threadIds, other.threadIds) &&
       _stringListsEqual(excludedThreadIds, other.excludedThreadIds);
@@ -628,6 +673,7 @@ class DirectoryQuery {
     archived,
     filter,
     groupByWorkspace,
+    desktopActivityOnly,
     Object.hashAll(pinnedWorkspaceIds),
     threadIds == null,
     Object.hashAll(threadIds ?? const <String>[]),

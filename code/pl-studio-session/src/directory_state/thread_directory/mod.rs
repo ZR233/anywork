@@ -48,6 +48,7 @@ mod acp_activity;
 mod acp_titles;
 mod agent_directory;
 mod commands;
+mod desktop_activity;
 mod index;
 
 use agent_directory::cold_native_activity;
@@ -228,6 +229,7 @@ impl DirectoryRead {
             thread_ids: self.rows.into_iter().map(|row| row.thread_id).collect(),
             workspace_ids: Vec::new(),
             next_cursor: self.next_cursor,
+            desktop_activity: None,
         }
     }
 }
@@ -303,6 +305,9 @@ impl StudioDirectoryState {
         window: &ThreadDirectoryWindow,
         owner_epoch: &str,
     ) -> Result<ThreadDirectoryFrame> {
+        if query.filter == pl_studio_protocol::ThreadDirectoryFilter::DesktopActivity {
+            return self.read_desktop_activity(query, window, owner_epoch);
+        }
         if query.group_by_workspace {
             let query = query.clone().normalized()?;
             window.validate()?;
@@ -330,6 +335,7 @@ impl StudioDirectoryState {
                 thread_ids: Vec::new(),
                 workspace_ids,
                 next_cursor,
+                desktop_activity: None,
             };
             drop(index);
             tracing::trace!(target: "studio_directory_profile",

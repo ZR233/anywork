@@ -314,6 +314,7 @@ class AccountRawTextField extends StatefulWidget {
     this.suffixIcon,
     this.decoration,
     this.focusNode,
+    this.autofocus = false,
     super.key,
   });
   final AccountTextPresentation value;
@@ -329,6 +330,7 @@ class AccountRawTextField extends StatefulWidget {
   final Widget? suffixIcon;
   final InputDecoration? decoration;
   final FocusNode? focusNode;
+  final bool autofocus;
 
   @override
   State<AccountRawTextField> createState() => _AccountRawTextFieldState();
@@ -377,6 +379,7 @@ class _AccountRawTextFieldState extends State<AccountRawTextField> {
       key: const PageStorageKey<String>('account-input-scroll'),
       controller: _controller,
       focusNode: widget.focusNode,
+      autofocus: widget.autofocus,
       onChanged: widget.onChanged,
       enabled: widget.enabled,
       obscureText: widget.obscure && !_reveal,

@@ -11,9 +11,30 @@ import '../types/thread_stream.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-enum BridgeThreadDirectoryFilter { all, running, attention }
+class BridgeDesktopActivity {
+  final bool hasWork;
+  final BigInt interactionWatermark;
+
+  const BridgeDesktopActivity({
+    required this.hasWork,
+    required this.interactionWatermark,
+  });
+
+  @override
+  int get hashCode => hasWork.hashCode ^ interactionWatermark.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeDesktopActivity &&
+          runtimeType == other.runtimeType &&
+          hasWork == other.hasWork &&
+          interactionWatermark == other.interactionWatermark;
+}
+
+enum BridgeThreadDirectoryFilter { all, running, attention, desktopActivity }
 
 class BridgeThreadDirectoryFrame {
   final BridgeThreadDirectoryQuery query;
@@ -22,6 +43,7 @@ class BridgeThreadDirectoryFrame {
   final List<String> threadIds;
   final List<String> workspaceIds;
   final String? nextCursor;
+  final BridgeDesktopActivity? desktopActivity;
 
   const BridgeThreadDirectoryFrame({
     required this.query,
@@ -30,6 +52,7 @@ class BridgeThreadDirectoryFrame {
     required this.threadIds,
     required this.workspaceIds,
     this.nextCursor,
+    this.desktopActivity,
   });
 
   @override
@@ -39,7 +62,8 @@ class BridgeThreadDirectoryFrame {
       stamp.hashCode ^
       threadIds.hashCode ^
       workspaceIds.hashCode ^
-      nextCursor.hashCode;
+      nextCursor.hashCode ^
+      desktopActivity.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -51,7 +75,8 @@ class BridgeThreadDirectoryFrame {
           stamp == other.stamp &&
           threadIds == other.threadIds &&
           workspaceIds == other.workspaceIds &&
-          nextCursor == other.nextCursor;
+          nextCursor == other.nextCursor &&
+          desktopActivity == other.desktopActivity;
 }
 
 class BridgeThreadDirectoryQuery {

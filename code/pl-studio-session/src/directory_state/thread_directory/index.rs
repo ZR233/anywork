@@ -1,6 +1,7 @@
 //! 会话与成员的唯一目录切面、反向索引及有界查询。
 
 use super::acp_activity::AcpActivityProjection;
+use super::desktop_activity::DesktopActivityIndex;
 use super::*;
 use pl_studio_protocol::{DirectoryCandidate, projected_directory_status};
 use std::num::NonZeroU64;
@@ -101,6 +102,7 @@ pub struct ThreadDirectoryIndex {
     /// Only Native runtime facts. Membership and common metadata remain in `sessions`.
     pub(super) native_activity: HashMap<String, NativeAgentProjection>,
     pub(super) acp_activity: HashMap<String, AcpActivityProjection>,
+    pub(super) desktop_activity: DesktopActivityIndex,
     pub(super) observation_generation: u64,
 }
 
@@ -202,6 +204,7 @@ impl ThreadDirectoryIndex {
             child_membership_signals: KeyedWatch::default(),
             native_activity: HashMap::new(),
             acp_activity: HashMap::new(),
+            desktop_activity: DesktopActivityIndex::default(),
             observation_generation: 0,
         };
         for session in sessions {
@@ -223,9 +226,15 @@ impl ThreadDirectoryIndex {
         if session.archived
             && let Some(entry) = self.sessions.get(&session.session_id)
         {
-            for agent in entry.agents.values() {
-                self.native_activity.remove(&agent.agent_id);
-                self.acp_activity.remove(&agent.thread_id);
+            let members: Vec<_> = entry
+                .agents
+                .values()
+                .map(|agent| (agent.agent_id.clone(), agent.thread_id.clone()))
+                .collect();
+            for (agent_id, thread_id) in members {
+                self.native_activity.remove(&agent_id);
+                self.acp_activity.remove(&thread_id);
+                self.clear_desktop_activity(&thread_id);
             }
         }
         let key = (session.directory_sort_time(), session.session_id.clone());
@@ -355,6 +364,7 @@ impl ThreadDirectoryIndex {
             self.explicitly_closed
                 .entry(agent.agent_id.clone())
                 .or_default();
+            self.clear_desktop_activity(&agent.thread_id);
         }
         if self
             .native_activity
@@ -369,6 +379,7 @@ impl ThreadDirectoryIndex {
             })
         {
             self.native_activity.remove(&agent.agent_id);
+            self.clear_desktop_activity(&agent.thread_id);
         }
         if self
             .acp_activity
@@ -379,6 +390,7 @@ impl ThreadDirectoryIndex {
                 .acp_activity
                 .remove(&agent.thread_id)
                 .is_some_and(|projection| projection.activity.is_some());
+            self.clear_desktop_activity(&agent.thread_id);
         }
         self.agent_order.insert(agent.agent_id.clone());
         self.thread_to_session
@@ -500,6 +512,7 @@ impl ThreadDirectoryIndex {
             if agent.parent_agent_id.is_some() {
                 self.child_membership_signals.wake(&session_id);
             }
+            self.clear_desktop_activity(&agent.thread_id);
         }
         if let Some(session_id) = removed_cost_root {
             let _ = self
@@ -535,6 +548,7 @@ impl ThreadDirectoryIndex {
                         self.explicitly_closed.remove(&member.agent_id);
                         self.native_activity.remove(&member.agent_id);
                         self.acp_activity.remove(&member.thread_id);
+                        self.clear_desktop_activity(&member.thread_id);
                         if let pl_studio_protocol::AgentBackend::Acp { reference } = &member.backend
                         {
                             let key = (

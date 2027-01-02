@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use tokio::time::{timeout, timeout_at};
 
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+use crate::studio::runtime::{StudioRuntime, ThreadsObservation};
 
 #[tokio::test]
 async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Result<()> {
@@ -3664,6 +3665,8 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
         "session/load\n",
     );
     // A slow/replaced content reader must retain the actual permission channel.
+    let desktop = observe_acp_desktop(&fixture.runtime)?;
+    assert_acp_desktop(&desktop, false, 0).await?;
     std::fs::write(fixture.home.path().join("mode"), "mcp-permission")?;
     std::fs::write(
         fixture.home.path().join("permission-request.json"),
@@ -3694,6 +3697,20 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                 AcpSessionEvent::Permission { id, request, .. } => {
                     assert_eq!(id.instance, run.instance);
                     assert_eq!(request.session_id.to_string(), "remote-one");
+                    // A fast peer can request permission before the directory
+                    // observes Running. The permission itself is held for us.
+                    let mut activity = next_acp_desktop(&desktop).await?;
+                    if activity.has_work {
+                        assert_eq!(activity.interaction_watermark, 0);
+                        activity = next_acp_desktop(&desktop).await?;
+                    }
+                    assert_eq!(
+                        activity,
+                        DesktopActivity {
+                            has_work: false,
+                            interaction_watermark: 1,
+                        }
+                    );
                     let invalid = fixture
                         .runtime
                         .acp()
@@ -3741,6 +3758,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
         fixture.home.path().join("permission-outcome.json"),
     )?)?;
     assert_eq!(outcome["optionId"], "allow");
+    desktop.close().await?;
     assert!(
         fixture
             .runtime
@@ -4823,6 +4841,7 @@ async fn parked_acp_work_updates_an_unopened_row_and_reattaches_with_exact_stop(
         tokio::fs::write(&release, b"release").await?;
         // An intermediate empty row would falsely end the logical work.
         assert_eq!(next_row().await?, Some(Parked));
+        assert_acp_desktop(&observe_acp_desktop(runtime)?, true, 0).await?;
         let info = runtime.acp().read_agent_info(target.clone()).await?;
         assert_eq!(info.connection_status, "ready");
         assert_eq!(info.activity, AcpSessionActivity::Parked { run });
@@ -4868,6 +4887,7 @@ async fn parked_acp_work_updates_an_unopened_row_and_reattaches_with_exact_stop(
         if next_row().await? == Some(crate::AcpDirectoryActivity::Cancelling) {
             assert_eq!(next_row().await?, None);
         }
+        assert_acp_desktop(&observe_acp_desktop(runtime)?, false, 0).await?;
         row.close().await?;
         Ok::<_, anyhow::Error>(())
     })
@@ -4894,6 +4914,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
         let target = open.target.clone();
+        let desktop = observe_acp_desktop(runtime)?;
+        assert_acp_desktop(&desktop, false, 0).await?;
         let row = runtime.observe_thread(target.thread_id.clone())?;
         let initial = row.next().await?.context("initial directory row")?;
         anyhow::ensure!(
@@ -4937,6 +4959,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             .prompt_session(target.clone(), content())
             .await?;
         activity(Some(Running)).await?;
+        assert_acp_desktop(&desktop, true, 0).await?;
 
         enter_acp_planning(plan).await?;
 
@@ -4960,6 +4983,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         assert_eq!(receipt["status"], "pending");
         assert_eq!(accepted.as_deref(), Some("question"));
         activity(Some(WaitingInteraction)).await?;
+        assert_acp_desktop(&desktop, false, 1).await?;
         // An MCP caller leaving and observation recovery preserve the durable card.
         caller.cancel();
         drop(open.observation.take());
@@ -5013,6 +5037,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             assert!(accepted.is_none());
         }
         activity(Some(Running)).await?;
+        assert_acp_desktop(&desktop, true, 1).await?;
 
         let (receipt, accepted) = plan
             .transition_from_tool(
@@ -5040,6 +5065,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         assert_eq!(receipt["status"], "pending");
         assert_eq!(accepted.as_deref(), Some("plan"));
         activity(Some(WaitingInteraction)).await?;
+        assert_acp_desktop(&desktop, false, 2).await?;
         let plan_file = runtime
             .store
             .product()
@@ -5091,6 +5117,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         first?;
         second?;
         activity(Some(Running)).await?;
+        assert_acp_desktop(&desktop, true, 2).await?;
+        desktop.close().await?;
 
         let session = resources.session()?;
         let mut completions = session.completion_changes();
@@ -5155,6 +5183,42 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
     result??;
     shutdown?;
     Ok(())
+}
+
+fn observe_acp_desktop(runtime: &StudioRuntime) -> Result<ThreadsObservation> {
+    runtime.observe_threads(
+        ThreadDirectoryQuery {
+            filter: ThreadDirectoryFilter::DesktopActivity,
+            ..Default::default()
+        },
+        ThreadDirectoryWindow {
+            before: None,
+            limit: 1,
+        },
+    )
+}
+
+async fn assert_acp_desktop(
+    observation: &ThreadsObservation,
+    has_work: bool,
+    interaction_watermark: u64,
+) -> Result<()> {
+    assert_eq!(
+        next_acp_desktop(observation).await?,
+        DesktopActivity {
+            has_work,
+            interaction_watermark,
+        },
+    );
+    Ok(())
+}
+
+async fn next_acp_desktop(observation: &ThreadsObservation) -> Result<DesktopActivity> {
+    timeout(Duration::from_secs(5), observation.next())
+        .await??
+        .context("desktop directory observation ended")?
+        .desktop_activity
+        .context("desktop directory activity missing")
 }
 
 #[tokio::test]

@@ -13,6 +13,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+use pl_model::config::AccountId;
+use pl_studio_protocol::StudioReadAloudVoice;
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationSettings {
@@ -134,6 +137,46 @@ impl Default for StudioUiConfig {
             chat_gpt_plan_acknowledged_users: Vec::new(),
         }
     }
+}
+
+/// Current UI wire. Unknown retired UI keys are still ignored by the flattened UI wire.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CurrentStudioUiConfig {
+    #[serde(flatten)]
+    pub existing: StudioUiConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_input_account_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_aloud_account_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub read_aloud_voice: StudioReadAloudVoice,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub interaction_sound: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub keep_screen_awake: bool,
+}
+
+impl Default for CurrentStudioUiConfig {
+    fn default() -> Self {
+        StudioUiConfig::default().into()
+    }
+}
+
+impl From<StudioUiConfig> for CurrentStudioUiConfig {
+    fn from(existing: StudioUiConfig) -> Self {
+        Self {
+            existing,
+            speech_input_account_id: None,
+            read_aloud_account_id: None,
+            read_aloud_voice: StudioReadAloudVoice::default(),
+            interaction_sound: true,
+            keep_screen_awake: true,
+        }
+    }
+}
+
+pub const fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -376,8 +419,7 @@ pub struct MainWire<A> {
 
 /// Current main document wire.
 ///
-/// Identical to the frozen [`MainWire`] except for the runtime section: the global OpenAI
-/// compaction selection is gone and the account level policy replaces it.
+/// The current wire no longer accepts global OpenAI compaction and includes new UI preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CurrentMainWire<A> {
@@ -399,7 +441,7 @@ pub struct CurrentMainWire<A> {
     #[serde(default, skip_serializing_if = "is_default")]
     pub skills: SkillsConfigCurrent,
     #[serde(default, skip_serializing_if = "is_default")]
-    pub ui: StudioUiConfig,
+    pub ui: CurrentStudioUiConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

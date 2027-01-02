@@ -7,6 +7,7 @@ import '../../l10n/studio_l10n.dart';
 import 'settings_common.dart';
 import 'settings_web_search.dart';
 import 'settings_delegation.dart';
+import 'settings_speech.dart';
 import 'settings_worktree_recovery.dart';
 import '../update/connectors/studio_update_settings_connector.dart';
 
@@ -42,6 +43,7 @@ class GeneralTab extends StatefulWidget {
 class _GeneralTabState extends State<GeneralTab> {
   String? _error;
   bool _savingLanguage = false;
+  bool _savingAppearance = false;
 
   @override
   Widget build(BuildContext context) {
@@ -51,36 +53,10 @@ class _GeneralTabState extends State<GeneralTab> {
         subtitle: '',
       ),
       children: [
-        SettingsSectionPanel(
-          title: context.l10n.settingsAppearanceGroup,
-          children: [
-            SettingsGroup(
-              children: [
-                _buildLanguageField(context),
-                SettingsToggleRow(
-                  icon: Icons.vertical_align_bottom,
-                  title: context.l10n.settingsFollowActiveTurn,
-                  subtitle: context.l10n.settingsFollowActiveTurnSubtitle,
-                  value: widget.settings.followActiveTurn,
-                  onChanged: (value) =>
-                      _save(widget.settings.copyWith(followActiveTurn: value)),
-                ),
-                SettingsToggleRow(
-                  icon: Icons.view_agenda_outlined,
-                  title: context.l10n.settingsCompactTimeline,
-                  subtitle: context.l10n.settingsCompactTimelineSubtitle,
-                  value: widget.settings.compactTimeline,
-                  onChanged: (value) =>
-                      _save(widget.settings.copyWith(compactTimeline: value)),
-                ),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: SettingsInlineError(message: _error!),
-                  ),
-              ],
-            ),
-          ],
+        _buildAppearance(context),
+        SpeechSettingsPanel(
+          settings: widget.settings,
+          onCommand: widget.onCommand,
         ),
         const DelegationDefaultsPanel(),
         const WorktreeRecoveryPanel(),
@@ -110,6 +86,68 @@ class _GeneralTabState extends State<GeneralTab> {
           title: context.l10n.settingsUpdatesGroup,
           children: [
             const SettingsGroup(children: [StudioUpdateSettingsConnector()]),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAppearance(BuildContext context) {
+    final l10n = context.l10n;
+    final settings = widget.settings;
+    return SettingsSectionPanel(
+      title: l10n.settingsAppearanceGroup,
+      children: [
+        SettingsGroup(
+          children: [
+            _buildLanguageField(context),
+            SettingsToggleRow(
+              icon: Icons.vertical_align_bottom,
+              title: l10n.settingsFollowActiveTurn,
+              subtitle: l10n.settingsFollowActiveTurnSubtitle,
+              value: settings.followActiveTurn,
+              onChanged: _savingAppearance
+                  ? null
+                  : (value) => unawaited(
+                      _saveAppearance(GeneralFollowActiveTurnCommand(value)),
+                    ),
+            ),
+            SettingsToggleRow(
+              icon: Icons.view_agenda_outlined,
+              title: l10n.settingsCompactTimeline,
+              subtitle: l10n.settingsCompactTimelineSubtitle,
+              value: settings.compactTimeline,
+              onChanged: _savingAppearance
+                  ? null
+                  : (value) => unawaited(
+                      _saveAppearance(GeneralCompactTimelineCommand(value)),
+                    ),
+            ),
+            SettingsToggleRow(
+              icon: Icons.notifications_active_outlined,
+              title: l10n.settingsInteractionSound,
+              value: settings.interactionSound,
+              onChanged: _savingAppearance
+                  ? null
+                  : (value) => unawaited(
+                      _saveAppearance(GeneralInteractionSoundCommand(value)),
+                    ),
+            ),
+            SettingsToggleRow(
+              icon: Icons.light_mode_outlined,
+              title: l10n.settingsKeepScreenAwake,
+              value: settings.keepScreenAwake,
+              onChanged: _savingAppearance
+                  ? null
+                  : (value) => unawaited(
+                      _saveAppearance(GeneralKeepScreenAwakeCommand(value)),
+                    ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: SettingsInlineError(message: _error!),
+              ),
           ],
         ),
       ],
@@ -174,23 +212,18 @@ class _GeneralTabState extends State<GeneralTab> {
     }
   }
 
-  Future<void> _save(GeneralSettingsView settings) async {
+  Future<void> _saveAppearance(SettingsFieldCommand command) async {
+    if (_savingAppearance) return;
+    setState(() {
+      _savingAppearance = true;
+      _error = null;
+    });
     try {
-      setState(() => _error = null);
-      if (settings.followActiveTurn != widget.settings.followActiveTurn) {
-        await widget.onCommand(
-          GeneralFollowActiveTurnCommand(settings.followActiveTurn),
-        );
-      }
-      if (settings.compactTimeline != widget.settings.compactTimeline) {
-        await widget.onCommand(
-          GeneralCompactTimelineCommand(settings.compactTimeline),
-        );
-      }
+      await widget.onCommand(command);
     } catch (error) {
-      if (mounted) {
-        setState(() => _error = error.toString());
-      }
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _savingAppearance = false);
     }
   }
 }

@@ -338,6 +338,20 @@ pub struct StudioGeneralSettings {
     #[serde(default)]
     pub language: StudioUiLanguage,
     pub follow_active_turn: bool,
+    #[serde(default)]
+    pub speech_input_account_id: Option<String>,
+    #[serde(default)]
+    pub read_aloud_account_id: Option<String>,
+    #[serde(default)]
+    pub read_aloud_voice: StudioReadAloudVoice,
+    #[serde(default = "enabled_by_default")]
+    pub interaction_sound: bool,
+    #[serde(default = "enabled_by_default")]
+    pub keep_screen_awake: bool,
+    #[serde(default)]
+    pub speech_input_options: Vec<StudioSpeechOption>,
+    #[serde(default)]
+    pub read_aloud_options: Vec<StudioSpeechOption>,
     pub compact_timeline: bool,
     #[serde(default)]
     pub sidebar_width: Option<u16>,
@@ -347,6 +361,55 @@ pub struct StudioGeneralSettings {
     pub pinned_project_ids: Vec<String>,
     #[serde(default)]
     pub chat_gpt_plan_acknowledged_users: Vec<String>,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+/// Voice ID accepted by the built-in read-aloud service.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StudioReadAloudVoice {
+    #[default]
+    Stella,
+    Tide,
+}
+
+impl<'de> Deserialize<'de> for StudioReadAloudVoice {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let invalid_voice = || serde::de::Error::custom("Read aloud voice must be stella or tide");
+        let value = String::deserialize(deserializer).map_err(|_| invalid_voice())?;
+        Self::from_id(&value).ok_or_else(invalid_voice)
+    }
+}
+
+impl StudioReadAloudVoice {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stella => "stella",
+            Self::Tide => "tide",
+        }
+    }
+
+    pub fn from_id(value: &str) -> Option<Self> {
+        match value {
+            "stella" => Some(Self::Stella),
+            "tide" => Some(Self::Tide),
+            _ => None,
+        }
+    }
+}
+
+/// A local account with a usable configuration for a built-in speech service.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioSpeechOption {
+    pub account_id: String,
+    pub account_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
