@@ -3,7 +3,7 @@ mod incidents;
 mod settlement;
 
 use super::Outcome;
-use super::attempt::subscription_generation_replay;
+use super::attempt::official_generation_replay;
 use super::timing::InferenceTimer;
 use super::trace_label;
 use crate::completion::{CompletionFailure, CompletionRequest, CompletionTraceContext};
@@ -107,7 +107,7 @@ impl ModelRuntime {
         let outcome = self
             .run_session_invocation(request, &context, current, report, cancellation)
             .await;
-        if cancellation.is_cancelled() && self.endpoint.chatgpt_subscription().is_some() {
+        if cancellation.is_cancelled() && self.is_official_responses() {
             let _ = context.session.discard_responses_websocket().await;
         }
         outcome
@@ -398,7 +398,6 @@ impl<'a> Invocation<'a> {
             let local = result.expect_err("a transport attempt did not start");
             if replay_safe
                 && transport == ConnectionMode::WebSocket
-                && self.runtime.endpoint.chatgpt_subscription().is_some()
                 && local
                     .source
                     .provider_failure_ref()
@@ -474,7 +473,7 @@ impl<'a> Invocation<'a> {
         }
 
         if !replay_safe {
-            if self.runtime.endpoint.chatgpt_subscription().is_some()
+            if self.runtime.is_official_responses()
                 && error.source.provider_failure_ref().is_some_and(|failure| {
                     matches!(
                         failure.kind,
@@ -545,8 +544,8 @@ impl<'a> Invocation<'a> {
                 || failure.context.stage == ProviderFailureStage::Stream)
             && is_timeout_failure(failure);
         let uncertain_replay = !preparation_failed
-            && self.runtime.endpoint.chatgpt_subscription().is_some()
-            && subscription_generation_replay(failure, transport, &context.purpose);
+            && self.runtime.is_official_responses()
+            && official_generation_replay(failure, transport, &context.purpose);
         let replay_limit_reached = (response_timeout && self.response_timeout_retried)
             || (uncertain_replay && self.uncertain_replay_used);
 

@@ -36,6 +36,7 @@ futures = { workspace = true }
 reqwest = { workspace = true }
 
 [dev-dependencies]
+codex-socket = { workspace = true, features = ["connect"] }
 pl-model-openai = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 pl-model-auth = { workspace = true }

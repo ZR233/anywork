@@ -85,7 +85,7 @@ impl OpenAiRequestBody {
     }
 }
 
-pub fn build_openai_request_body(
+pub fn build_request(
     endpoint: WireApi,
     instruction_role: InstructionWireRole,
     request: &CompletionRequest,
@@ -110,9 +110,11 @@ pub fn build_openai_request_body(
                 instruction_role,
                 chatgpt,
             )?)?;
-            let original = body.clone();
-            if chatgpt {
-                chatgpt::validate_model_overrides(model, request, &original)?;
+            // Only SIWC checks the frozen input and tools against the final body.
+            // API-key and gateway requests need no second copy of the history.
+            let original = chatgpt.then(|| body.clone());
+            if let Some(original) = &original {
+                chatgpt::validate_model_overrides(model, request, original)?;
             }
             apply_responses_max_tokens_field(
                 &mut body,
@@ -120,8 +122,8 @@ pub fn build_openai_request_body(
                 options.max_tokens_field,
             );
             finalize_body(&mut body, model, request);
-            if chatgpt {
-                chatgpt::validate_body(&body, &original)?;
+            if let Some(original) = &original {
+                chatgpt::validate_body(&body, original)?;
             }
             Ok(OpenAiRequestBody::Responses(body))
         }
@@ -130,6 +132,24 @@ pub fn build_openai_request_body(
             "OpenAI wire codec does not handle gemini_generate_content",
         )),
     }
+}
+
+/// Only the socket that owns a completed response may attach a continuation.
+/// Both transports start from the same unpersisted, full streaming request.
+pub(crate) fn validate_responses_transport(body: &Map<String, Value>) -> Result<()> {
+    for (field, expected) in [
+        ("store", Some(Value::Bool(false))),
+        ("stream", Some(Value::Bool(true))),
+        ("previous_response_id", None),
+        ("stream_id", None),
+    ] {
+        if body.get(field) != expected.as_ref() {
+            return Err(PureError::ConfigError(format!(
+                "OpenAI Responses transport owns `{field}`; request overrides cannot change it"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_request_history(model: &ModelSpec, request: &CompletionRequest) -> Result<()> {

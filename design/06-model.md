@@ -110,13 +110,20 @@ Studio 读取能力矩阵用于会话装配校验与界面展示：图片输入�
 
 原生 OpenAI 账号的 API Key 与 ChatGPT 订阅认证遵循 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。认证与厂商协议、Wire API、连接方式和计费意图是独立维度；订阅令牌由账号共享凭据所有者按请求解析和刷新，不建立平行模型执行路径，也不把 API 模板的全部服务能力自动授予订阅账号。
 
+### 官方 OpenAI Responses 的公共路径
+
+官方 `https://api.openai.com/v1` 的 Responses 请求无论使用 API Key 还是 ChatGPT 订阅，都使用同一套请求编码、历史投影、事件解码、提交计量和[安全恢复规则](#重试预算与透明恢复)。官方资源和线协议决定公共传输行为，只有已绑定的订阅凭据才能启用下节的订阅特例。自定义网关不因模型同名而套用官方重放规则。
+
+HTTP 与 WebSocket 由同一端点合成认证头和模型头。官方连接遵循系统及环境代理和平台证书校验；WebSocket 统一使用 Hyper 连接器，按目标选择直连或代理隧道，升级失败不绕过代理。自定义网关保留其地址、连接策略和协议方言。握手和排队不扣生成预算，实际提交时扣一次。发送失败须确认发送任务已停止再判定能否重放；续接仅在发送成功后计数。
+
+官方两种认证的普通生成均为 `store: false`。HTTP 为 `stream: true`，始终发送完整输入，不带续接 ID。WebSocket 的 `response.create` 不带 `stream` 或 `stream_id`；仅在同一有效连接、历史前缀精确匹配且有新增输入时发送增量，空增量也改发完整输入。固定请求体或参数映射与传输字段冲突时，在发送前报告字段名，不复用外部指定的 `previous_response_id`。API Key 的原生压缩仍走带专用头的 HTTP，订阅的压缩触发项可以在原连接上续接。
+
 ### ChatGPT 订阅的 Responses 请求契约
 
 订阅的端点、请求格式、模型目录和流式终态遵循 OpenAI [模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)，支持范围以[预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)为准。Anywork 按[账号认证绑定](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)选择订阅策略，不从模型名、URL 或计费标签推断。
 
-- **传输**。订阅默认优先使用 [Responses WebSocket](https://developers.openai.com/api/docs/guides/websocket-mode)，通过官方 `wss://api.openai.com/v1/responses` 逐个发送 `response.create`，不指定 `stream_id`、`stream`。显式 HTTP 和安全回退使用同一资源的 HTTPS POST，设置 `stream: true`。两者均为 `store: false`，沿用官方目标、系统及环境代理、证书校验、禁重定向与请求头约束，不因代理无法升级而绕过代理。
+- **传输**。订阅默认优先使用 [Responses WebSocket](https://developers.openai.com/api/docs/guides/websocket-mode)，仅向官方 `wss://api.openai.com/v1/responses` 发送。显式 HTTP 和安全回退使用同一资源的 HTTPS POST。两种方式都执行订阅专属准入与请求头校验，禁用重定向。
 - **上下文**。本地始终保有完整输入，受信指令合并为一条 developer 消息。多步调用仅回放当前注册与模型支持的加密推理项。订阅沿用通用 Responses 精确前缀判断，只有同一认证连接上成功完成的上一响应才能由传输层生成 `previous_response_id` 并只发新增条目。历史改写、压缩或参数变化后发送完整输入；换凭据、重连、取消、切换作用域后清除旧续接。HTTP 一律发完整输入且不带续接 ID。目录中的输出上限用于本地容量估算，推理强度候选沿用模型声明，不从目录内部元数据构造请求。
-- **订阅恢复**。同一逻辑请求按传输阶段计数。可安全重放且服务器允许时，WebSocket 转入 HTTP 后重新计算该阶段的重试次数。这个次数用于重试策略与展示，不标识某次失败。请求内的失败观察按发生顺序只追加，不随传输切换重新编号。服务端明确拒绝无效续接且未受理本次生成时，清除旧状态后可用完整输入恢复。请求可能已受理时，仅普通生成在 WS 断流（包括关闭码 1000）或响应停顿且无副作用风险时允许自动重放一次，可能产生额外用量。存在托管工具执行可能、工具已交付执行、上传或压缩结果未知、终态已接纳或用户取消时不得重发。丢弃失效连接，保留已观测用量，失败片段不拼入新结果。鉴权、权限、限额或参数错误不能靠切换传输恢复。
 - **订阅缓存**。HTTP 与 WebSocket 握手使用相同的[会话亲和性与请求追踪规则](./20-config.md#推理请求的会话亲和性)。增量续接减少上传量，不代表服务端缓存命中或免计费；缓存命中以 `usage.input_tokens_details.cached_tokens` 为准。参见 [OpenAI 提示词缓存](https://developers.openai.com/api/docs/guides/prompt-caching)。
 - **流式收束**。仅订阅 Responses 的 HTTP 200 在媒体类型缺失或误标时允许按事件流读取。仍执行相同的大小限制、事件解码和终态校验。独立的 `[DONE]` 不结束 Responses，只有 `response.completed` 产生成功回执。失败、未完成或断流时保留已观测内容与用量，标记为非成功。仅完整输出项可留档，丢弃未完成的工具调用，不执行、不写入回放或压缩基线。
 - **本地工具声明**：采用官方 [`additional_tools` 输入项](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input)，以 `role: developer` 提供当前步骤冻结的 function/custom `ToolSpec`；该项位于受信指令之后、已有对话输入之前，相同工具计划保持声明顺序与前缀位置稳定。复用现有工具名称、参数 schema、自由格式 grammar、调用身份和调用者限制，不为订阅账号建立新工具目录或补造 namespace 身份。该项只是本次请求投影，不改写 canonical 历史；既有用户、助手、工具结果及不透明回放项的顺序与配对身份不变。本地执行工具不等于服务端 hosted tool。
@@ -223,6 +230,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 每个传输阶段在首次发送之外最多允许重试 **5 次**，唯一恢复所有者是模型运行时。供应商策略只描述错误，Core、Studio、Flutter 不另设模型自动重试循环。
 
+- **官方 Responses 的重放边界**。API Key 和订阅均须区分尚未提交、明确拒绝与可能已受理。服务端明确拒绝无效续接且未受理生成时，清除旧状态后可发完整输入。订阅特有的准入拒绝码只对订阅有效。不能把普通 HTTP 5xx 或 POST 连接中断当作未受理的证明。可能已受理时，只有无副作用风险的普通生成可因 WS 断流（含关闭码 1000）或响应超时自动重放一次，可能产生额外用量。存在托管工具执行可能、工具已交付执行、上传或压缩结果未知、终态已接纳或用户取消时不得重发。失效连接丢弃，已观测用量保留，失败片段不拼入新结果。阶段重试次数用于决策与展示，不标识某次失败；失败观察按请求内的发生顺序追加，切换传输不重新编号。
 - **Responses 帧故障**：已建立的 WebSocket 无法解码线路帧时，记录脱敏的底层类别而非帧内容，退役连接并清除续接状态。允许安全重放时，支持 HTTP 的模型临时回退并发送冻结的完整输入，仅支持 WebSocket 的模型重新建连。容量超限、服务端明确的协议拒绝和完整消息内的业务解码错误不按线路帧故障重试。
 - **请求与流阶段超时退避**：每个逻辑请求因响应等待超时最多重试一次，跨传输共用这一次机会。HTTP 请求在收到响应头前超时、或已建立响应流（HTTP 读超时 / WebSocket 业务空闲超时）触发传输超时且没有服务端等待提示时，按共享重试序号采用约 5、10、20、40、60 秒的抖动退避；普通连接断开/重置等非超时故障仍使用 200ms 起步的抖动退避。只在传输层能确认时标记为建连超时，不以耗时猜测网络故障位置。通用非结构化 HTTP 错误兜底将 `504`（Gateway Timeout）与 `500`/`503` 一并归为暂时服务故障（`ServiceBusy`，可重试），保留各厂商既有专属状态码规则（如 OpenAI 的 `408`/`502` 与 `route_rate_limit_exceeded` 429）。
 - **分阶段重试与回退**。WebSocket 和 HTTP 各至多尝试 6 次，仅支持 WebSocket 的路由不切换。两阶段共享副作用、未知受理和超时限制。鉴权、权限、配额、已交付工具、用户取消及终态接纳后均禁止通过切换重复生成。HTTP 426 使本会话保持 HTTP。握手公布的消息字节上限、首个应用事件前的 1009 或可恢复故障耗尽 WebSocket 预算时，暂用 HTTP 至少 5 分钟，并遵守更长的服务端等待期限。当前请求保持 HTTP，冷却结束后的新请求可重新建连。

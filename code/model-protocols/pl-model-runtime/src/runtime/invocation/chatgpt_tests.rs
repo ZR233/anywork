@@ -361,6 +361,39 @@ fn service_tier_request_is_exact_optional_and_validated_before_io() {
         Err(PureError::ConfigError(_))
     ));
 }
+
+#[test]
+fn only_official_responses_reserve_streaming_and_continuation_fields() {
+    for subscription in [false, true] {
+        let (_temp, mut runtime) = fixture_for(subscription);
+        for (field, value) in [
+            ("previous_response_id", json!("unrelated-response")),
+            ("stream_id", json!("unrelated-stream")),
+            ("stream", json!(false)),
+            ("store", json!(true)),
+        ] {
+            runtime.model.spec.binding.request.body =
+                [(field.to_owned(), value)].into_iter().collect();
+            let error = runtime
+                .prepare_request_body(request(), None, &InvocationPurpose::Completion)
+                .err()
+                .expect("caller cannot replace a transport-owned field");
+            assert!(error.to_string().contains(field), "{field}: {error}");
+        }
+    }
+
+    let (_temp, mut gateway) = fixture_for(false);
+    gateway.endpoint.base_url = "https://gateway.example/v1".into();
+    gateway
+        .model
+        .spec
+        .binding
+        .request
+        .body
+        .insert("store".into(), json!(true));
+    assert_eq!(body(&gateway, request())["store"], true);
+}
+
 fn request() -> CompletionRequest {
     CompletionRequest::builder()
         .system_prompt(SystemPrompt::new("trusted"))

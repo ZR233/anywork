@@ -25,10 +25,10 @@ impl Invocation<'_> {
                 .is_some_and(|failure| failure.kind == ProviderFailureKind::Transport)
         {
             // Keep the durable boundary. The ordinary WS policy can opt into
-            // next-turn fallback; an uncertain SIWC send must not change routes.
+            // next-turn fallback; an uncertain official Responses send cannot.
             let mut fallback_transport = None;
             if transport == ConnectionMode::WebSocket
-                && self.runtime.endpoint.chatgpt_subscription().is_none()
+                && !self.runtime.is_official_responses()
                 && self.runtime.supports_http_fallback()
             {
                 let activate = context.session.activate_responses_http_fallback(

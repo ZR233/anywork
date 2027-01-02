@@ -43,11 +43,11 @@ pub struct ModelRuntime {
     pub(super) endpoint: ProtocolEndpoint,
     pub(super) response_idle_timeout: Option<Duration>,
     pub(super) http_client: reqwest::Client,
-    pub(super) subscription_proxy: Option<Arc<hyper_util::client::proxy::matcher::Matcher>>,
+    pub(super) websocket_proxy: Option<Arc<hyper_util::client::proxy::matcher::Matcher>>,
     #[cfg(test)]
     pub(super) http_fixture_origin: Option<reqwest::Url>,
     #[cfg(test)]
-    pub(super) subscription_upgrade_fixture_origin: Option<reqwest::Url>,
+    pub(super) websocket_fixture_origin: Option<reqwest::Url>,
     pub(super) model: CatalogModel,
     pub(super) codec: &'static dyn WireCodec,
     pub(super) error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
@@ -172,9 +172,9 @@ impl ModelRuntime {
         let http_client = inference_http_client()
             .build()
             .map_err(|e| PureError::HttpError(e.to_string()))?;
-        let subscription_proxy = endpoint
-            .chatgpt_subscription()
-            .map(|_| Arc::new(hyper_util::client::proxy::matcher::Matcher::from_system()));
+        let websocket_proxy = endpoint
+            .is_openai_resource()
+            .then(|| Arc::new(hyper_util::client::proxy::matcher::Matcher::from_system()));
 
         let mut context =
             model.resolve_context(None, crate::model::AutoCompactDefaultPolicy::Bundled);
@@ -191,12 +191,12 @@ impl ModelRuntime {
             account_id: account_id.clone(),
             endpoint,
             http_client,
-            subscription_proxy,
+            websocket_proxy,
             response_idle_timeout,
             #[cfg(test)]
             http_fixture_origin: None,
             #[cfg(test)]
-            subscription_upgrade_fixture_origin: None,
+            websocket_fixture_origin: None,
             files: Arc::new(files),
             location_resolver: None,
             run_budget: None,
@@ -444,9 +444,11 @@ mod proxy_tests {
                 let (_temp, runtime) = fixture_for(subscription);
                 // Exercise the actual clients retained by each binding, against a
                 // loopback origin. No subscription credential or public request is used.
-                if let Some(proxy) = &runtime.subscription_proxy {
-                    assert!(proxy.intercept(&url.parse().unwrap()).is_some());
-                }
+                let proxy = runtime
+                    .websocket_proxy
+                    .as_ref()
+                    .expect("official WS proxy matcher");
+                assert!(proxy.intercept(&url.parse().unwrap()).is_some());
                 {
                     let client = &runtime.http_client;
                     let result = client

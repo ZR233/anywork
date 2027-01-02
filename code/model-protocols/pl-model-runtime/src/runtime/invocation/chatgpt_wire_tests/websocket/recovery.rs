@@ -48,28 +48,30 @@ async fn siwc_ws_plain_generation_replays_close_1000_and_partial_disconnect_once
 }
 
 #[tokio::test]
-async fn siwc_ws_repeated_ambiguous_disconnect_stops_after_one_replay() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (_temp, runtime) = ws_fixture(&listener);
-    let session = ModelSession::default();
-    let client = async {
-        let failure = runtime
-            .complete(prompt(), scoped(&session, "repeat"))
-            .await
-            .unwrap_err();
-        assert_eq!(failure.settlements.len(), 2);
-        assert_eq!(failure.accounting.usage.total_tokens, Some(14));
-        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
-        session.close().await.unwrap();
-    };
-    let server = async {
-        for _ in 0..2 {
-            let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
-            assert_full(&receive(&mut socket).await);
-            partial_generation(&mut socket).await;
-        }
-    };
-    assert_no_extra_connection(&listener, client, server).await;
+async fn official_ws_repeated_ambiguous_disconnect_stops_after_one_replay() {
+    for subscription in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, runtime) = ws_fixture_for(&listener, subscription);
+        let session = ModelSession::default();
+        let client = async {
+            let failure = runtime
+                .complete(prompt(), scoped(&session, "repeat"))
+                .await
+                .unwrap_err();
+            assert_eq!(failure.settlements.len(), 2);
+            assert_eq!(failure.accounting.usage.total_tokens, Some(14));
+            assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+            session.close().await.unwrap();
+        };
+        let server = async {
+            for _ in 0..2 {
+                let mut socket = upgrade_official(&listener, subscription).await;
+                assert_full(&receive(&mut socket).await);
+                partial_generation(&mut socket).await;
+            }
+        };
+        assert_no_extra_connection(&listener, client, server).await;
+    }
 }
 
 #[tokio::test]
@@ -159,53 +161,55 @@ async fn siwc_ws_late_or_mixed_connection_limit_is_not_a_rejection_proof() {
 }
 
 #[tokio::test]
-async fn siwc_ws_hosted_tools_and_cancellation_forbid_ambiguous_replay() {
-    for cancel_call in [false, true] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (_temp, mut runtime) = ws_fixture(&listener);
-        let mut request = prompt();
-        if !cancel_call {
-            runtime.model.spec.capabilities.web_search = true;
-            runtime
-                .endpoint
-                .service_capabilities
-                .web_search
-                .hosted_responses = true;
-            request.tools.push(crate::completion::ToolSpec::WebSearch {
-                options: crate::completion::HostedWebSearchOptions::OpenAi {
-                    external_web_access: false,
-                    indexed_web_access: None,
-                    filters: None,
-                    user_location: None,
-                    search_context_size: None,
-                    search_content_types: None,
-                },
-            });
-        }
-        let session = ModelSession::default();
-        let cancel = CancellationToken::new();
-        let client = async {
-            let failure = runtime
-                .complete(
-                    request,
-                    scoped(&session, "unsafe").with_cancellation(Some(cancel.clone())),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(failure.settlements.len(), 1);
-            assert_eq!(failure.is_cancelled(), cancel_call);
-            assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
-            session.close().await.unwrap();
-        };
-        let server = async {
-            let (mut socket, _, _) = upgrade(&listener, "synthetic-access").await;
-            receive(&mut socket).await;
-            if cancel_call {
-                cancel.cancel();
-                assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+async fn official_ws_hosted_tools_and_cancellation_forbid_ambiguous_replay() {
+    for subscription in [true, false] {
+        for cancel_call in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_temp, mut runtime) = ws_fixture_for(&listener, subscription);
+            let mut request = prompt();
+            if !cancel_call {
+                runtime.model.spec.capabilities.web_search = true;
+                runtime
+                    .endpoint
+                    .service_capabilities
+                    .web_search
+                    .hosted_responses = true;
+                request.tools.push(crate::completion::ToolSpec::WebSearch {
+                    options: crate::completion::HostedWebSearchOptions::OpenAi {
+                        external_web_access: false,
+                        indexed_web_access: None,
+                        filters: None,
+                        user_location: None,
+                        search_context_size: None,
+                        search_content_types: None,
+                    },
+                });
             }
-        };
-        assert_no_extra_connection(&listener, client, server).await;
+            let session = ModelSession::default();
+            let cancel = CancellationToken::new();
+            let client = async {
+                let failure = runtime
+                    .complete(
+                        request,
+                        scoped(&session, "unsafe").with_cancellation(Some(cancel.clone())),
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(failure.settlements.len(), 1);
+                assert_eq!(failure.is_cancelled(), cancel_call);
+                assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+                session.close().await.unwrap();
+            };
+            let server = async {
+                let mut socket = upgrade_official(&listener, subscription).await;
+                receive(&mut socket).await;
+                if cancel_call {
+                    cancel.cancel();
+                    assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                }
+            };
+            assert_no_extra_connection(&listener, client, server).await;
+        }
     }
 }
 
@@ -286,34 +290,36 @@ async fn siwc_http_response_timeout_can_recover_plain_generation() {
 }
 
 #[tokio::test]
-async fn siwc_ws_timeout_and_disconnect_share_the_ambiguous_replay_allowance() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (_temp, mut runtime) = ws_fixture(&listener);
-    runtime.response_idle_timeout = Some(Duration::from_millis(250));
-    let session = ModelSession::default();
-    let client = async {
-        let failed = runtime
-            .complete(prompt(), scoped(&session, "ws-timeout"))
-            .await
-            .unwrap_err();
-        assert_eq!(failed.settlements.len(), 2);
-        assert_eq!(failed.accounting.usage.total_tokens, Some(14));
-        assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
-        session.close().await.unwrap();
-    };
-    let server = async {
-        let (mut first, _, _) = upgrade(&listener, "synthetic-access").await;
-        receive(&mut first).await;
-        let (mut second, _, _) = upgrade(&listener, "synthetic-access").await;
-        assert_full(&receive(&mut second).await);
-        partial_generation(&mut second).await;
-    };
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        assert_no_extra_connection(&listener, Box::pin(client), Box::pin(server)),
-    )
-    .await
-    .unwrap();
+async fn official_ws_timeout_and_disconnect_share_the_ambiguous_replay_allowance() {
+    for subscription in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, mut runtime) = ws_fixture_for(&listener, subscription);
+        runtime.response_idle_timeout = Some(Duration::from_millis(250));
+        let session = ModelSession::default();
+        let client = async {
+            let failed = runtime
+                .complete(prompt(), scoped(&session, "ws-timeout"))
+                .await
+                .unwrap_err();
+            assert_eq!(failed.settlements.len(), 2);
+            assert_eq!(failed.accounting.usage.total_tokens, Some(14));
+            assert!(!session.uses_responses_http_fallback(runtime.connection_fingerprint()));
+            session.close().await.unwrap();
+        };
+        let server = async {
+            let mut first = upgrade_official(&listener, subscription).await;
+            receive(&mut first).await;
+            let mut second = upgrade_official(&listener, subscription).await;
+            assert_full(&receive(&mut second).await);
+            partial_generation(&mut second).await;
+        };
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            assert_no_extra_connection(&listener, Box::pin(client), Box::pin(server)),
+        )
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -421,30 +427,35 @@ async fn response_timeout_does_not_add_to_five_shared_retries() {
 }
 
 #[tokio::test]
-async fn siwc_native_compaction_timeout_never_replays_an_unknown_checkpoint() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (_temp, mut runtime) = wire_fixture(true, &listener);
-    runtime.response_idle_timeout = Some(Duration::from_millis(250));
-    runtime.http_client = super::mock_client(None);
-    let ready = tokio::sync::Notify::new();
-    let client = async {
-        let failure = runtime
-            .compaction()
-            .unwrap()
-            .checkpoint(prompt(), ModelInvocationContext::default())
-            .await
-            .unwrap_err();
-        assert_eq!(failure.settlements.len(), 1);
-        assert!(pl_model_wire::provider_error::is_timeout_failure(
-            failure.source.provider_failure_ref().unwrap()
-        ));
-    };
-    let server = async {
-        let (_held, _) = read_handshake(&listener).await;
-        ready.notify_one();
-        std::future::pending::<()>().await;
-    };
-    bounded_timeout_exchange(&listener, &ready, Box::pin(client), Box::pin(server)).await;
+async fn official_native_compaction_timeout_never_replays_an_unknown_checkpoint() {
+    for subscription in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, mut runtime) = wire_fixture(subscription, &listener);
+        if !subscription {
+            runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+        }
+        runtime.response_idle_timeout = Some(Duration::from_millis(250));
+        runtime.http_client = super::mock_client(None);
+        let ready = tokio::sync::Notify::new();
+        let client = async {
+            let failure = runtime
+                .compaction()
+                .unwrap()
+                .checkpoint(prompt(), ModelInvocationContext::default())
+                .await
+                .unwrap_err();
+            assert_eq!(failure.settlements.len(), 1);
+            assert!(pl_model_wire::provider_error::is_timeout_failure(
+                failure.source.provider_failure_ref().unwrap()
+            ));
+        };
+        let server = async {
+            let (_held, _) = read_handshake(&listener).await;
+            ready.notify_one();
+            std::future::pending::<()>().await;
+        };
+        bounded_timeout_exchange(&listener, &ready, Box::pin(client), Box::pin(server)).await;
+    }
 }
 
 #[tokio::test]

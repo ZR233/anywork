@@ -11,11 +11,11 @@ use std::{
 };
 
 use codex_socket::tungstenite::Message;
-use codex_socket::tungstenite::client::IntoClientRequest;
-use codex_socket::tungstenite::http::header::AUTHORIZATION;
-use codex_socket::tungstenite::http::{HeaderName, HeaderValue};
 use futures::StreamExt;
 use pl_protocol::{PureError, Result};
+use reqwest::header::{
+    AUTHORIZATION, CONNECTION, HOST, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE,
+};
 use serde_json::{Map, Value};
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::timeout;
@@ -27,23 +27,18 @@ use crate::runtime::invocation::AttemptDispatch;
 use crate::runtime::openai::sent_model_from_wire_body;
 use crate::runtime::openai::sse::SseStreamEvent;
 use crate::runtime::session::{
-    ActiveResponsesConnection, ResponsesContinuation, ResponsesWebSocketConnection,
-    ResponsesWebSocketSession, SubscriptionConnectionAuth,
+    ActiveResponsesConnection, ResponsesContinuation, ResponsesWebSocketSession,
+    SubscriptionConnectionAuth,
 };
-use crate::runtime::transport_policy::{
-    RESPONSES_WEBSOCKET_CONNECT_TIMEOUT, RESPONSES_WEBSOCKET_SEND_TIMEOUT,
-};
+use crate::runtime::transport_policy::RESPONSES_WEBSOCKET_SEND_TIMEOUT;
 use crate::stream::event::ModelStreamEvent;
 use crate::stream::replay::ReplayCollector;
 use crate::stream::{CompletionEventStream, StreamErrorBinding, decode_wire_stream};
 
 mod dialer;
 pub(crate) mod error;
-mod subscription;
 
-use error::{
-    close_error, connection_error, handshake_error, handshake_timeout_error, protocol_error,
-};
+use error::{close_error, connection_error, protocol_error};
 #[derive(Debug)]
 enum ResponsesStreamState {
     Open,
@@ -59,7 +54,6 @@ pub(super) struct StreamResponsesInput<'a> {
     #[cfg(test)]
     pub fixture_origin: Option<&'a reqwest::Url>,
     pub token: Option<String>,
-    pub provider_headers: Option<&'a HashMap<String, String>>,
     pub model_headers: &'a HashMap<String, String>,
     pub affinity: super::cache_key::SessionAffinity,
     pub connection_key: u64,
@@ -93,6 +87,7 @@ pub(super) async fn stream_responses(
         prepared,
         trace,
         endpoint,
+        proxy,
         error_policy,
         decoder,
         cancellation,
@@ -102,6 +97,7 @@ pub(super) async fn stream_responses(
         ..
     } = input;
     let is_subscription = endpoint.chatgpt_subscription().is_some();
+    let is_official = endpoint.is_openai_resource();
     let subscription_auth = endpoint
         .chatgpt_subscription()
         .cloned()
@@ -117,7 +113,7 @@ pub(super) async fn stream_responses(
     affinity.apply(request.headers_mut())?;
     let connection_key = (connection_key, affinity);
     let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
-    let initial_rejection = dispatch.subscription_rejection.clone();
+    let initial_rejection = dispatch.initial_rejection.clone();
     let visible_output = prepared.visible_output;
     let expected_sent_model = prepared.sent_model.clone();
     let admission = if let Some(subscription) = endpoint.chatgpt_subscription().cloned() {
@@ -134,7 +130,7 @@ pub(super) async fn stream_responses(
         admission
     };
     let mut body = prepared.body;
-    normalize_websocket_request_body(&mut body, is_subscription);
+    normalize_websocket_request_body(&mut body, is_official);
 
     // Own invalidation before the first await that can publish/send a request.
     let mut state = WebSocketEventState {
@@ -164,10 +160,16 @@ pub(super) async fn stream_responses(
             admit()?;
         }
         dispatch.submission.connecting();
-        let socket = connect(
+        #[cfg(test)]
+        if let Some(mut origin) = fixture_origin.cloned() {
+            // Substitute only the destination after validating the production handshake.
+            origin.set_path(request.url().path());
+            origin.set_query(request.url().query());
+            *request.url_mut() = origin;
+        }
+        let socket = dialer::connect(
             request,
-            #[cfg(test)]
-            fixture_origin,
+            proxy,
             ErrorPolicyBinding {
                 policy: error_policy,
                 wire_api: crate::protocol::WireApi::Responses,
@@ -190,18 +192,19 @@ pub(super) async fn stream_responses(
             .reasoning_included,
         Ordering::Relaxed,
     );
-    let (mut suffix, fallback_reason) =
-        match incremental_request(&state.guard, &state.full_request, &mut state.oversized) {
-            Ok(incremental) => (Some(incremental), None),
-            Err(reason) => (None, Some(reason)),
-        };
+    let (mut suffix, fallback_reason) = match incremental_request(
+        &state.guard,
+        &state.full_request,
+        &mut state.oversized,
+        is_official,
+    ) {
+        Ok(incremental) => (Some(incremental), None),
+        Err(reason) => (None, Some(reason)),
+    };
     let used_continuation = suffix.is_some();
     // The full body is already owned by the pending continuation. Serialize
     // it in place rather than duplicating an entire history on reconnect.
     let wire_body = suffix.as_mut().unwrap_or(&mut state.full_request);
-    if used_continuation && !is_subscription {
-        model_session.record_continuation_attempt();
-    }
     state.used_continuation = used_continuation;
     let wire_input_items = wire_body
         .get("input")
@@ -259,20 +262,17 @@ pub(super) async fn stream_responses(
         cancellation,
         dispatch,
         admission,
-        is_subscription,
     )
     .await
     {
         state.guard.invalidate();
-        if is_subscription {
-            // A timed-out send may have already reached the pump. Join it
-            // before recovery reads the submission boundary.
-            let _ = state.guard.reap_retired().await;
-        }
+        // A timed-out send may have reached the pump. Join it before recovery
+        // reads the submission boundary.
+        let _ = state.guard.reap_retired().await;
         return Err(error);
     }
     let progress = crate::stream::progress::ProgressTimeout::start(Some(idle));
-    if used_continuation && is_subscription {
+    if used_continuation {
         model_session.record_continuation_attempt();
     }
 
@@ -339,128 +339,66 @@ pub(super) async fn stream_responses(
     Ok(OpenedResponsesStream { events, sent_model })
 }
 
-fn handshake_request<'a>(input: &StreamResponsesInput<'a>) -> Result<HandshakeRequest<'a>> {
-    if input.endpoint.chatgpt_subscription().is_some() {
-        let proxy = input.proxy.ok_or_else(|| {
-            PureError::ConfigError("missing ChatGPT WebSocket upgrade client".into())
-        })?;
-        let request = subscription::handshake_request(
-            input.upgrade_client,
-            input.endpoint,
-            input.token.as_deref(),
-            input.model_headers,
-        )?;
-        Ok(HandshakeRequest::Subscription(proxy, request))
-    } else {
-        let (url, request) = standard_handshake_request(
-            &input.api_base,
-            input.token.as_deref(),
-            input.provider_headers,
-            input.model_headers,
-        )?;
-        Ok(HandshakeRequest::Standard(url, request))
+fn handshake_request(input: &StreamResponsesInput<'_>) -> Result<reqwest::Request> {
+    let endpoint = input.endpoint;
+    let url = upgrade_url(&input.api_base)?;
+    let mut headers = endpoint.request_headers(input.token.as_deref(), input.model_headers)?;
+    if endpoint.chatgpt_subscription().is_none() {
+        headers
+            .entry("openai-beta")
+            .or_insert(reqwest::header::HeaderValue::from_static(
+                RESPONSES_WEBSOCKET_DIALECT,
+            ));
     }
+    let host = url
+        .host_str()
+        .ok_or_else(|| PureError::ConfigError("Responses WebSocket URL has no host".into()))?;
+    let host = url
+        .port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+    let request = input
+        .upgrade_client
+        .get(url)
+        .version(reqwest::Version::HTTP_11)
+        .headers(headers)
+        .header(HOST, host)
+        .header(CONNECTION, "Upgrade")
+        .header(UPGRADE, "websocket")
+        .header(SEC_WEBSOCKET_VERSION, "13")
+        .header(
+            SEC_WEBSOCKET_KEY,
+            codex_socket::tungstenite::handshake::client::generate_key(),
+        )
+        .build()
+        .map_err(crate::runtime::transport::reqwest_error_to_pure)?;
+    if endpoint.chatgpt_subscription().is_some() {
+        pl_model_wire::protocol::chatgpt::validate_websocket_request(&request)?;
+    }
+    Ok(request)
 }
 
-fn standard_handshake_request(
-    api_base: &str,
-    token: Option<&str>,
-    provider_headers: Option<&HashMap<String, String>>,
-    model_headers: &HashMap<String, String>,
-) -> Result<(
-    reqwest::Url,
-    codex_socket::tungstenite::handshake::client::Request,
-)> {
-    let url = responses_websocket_url(api_base)?;
-    let mut request = url
-        .as_str()
-        .into_client_request()
-        .map_err(|error| PureError::HttpError(error.to_string()))?;
-    request.headers_mut().insert(
-        HeaderName::from_static("openai-beta"),
-        HeaderValue::from_static(RESPONSES_WEBSOCKET_DIALECT),
-    );
-    if let Some(token) = token {
-        let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|error| PureError::HttpError(error.to_string()))?;
-        value.set_sensitive(true);
-        request.headers_mut().insert(AUTHORIZATION, value);
-    }
-    if let Some(headers) = provider_headers {
-        insert_headers(request.headers_mut(), headers)?;
-    }
-    insert_headers(request.headers_mut(), model_headers)?;
-
-    Ok((url, request))
-}
-
-fn responses_websocket_url(api_base: &str) -> Result<reqwest::Url> {
-    let mut url = reqwest::Url::parse(api_base.trim_end_matches('/'))
+// Proxy selection and subscription validation use the HTTP upgrade URL.
+fn upgrade_url(api_base: &str) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(api_base)
         .map_err(|error| PureError::ConfigError(format!("invalid provider base URL: {error}")))?;
-    let websocket_scheme = match url.scheme() {
-        "https" => "wss",
-        "http" => "ws",
-        "wss" => "wss",
-        "ws" => "ws",
+    let scheme = match url.scheme() {
+        "https" | "wss" => "https",
+        "http" | "ws" => "http",
         scheme => {
             return Err(PureError::ConfigError(format!(
                 "unsupported provider URL scheme for WebSocket: {scheme}"
             )));
         }
     };
-    url.set_scheme(websocket_scheme).map_err(|()| {
-        PureError::ConfigError("failed to construct Responses WebSocket URL".to_string())
-    })?;
-    let path = format!("{}/responses", url.path().trim_end_matches('/'));
-    url.set_path(&path);
+    url.set_scheme(scheme)
+        .map_err(|()| PureError::ConfigError("invalid provider WebSocket scheme".into()))?;
+    url.set_path(&format!("{}/responses", url.path().trim_end_matches('/')));
     Ok(url)
 }
 
-fn insert_headers(
-    target: &mut codex_socket::tungstenite::http::HeaderMap,
-    headers: &HashMap<String, String>,
-) -> Result<()> {
-    for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|error| PureError::HttpError(error.to_string()))?;
-        let mut value = HeaderValue::from_str(value)
-            .map_err(|error| PureError::HttpError(error.to_string()))?;
-        value.set_sensitive(true);
-        target.insert(name, value);
-    }
-    Ok(())
-}
-
-enum HandshakeRequest<'a> {
-    Standard(
-        reqwest::Url,
-        codex_socket::tungstenite::handshake::client::Request,
-    ),
-    Subscription(
-        &'a hyper_util::client::proxy::matcher::Matcher,
-        reqwest::Request,
-    ),
-}
-
-impl HandshakeRequest<'_> {
-    fn headers(&self) -> &reqwest::header::HeaderMap {
-        match self {
-            Self::Standard(_, request) => request.headers(),
-            Self::Subscription(_, request) => request.headers(),
-        }
-    }
-
-    fn headers_mut(&mut self) -> &mut reqwest::header::HeaderMap {
-        match self {
-            Self::Standard(_, request) => request.headers_mut(),
-            Self::Subscription(_, request) => request.headers_mut(),
-        }
-    }
-}
-
-fn normalize_websocket_request_body(body: &mut Map<String, Value>, is_subscription: bool) {
+fn normalize_websocket_request_body(body: &mut Map<String, Value>, is_official: bool) {
     body.remove("previous_response_id");
-    if is_subscription {
+    if is_official {
         body.remove("stream");
         body.remove("stream_id");
     }
@@ -470,39 +408,6 @@ fn normalize_websocket_request_body(body: &mut Map<String, Value>, is_subscripti
     // HTTP Responses 接受省略空工具列表，但兼容 WS 代理可能直接关闭连接。
     body.entry("tools".to_string())
         .or_insert_with(|| Value::Array(Vec::new()));
-}
-
-async fn connect(
-    request: HandshakeRequest<'_>,
-    #[cfg(test)] fixture_origin: Option<&reqwest::Url>,
-    error_policy: ErrorPolicyBinding<'_>,
-    diagnostics: &RequestDiagnostics,
-) -> Result<ResponsesWebSocketConnection> {
-    match request {
-        HandshakeRequest::Subscription(proxy, request) => {
-            #[cfg(test)]
-            let request = {
-                let mut request = request;
-                if let Some(mut origin) = fixture_origin.cloned() {
-                    origin.set_path(request.url().path());
-                    origin.set_query(request.url().query());
-                    *request.url_mut() = origin;
-                }
-                request
-            };
-            subscription::connect(proxy, request, error_policy, diagnostics).await
-        }
-        HandshakeRequest::Standard(url, request) => {
-            let (connection, response) = timeout(
-                RESPONSES_WEBSOCKET_CONNECT_TIMEOUT,
-                dialer::connect(request, &url),
-            )
-            .await
-            .map_err(handshake_timeout_error)?
-            .map_err(|error| handshake_error(error, error_policy, diagnostics))?;
-            Ok(ResponsesWebSocketConnection::new(connection).with_headers(response.headers()))
-        }
-    }
 }
 
 // A replay with omitted ciphertext must never alias a different response
@@ -574,17 +479,20 @@ pub(super) async fn preview_replay(
         return;
     };
     let mut body = prepared.request.body;
-    normalize_websocket_request_body(
-        &mut body,
-        runtime.endpoint().chatgpt_subscription().is_some(),
+    normalize_websocket_request_body(&mut body, runtime.endpoint().is_openai_resource());
+    let _ = incremental_request(
+        &guard,
+        &body,
+        identities,
+        runtime.endpoint().is_openai_resource(),
     );
-    let _ = incremental_request(&guard, &body, identities);
 }
 
 fn incremental_request(
     session: &ResponsesWebSocketSession,
     current: &Map<String, Value>,
     oversized: &mut [ReplayIdentity],
+    is_official: bool,
 ) -> std::result::Result<Map<String, Value>, IncrementalRequestFallbackReason> {
     let active = session
         .active
@@ -634,7 +542,7 @@ fn incremental_request(
             first_differing_index,
         });
     };
-    if active.subscription_auth.is_some() && suffix.is_empty() {
+    if is_official && suffix.is_empty() {
         return Err(IncrementalRequestFallbackReason::NoNewInput);
     }
     incremental.insert("input".to_string(), Value::Array(suffix.to_vec()));
@@ -724,7 +632,6 @@ async fn send_request(
     cancellation: tokio_util::sync::CancellationToken,
     dispatch: &AttemptDispatch,
     admission: Option<super::ModelRequestAdmission>,
-    is_subscription: bool,
 ) -> Result<()> {
     let connection = &mut active_connection(session)?.socket;
     if cancellation.is_cancelled() {
@@ -735,19 +642,13 @@ async fn send_request(
     if let Some(admit) = &admission {
         admit()?;
     }
-    let submission = if is_subscription {
-        Some(dispatch.submission.clone())
-    } else {
-        dispatch.submission.submitting()?;
-        None
-    };
     timeout(
         idle,
         connection.send(
             Message::Text(request_text.into()),
             cancellation,
             admission,
-            submission,
+            dispatch.submission.clone(),
         ),
     )
     .await

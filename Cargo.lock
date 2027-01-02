@@ -7458,12 +7458,8 @@ source = "git+https://github.com/openai-oss-forks/tokio-tungstenite?rev=7a920470
 dependencies = [
  "futures-util",
  "log",
- "rustls",
- "rustls-pki-types",
  "tokio",
- "tokio-rustls",
  "tungstenite 0.27.0",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -7743,8 +7739,6 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
- "rustls",
- "rustls-pki-types",
  "sha1 0.10.7",
  "thiserror 2.0.30",
  "utf-8",

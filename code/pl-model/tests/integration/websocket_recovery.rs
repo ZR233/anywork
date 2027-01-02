@@ -883,7 +883,7 @@ async fn upgrade_required_falls_back_immediately_only_when_http_is_declared() {
 }
 
 #[tokio::test]
-async fn official_responses_http_retries_unstructured_502() {
+async fn custom_openai_endpoint_preserves_http_retry_on_unstructured_502() {
     let fixture = FixtureServer::start(vec![
         Step::prompt(
             Protocol::ResponsesHttp,
@@ -945,7 +945,7 @@ async fn compatible_chat_http_retries_unstructured_502() {
 }
 
 #[tokio::test]
-async fn official_responses_websocket_retries_502_handshake() {
+async fn custom_openai_endpoint_preserves_websocket_retry_on_502_handshake() {
     let fixture = FixtureServer::start(vec![
         Step::exact(
             Protocol::ResponsesWebSocket,

@@ -29,7 +29,7 @@ pub struct PreparedStudioUpdate {
 
 struct CachedInstaller {
     path: PathBuf,
-    lock: std::fs::File,
+    lock: CacheLock,
 }
 
 impl PreparedStudioUpdate {
@@ -318,7 +318,7 @@ async fn remove_download(destination: &Path) -> Result<(), StudioUpdateError> {
     Ok(())
 }
 
-async fn lock_cache(path: PathBuf) -> Result<std::fs::File, StudioUpdateError> {
+async fn lock_cache(path: PathBuf) -> Result<CacheLock, StudioUpdateError> {
     tokio::task::spawn_blocking(move || {
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -328,7 +328,7 @@ async fn lock_cache(path: PathBuf) -> Result<std::fs::File, StudioUpdateError> {
             .open(&path)
             .map_err(io_error)?;
         match fs4::FileExt::try_lock(&file) {
-            Ok(()) => Ok(file),
+            Ok(()) => Ok(CacheLock(file)),
             Err(fs4::TryLockError::WouldBlock) => Err(StudioUpdateError::new(
                 StudioUpdateErrorCode::InstallInProgress,
                 "another process owns this update cache",
@@ -343,6 +343,16 @@ async fn lock_cache(path: PathBuf) -> Result<std::fs::File, StudioUpdateError> {
             format!("update cache lock task failed: {error}"),
         )
     })?
+}
+
+struct CacheLock(std::fs::File);
+
+impl Drop for CacheLock {
+    fn drop(&mut self) {
+        // On Unix a concurrent fork can keep the open file description alive
+        // until exec. Release ownership here rather than waiting for the last close.
+        let _ = fs4::FileExt::unlock(&self.0);
+    }
 }
 
 async fn verify_cached(
@@ -551,6 +561,13 @@ mod tests {
                 .await
                 .unwrap(),
         };
+        // Model a concurrent fork retaining the same open file description until exec.
+        #[cfg(target_os = "linux")]
+        let _inherited = cached.lock.0.try_clone().unwrap();
+        assert!(matches!(
+            lock_cache(directory.path().join("download.lock")).await,
+            Err(error) if error.code() == StudioUpdateErrorCode::InstallInProgress
+        ));
         let Err(error) = lease_verified_installer(&updater, &update, cached).await else {
             panic!("a mutation after cache verification must reject the final lease");
         };

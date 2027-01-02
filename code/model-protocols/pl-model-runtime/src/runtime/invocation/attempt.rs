@@ -86,7 +86,7 @@ impl ModelRuntime {
             context.stream.as_ref(),
             execution.generation,
             self.run_budget.as_ref(),
-            self.endpoint.chatgpt_subscription().is_some(),
+            self.is_official_responses(),
         );
 
         dispatch.oversized = oversized;
@@ -100,6 +100,7 @@ impl ModelRuntime {
                 &dispatch,
                 model_observation,
                 has_hosted_tools,
+                self.endpoint.chatgpt_subscription().is_some(),
             )
             .await;
         if let Ok(response) = &mut attempt.result {
@@ -166,10 +167,7 @@ impl StreamAttemptExecution<'_> {
                 result = opening => result,
             }
         };
-        if outcome.is_err()
-            && token.is_cancelled()
-            && runtime.endpoint.chatgpt_subscription().is_some()
-        {
+        if outcome.is_err() && token.is_cancelled() && runtime.is_official_responses() {
             // The dropped opening future may have retired a pump in the middle of
             // submission. Join it before reading the attempt's submission facts.
             // A successful opening still owns the guard; collection owns its cancellation.
@@ -185,6 +183,7 @@ impl StreamAttemptExecution<'_> {
         dispatch: &AttemptDispatch,
         mut model_observation: crate::completion::InferenceModelObservation,
         has_hosted_tools: bool,
+        subscription: bool,
     ) -> StreamAttempt {
         let Self {
             trace,
@@ -243,7 +242,7 @@ impl StreamAttemptExecution<'_> {
                     current.as_deref_mut(),
                 )
                 .await;
-                let replay_safe = if let Some(rejected) = &dispatch.subscription_rejection {
+                let replay_safe = if let Some(rejected) = &dispatch.initial_rejection {
                     result.as_ref().err().is_some_and(|error| {
                         error.source.provider_failure_ref().is_some_and(|failure| {
                             failure.code.as_deref() == Some("websocket_message_too_large")
@@ -251,15 +250,11 @@ impl StreamAttemptExecution<'_> {
                                     == pl_protocol::ProviderRecovery::HttpFallback
                         })
                     }) || (rejected.load(Ordering::Acquire)
-                        && subscription_stream_rejected(transport, &result, &context.purpose))
+                        && official_stream_rejected(transport, &result, &context.purpose))
                         || (!replay_unsafe.load(Ordering::Acquire)
                             && result.as_ref().err().is_some_and(|error| {
                                 error.source.provider_failure_ref().is_some_and(|failure| {
-                                    subscription_generation_replay(
-                                        failure,
-                                        transport,
-                                        &context.purpose,
-                                    )
+                                    official_generation_replay(failure, transport, &context.purpose)
                                 })
                             }))
                 } else {
@@ -284,15 +279,11 @@ impl StreamAttemptExecution<'_> {
                 let replay_safe = !cancelled
                     && (!dispatch.submission.submitted()
                         || (!has_hosted_tools
-                            && (dispatch.subscription_rejection.is_none()
+                            && (dispatch.initial_rejection.is_none()
                                 || (transport == crate::protocol::ConnectionMode::Http
-                                    && subscription_http_rejected(&error))
+                                    && official_http_rejected(&error, subscription))
                                 || error.provider_failure_ref().is_some_and(|failure| {
-                                    subscription_generation_replay(
-                                        failure,
-                                        transport,
-                                        &context.purpose,
-                                    )
+                                    official_generation_replay(failure, transport, &context.purpose)
                                 }))));
                 let failure = if cancelled {
                     CompletionFailure::cancelled(error, Box::default())
@@ -387,7 +378,7 @@ fn track_events(
         .boxed()
 }
 
-fn subscription_stream_rejected(
+fn official_stream_rejected(
     transport: crate::protocol::ConnectionMode,
     result: &super::Outcome,
     purpose: &InvocationPurpose,
@@ -423,7 +414,7 @@ pub(super) fn is_connection_limit_rejection(failure: &pl_protocol::ProviderFailu
         && failure.code.as_deref() == Some("websocket_connection_limit_reached")
 }
 
-pub(super) fn subscription_generation_replay(
+pub(super) fn official_generation_replay(
     failure: &pl_protocol::ProviderFailure,
     transport: crate::protocol::ConnectionMode,
     purpose: &InvocationPurpose,
@@ -438,7 +429,7 @@ pub(super) fn subscription_generation_replay(
                 && failure.code.is_none()))
 }
 
-fn subscription_http_rejected(error: &PureError) -> bool {
+fn official_http_rejected(error: &PureError, subscription: bool) -> bool {
     error.provider_failure_ref().is_some_and(|failure| {
         if failure.context.stage != pl_protocol::ProviderFailureStage::Request {
             return false;
@@ -449,7 +440,8 @@ fn subscription_http_rejected(error: &PureError) -> bool {
             // accepting a POST. Only these documented SIWC admission refusals
             // confirm that no inference started.
             Some(503) => {
-                failure.kind == pl_protocol::ProviderFailureKind::ServiceBusy
+                subscription
+                    && failure.kind == pl_protocol::ProviderFailureKind::ServiceBusy
                     && matches!(
                         failure.code.as_deref(),
                         Some(

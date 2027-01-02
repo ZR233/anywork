@@ -18,7 +18,7 @@ enum WebSocketCommand {
         message: Message,
         cancellation: tokio_util::sync::CancellationToken,
         admission: Option<super::super::ModelRequestAdmission>,
-        submission: Option<Arc<AttemptSubmission>>,
+        submission: Arc<AttemptSubmission>,
         result: oneshot::Sender<std::result::Result<(), PureError>>,
     },
 }
@@ -73,15 +73,13 @@ impl ResponsesWebSocketConnection {
                                     let _ = result.send(Err(error));
                                     continue;
                                 }
-                                if let Some(submission) = submission {
-                                    if cancellation.is_cancelled() || result.is_closed() {
-                                        let _ = result.send(Err(connection_error("WebSocket request cancelled before send")));
-                                        continue;
-                                    }
-                                    if let Err(error) = submission.submitting() {
-                                        let _ = result.send(Err(error));
-                                        continue;
-                                    }
+                                if cancellation.is_cancelled() || result.is_closed() {
+                                    let _ = result.send(Err(connection_error("WebSocket request cancelled before send")));
+                                    continue;
+                                }
+                                if let Err(error) = submission.submitting() {
+                                    let _ = result.send(Err(error));
+                                    continue;
                                 }
                                 let send_result = send_message(&mut writer, &mut reader, message, &message_tx, &queued_bytes).await;
                                 match send_result {
@@ -192,7 +190,7 @@ impl ResponsesWebSocketConnection {
         message: Message,
         cancellation: tokio_util::sync::CancellationToken,
         admission: Option<super::super::ModelRequestAdmission>,
-        submission: Option<Arc<AttemptSubmission>>,
+        submission: Arc<AttemptSubmission>,
     ) -> std::result::Result<(), PureError> {
         let (result_tx, result_rx) = oneshot::channel();
         self.command_tx
@@ -332,7 +330,13 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), async {
             for message in [large.clone(), small.clone()] {
                 connection
-                    .send(message, Default::default(), None, None)
+                    .send(
+                        message,
+                        Default::default(),
+                        None,
+                        crate::runtime::invocation::AttemptDispatch::new(None, 0, None, false)
+                            .submission,
+                    )
                     .await
                     .unwrap();
             }
